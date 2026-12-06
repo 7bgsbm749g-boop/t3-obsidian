@@ -6,7 +6,7 @@ import {readChatObservations,type ChatObservations} from './chat-observations';
 import {readComposerSettings,type ComposerModel,type ComposerSettings} from './composer-models';
 import type {SidebarSendOptions,SidebarProject} from './sidebar-thread-model';
 import {applyThreadItem,type InlineThreadState,type InlineSubagent} from './inline-thread';
-import {readInlineSnapshot,watchThread,type ThreadStreamCallbacks,type ThreadAccess} from './thread-stream';
+import {PendingThreadError,readInlineSnapshot,watchThread,type ThreadStreamCallbacks,type ThreadAccess} from './thread-stream';
 import {SidebarThreadTransport,sidebarTarget,sidebarRunning,subagentTarget,type SidebarKind,type SidebarTarget} from './sidebar-thread-model';
 import type {SubagentReference} from '../responses/response-subagents';
 import type {ThreadChoice} from './thread-target';
@@ -171,10 +171,10 @@ export class SidebarThreadView extends ItemView {
   private connect(){
     this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;
     if(!this.target){this.root=this.project?.workspaceRoot;this.setStatus(this.project?undefined:'Choose a connected T3 thread.');if(this.project&&!this.settings.modelSelection)void this.owner.transport.defaults(this.project).then(defaults=>{if(this.closed||epoch!==this.epoch||this.settings.modelSelection)return;this.settings=defaults;this.updateControls();void this.composer?.refreshModels().catch(()=>{});}).catch(()=>{});this.updateControls();return;}
-    this.setStatus('Connecting…');const target=this.target;
+    this.setStatus('Connecting…');const target=this.target;let missingSideChat=false;
     const callbacks:ThreadStreamCallbacks={
       item:item=>{
-        if(this.closed||epoch!==this.epoch)return;
+        if(this.closed||epoch!==this.epoch||missingSideChat)return;
         const sequence=item.kind==='snapshot'?item.snapshot.snapshotSequence:item.kind==='event'?item.event.sequence:undefined;
         if(typeof sequence==='number'){if(sequence<this.sequence||item.kind==='event'&&sequence===this.sequence)return;this.sequence=sequence;}
         if(item.kind==='snapshot'){
@@ -189,8 +189,13 @@ export class SidebarThreadView extends ItemView {
         const key=JSON.stringify(this.state.activities.filter(activity=>/approval|user-input/.test(activity.kind)));if(key!==this.requestKey){this.requestKey=key;this.disposeRequests?.();this.requests?.empty();if(this.requests)this.disposeRequests=this.owner.host.renderRequests?.(this.requests,target,this.state);}
         this.updateControls();
       },
-      reconnecting:error=>{if(!this.closed&&epoch===this.epoch){this.online=false;this.setStatus('Reconnecting · '+error.message);this.updateControls();}},
-      failure:error=>{if(!this.closed&&epoch===this.epoch){this.online=false;this.setStatus(error.message);this.updateControls();}},
+      reconnecting:error=>{if(this.closed||epoch!==this.epoch||missingSideChat)return;this.online=false;
+        if(target.kind==='side-chat'&&error instanceof PendingThreadError&&error.threadId===target.threadId){
+          missingSideChat=true;this.setStatus('This side chat is no longer available. Open its parent thread to start a new one.');this.monitor?.stop();
+        }else this.setStatus('Reconnecting · '+error.message);
+        this.updateControls();
+      },
+      failure:error=>{if(!this.closed&&epoch===this.epoch&&!missingSideChat){this.online=false;this.setStatus(error.message);this.updateControls();}},
     };
     this.monitor=this.owner.host.watch?this.owner.host.watch(target,callbacks):this.owner.watch(target.threadId,()=>this.owner.host.access(target.environmentId),callbacks);
     if(target.parent){
