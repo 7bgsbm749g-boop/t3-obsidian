@@ -39,6 +39,13 @@ function protect(original:string,proposed:string){
   for(const id of ids){const a=responseFrame(original,id),b=responseFrame(proposed,id);if(!a||!b||original.slice(a.from,a.to)!==proposed.slice(b.from,b.to))throw Error('Do not edit an active reply block.');}
 }
 function merged(original:string,current:string,proposed:string){const result=mergeSavedEdits(original,current,changedEdits(original,proposed));if(!result.ok)throw Error(result.reason);return result.text;}
+/** A move needs the reviewed note, unchanged, with no active editor stream.
+ * A read-only read during a stream returns a checksum, so the move port must
+ * check the stream itself inside its save fence. */
+export function checkMoveSource(current:string|undefined,expectedHash:string){
+  if(current===undefined||contentHash(current)!==expectedHash)throw Error('The note changed before its move. Prepare it again.');
+  if(responseIds(current).length)throw Error('Finish the editor stream before moving this note.');
+}
 export function editPath(stage:CheckedStage,kind:'original'|'proposed'){
   if(!stage.editId||!stage.transport)throw Error('This old staged edit needs to be prepared again with the connected client.');
   return `${stage.transport.base}/edits/${stage.editId}/${kind==='original'?stage.originalHash:stage.stagedHash}.${kind}.md`;
@@ -64,7 +71,10 @@ export class CheckedNoteEdits {
       const notePath=command.notePath!,document=await this.io.read(notePath);if(document===undefined)throw Error('The current note is unavailable.');
       if(new TextEncoder().encode(document).length>1_000_000)throw Error('This note is too large for a checked edit.');
       const active=responseIds(document);
-      if(active.length||command.bindingId)throw Error('Finish the editor stream before editing this note. If this is your reply, give the proposed text in your answer and finish the turn.');
+      // An active stream reserves only writes. Reading stays available, so an
+      // agent whose reply streams into its source note can still see the note.
+      // No edit is saved, so nothing can be submitted from this read.
+      if(active.length||command.bindingId)return {id:command.id,ok:true,notePath,original:document,originalHash:contentHash(document),readOnly:true,protectedReplyIds:active,notice:'Read-only: an editor stream is writing to this note. If this is your reply, give any proposed text in your answer and finish the turn.'};
       const snapshot:EditSnapshot={editId:command.id,notePath,...(command.bindingId?{bindingId:command.bindingId}:{}),original:document,originalHash:contentHash(document),createdAt:this.io.now?.()??Date.now(),status:'prepared'};
       await this.io.save(snapshot);return {id:command.id,ok:true,...snapshot,protectedReplyIds:active};
     }

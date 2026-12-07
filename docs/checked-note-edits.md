@@ -1,12 +1,15 @@
 # Checked agent note edits
 
 Community-library installations include the optional agent setup under
-Settings → T3 Code → Agent tools, the first settings page. Connect MCP uploads the reviewed stdlib-only Python
+Settings → T3 Code → Connection, below the connected computers. Connecting a
+computer and agent setup are one flow: **Verify and connect**, **Refresh
+connections** and **Pair and discover projects** set up agent tools after the
+connection succeeds. **Set up agent tools** in the status retries. Setup uploads the reviewed stdlib-only Python
 MCP server, checked transport and skill through T3's existing file APIs. It
 requires Python 3.10 or later on each connected T3 machine. No repository clone, package
 download, incoming endpoint, or plugin-side program execution is involved.
 
-Connect MCP checks every connected machine and enabled, installed agent. It
+Setup checks every connected machine and enabled, installed agent. It
 skips current setups and configures missing or outdated ones, with at most two
 machines active at once. One failure does not block the other machines.
 Codex uses a per-instance MCP override; Claude Code uses an extra MCP config;
@@ -15,7 +18,7 @@ layer. All share the same stdio server and skill. T3 receives a narrow
 provider-instance mutation, without replacing the provider map. Explicit setup
 requests settings:write and providers:manage in addition to the normal scopes.
 Managed account sessions renew those permissions when needed; a restricted
-manual pairing must be renewed. Background detection never changes settings. Existing options, other instances and
+manual pairing must be renewed. Background detection and automatic reconnects never change settings; only a user's connection or setup action does. The status names each computer and agent that needs attention. A computer that cannot be checked, such as an offline one, is listed without marking working setups on other computers as broken. Existing options, other instances and
 credential-redaction markers are preserved. Conflicting custom MCP launch
 options and changed setup receipts stop installation rather than overwrite user
 configuration. Source files are checked after upload and kept under immutable
@@ -29,8 +32,8 @@ the maintained skill in its initialize instructions, resource, prompt and
 configuration separately from a verified MCP initialize handshake. Existing
 agent sessions need a new session to load the tools. There is no claim of a
 working runtime merely because configuration was written. Other harnesses remain visible in the status details. The collapsed
-Advanced → Manual setup section provides a standard server definition for each
-machine, prepared by Connect MCP. Disconnect MCP removes only owned integration
+Advanced agent setup → Manual setup section provides a standard server definition for each
+machine, prepared by agent setup. Remove agent tools removes only owned integration
 settings; it keeps immutable tool files for existing sessions and does not
 disconnect T3 accounts. Neither action uses ACP.
 
@@ -66,7 +69,7 @@ transactional count/byte limits. Pending edits and ambiguous commands survive
 normal expiry and are never evicted to make room for new work.
 
 `prepare-note-edit` captures the current canonical note through Obsidian and
-returns an edit ID, original content and checksum. Active editor streams reserve the destination note. New prepare and submit operations refuse it until the stream finishes. Proposals already attached by older clients retain their checked final-save and cancellation paths.
+returns an edit ID, original content and checksum. Active editor streams reserve the destination note for writes only. During a stream, `prepare_note_edit` returns the current note as a read-only result (`readOnly: true`, no edit ID), so an agent can read its source note while its reply streams there. Submit operations refuse the note until the stream finishes. Proposals already attached by older clients retain their checked final-save and cancellation paths.
 
 Ordinary notes use the existing native compare-and-set write immediately.
 `create-note` uses `Vault.create` and refuses an existing path. `rename-note`

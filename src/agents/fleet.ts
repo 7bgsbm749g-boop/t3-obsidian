@@ -8,6 +8,29 @@ export interface FleetHost {
   prepare?(id:string,runtime:string):Promise<ManualSetup>;machines():AgentMachine[];inspect(id:string):Promise<AgentSetupState>;status(id:string,provider:AgentProvider):Promise<AgentStatus>;
   install(id:string,provider:AgentProvider,runtime:string):Promise<unknown>;remove(id:string,provider:AgentProvider):Promise<void>;
 }
+export type FleetState='needed'|'unchecked'|'ready'|'empty';
+export interface FleetSummary {state:FleetState;configured:number;needed:number;issues:string[]}
+/** Names every computer and agent that needs attention. A computer that could
+ * not be checked (for example, offline) does not make working setups on the
+ * other computers look broken. */
+export function fleetSummary(machines:readonly MachineSetup[]):FleetSummary{
+  const issues:string[]=[];let configured=0,needed=0,active=0,setupProblem=false;
+  for(const machine of machines){
+    if(machine.error){issues.push(`${machine.name}: ${machine.error}`);continue;}
+    for(const target of machine.targets){
+      if(target.available===false)continue;active++;
+      const name=`${machine.name} · ${target.provider.name}`;
+      if(target.custom){setupProblem=true;issues.push(`${name}: existing custom setup kept; connection not verified.`);}
+      else if(target.error){needed++;issues.push(`${name}: ${target.error}`);}
+      else if(!target.installed){needed++;issues.push(`${name}: needs setup.`);}
+      else if(target.needsUpdate){needed++;issues.push(`${name}: update available.`);}
+      else configured++;
+    }
+    for(const item of machine.unsupported){setupProblem=true;issues.push(`${machine.name} · ${item.name}: automatic setup is not available for this harness yet.`);}
+  }
+  const state:FleetState=needed||setupProblem?'needed':machines.some(machine=>machine.error)?'unchecked':active?'ready':'empty';
+  return {state,configured,needed,issues};
+}
 /** Two machines at a time; provider settings on one machine stay serialized. */
 export class AgentFleet {
   snapshot:MachineSetup[]=[];private checking?:Promise<MachineSetup[]>;private action?:Promise<void>;
@@ -26,10 +49,13 @@ export class AgentFleet {
       return this.snapshot=machines.map(machine=>results.get(machine.id)!);
     })();this.checking=work;void work.finally(()=>{if(this.checking===work)this.checking=undefined;}).catch(()=>{});return work;
   }
+  /** A scan that started before this call can miss a newly connected
+   * computer. Wait for it, then read the current list. */
+  private async fresh(){while(this.checking)await this.checking.catch(()=>undefined);return this.scan();}
   run(kind:'connect'|'disconnect'):Promise<void>{
     if(this.action)return this.action;
     const work=(async()=>{
-      const machines=await this.scan();
+      const machines=await this.fresh();
       await forEachBounded(machines,2,async machine=>{
         if(machine.error)return;
         if(kind==='connect'&&this.host.prepare&&!machine.manual){try{machine.manual=await this.host.prepare(machine.id,machine.windows?'python':'python3');}catch(error){machine.error=toError(error).message;return;}}
@@ -42,7 +68,7 @@ export class AgentFleet {
       });
       const machineFailures=new Map(machines.filter(machine=>machine.error).map(machine=>[machine.id,machine.error!]));
       const failures=new Map(machines.flatMap(machine=>machine.targets.filter(target=>target.error).map(target=>[machine.id+':'+target.provider.id,target.error!])));
-      await this.scan();for(const machine of this.snapshot){if(machineFailures.has(machine.id))machine.error=machineFailures.get(machine.id);}
+      await this.fresh();for(const machine of this.snapshot){if(machineFailures.has(machine.id))machine.error=machineFailures.get(machine.id);}
       for(const machine of this.snapshot)for(const target of machine.targets){const error=failures.get(machine.id+':'+target.provider.id);if(error)target.error=error;}
     })();this.action=work;void work.finally(()=>{if(this.action===work)this.action=undefined;}).catch(()=>{});return work;
   }

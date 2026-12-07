@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {AgentFleet,type FleetHost} from '../src/agents/fleet';
+import {AgentFleet,fleetSummary,type FleetHost} from '../src/agents/fleet';
 import type {AgentProvider,AgentStatus} from '../src/agents/setup';
 
 const codex:AgentProvider={id:'codex',driver:'codex',name:'Codex'};
@@ -61,4 +61,30 @@ test('connect leaves inactive owned agents alone and disconnect removes their se
  const calls:string[]=[],fleet=new AgentFleet({machines:()=>[{id:'machine',name:'Computer'}],inspect:async()=>({providers:[],inactive:[codex],unsupported:[],windows:false}),status:async()=>({installed:true,owned:true}),install:async()=>{calls.push('connect');},remove:async()=>{calls.push('disconnect');}});
  await fleet.run('connect');assert.deepEqual(calls,[]);assert.equal(fleet.snapshot[0].targets[0].available,false);
  await fleet.run('disconnect');assert.deepEqual(calls,['disconnect']);
+});
+test('an offline computer does not mark working setups as needing attention and is named',async()=>{
+  const h=lab();h.status.set('linux:codex',{installed:true,owned:true});h.status.set('linux:cursor',{installed:true,owned:true});
+  h.host.inspect=async id=>{if(id==='windows')throw Error('The T3 computer is unreachable.');return {providers:[codex,cursor],unsupported:[],windows:false};};
+  await h.fleet.scan();
+  assert.deepEqual(fleetSummary(h.fleet.snapshot),{state:'unchecked',configured:2,needed:0,issues:['Laptop: The T3 computer is unreachable.']});
+  h.status.set('linux:cursor',{installed:false,owned:false});await h.fleet.scan();
+  const summary=fleetSummary(h.fleet.snapshot);
+  assert.equal(summary.state,'needed');assert.equal(summary.needed,1);
+  assert.deepEqual(summary.issues,['Server · Cursor: needs setup.','Laptop: The T3 computer is unreachable.']);
+});
+test('the setup summary names updates, custom setups and unsupported harnesses',()=>{
+  const summary=fleetSummary([{id:'a',name:'Server',targets:[{provider:codex,installed:true,owned:true,needsUpdate:true},{provider:cursor,installed:true,owned:false,custom:true}],unsupported:[{id:'x',name:'Other',driver:'other'}]}]);
+  assert.equal(summary.state,'needed');
+  assert.deepEqual(summary.issues,['Server · Codex: update available.','Server · Cursor: existing custom setup kept; connection not verified.','Server · Other: automatic setup is not available for this harness yet.']);
+  assert.equal(fleetSummary([{id:'a',name:'Server',targets:[{provider:codex,installed:true,owned:true}],unsupported:[]}]).state,'ready');
+  assert.equal(fleetSummary([]).state,'empty');
+});
+test('setup waits for an earlier scan and includes a computer connected after it started',async()=>{
+  const h=lab();let list=[{id:'linux',name:'Server'}];h.host.machines=()=>list;
+  let release!:()=>void;const gate=new Promise<void>(resolve=>release=resolve),inspect=h.host.inspect;
+  h.host.inspect=async id=>{await gate;return inspect(id);};
+  const background=h.fleet.scan();list=[...list,{id:'windows',name:'Laptop'}];
+  const setup=h.fleet.run('connect');release();await background;await setup;
+  assert.deepEqual([...new Set(h.calls.map(call=>call.machine))].sort(),['linux','windows']);
+  assert.deepEqual(h.fleet.snapshot.map(machine=>machine.id),['linux','windows']);
 });
