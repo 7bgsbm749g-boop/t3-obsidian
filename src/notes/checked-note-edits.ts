@@ -7,7 +7,7 @@ import type {CommandFiles,CommandRoute} from './connect-command-host';
 
 const uuid=(value:unknown):value is string=>typeof value==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 const hash=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
-export interface NoteEditCommand {version:1;id:string;kind:'prepare-note-edit'|'submit-note-edit'|'note-edit-status'|'cancel-note-edit'|'create-note'|'rename-note';destination?:string;notePath?:string;bindingId?:string;editId?:string;originalHash?:string;hash?:string;proposed?:string}
+export interface NoteEditCommand {version:1;id:string;kind:'read-note'|'prepare-note-edit'|'submit-note-edit'|'note-edit-status'|'cancel-note-edit'|'create-note'|'rename-note';destination?:string;notePath?:string;bindingId?:string;editId?:string;originalHash?:string;hash?:string;proposed?:string}
 export interface EditSnapshot {editId:string;notePath:string;bindingId?:string;original:string;originalHash:string;createdAt:number;status:'prepared'|'submitted'|'saved'|'cancelled';proposedHash?:string}
 export type CheckedStage=NonNullable<ResponseRequest['localStage']>;
 interface EditIO {
@@ -19,7 +19,7 @@ interface EditIO {
   remember?(notePath:string,id:string,before:string,after:string):Promise<void>;
   now?():number;
 }
-export function isNoteEditCommand(input:unknown):input is NoteEditCommand{return isRecord(input)&&['prepare-note-edit','submit-note-edit','note-edit-status','cancel-note-edit','create-note','rename-note'].includes(String(input.kind));}
+export function isNoteEditCommand(input:unknown):input is NoteEditCommand{return isRecord(input)&&['read-note','prepare-note-edit','submit-note-edit','note-edit-status','cancel-note-edit','create-note','rename-note'].includes(String(input.kind));}
 export function validateNoteEditCommand(input:unknown):NoteEditCommand {
   if(!isRecord(input)||input.version!==1||!uuid(input.id)||!isNoteEditCommand(input))throw Error('Invalid checked note edit.');
   if(input.kind==='create-note'){
@@ -27,6 +27,7 @@ export function validateNoteEditCommand(input:unknown):NoteEditCommand {
     return input;
   }
   if(input.kind==='rename-note'){if(!safeNotePath(input.notePath)||!safeNotePath(input.destination)||input.destination===input.notePath||!hash(input.originalHash))throw Error('Rename requires exact source and destination paths and the current note checksum.');return input;}
+  if(input.kind==='read-note'){if(!safeNotePath(input.notePath))throw Error('Choose the exact note to read.');return input;}
   if(input.kind==='prepare-note-edit'){
     if(!safeNotePath(input.notePath)||input.bindingId!==undefined&&!uuid(input.bindingId))throw Error('Choose the exact note and optional active reply binding.');
   }else if(!uuid(input.editId))throw Error('Choose the exact prepared edit ID.');
@@ -65,6 +66,14 @@ export class CheckedNoteEdits {
     const command=validateNoteEditCommand(input);
     if(command.kind==='create-note'){if(!this.io.create)throw Error('This client cannot create notes.');await this.io.create(command.notePath!,command.proposed!);return {id:command.id,ok:true,notePath:command.notePath,status:'saved'};}
     if(command.kind==='rename-note'){if(!this.io.rename)throw Error('This client cannot rename notes.');await this.io.rename(command.notePath!,command.destination!,command.originalHash!);return {id:command.id,ok:true,notePath:command.destination,status:'saved'};}
+    if(command.kind==='read-note'){
+      // A plain read saves nothing and changes nothing, so an editor stream
+      // never blocks it. Writes still go through prepare and submit. A refusal
+      // is a result, not a pending command: reading again is always safe.
+      const notePath=command.notePath!,document=await this.io.read(notePath);if(document===undefined)return {id:command.id,ok:false,notePath,error:'The note is unavailable on this client. Check the exact path.'};
+      if(new TextEncoder().encode(document).length>1_000_000)return {id:command.id,ok:false,notePath,error:'This note is larger than 1 MB.'};
+      return {id:command.id,ok:true,notePath,content:document,hash:contentHash(document),activeReplyIds:responseIds(document)};
+    }
     if(command.kind==='prepare-note-edit'){
       const prior=await this.io.load(command.id);
       if(prior){if(prior.notePath!==command.notePath||prior.bindingId!==command.bindingId)throw Error('This edit ID already belongs to another note.');return {id:command.id,ok:true,...prior};}

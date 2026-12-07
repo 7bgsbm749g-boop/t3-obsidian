@@ -26,6 +26,17 @@ test('editor streaming allows a read-only note read but no edit',async()=>{
  assert.equal(f.snapshots.size,0);assert.equal(f.document,original);
  await assert.rejects(f.submit({editId:randomUUID(),originalHash:read.originalHash},String(read.original).replace('Title','Agent title')),/prepared edit is unavailable/);assert.equal(f.document,original);
 });
+test('a plain read works during a stream, saves nothing and refuses unsafe paths',async()=>{
+ for(const active of [true,false]){
+  const f=fixture(active),original=f.document,read=await f.service.execute({version:1,id:randomUUID(),kind:'read-note',notePath:'Note.md'},f.route);
+  assert.deepEqual(Object.keys(read).sort(),['activeReplyIds','content','hash','id','notePath','ok']);
+  assert.equal(read.content,original);assert.equal(read.hash,contentHash(original));assert.deepEqual(read.activeReplyIds,active?[f.id]:[]);
+  assert.equal(f.snapshots.size,0);assert.equal(f.document,original);
+  await assert.rejects(f.service.execute({version:1,id:randomUUID(),kind:'read-note',notePath:'../outside.md'},f.route),/exact note to read/);
+  f.setDocument(undefined as unknown as string);const missing=await f.service.execute({version:1,id:randomUUID(),kind:'read-note',notePath:'Note.md'},f.route);
+  assert.equal(missing.ok,false);assert.match(String(missing.error),/unavailable/);assert.equal(missing.pending,undefined);
+ }
+});
 test('ordinary notes use a checked native save; an intervening reply or changed write never gets overwritten',async()=>{
  const f=fixture(false),snapshot=await f.prepare();f.setDocument(f.document.replace('User tail','Typed tail'));const saved=await f.submit(snapshot,String(snapshot.original).replace('Title','Agent title'));assert.equal(saved.status,'saved');assert.match(f.document,/Agent title/);assert.match(f.document,/Typed tail/);
  const next=await f.prepare();f.failCommit();await assert.rejects(f.submit(next,f.document+'More'),/changed before saving/);

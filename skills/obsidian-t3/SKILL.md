@@ -23,10 +23,23 @@ match, call `connected_clients` and select the intended `clientId`. Never send
 the same edit to multiple devices, guess another vault after a failed lookup,
 or use direct filesystem edits to bypass a refusal.
 
+## Read a note
+
+To see a note, call `read_note` with the exact `notePath`. Do it at the start
+of the turn: a phone can go offline soon after Obsidian leaves the foreground.
+An editor stream never blocks a read, including your own reply streaming into
+the note. A read saves nothing. A refusal or "stream" message from an earlier
+turn or thread is not current: call `read_note` again. The note is on the
+user's device, not on the T3 computer, so never search this computer's disk
+for it. If the client is offline, say so and ask the user to open Obsidian.
+
 For a request about a sent note or its reply, call `note_context` with `notePath`
-or exact `threadId`, `messageId` and `environmentId`. The source note and reply
-destination can differ. Use the returned destination path and binding UUID; a
-thread ID is not a response binding.
+or exact `threadId`, `messageId` and `environmentId`. It returns the send record
+and reply destinations, not the note text. If several sends match a note, it
+returns `candidates`, newest first; choose the send of this conversation and
+call again with its exact IDs. The source note and reply destination can differ.
+Use the returned destination path and binding UUID; a thread ID is not a
+response binding.
 
 ## Required streaming across continuation turns
 
@@ -73,7 +86,7 @@ only for the intended registration when that change is authorized.
 
 When the composer requests an Inline agent edit, put the requested Markdown inside the edit delimiters specified in the message. Obsidian applies the text at the captured caret or selection as it arrives. Keep commentary outside the delimiters.
 
-For ordinary checked edits, call `prepare_note_edit` with the exact note path, edit the returned original, and submit the complete proposal and original checksum with `submit_note_edit`. Active editor streams reserve their destination note. If you are writing that reply, give the proposed text in your answer and finish the turn. The user can switch to Inline agent for a separate edit. Already submitted proposals from older clients can finish their checked save or be withdrawn.
+For ordinary checked edits, call `prepare_note_edit` with the exact note path, edit the returned original, and submit the complete proposal and original checksum with `submit_note_edit`. Active editor streams reserve their destination note for writes only; `read_note` still works. If you are writing that reply, give the proposed text in your answer and finish the turn. The user can switch to Inline agent for a separate edit. Already submitted proposals from older clients can finish their checked save or be withdrawn.
 
 Unconfirmed commands return their request UUID. Reuse the exact `requestId` and
 input; do not issue the same mutation under a new UUID. Set `retry` only after a

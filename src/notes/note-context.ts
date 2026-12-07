@@ -6,6 +6,9 @@ import {isT3MessageId} from '../connection/t3-message-id';
 export interface NoteContextCommand {version:1;id:string;kind:'note-context';notePath?:string;threadId?:string;messageId?:string;environmentId?:string}
 /** Small, immutable send identities. No prompt, response body, or credentials. */
 export interface NoteContextRecord {messageId:string;threadId:string;projectId:string;environmentId:string;notePath?:string;bindingIds:string[];createdAt:string}
+/** Several sends can share one source note. A lookup by note alone lists them,
+ * newest first, so the agent can choose the exact send without guessing. */
+export interface NoteContextCandidates {id:string;ok:false;error:string;candidates:Array<Omit<NoteContextRecord,'notePath'|'bindingIds'>>}
 export interface NoteContextResult {id:string;ok:true;context:{vault:{name:string;id:string;workspaceRoot?:string};send:NoteContextRecord;destinations:Array<{bindingId:string;notePath:string;host:ResponseRequest['host'];stagingSupported:boolean}>}}
 const uuid=(value:unknown)=>typeof value==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 const identity=(value:unknown)=>typeof value==='string'&&!!value&&value.length<=256&&!hasControlCharacters(value,true);
@@ -31,10 +34,11 @@ export function mergeNoteContexts(...sources:unknown[]):NoteContextRecord[] {
   }
   return [...records.values()].sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt)||JSON.stringify(a).localeCompare(JSON.stringify(b))).slice(-256);
 }
-export function noteContext(command:NoteContextCommand,records:readonly NoteContextRecord[],bindings:readonly ResponseRequest[],vault:NoteContextResult['context']['vault']):NoteContextResult {
+export function noteContext(command:NoteContextCommand,records:readonly NoteContextRecord[],bindings:readonly ResponseRequest[],vault:NoteContextResult['context']['vault']):NoteContextResult|NoteContextCandidates {
   validateNoteContextCommand(command);
   const matches=records.filter(record=>(!command.notePath||record.notePath===command.notePath)&&(!command.threadId||record.threadId===command.threadId)&&(!command.messageId||record.messageId===command.messageId)&&(!command.environmentId||record.environmentId===command.environmentId));
-  if(matches.length!==1)throw Error(matches.length?'Several sends match. Supply the exact thread, message and environment IDs.':'No matching send context is available. Check the vault and exact T3 message.');
+  if(!matches.length)throw Error('No matching send context is available. Check the vault and exact T3 message.');
+  if(matches.length>1)return {id:command.id,ok:false,error:'Several sends of this note match. Choose one from candidates (newest first), then call note_context again with its threadId, messageId and environmentId. The current note can be read with read_note without this lookup.',candidates:[...matches].reverse().slice(0,10).map(({messageId,threadId,projectId,environmentId,createdAt})=>({messageId,threadId,projectId,environmentId,createdAt}))};
   const send=matches[0];
   const destinations=send.bindingIds.map(id=>{
     const binding=bindings.find(binding=>binding.id===id&&binding.vaultId===vault.id&&binding.threadId===send.threadId&&binding.projectId===send.projectId&&binding.threadEnvironmentId===send.environmentId);
