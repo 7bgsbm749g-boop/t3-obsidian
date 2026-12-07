@@ -106,3 +106,13 @@ test('an early upload the send does not use is deleted from T3, once',async t=>{
  assert.equal(await discardNoteUpload(origin,failed,async id=>{removed.push(id);}),false);
  assert.deepEqual(removed,['pending-1-md']);
 });
+
+test('two notes with the same name and text keep separate uploads',async t=>{
+ t.after(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();});
+ const s=server(),first=noteFileAttachment('A/Note.md','Same\n')!,second=noteFileAttachment('B/Note.md','Same\n')!,removed:string[]=[];
+ const [a,b]=await Promise.all([uploadNoteFile(s.createUrl,origin,first),uploadNoteFile(s.createUrl,origin,second)]);
+ assert.notEqual(a.id,b.id);
+ await discardNoteUpload(origin,first,async id=>{removed.push(id);});
+ assert.deepEqual(removed,[a.id]);
+ assert.equal((await uploadNoteFile(s.createUrl,origin,second)).id,b.id,'the other note keeps its upload');
+});

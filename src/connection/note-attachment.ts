@@ -25,6 +25,8 @@ let post:BinaryPost|undefined;
 export function setNoteAttachmentPost(value:BinaryPost|undefined){post=value;}
 
 const uploads=new Map<string,{at:number;work:Promise<UploadedFileAttachment>}>();
+// One upload per note: deleting one note's copy never touches another's.
+const uploadKey=(origin:string,file:NoteFileAttachment)=>JSON.stringify([origin,file.notePath,file.name,contentHash(file.text)]);
 
 /** Which sends carry the whole note. An explicit selection or an Inline agent
  * edit sends only its text (docs/smart-send.md). A steer of a running reply
@@ -44,9 +46,9 @@ export function noteFileAttachment(notePath:string,text:string):NoteFileAttachme
 }
 
 /** Uploads one note file, sharing an earlier or in-flight upload of the same
- * text to the same T3 computer. A composer starts this before the send. */
+ * note text to the same T3 computer. A composer starts this before the send. */
 export function uploadNoteFile(createUrl:CreateUploadUrl,origin:string,file:NoteFileAttachment,now=Date.now()):Promise<UploadedFileAttachment> {
-  const key=JSON.stringify([origin,file.name,contentHash(file.text)]);
+  const key=uploadKey(origin,file);
   for(const [entry,value] of uploads)if(now-value.at>=REUSE_MS)uploads.delete(entry);
   const prior=uploads.get(key);if(prior)return prior.work;
   const work=(async()=>{
@@ -82,7 +84,7 @@ export async function uploadNoteFiles<T extends {attachments:unknown[]}>(message
 /** Deletes an early upload that its send did not use. T3 deletes only
  * unclaimed (pending) files; a copy a thread already claimed stays. */
 export async function discardNoteUpload(origin:string,file:NoteFileAttachment,remove:(attachmentId:string)=>Promise<unknown>):Promise<boolean> {
-  const key=JSON.stringify([origin,file.name,contentHash(file.text)]),entry=uploads.get(key);
+  const key=uploadKey(origin,file),entry=uploads.get(key);
   if(!entry)return false;
   uploads.delete(key);
   const uploaded=await entry.work.catch(()=>undefined);
