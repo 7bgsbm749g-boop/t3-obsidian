@@ -164,6 +164,8 @@ import {settlementState,type ThreadSettlementJob} from '../conversations/thread-
 import {ThreadSettlementEvents} from '../conversations/thread-settlement-events';
 import {ThreadVisibility,threadHiding} from '../conversations/thread-visibility';
 type EditorChatContext={editor:Editor;view:MarkdownView|MarkdownFileInfo;anchor?:SelectionAnchor;canonicalAnchor?:SelectionAnchor;insertion?:CursorInsertion;referenceSelection?:boolean;initialQuestion?:string;responseId?:string;snapshot?:string;smartDocument?:string;smartScope?:Span;smartQuestion?:string};
+/** A send of selected text only: it does not carry the whole note. */
+const scopedSend=(context?:EditorChatContext,prompt?:string)=>!!(context?.anchor||context?.canonicalAnchor||context?.smartScope||context?.referenceSelection)||!!prompt?.startsWith('Selected text:\n');
 type SteeringSource={document:string;ranges:Span[]};
 type PaletteActionContext={file:TFile;editor?:EditorChatContext;insertion:CursorInsertion|null};
 interface InlineStreamingSettings {enabled:boolean;keepIntermediate:boolean;intermediateMode?:IntermediateMode;finalAnswerFormat?:FinalAnswerFormat}
@@ -1621,14 +1623,14 @@ export default class SendToT3 extends Plugin {
     return captureCursorInsertion(adapter.saved(),offset);
   }
   private noteComposerHost(file:TFile,selection='',captured?:EditorChatContext,insertion=this.noteSendInsertion(file)):ChatHost {
-    // A note composer is about to send this note: start its upload now. A
-    // selection composer sends only the selection.
-    if(!selection.trim()&&!captured?.anchor)this.preUploadNote(file.path);
     const active=this.app.workspace.getActiveViewOfType(MarkdownView);
     if(!captured&&active?.file?.path===file.path&&active.editor)captured={view:active,editor:active.editor};
     if(captured&&selection.trim()&&!captured.anchor)captured={...captured,anchor:captureEditorSelection(captured.editor)};
     if(captured&&!captured.anchor)captured={...captured,insertion:captured.insertion??captureCursorInsertion(captured.editor.getValue(),captured.editor.posToOffset(captured.editor.getCursor()))};
     if(captured)captured=this.canonicalChatContext(captured);
+    // A note composer is about to send this note: start its upload now. A
+    // selection composer sends only the selection.
+    if(!selection.trim()&&!scopedSend(captured))this.preUploadNote(file.path,captured?.view);
     const send=async(text:string,key:string|undefined,options:ResolvedJobOptions|undefined,destination?:ChatDestination,newThread=false)=>{
       if(options?.providerCommand==='feedback'){
         if(newThread||!destination?.threadId)throw Error('Start a Codex thread first, then choose it before sending feedback.');
@@ -1945,12 +1947,15 @@ export default class SendToT3 extends Plugin {
     }catch(error){logFailure('send.note-attachment.read',error,{notePath:path});return;}
   }
   /** Start the note upload while the user writes, so the send reuses it. A
-   * failure only means the send uploads it again or goes without it. */
-  private preUploadNote(path:string){
+   * failure only means the send uploads it again or goes without it. Only a
+   * note with a known destination (its remembered thread or a linked folder)
+   * uploads early; a first send uploads to the machine chosen at Send. */
+  private preUploadNote(path:string,source?:MarkdownView|MarkdownFileInfo){
     void (async()=>{
+      if(!this.noteThread(path)&&!folderLinkForPath((this.settings.folderLinks??[]).filter(link=>link.folderPath!=='/'),path))return;
       const target=await this.chatTarget(path,undefined,false,undefined,false);
       const environmentId=this.connection(target.project).environmentId;
-      const attachment=environmentId?await this.noteAttachment(path):undefined;
+      const attachment=environmentId?await this.noteAttachment(path,source):undefined;
       if(!environmentId||!attachment||this.stopped)return;
       const access=await this.inlineThreadAccess(environmentId);
       try{await uploadNoteFile(input=>access.api('/api/attachments/create-upload-url',input),access.origin,attachment);}
@@ -2083,7 +2088,7 @@ export default class SendToT3 extends Plugin {
     // before the chooser/network waits: streaming may replace its surroundings.
     if(inline?.anchor)inline=this.canonicalChatContext(inline);
     const send=(text:string,options:{preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions})=>this.sendResolvedChat(text,note,inline,answerOnly,options);
-    if(note)this.preUploadNote(note.path);
+    if(note&&!scopedSend(inline,prompt))this.preUploadNote(note.path,inline?.view);
     const host:ChatHost=this.withSendAvailability({...this.destinationContext(note,inline),
       beginSend:options=>this.previewSend(note?.path,inline,undefined,options.inline.enabled),
       hasNewContent:note?(destination)=>this.hasSmartContent(this.app.vault.getFileByPath(note.path)!,destination,inline):undefined,
@@ -2799,7 +2804,8 @@ export default class SendToT3 extends Plugin {
       }
       if(this.stopped)throw Error('The plugin was disabled before sending.');
       const title=await this.requestTitle(connection,project,threadId,note?.path,options?.preparation);
-      const context=options?.sourceContext,selection=!!(context?.anchor||context?.canonicalAnchor||context?.smartScope||context?.referenceSelection)||prompt.startsWith('Selected text:\n');
+      // An Inline agent edit carries its own text window around the caret.
+      const context=options?.sourceContext,selection=scopedSend(context,prompt)||!!options?.inlineAgent;
       const noteFile=note&&attachesNote({providerCommand:!!options?.jobOptions?.providerCommand,steer:!!options?.responseId,selection})?await this.noteAttachment(note.path,context?.view):undefined;
       const attachments=[...(images?.attachments??[]),...(noteFile?[noteFile]:[])];
       request={...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(options?.inlineAgent&&note?{inlineAgentPath:note.path}:{}),...(smartCapture?{smartSend:smartCapture}:{}),...(options?.jobOptions?{jobOptions:options.jobOptions}:{}),id:options?.requestId??randomId(),project:{...project},title,prompt:text,connection,...(attachments.length?{attachments}:{}),...(images?.attachments.length?{context:images.context}:{}),...(threadId?{threadId}:{}),...(note?{noteThread:this.noteThreadIntent(note.path,project,connection)}:{}),...this.folderLinkIntent(link)};

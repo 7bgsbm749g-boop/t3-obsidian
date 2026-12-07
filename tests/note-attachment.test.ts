@@ -66,7 +66,7 @@ test('a direct send uploads the note and dispatches only its T3 file identity',a
  assert.deepEqual(commands[1].attachments,[{type:'file',id:'pending-abc-md',name:'Named note.md',mimeType:'text/markdown',sizeBytes:13}]);
 });
 
-test('selections, steers and provider commands do not attach the whole note',()=>{
+test('selections, Inline agent edits, steers and provider commands do not attach the whole note',()=>{
  assert.equal(attachesNote({}),true);
  for(const send of [{selection:true},{steer:true},{providerCommand:true}])assert.equal(attachesNote(send),false);
 });
@@ -76,4 +76,18 @@ test('a stalled upload does not hold the message',async t=>{
  setNoteAttachmentPost(async()=>({status:204}));const errors:unknown[]=[];
  const sent=await uploadNoteFiles({attachments:[noteFileAttachment('Slow.md','Slow\n')!]},()=>new Promise(()=>{}),origin,error=>errors.push(error),20);
  assert.deepEqual(sent.attachments,[]);assert.match(String(errors[0]),/too long/);
+});
+
+test('a message to a running thread leaves the note file out',async()=>{
+ const note=noteFileAttachment('Note.md','Text\n')!,image={type:'image' as const,id:'image',name:'a.png',mimeType:'image/png',sizeBytes:1,dataUrl:'data:image/png;base64,YQ=='};
+ for(const status of ['running','ready']){
+  const dispatched:any[]=[];
+  const api:any=async(path:string,payload?:unknown)=>{
+   if(path.includes('controlOnly'))return {thread:{id:'thread',projectId:'p',title:'T',session:{status,activeTurnId:status==='running'?'turn-1':null}}};
+   dispatched.push(payload);return {sequence:1};
+  };
+  const request:Request={id:'5f0a8a43-62d4-4d61-9d60-55a6b0a2c1f7',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',url:origin,environmentId:'environment',host:'direct',executable:''},title:'T',prompt:'Prompt',threadId:'thread',attachments:[image,note]};
+  await sendDirect(request,undefined,async()=>{},undefined,{api,origin} as any);
+  assert.deepEqual(dispatched.at(-1).message.attachments.map((a:any)=>a.id),status==='running'?['image']:['image',note.id],status);
+ }
 });

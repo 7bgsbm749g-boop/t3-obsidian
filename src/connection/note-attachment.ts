@@ -26,10 +26,11 @@ export function setNoteAttachmentPost(value:BinaryPost|undefined){post=value;}
 
 const uploads=new Map<string,{at:number;work:Promise<UploadedFileAttachment>}>();
 
-/** Which sends carry the whole note. An explicit selection sends only that
- * text (docs/smart-send.md). A steer of a running reply sends only text: T3
- * restarts a running turn for a message with files. Provider commands are
- * commands, not questions about the note. */
+/** Which sends carry the whole note. An explicit selection or an Inline agent
+ * edit sends only its text (docs/smart-send.md). A steer of a running reply
+ * sends only text: T3 restarts a running turn for a message with files, and
+ * sendDirect also leaves the note out for any running thread. Provider
+ * commands are commands, not questions about the note. */
 export function attachesNote(send:{providerCommand?:boolean;steer?:boolean;selection?:boolean}):boolean {return !send.providerCommand&&!send.steer&&!send.selection;}
 export function isNoteFileAttachment(value:unknown):value is NoteFileAttachment {
   return isRecord(value)&&value.type==='file'&&typeof value.text==='string'&&typeof value.notePath==='string'&&typeof value.name==='string';

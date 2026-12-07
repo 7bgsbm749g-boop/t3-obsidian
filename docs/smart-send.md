@@ -44,8 +44,8 @@ complete checkbox marker. Existing receipts keep their original source offsets.
 Editor and palette selections send all text in their requested intervals;
 they bypass sent-text filtering and do not attach the rest of the note. Other note sends attach the whole note as a T3 file (see
 [Checked note edits](checked-note-edits.md)); the agent opens it only when it
-needs more than the message. Selections, steering messages and provider commands
-do not attach it. Private
+needs more than the message. Selections, Inline agent edits, messages to a
+running thread and provider commands do not attach it. Private
 tracking comments remain excluded; literal examples inside code remain text. A typed Ask without a selection uses
 eligible unsent note text plus the question. The Files sidebar Send considers
 the whole note regardless of editor selection. This source scope is separate
