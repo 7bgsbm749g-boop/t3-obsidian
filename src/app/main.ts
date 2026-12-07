@@ -3803,7 +3803,18 @@ export class T3Settings extends PluginSettingTab {
       {type:'page',name:'Advanced',items:[block('Troubleshooting',['Diagnostic log files','Connection logging','Follow logging','Response logging','Streaming memory logging'],el=>this.advancedUI(el))]},
     ];
   }
-  refresh(){this.update();}
+  // Obsidian's update() rebuilds the focused row and then focuses its first
+  // control. In Connections that is the route dropdown, which opens its picker
+  // on mobile. Redraw a visible Connections section in place instead.
+  refresh(){
+    const section=this.connectionSection;
+    if(!section?.isConnected){this.connectionSection=undefined;this.update();return;}
+    const refocus=!!this.emailCodeInput&&section.ownerDocument.activeElement===this.emailCodeInput,scrolled:Array<[HTMLElement,number]>=[];
+    for(let parent=section.parentElement;parent;parent=parent.parentElement)if(parent.scrollTop)scrolled.push([parent,parent.scrollTop]);
+    section.empty();this.connectionUI(section);
+    for(const [parent,top] of scrolled)parent.scrollTop=top;
+    if(refocus&&this.emailCodeInput?.isConnected)this.emailCodeInput.focus({preventScroll:true});
+  }
   private agentDefinitions():Array<SettingsRow>{return [
     {name:'Agent tools',aliases:['MCP','Skill','Set up agent','Safe note editing'],render:setting=>{
       setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');
@@ -3820,7 +3831,11 @@ export class T3Settings extends PluginSettingTab {
       else if(status.textContent!==text)status.textContent=text;
     }
   }
-  private connectionDefinitions():Array<SettingsRow>{return [{name:'Connections',aliases:['Sign in','T3 account email','Email verification code','Refresh connections','Sign out'],render:setting=>{setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');this.connectionUI(setting.settingEl);}}];}
+  private connectionDefinitions():Array<SettingsRow>{return [{name:'Connections',aliases:['Sign in','T3 account email','Email verification code','Refresh connections','Sign out'],render:setting=>{setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');this.connectionSection=setting.settingEl;this.connectionUI(setting.settingEl);}}];}
+  private connectionSection:HTMLElement|undefined;
+  // A redraw keeps the typed code until a new code request replaces the login.
+  private emailCode:{login:unknown;value:string}={login:null,value:''};
+  private emailCodeInput:HTMLInputElement|undefined;
   private selectedMachine:CloudMachine|null=null;
   private readonly expanded=new Set<string>();
   showConnection(){}
@@ -3879,8 +3894,9 @@ export class T3Settings extends PluginSettingTab {
       new Setting(el).setDesc('Requesting a verification code from T3… Please wait.').addButton(b=>b.setButtonText('Sending code…').setDisabled(true)).addButton(b=>b.setButtonText('Cancel').onClick(()=>p.cancelCloudLogin()));
     }else if(p.emailLogin){
       new Setting(el).setDesc(`Enter the six-digit verification code sent by T3 to ${p.emailLogin.email}.`);
-      let code='';new Setting(el).setName('Email verification code').addText(t=>{t.inputEl.type='password';t.inputEl.inputMode='numeric';t.inputEl.autocomplete='one-time-code';t.inputEl.maxLength=6;t.setPlaceholder('6-digit code').onChange(v=>code=v);});
-      new Setting(el).addButton(b=>b.setButtonText(p.emailSignInPending==='verifying'?'Verifying and connecting…':'Verify and connect').setDisabled(!!p.emailSignInPending||p.signInRetryAt>Date.now()).setCta().onClick(async()=>{try{await p.finishEmailSignIn(code);}catch{/* The sign-in owner reports errors. */}})).addButton(b=>b.setButtonText('Cancel').onClick(()=>p.cancelCloudLogin()));
+      if(this.emailCode.login!==p.emailLogin)this.emailCode={login:p.emailLogin,value:''};
+      const draft=this.emailCode;new Setting(el).setName('Email verification code').addText(t=>{t.inputEl.type='password';t.inputEl.inputMode='numeric';t.inputEl.autocomplete='one-time-code';t.inputEl.maxLength=6;this.emailCodeInput=t.inputEl;t.setPlaceholder('6-digit code').setValue(draft.value).onChange(v=>draft.value=v);});
+      new Setting(el).addButton(b=>b.setButtonText(p.emailSignInPending==='verifying'?'Verifying and connecting…':'Verify and connect').setDisabled(!!p.emailSignInPending||p.signInRetryAt>Date.now()).setCta().onClick(async()=>{try{await p.finishEmailSignIn(draft.value);}catch{/* The sign-in owner reports errors. */}})).addButton(b=>b.setButtonText('Cancel').onClick(()=>p.cancelCloudLogin()));
     }else{
       if(p.cloudAccount)new Setting(el).setDesc('Verify your email once to upgrade from address discovery to automatic connections. Existing manual pairings keep working.');
       let email=p.signInEmail||(p.cloudAccount?.identity.includes('@')?p.cloudAccount.identity:'');

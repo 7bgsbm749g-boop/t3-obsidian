@@ -6,19 +6,20 @@ import {webcrypto} from 'node:crypto';
 import {EventJournal,connectionDiagnosticPolicy} from '../src/app/diagnostics';
 
 // Exercise the shipped settings tab with Obsidian's small DOM/component surface.
+const testDocument:{activeElement:Element|null}={activeElement:null};
 class Element {
-  children:Element[]=[];attrs:Record<string,string>={};text='';tabIndex=0;open=false;
+  children:Element[]=[];attrs:Record<string,string>={};text='';tabIndex=0;open=false;parentElement:Element|null=null;scrollTop=0;
   listeners:Record<string,(event:any)=>void>={};controls:any[]=[];focused=false;
   constructor(readonly tag='div'){}
-  isConnected=true;
+  isConnected=true;ownerDocument=testDocument;
   get textContent(){return this.text;}
   set textContent(value:string){this.text=value;}
-  createEl(tag:string,options:any={}){const el=new Element(tag);el.text=options.text??'';el.attrs={...options.attr};this.children.push(el);return el;}
+  createEl(tag:string,options:any={}){const el=new Element(tag);el.parentElement=this;el.text=options.text??'';el.attrs={...options.attr};this.children.push(el);return el;}
   createDiv(options:any={}){return this.createEl('div',options);}
   addClass(){}removeClass(){}empty(){this.children=[];this.controls=[];}
   setAttribute(name:string,value:string){this.attrs[name]=value;}
   addEventListener(name:string,callback:any){this.listeners[name]=callback;}
-  focus(){this.focused=true;}
+  focus(){this.focused=true;testDocument.activeElement=this;}
   all():Element[]{return [this,...this.children.flatMap(child=>child.all())];}
   fire(name:string,event:any={}){this.listeners[name]?.(event);}createSpan(options:any={}){return Reflect.apply(this.createEl,this,['span',options]);}
 }
@@ -33,7 +34,7 @@ async function harness(mobile=false){
     constructor(parent:Element){this.el=parent.createEl('setting');}
     get descEl(){return this.el;}
     description='';setName(text:string){this.el.text=text;return this;}setDesc(text:string){this.description=text;return this;}setHeading(){return this;}
-    add(callback:any){const control:any={inputEl:{},options:{} as Record<string,string>,setPlaceholder(){return this;},setValue(value:any){this.value=value;return this;},setButtonText(text:string){this.text=text;return this;},setCta(){return this;},setDisabled(){return this;},addOption(key:string,value:string){this.options[key]=value;return this;},addOptions(options:any){Object.assign(this.options,options);return this;},onChange(run:any){this.change=run;return this;},onClick(run:any){this.click=run;return this;}};callback(control);this.el.controls.push(control);return this;}
+    add(callback:any){const control:any={inputEl:this.el.createEl('input'),options:{} as Record<string,string>,setPlaceholder(){return this;},setValue(value:any){this.value=value;return this;},setButtonText(text:string){this.text=text;return this;},setCta(){return this;},setDisabled(){return this;},addOption(key:string,value:string){this.options[key]=value;return this;},addOptions(options:any){Object.assign(this.options,options);return this;},onChange(run:any){this.change=run;return this;},onClick(run:any){this.click=run;return this;}};callback(control);this.el.controls.push(control);return this;}
     addText(callback:any){return this.add(callback);}addDropdown(callback:any){return this.add(callback);}
     addButton(callback:any){return this.add(callback);}addToggle(callback:any){return this.add(callback);}
   }
@@ -130,4 +131,20 @@ test('the existing failure-log command exports both send failures and correlated
   const later=await plugin.executeAgentCommand({...command,since:'2026-11-07T12:01:00.000Z'});assert.equal(later.failureLog.failures.length,0);assert.equal(later.failureLog.diagnostics.events.length,0);
   await plugin.exportDiagnostics();assert.equal(h.modalOpens(),1);
  }finally{await journal.close();}
+});
+
+test('Verify and connect keeps the typed code and focus instead of opening the route picker',async()=>{
+ const h=await harness(true);let release:()=>void=()=>{};const codes:string[]=[];
+ Object.assign(h.plugin,{connectionMethod:'connect',connectionGroups:()=>[],nativeAccount:null,emailLogin:{email:'user@example.com'},signInRetryAt:0,emailSignInPending:null,cloudError:'',signInExpired:false,
+  finishEmailSignIn:async(code:string)=>{codes.push(code);h.plugin.emailSignInPending='verifying';h.plugin.cloudChanged();await new Promise<void>(resolve=>{release=resolve;});h.plugin.emailSignInPending=null;h.plugin.cloudError='Incorrect code.';h.plugin.cloudChanged();throw Error('Incorrect code.');}});
+ const page=new Element(),row=h.tab.getSettingDefinitions().find((page:any)=>page.name==='Connection').items[0],setting=new h.Setting(page);row.render(setting);page.scrollTop=640;
+ const controls=()=>setting.settingEl.all().flatMap(el=>el.controls),code=()=>controls().find(control=>control.inputEl===h.tab.emailCodeInput);
+ code().change('123456');code().inputEl.focus();
+ const pending=controls().find(control=>control.text==='Verify and connect').click();
+ assert.ok(controls().some(control=>control.text==='Verifying and connecting…'));
+ assert.equal(code().value,'123456','A redraw keeps the typed code');assert.equal(page.scrollTop,640,'A redraw keeps the scroll position');assert.equal(testDocument.activeElement,code().inputEl,'Focus returns to the code box, not the route dropdown');
+ release();await pending;
+ assert.deepEqual(codes,['123456']);assert.equal(code().value,'123456','A failed code stays editable');assert.equal(testDocument.activeElement,code().inputEl);assert.equal(h.updates(),0,'Obsidian update() would focus the route dropdown');
+ h.plugin.emailLogin={email:'user@example.com'};h.tab.refresh();assert.equal(code().value,'','A new code request starts with an empty box');
+ Object.assign(setting.settingEl,{isConnected:false});h.tab.refresh();assert.equal(h.updates(),1,'A hidden section uses the supported full refresh');
 });
