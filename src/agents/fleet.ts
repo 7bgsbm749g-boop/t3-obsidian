@@ -49,10 +49,13 @@ export class AgentFleet {
       return this.snapshot=machines.map(machine=>results.get(machine.id)!);
     })();this.checking=work;void work.finally(()=>{if(this.checking===work)this.checking=undefined;}).catch(()=>{});return work;
   }
+  /** A scan that started before this call can miss a newly connected
+   * computer. Wait for it, then read the current list. */
+  private async fresh(){while(this.checking)await this.checking.catch(()=>undefined);return this.scan();}
   run(kind:'connect'|'disconnect'):Promise<void>{
     if(this.action)return this.action;
     const work=(async()=>{
-      const machines=await this.scan();
+      const machines=await this.fresh();
       await forEachBounded(machines,2,async machine=>{
         if(machine.error)return;
         if(kind==='connect'&&this.host.prepare&&!machine.manual){try{machine.manual=await this.host.prepare(machine.id,machine.windows?'python':'python3');}catch(error){machine.error=toError(error).message;return;}}
@@ -65,7 +68,7 @@ export class AgentFleet {
       });
       const machineFailures=new Map(machines.filter(machine=>machine.error).map(machine=>[machine.id,machine.error!]));
       const failures=new Map(machines.flatMap(machine=>machine.targets.filter(target=>target.error).map(target=>[machine.id+':'+target.provider.id,target.error!])));
-      await this.scan();for(const machine of this.snapshot){if(machineFailures.has(machine.id))machine.error=machineFailures.get(machine.id);}
+      await this.fresh();for(const machine of this.snapshot){if(machineFailures.has(machine.id))machine.error=machineFailures.get(machine.id);}
       for(const machine of this.snapshot)for(const target of machine.targets){const error=failures.get(machine.id+':'+target.provider.id);if(error)target.error=error;}
     })();this.action=work;void work.finally(()=>{if(this.action===work)this.action=undefined;}).catch(()=>{});return work;
   }

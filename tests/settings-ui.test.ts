@@ -25,7 +25,7 @@ class Element {
   fire(name:string,event:any={}){this.listeners[name]?.(event);}createSpan(options:any={}){return Reflect.apply(this.createEl,this,['span',options]);}
 }
 async function harness(mobile=false){
-  let updates=0,modalOpens=0;
+  let updates=0,modalOpens=0;const timers:(()=>void)[]=[];
   class Base{}
   class Modal {titleEl={setText:(_text:string)=>{}};contentEl=new Element();constructor(_app:unknown){}open(){modalOpens++;}}
   class Tab{containerEl=new Element();constructor(public app:any){}}
@@ -43,12 +43,12 @@ async function harness(mobile=false){
   const module={exports:{} as any};
   runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},crypto:webcrypto,TextEncoder,TextDecoder,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},console,
    // Scheduled background scans are recorded but never run, so tests decide when work happens.
-   setTimeout:()=>0,clearTimeout:()=>{}},{timeout:5000});
+   setTimeout:(callback:()=>void)=>timers.push(callback),clearTimeout:()=>{}},{timeout:5000});
   let saves=0,refreshes=0;
   const plugin:any={mode:'direct',manifest:{id:'t-three-code'},settings:{connection:{executable:'',baseDir:''},paired:[],folderLinks:[],completion:{action:'keep',archiveFolder:'Archive/T3 Code'},completionJobs:[],inlineStreaming:{enabled:true,finalAnswerFormat:'formatted'},threadTitleGeneration:'untitled-only',autoSettleThreads:true,settlementJobs:[{id:'pending'}]},save:async()=>{saves++;},refreshMachines:async()=>{refreshes++;},vaultConnection:()=>undefined,paletteChatStatus:()=> 'active'};
   const tab=new module.exports.T3Settings({},plugin);
   plugin.threadVisibilityStatus=()=> '';
-  return {tab,plugin,Setting,Plugin:module.exports.default,modalOpens:()=>modalOpens,updates:()=>updates,saves:()=>saves,refreshes:()=>refreshes};
+  return {tab,plugin,Setting,Plugin:module.exports.default,runTimers:async()=>{for(const callback of timers.splice(0))callback();await new Promise(resolve=>setImmediate(resolve));},modalOpens:()=>modalOpens,updates:()=>updates,saves:()=>saves,refreshes:()=>refreshes};
 }
 test('native settings definitions expose the supported pages without credential writes or legacy renderers',async()=>{
  const h=await harness(),pages=h.tab.getSettingDefinitions();assert.deepEqual(Array.from(pages,(page:any)=>page.name),['Connection','Replies','Projects','Advanced']);
@@ -166,10 +166,31 @@ test('a route change returns focus to the route dropdown only on desktop',async(
  }
 });
 
+test('setup stays offered until each computer has its shared tools; a refresh that reports a failure starts no setup',async()=>{
+ const h=await harness(),installs:string[]=[];let prepared=0,cloudError='';
+ Object.assign(h.plugin,{connectionMethod:'connect',connectionGroups:()=>[],nativeAccount:{identity:'user@example.com'},emailLogin:null,signInRetryAt:0,emailSignInPending:null,signInExpired:false,connecting:false,connectionSyncComplete:true,cloudMachines:[{environmentId:'env'}],machineErrors:{},cloudError:'',
+  refreshMachines:async()=>{h.plugin.cloudError=cloudError;},
+  agentToolMachines:()=>[{id:'env',name:'Server'}],
+  agentToolsInspect:async()=>({providers:[{id:'codex',driver:'codex',name:'Codex'}],unsupported:[],windows:false,...(prepared?{manual:{path:'/scratch/mcp.json',config:'{}'}}:{})}),
+  agentToolsStatus:async()=>({installed:false,owned:false}),
+  agentToolsPrepare:async()=>{prepared++;return {path:'/scratch/mcp.json',config:'{}'};},
+  agentToolsInstall:async(id:string,provider:any)=>{installs.push(id+':'+provider.id);},
+  agentToolsRemove:async()=>{}});
+ const page=h.tab.getSettingDefinitions().find((page:any)=>page.name==='Connection'),connection=new h.Setting(new Element()),agents=new h.Setting(new Element());
+ page.items[0].render(connection);page.items[1].render(agents);
+ const button=(setting:any,text:string)=>setting.settingEl.all().flatMap((el:any)=>el.controls).find((control:any)=>control.text===text);
+ cloudError='The T3 sign-in expired.';await button(connection,'Refresh connections').click();
+ assert.deepEqual(installs,[],'A refresh that reports a failure does not start agent setup');assert.equal(prepared,0);
+ // A computer whose agents use only a manual MCP client still needs the shared tools.
+ h.plugin.agentToolsStatus=async()=>({installed:true,owned:true});await h.runTimers();page.items[1].render(agents);
+ assert.ok(button(agents,'Set up agent tools'),'Setup stays available while the shared tools are missing');
+ await button(agents,'Set up agent tools').click();await new Promise(resolve=>setImmediate(resolve));assert.equal(prepared,1);assert.deepEqual(installs,[]);
+ page.items[1].render(agents);assert.equal(button(agents,'Set up agent tools'),undefined,'Nothing left to set up');
+});
 test('connecting a computer also sets up its agent tools; failures and background redraws change nothing',async()=>{
  const h=await harness(),installs:string[]=[];let refreshFails=false;const installed=new Set<string>();
  Object.assign(h.plugin,{connectionMethod:'connect',connectionGroups:()=>[],nativeAccount:{identity:'user@example.com'},emailLogin:null,signInRetryAt:0,emailSignInPending:null,cloudError:'',signInExpired:false,connecting:false,connectionSyncComplete:true,cloudMachines:[{environmentId:'env'}],machineErrors:{},
-  refreshMachines:async()=>{if(refreshFails)throw Error('Offline.');},
+  refreshMachines:async()=>{if(refreshFails)throw Error('Offline.');h.plugin.cloudError='';},
   agentToolMachines:()=>[{id:'env',name:'Server'}],
   agentToolsInspect:async()=>({providers:[{id:'codex',driver:'codex',name:'Codex'}],unsupported:[],windows:false}),
   agentToolsStatus:async(id:string,provider:any)=>({installed:installed.has(id+':'+provider.id),owned:installed.has(id+':'+provider.id)}),

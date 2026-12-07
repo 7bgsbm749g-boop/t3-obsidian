@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {CheckedNoteEdits,checkedStageDraft,type EditSnapshot,type CheckedStage} from '../src/notes/checked-note-edits';
+import {CheckedNoteEdits,checkedStageDraft,checkMoveSource,type EditSnapshot,type CheckedStage} from '../src/notes/checked-note-edits';
 import {commandBase} from '../src/notes/connect-command-host';
 import {responseAnchor} from '../src/responses/native-response-projection';
 import type {ResponseRequest} from '../src/responses/response-model';
@@ -47,4 +47,11 @@ test('new notes and moves use native ports with exact paths and reviewed content
  const calls:unknown[]=[],service=new CheckedNoteEdits({load:async()=>undefined,save:async()=>{},read:async()=>undefined,binding:()=>undefined,commit:async()=>false,create:async(path,content)=>{calls.push({path,content});},rename:async(path,destination,expectedHash)=>{calls.push({path,destination,expectedHash});}}),route={environmentId:'machine',workspaceRoot:'/scratch',base:commandBase(randomUUID(),randomUUID())};
  const create={version:1,id:randomUUID(),kind:'create-note',notePath:'Draft/New.md',proposed:'# New note\n'};assert.equal((await service.execute(create,route)).status,'saved');await assert.rejects(service.execute({...create,notePath:'../Outside.md'},route));await assert.rejects(service.execute({...create,proposed:responseAnchor(randomUUID())},route));
  const rename={version:1,id:randomUUID(),kind:'rename-note',notePath:'Draft/New.md',destination:'Settled/0.0.398 New.md',originalHash:'a'.repeat(64)};assert.equal((await service.execute(rename,route)).notePath,rename.destination);assert.equal(calls.length,2);await assert.rejects(service.execute({...rename,originalHash:'invalid'},route));
+});
+test('a move refuses a changed note and a note with an active editor stream',()=>{
+ const note='Title\n\nUser tail\n',streaming='Title\n\n'+responseAnchor(randomUUID())+'\n\nUser tail\n';
+ assert.doesNotThrow(()=>checkMoveSource(note,contentHash(note)));
+ assert.throws(()=>checkMoveSource(note,contentHash(note+'x')),/changed before its move/);assert.throws(()=>checkMoveSource(undefined,contentHash(note)),/changed before its move/);
+ // The read-only result during a stream carries this checksum; it must not allow a move.
+ assert.throws(()=>checkMoveSource(streaming,contentHash(streaming)),/Finish the editor stream/);
 });

@@ -39,6 +39,13 @@ function protect(original:string,proposed:string){
   for(const id of ids){const a=responseFrame(original,id),b=responseFrame(proposed,id);if(!a||!b||original.slice(a.from,a.to)!==proposed.slice(b.from,b.to))throw Error('Do not edit an active reply block.');}
 }
 function merged(original:string,current:string,proposed:string){const result=mergeSavedEdits(original,current,changedEdits(original,proposed));if(!result.ok)throw Error(result.reason);return result.text;}
+/** A move needs the reviewed note, unchanged, with no active editor stream.
+ * A read-only read during a stream returns a checksum, so the move port must
+ * check the stream itself inside its save fence. */
+export function checkMoveSource(current:string|undefined,expectedHash:string){
+  if(current===undefined||contentHash(current)!==expectedHash)throw Error('The note changed before its move. Prepare it again.');
+  if(responseIds(current).length)throw Error('Finish the editor stream before moving this note.');
+}
 export function editPath(stage:CheckedStage,kind:'original'|'proposed'){
   if(!stage.editId||!stage.transport)throw Error('This old staged edit needs to be prepared again with the connected client.');
   return `${stage.transport.base}/edits/${stage.editId}/${kind==='original'?stage.originalHash:stage.stagedHash}.${kind}.md`;

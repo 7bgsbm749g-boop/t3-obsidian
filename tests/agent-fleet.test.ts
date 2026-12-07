@@ -79,3 +79,12 @@ test('the setup summary names updates, custom setups and unsupported harnesses',
   assert.equal(fleetSummary([{id:'a',name:'Server',targets:[{provider:codex,installed:true,owned:true}],unsupported:[]}]).state,'ready');
   assert.equal(fleetSummary([]).state,'empty');
 });
+test('setup waits for an earlier scan and includes a computer connected after it started',async()=>{
+  const h=lab();let list=[{id:'linux',name:'Server'}];h.host.machines=()=>list;
+  let release!:()=>void;const gate=new Promise<void>(resolve=>release=resolve),inspect=h.host.inspect;
+  h.host.inspect=async id=>{await gate;return inspect(id);};
+  const background=h.fleet.scan();list=[...list,{id:'windows',name:'Laptop'}];
+  const setup=h.fleet.run('connect');release();await background;await setup;
+  assert.deepEqual([...new Set(h.calls.map(call=>call.machine))].sort(),['linux','windows']);
+  assert.deepEqual(h.fleet.snapshot.map(machine=>machine.id),['linux','windows']);
+});

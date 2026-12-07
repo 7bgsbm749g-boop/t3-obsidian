@@ -20,7 +20,7 @@ import {agentAssets,agentBundleHash} from '../agents/assets';
 import {AgentToolsSettings} from '../agents/settings';
 import {ConnectCommandHost,commandBase,type CommandFiles,type CommandRoute} from '../notes/connect-command-host';
 import {connectAgentFiles,connectCommandFiles,connectDiagnosticFiles} from '../notes/connect-command-files';
-import {CheckedNoteEdits,isNoteEditCommand,checkedStageDraft,type EditSnapshot} from '../notes/checked-note-edits';
+import {CheckedNoteEdits,isNoteEditCommand,checkedStageDraft,checkMoveSource,type EditSnapshot} from '../notes/checked-note-edits';
 import {acquireT3UnaryRpc,connectT3Rpc,T3RpcError,T3UnaryRpcOwner,type T3Api} from '../connection/t3-rpc';
 import {ThreadDisplays,isThreadCommand,type ThreadDisplayResult} from '../conversations/thread-displays';
 import type {ThreadTarget as EventTarget} from '../conversations/thread-display';
@@ -2425,7 +2425,7 @@ export default class SendToT3 extends Plugin {
       create:async(path,content)=>{if(this.app.vault.getAbstractFileByPath(path))throw Error('The new note path already exists.');await this.app.vault.create(path,content);},
       rename:async(path,destination,expectedHash)=>{
         const release=await nativeResponses(this.app).beginFinalSave(path);
-        try{const file=this.app.vault.getFileByPath(path),current=await deviceNoteIO(this.app).readNote(path);if(!file||current===undefined||contentHash(current)!==expectedHash)throw Error('The note changed before its move. Prepare it again.');if(this.app.vault.getAbstractFileByPath(destination))throw Error('The destination already exists.');await this.app.fileManager.renameFile(file,destination);}finally{release();}
+        try{const file=this.app.vault.getFileByPath(path),current=await deviceNoteIO(this.app).readNote(path);if(!file)throw Error('The note changed before its move. Prepare it again.');checkMoveSource(current,expectedHash);if(this.app.vault.getAbstractFileByPath(destination))throw Error('The destination already exists.');await this.app.fileManager.renameFile(file,destination);}finally{release();}
       },
       remember:async(path,id,before,after)=>{if(await rememberNoteEdits(this.smartData(),path,id,before,after))await this.save(true);},
     });
@@ -3898,7 +3898,7 @@ export class T3Settings extends PluginSettingTab {
     if(p.nativeAccount||!p.emailLogin)this.clearEmailCode();
     new Setting(el).setName(p.nativeAccount?'T3 account':p.signInExpired?'Refresh authentication':'Sign in to T3').setDesc(p.nativeAccount?'Credentials stay on this device. Directly paired routes do not require this sign-in.':p.signInExpired?REAUTHENTICATE_MESSAGE:'Enable T3 Connect in T3 Code, then sign in here to discover computers.');
     if(p.nativeAccount){
-      new Setting(el).setName(p.nativeAccount.identity).setDesc(p.connecting?'Connecting computers and discovering projects…':'Signed in. Connections renew automatically.').addButton(b=>b.setButtonText('Refresh connections').setDisabled(p.connecting).onClick(async()=>{try{await p.refreshMachines();}catch(e){p.cloudError=message(e);this.refresh();return;}this.refresh();await this.setupAgentTools();})).addButton(b=>b.setButtonText('Sign out').onClick(async()=>{await p.signOutCloud();this.refresh();}));
+      new Setting(el).setName(p.nativeAccount.identity).setDesc(p.connecting?'Connecting computers and discovering projects…':'Signed in. Connections renew automatically.').addButton(b=>b.setButtonText('Refresh connections').setDisabled(p.connecting).onClick(async()=>{try{await p.refreshMachines();}catch(e){p.cloudError=message(e);this.refresh();return;}this.refresh();if(!p.cloudError)await this.setupAgentTools();})).addButton(b=>b.setButtonText('Sign out').onClick(async()=>{await p.signOutCloud();this.refresh();}));
       if(p.connecting)new Setting(el).setDesc('Connecting to T3 and syncing project information…');
       else if(!p.connectionSyncComplete)new Setting(el).setDesc('Connection setup has not completed. Refresh connections to try again.');
       else if(!p.cloudMachines.length)new Setting(el).setDesc('No T3 computers are available yet. Enable T3 Connect on a computer, then refresh.');
@@ -3909,7 +3909,7 @@ export class T3Settings extends PluginSettingTab {
       new Setting(el).setDesc(`Enter the six-digit verification code sent by T3 to ${p.emailLogin.email}.`);
       if(this.emailCode.login!==p.emailLogin)this.emailCode={login:p.emailLogin,value:''};
       const draft=this.emailCode;new Setting(el).setName('Email verification code').addText(t=>{t.inputEl.type='password';t.inputEl.inputMode='numeric';t.inputEl.autocomplete='one-time-code';t.inputEl.maxLength=6;this.emailCodeInput=t.inputEl;t.setPlaceholder('6-digit code').setValue(draft.value).onChange(v=>draft.value=v);});
-      new Setting(el).addButton(b=>b.setButtonText(p.emailSignInPending==='verifying'?'Verifying and connecting…':'Verify and connect').setDisabled(!!p.emailSignInPending||p.signInRetryAt>Date.now()).setCta().onClick(async()=>{try{await p.finishEmailSignIn(draft.value);}catch{/* The sign-in owner reports errors. */return;}if(p.nativeAccount)await this.setupAgentTools();})).addButton(b=>b.setButtonText('Cancel').onClick(()=>p.cancelCloudLogin()));
+      new Setting(el).addButton(b=>b.setButtonText(p.emailSignInPending==='verifying'?'Verifying and connecting…':'Verify and connect').setDisabled(!!p.emailSignInPending||p.signInRetryAt>Date.now()).setCta().onClick(async()=>{try{await p.finishEmailSignIn(draft.value);}catch{/* The sign-in owner reports errors. */return;}if(p.nativeAccount&&!p.cloudError)await this.setupAgentTools();})).addButton(b=>b.setButtonText('Cancel').onClick(()=>p.cancelCloudLogin()));
     }else{
       if(p.cloudAccount)new Setting(el).setDesc('Verify your email once to upgrade from address discovery to automatic connections. Existing manual pairings keep working.');
       let email=p.signInEmail||(p.cloudAccount?.identity.includes('@')?p.cloudAccount.identity:'');

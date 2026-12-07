@@ -5,7 +5,7 @@ import {AgentFleet,fleetSummary,type FleetHost} from './fleet';
 export type AgentToolsHost=FleetHost;
 /** Status reads run in the background. Only explicit buttons change setup. */
 export class AgentToolsSettings {
-  private fleet:AgentFleet;private busy=false;private checking=false;private element?:HTMLElement;
+  private fleet:AgentFleet;private busy=false;private again=false;private checking=false;private element?:HTMLElement;
   private expanded=new Set<string>();private notified='';private timer?:ReturnType<typeof scheduleTimeout>;private lastScan=0;
   constructor(host:AgentToolsHost){this.fleet=new AgentFleet(host);}
   dispose(){if(this.timer!==undefined)cancelTimeout(this.timer);this.element=undefined;}
@@ -23,9 +23,11 @@ export class AgentToolsSettings {
    * actions call this; background checks never change agent settings. */
   connect(){return this.run('connect');}
   private async run(kind:'connect'|'disconnect'){
-    if(this.busy)return;this.busy=true;this.refresh();
+    // A computer connected during a setup gets its own setup afterwards.
+    if(this.busy){if(kind==='connect')this.again=true;return;}this.busy=true;this.refresh();
     try{await this.fleet.run(kind);this.lastScan=Date.now();}catch(error){new Notice(toError(error).message,12000);}
     finally{this.busy=false;this.refresh();}
+    if(this.again){this.again=false;await this.run('connect');}
   }
   render(el:HTMLElement){
     this.element=el;el.empty();if(this.timer!==undefined)cancelTimeout(this.timer);
@@ -44,7 +46,7 @@ export class AgentToolsSettings {
     // Connecting a computer sets up its agents. This button only retries, for
     // example after an offline computer returns or for existing connections.
     if(this.busy)el.createEl('p',{text:'Setting up agent tools…',cls:'t3-agent-progress'});
-    else if(state==='needed'||state==='unchecked')
+    else if(state!=='checking'&&(state==='needed'||state==='unchecked'||machines.some(machine=>!machine.manual)))
       new Setting(el).setDesc('Applies to all connected computers and available agents. Does not change your T3 connections or stop current sessions.')
         .addButton(button=>button.setButtonText('Set up agent tools').setCta().setDisabled(this.checking).onClick(()=>{void this.run('connect');}));
     if(machines.length){
