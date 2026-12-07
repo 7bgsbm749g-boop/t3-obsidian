@@ -8,7 +8,7 @@ import {pendingQuestions} from '../interaction/questions';
 import {pendingApprovals,approvalOptions} from '../interaction/approvals';
 import {SidebarThreads,type SidebarHost} from '../conversations/sidebar-thread-view';
 import {InlineAgentEdit} from '../conversations/inline-agent-edit';
-import {SidebarThreadTransport,type SidebarTarget} from '../conversations/sidebar-thread-model';
+import {SidebarThreadTransport,type SidebarProject,type SidebarTarget} from '../conversations/sidebar-thread-model';
 import {savedResponseProof} from '../responses/saved-response-proof';
 import {RouteStatus} from '../connection/route-status';
 import {readImportThreads,readImportRuns,readImportRun,readImportPreview,importHistoryState} from '../conversations/import-source';
@@ -587,7 +587,8 @@ export default class SendToT3 extends Plugin {
       access:environmentId=>this.inlineThreadAccess(environmentId),uuid:randomId,
       watch:(target,callbacks)=>{const key=JSON.stringify([target.environmentId,target.projectId,target.threadId]);return this.conversationSources.forSource(key,false,()=>3)(target.threadId,()=>this.conversationSources.access(()=>this.inlineThreadAccess(target.environmentId),key),callbacks);},
       ready:()=>!this.stopped&&!this.chatReadinessError(),
-      projects:()=>this.projects().flatMap(project=>{const environmentId=this.connection(project).environmentId;return environmentId?[{key:projectKey(project),label:this.projectChoiceLabel(project),projectId:project.id,environmentId,workspaceRoot:project.workspaceRoot}]:[];}),
+      projects:()=>this.sidebarProjects(),
+      noteProject:path=>this.sidebarNoteProject(path),
       threads:async choice=>{const project=this.projects().find(project=>projectKey(project)===choice.key);if(!project)throw Error('This project is no longer available.');return projectThreads(await runBridge(this.connection(project),['threads','--project',project.id]),project.id);},
       created:target=>{if(this.settings.hideObsidianThreads===true){this.threadVisibility?.queue({id:randomId(),threadId:target.threadId,projectId:target.projectId,environmentId:target.environmentId});void this.syncThreadVisibility(true);}},
       source:()=>this.sidebarNoteSource(),
@@ -920,6 +921,7 @@ export default class SendToT3 extends Plugin {
         return;
       }
       if (!(file instanceof TFile) || file.extension.toLowerCase() !== 'md' || (!Platform.isMobile && source !== 'file-explorer-context-menu')) return;
+      this.addSidebarNewChat(menu,file.path);
       menu.addItem(item => {
         item.setTitle('Send to agent').setIcon('send');
         item.setDisabled(this.busy||this.defaultSending).onClick(event=>this.openNoteSend(file,Boolean(event?.ctrlKey)));
@@ -931,10 +933,11 @@ export default class SendToT3 extends Plugin {
       const selection=editor.getSelection();
       const file=view.file;
       if(!file||file.extension.toLowerCase()!=='md')return;
-      const sidebarSource=this.sidebarNoteSource();
+      this.addSidebarNewChat(menu,file.path);
+      const sidebarSource=this.sidebarNoteSource(file);
       if(sidebarSource&&this.sidebarThreads){
         menu.addItem(item=>item.setTitle('Open T3 thread in right sidebar').setIcon('message-circle').onClick(()=>{void this.sidebarThreads!.open(sidebarSource).catch(error=>this.sidebarThreads!.report(error));}));
-        menu.addItem(item=>item.setTitle('Start T3 side chat').setIcon('messages-square').onClick(()=>this.sidebarThreads!.startSideChat(sidebarSource)));
+        menu.addItem(item=>item.setTitle('Branch this T3 thread into a side chat').setIcon('messages-square').onClick(()=>this.sidebarThreads!.startSideChat(sidebarSource)));
         menu.addItem(item=>item.setTitle('View T3 subagent…').setIcon('bot').onClick(()=>this.sidebarThreads!.chooseSubagent(sidebarSource)));
       }
       menu.addItem(item=>item.setTitle('Import T3 run into this note…').setIcon('download').setDisabled(this.busy).onClick(()=>this.openRunImport(file)));
@@ -1304,12 +1307,32 @@ export default class SendToT3 extends Plugin {
     if(this.nativeAccount&&!this.connectionSyncComplete)return 'T3 has not connected on this device. Check the sign-in status in T3 Code settings.';
     if(!this.nativeAccount)return 'Sign in to T3 on this device first. Synced project names do not sign this device in.';
   }
-  private sidebarNoteSource():SidebarTarget|undefined {
-    const file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file??this.app.workspace.getActiveFile();
+  private addSidebarNewChat(menu:Menu,path:string){
+    const sidebar=this.sidebarThreads;if(!sidebar)return;
+    menu.addItem(item=>item.setTitle('New T3 chat in right sidebar').setIcon('message-circle').onClick(()=>{void sidebar.startNewChat(undefined,path).catch(error=>sidebar.report(error));}));
+  }
+  private sidebarNoteSource(file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file??this.app.workspace.getActiveFile()):SidebarTarget|undefined {
     const source=file&&this.noteThread(file.path);if(!source)return;
     const environmentId=source.environmentId??this.settings.paired.find(connection=>connection.id===source.connectionId)?.environmentId;
     if(!environmentId)return;
     return {kind:'thread',title:file.basename,threadId:source.threadId,projectId:source.projectId,environmentId};
+  }
+  private sidebarProjects():SidebarProject[] {
+    return this.projects().flatMap(project=>{
+      try{
+        const environmentId=this.connection(project).environmentId;
+        return environmentId?[{key:projectKey(project),label:this.projectChoiceLabel(project),projectId:project.id,environmentId,workspaceRoot:project.workspaceRoot}]:[];
+      }catch{return [];}
+    });
+  }
+  private sidebarNoteProject(path:string):SidebarProject|undefined {
+    try{
+      const noteThread=this.noteThread(path),folderLink=folderLinkForPath(this.settings.folderLinks,path);
+      const project=noteThread?this.projectForNoteThread(noteThread):folderLink?this.projectForLink(folderLink):undefined;
+      if(!project)return;
+      const environmentId=this.connection(project).environmentId;
+      return this.sidebarProjects().find(choice=>choice.key===projectKey(project)&&choice.environmentId===environmentId);
+    }catch{return;}
   }
   private chatNote():{path:string;absolutePath?:string}|undefined {
     const file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file??this.app.workspace.getActiveFile();

@@ -13,19 +13,20 @@ async function fixture(kind='thread',parentRunning=false){
  proto.createDiv=function(options:any){return this.createEl('div',options);};proto.createSpan=function(options:any){return this.createEl('span',options);};proto.empty=function(){this.replaceChildren();};proto.addClass=function(value:string){this.classList.add(value);};proto.setText=function(value:string){this.textContent=value;};proto.toggleClass=function(value:string,on:boolean){this.classList.toggle(value,on);};
  class Component{load(){}unload(){}addChild(){}removeChild(){}register(){}registerDomEvent(){}}
  class ItemView extends Component{app:any;contentEl:any;constructor(leaf:any){super();this.app=app;this.contentEl=leaf.contentEl;}async setState(){}}
+ const choices:any[]=[];class FuzzySuggestModal{setPlaceholder(){}open(){choices.push(this);}}
  let saves=0;
  const app:any={workspace:{requestSaveLayout(){saves++;},getActiveViewOfType(){},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[],opened:any[]=[];
  class FileReader {result='data:image/png;base64,YWJj';onload?:()=>void;onloadend?:()=>void;readAsDataURL(){this.onload?.();this.onloadend?.();}abort(){}}
- runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal:class{},Modal:class{},Setting:class{},setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),console,setTimeout,clearTimeout,performance,URL,URLSearchParams,AbortController,document,FileReader,TextEncoder});
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,Modal:class{},Setting:class{},setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),console,setTimeout,clearTimeout,performance,URL,URLSearchParams,AbortController,document,FileReader,TextEncoder});
  const contentEl=document.createElement('div');document.body.appendChild(contentEl);
  let serial=0,fail=false;
- const owner:any={host:{uuid:()=>`id-${++serial}`,projects:()=>[]},watch:(_id:any,_access:any,callbacks:any)=>{const entry={id:_id,callbacks,stopped:false};watches.push(entry);if(_id==='parent')queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:0,thread:{id:'parent',projectId:'project',messages:[],activities:[],session:{status:parentRunning?'running':'ready',activeTurnId:parentRunning?'parent-run':null}}}}));return {stop:()=>{entry.stopped=true;}};},transport:{snapshot:async(target:any)=>({thread:{id:target.threadId,projectId:'project',title:'Parent',messages:[],activities:[],...(parentRunning?{session:{status:'running',activeTurnId:'parent-run'}}:{})}}),send:async(...args:any[])=>{sent.push(args);if(fail)throw Error('Unconfirmed');}},report:(error:Error)=>notices.push(error.message)};
+ const owner:any={host:{uuid:()=>`id-${++serial}`,projects:()=>[]},watch:(_id:any,_access:any,callbacks:any)=>{const entry={id:_id,callbacks,stopped:false};watches.push(entry);if(_id==='parent')queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:0,thread:{id:'parent',projectId:'project',title:'Source conversation',messages:[],activities:[],session:{status:parentRunning?'running':'ready',activeTurnId:parentRunning?'parent-run':null}}}}));return {stop:()=>{entry.stopped=true;}};},transport:{snapshot:async(target:any)=>({thread:{id:target.threadId,projectId:'project',title:'Parent',messages:[],activities:[],...(parentRunning?{session:{status:'running',activeTurnId:'parent-run'}}:{})}}),send:async(...args:any[])=>{sent.push(args);if(fail)throw Error('Unconfirmed');}},report:(error:Error)=>notices.push(error.message)};
  owner.open=(target:any)=>opened.push(target);
  const view=new module.exports.SidebarThreadView({contentEl},owner,kind);await view.onOpen();
  const target={kind,threadId:'thread',projectId:'project',environmentId:'env',title:'Synthetic',...(kind==='thread'?{}:{parent:{threadId:'parent',projectId:'project',environmentId:'env'}})};
  await view.setState({target},{});
  const snapshot=async(extra:any={})=>{[...watches].reverse().find(watch=>watch.id==='thread').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[{id:'user',role:'user',text:'Question',turnId:'run',streaming:false},{id:'reply',role:'assistant',text:'Answer',turnId:'run',streaming:true}],activities:[],...extra}}});await Promise.resolve();await Promise.resolve();};
- return {exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,saves:()=>saves,owner,setFail:(value:boolean)=>{fail=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
+ return {exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,saves:()=>saves,owner,setFail:(value:boolean)=>{fail=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
 }
 test('native pages share transcript, preserve composer during updates, reject stale/wrong-source data and stop on close',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retained draft');const field=f.contentEl.querySelector('textarea');assert.match(f.contentEl.textContent!,/Question.*Answer/s);
@@ -43,7 +44,7 @@ test('subagent page has no composer; native child links appear only for availabl
 test('wrong project snapshot disables sending and never renders its messages',async()=>{
  const f=await fixture();await f.snapshot({projectId:'other'});f.input('Do not send');assert.doesNotMatch(f.contentEl.textContent!,/Question/);assert.equal(f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.disabled,true);await f.view.send();assert.equal(f.sent.length,0);
 });
-test('a missing side chat stops reconnecting and can open its parent thread',async()=>{
+test('a missing side chat stops reconnecting and can open the original chat',async()=>{
  const f=await fixture('side-chat');
  const child=f.watches.find(watch=>watch.id==='thread');
  const parent=f.watches.find(watch=>watch.id==='parent');
@@ -57,11 +58,45 @@ test('a missing side chat stops reconnecting and can open its parent thread',asy
  child.callbacks.failure(Error('Late failure'));
  assert.match(status.textContent!,/side chat is no longer available/i);
  assert.doesNotMatch(f.contentEl.textContent!,/Late response/);
- assert.equal(f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Bring back"]')!.disabled,true);
- f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Context from parent thread"]')!.click();
+ assert.equal(f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Use reply in original"]')!.disabled,true);
+ assert.ok(f.contentEl.querySelector('[aria-label="New chat"]'));
+ assert.match(f.contentEl.querySelector('[aria-label^="Open original chat"]')!.textContent!,/Original chat · Source conversation/);
+ f.contentEl.querySelector<HTMLButtonElement>('[aria-label^="Open original chat"]')!.click();
  await Promise.resolve();
  assert.equal(f.opened[0]?.threadId,'parent');
  assert.equal(f.opened[0]?.kind,'thread');
+});
+test('New chat from a linked note opens an independent draft with an explicit note reference',async()=>{
+ const f=await fixture(),path='11 个人思考/随笔.md',project={key:'linked-project',label:'Obsidian',projectId:'project',environmentId:'env',workspaceRoot:'/vault'};
+ let draftState:any;f.app.workspace.getRightLeaf=(split:boolean)=>{assert.equal(split,false);return {setViewState:async(state:any)=>{draftState=state;}};};f.app.workspace.revealLeaf=async()=>{};
+ const host:any={projects:()=>[project],ready:()=>true,uuid:()=> 'note-reference-id',noteProject:(notePath:string)=>{assert.equal(notePath,path);return project;}};
+ const owner=new f.exports.SidebarThreads(f.app,{},host);await owner.startNewChat(undefined,path);
+ assert.equal(draftState.type,'t3-thread');assert.equal(draftState.state.target,undefined);assert.equal(draftState.state.notePath,path);
+ f.owner.host.projects=()=>[project];f.owner.transport.defaults=async()=>({modelSelection:{instanceId:'codex',model:'model'}});f.owner.host.catalog=async()=>[];
+ await f.view.setState(draftState.state,{});
+ assert.equal(f.view.getState().draft,'@'+path+' ');
+ assert.equal(f.view.composer.options().context.records[0].kind,'mention');assert.equal(f.view.composer.options().context.records[0].path,path);
+ const source=f.contentEl.querySelector('.t3-chat-source-note')!;
+ assert.equal(source.textContent,'Source note · '+path);assert.equal(source.getAttribute('title'),path);assert.equal(source.getAttribute('aria-label'),'Source note · '+path);
+ f.input('Start without the note');assert.equal(f.view.composer.options().context,undefined);
+});
+test('New chat from the sidebar uses the active note even while the sidebar has focus',async()=>{
+ const f=await fixture(),path='11 个人思考/当前笔记.md',project={key:'linked-project',label:'Obsidian',projectId:'project',environmentId:'env',workspaceRoot:'/vault'};
+ let draftState:any;f.app.workspace.getActiveFile=()=>({path,extension:'md'});f.app.workspace.getActiveViewOfType=()=>undefined;f.app.workspace.getRightLeaf=(split:boolean)=>{assert.equal(split,false);return {setViewState:async(state:any)=>{draftState=state;}};};f.app.workspace.revealLeaf=async()=>{};
+ const host:any={projects:()=>[project],ready:()=>true,uuid:()=> 'note-reference-id',noteProject:(notePath:string)=>{assert.equal(notePath,path);return project;}};
+ const owner=new f.exports.SidebarThreads(f.app,{},host);(f.view as any).owner=owner;
+ f.contentEl.querySelector<HTMLButtonElement>('[aria-label="New chat"]')!.click();await new Promise(resolve=>setTimeout(resolve,0));
+ assert.equal(draftState.state.target,undefined);assert.equal(draftState.state.notePath,path);assert.equal(draftState.state.project.key,project.key);
+});
+test('New chat falls back to project selection when the note project is unavailable',async()=>{
+ const f=await fixture(),path='11 个人思考/当前笔记.md',project={key:'available-project',label:'Available project',projectId:'project',environmentId:'env',workspaceRoot:'/vault'};
+ let draftState:any;f.app.workspace.getRightLeaf=(split:boolean)=>{assert.equal(split,false);return {setViewState:async(state:any)=>{draftState=state;}};};f.app.workspace.revealLeaf=async()=>{};
+ const host:any={projects:()=>[project],ready:()=>true,uuid:()=> 'note-reference-id',noteProject:()=>undefined};
+ const owner=new f.exports.SidebarThreads(f.app,{},host);await owner.startNewChat(undefined,path);
+ assert.equal(f.choices.length,1);assert.deepEqual(f.choices[0].getItems(),[project]);f.choices[0].onChooseItem(project);await new Promise(resolve=>setTimeout(resolve,0));
+ assert.equal(draftState.state.project.key,project.key);assert.equal(draftState.state.notePath,path);
+ host.projects=()=>[];const noProjects=new f.exports.SidebarThreads(f.app,{},host);
+ await assert.rejects(noProjects.startNewChat(undefined,path),/No connected T3 projects are available/);
 });
 test('missing ordinary threads and transient side-chat errors still reconnect',async()=>{
  for(const [kind,error] of [
@@ -107,19 +142,19 @@ test('sidebar uses input bubbles, chronological work and bottom activity instead
  const turn=f.contentEl.querySelector('.t3-chat-turn')!;assert.equal(turn.firstElementChild!.classList.contains('t3-chat-input'),true);assert.ok(turn.querySelector('details.t3-chat-work'));assert.ok(turn.querySelector('.t3-chat-work-content .send-to-t3-response-activity'));
  const field=f.contentEl.querySelector('textarea')!;f.input('Keep this draft');const work=turn.querySelector('details')!;(work as any).open=false;await f.snapshot({session:{status:'running',activeTurnId:'run'},turns:{run:{turnId:'run',state:'running'}}});assert.equal((work as any).open,false);assert.equal(field.value,'Keep this draft');
 });
-test('side chat header has compact bring-back, delete and close actions with parent context below',async()=>{
+test('side chat header distinguishes new chat, original chat, and source thread',async()=>{
  const f=await fixture('side-chat');await f.snapshot();const header=f.contentEl.querySelector('.t3-chat-header')!;
- assert.ok(header.querySelector('[aria-label="Bring back"]'));assert.ok(header.querySelector('[aria-label="Delete side chat"]'));assert.ok(header.querySelector('[aria-label="Close Side chat"]'));assert.equal(header.querySelector('[aria-label="Parent"]'),null);assert.equal(header.querySelector('[aria-label="Side chat"]'),null);
- assert.ok(f.contentEl.querySelector('.t3-chat-context'));assert.ok(f.contentEl.querySelector('[aria-label="Attach images"]'));assert.ok(f.contentEl.querySelector('[aria-label="Choose model and permissions"]'));assert.ok(f.contentEl.querySelector('[aria-label="Voice input"]'));
+ assert.equal(header.querySelector('[aria-label="Use reply in original"]'),null);assert.ok(header.querySelector('[aria-label="New chat"]'));assert.ok(header.querySelector('[aria-label="Delete side chat"]'));assert.ok(header.querySelector('[aria-label="Close Side chat"]'));assert.equal(header.querySelector('[aria-label="Parent"]'),null);assert.equal(header.querySelector('[aria-label="Side chat"]'),null);
+ assert.ok(f.contentEl.querySelector('.t3-chat-context'));assert.ok(f.contentEl.querySelector('.t3-chat-context [aria-label="Use reply in original"]'));assert.ok(f.contentEl.querySelector('[aria-label="Attach images"]'));assert.ok(f.contentEl.querySelector('[aria-label="Choose model and permissions"]'));assert.ok(f.contentEl.querySelector('[aria-label="Voice input"]'));
 });
 test('Enter sends; Shift+Enter and input composition do not send',async()=>{
  const f=await fixture();await f.snapshot();f.input('Keyboard send');const input=f.contentEl.querySelector('textarea')!;
  const key=(shiftKey:boolean,isComposing:boolean)=>{const event=new f.window.Event('keydown',{bubbles:true,cancelable:true});Object.assign(event,{key:'Enter',shiftKey,isComposing});input.dispatchEvent(event);};
  key(true,false);key(false,true);await Promise.resolve();assert.equal(f.sent.length,0);key(false,false);await Promise.resolve();await Promise.resolve();assert.equal(f.sent.length,1);
 });
-test('Bring back reaches the fresh transport check after the parent was initially busy',async()=>{
+test('Use reply in original reaches the fresh transport check after the original chat was initially busy',async()=>{
  const f=await fixture('side-chat',true);await f.snapshot({latestTurn:{turnId:'run',state:'completed'},session:{status:'ready',activeTurnId:null}});
- const button=f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Bring back"]')!;assert.equal(button.disabled,true);f.watches.find(watch=>watch.id==='parent').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:1,thread:{id:'parent',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}}}});assert.equal(button.disabled,false);
+ const button=f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Use reply in original"]')!;assert.equal(button.disabled,true);f.watches.find(watch=>watch.id==='parent').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:1,thread:{id:'parent',projectId:'project',title:'Original chat',messages:[],activities:[],session:{status:'ready',activeTurnId:null}}}});assert.equal(button.disabled,false);
  let calls=0;f.owner.transport.bringBack=async()=>{calls++;};button.click();await Promise.resolve();await Promise.resolve();assert.equal(calls,1);
 });
 test('unsent image drafts request a save, survive view restoration and clear on removal',async()=>{
@@ -172,7 +207,7 @@ test('model button follows the selected provider driver, including renamed insta
 test('side chat follows live parent status, fails closed on reconnect, and releases both subscriptions',async()=>{
  const f=await fixture('side-chat',true),parent=f.watches.find(watch=>watch.id==='parent');
  await f.snapshot({messages:[{id:'reply',role:'assistant',text:'Finished',turnId:'run',streaming:false}],turns:{run:{turnId:'run',state:'completed'}}});
- const button=f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Bring back"]')!;
+ const button=f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Use reply in original"]')!;
  assert.equal(button.disabled,true);
  const update=(sequence:number,extra:any={})=>parent.callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:sequence,thread:{id:'parent',projectId:'project',messages:[],activities:[],...extra}}});
  update(1,{session:{status:'running',activeTurnId:'parent-run'}});assert.equal(button.disabled,true);
