@@ -3809,11 +3809,15 @@ export class T3Settings extends PluginSettingTab {
   refresh(){
     const section=this.connectionSection;
     if(!section?.isConnected){this.connectionSection=undefined;this.update();return;}
-    const refocus=!!this.emailCodeInput&&section.ownerDocument.activeElement===this.emailCodeInput,scrolled:Array<[HTMLElement,number]>=[];
+    // Keyboard users keep their place. The route picker gets focus back only
+    // on desktop, where focus does not open it.
+    const active=section.ownerDocument.activeElement,scrolled:Array<[HTMLElement,number]>=[];
+    const refocus=active===this.emailCodeInput?'code':active===this.routeSelect&&!Platform.isMobile?'route':null;
     for(let parent=section.parentElement;parent;parent=parent.parentElement)if(parent.scrollTop)scrolled.push([parent,parent.scrollTop]);
     section.empty();this.connectionUI(section);
     for(const [parent,top] of scrolled)parent.scrollTop=top;
-    if(refocus&&this.emailCodeInput?.isConnected)this.emailCodeInput.focus({preventScroll:true});
+    const target=refocus==='code'?this.emailCodeInput:refocus==='route'?this.routeSelect:undefined;
+    if(target?.isConnected)target.focus({preventScroll:true});
   }
   private agentDefinitions():Array<SettingsRow>{return [
     {name:'Agent tools',aliases:['MCP','Skill','Set up agent','Safe note editing'],render:setting=>{
@@ -3822,7 +3826,8 @@ export class T3Settings extends PluginSettingTab {
       this.agentTools.render(setting.settingEl);
     }},
   ];}
-  hide(){this.agentTools?.dispose();this.threadVisibilityStatuses.clear();}
+  hide(){this.agentTools?.dispose();this.threadVisibilityStatuses.clear();this.clearEmailCode();}
+  private clearEmailCode(){this.emailCode={login:null,value:''};this.emailCodeInput=undefined;}
   refreshThreadVisibilityStatus(){
     if(!this.threadVisibilityStatuses.size)return;
     const text=this.plugin.threadVisibilityStatus();
@@ -3836,6 +3841,7 @@ export class T3Settings extends PluginSettingTab {
   // A redraw keeps the typed code until a new code request replaces the login.
   private emailCode:{login:unknown;value:string}={login:null,value:''};
   private emailCodeInput:HTMLInputElement|undefined;
+  private routeSelect:HTMLSelectElement|undefined;
   private selectedMachine:CloudMachine|null=null;
   private readonly expanded=new Set<string>();
   showConnection(){}
@@ -3857,9 +3863,9 @@ export class T3Settings extends PluginSettingTab {
   private connectionUI(el:HTMLElement){
     const p=this.plugin,method=p.connectionMethod;this.routeRows.clear();
     el.addClass('t3-settings-section');
-    new Setting(el).setName('Add a connection').setDesc('Choose a route to a running T3 environment. Existing connections stay available.').addDropdown(dropdown=>dropdown.addOptions({connect:'T3 Connect (recommended)',local:'This computer only',https:'HTTPS / Tailscale',ssh:'Existing SSH tunnel'}).setValue(method).onChange(async value=>{
+    new Setting(el).setName('Add a connection').setDesc('Choose a route to a running T3 environment. Existing connections stay available.').addDropdown(dropdown=>{this.routeSelect=dropdown.selectEl;return dropdown.addOptions({connect:'T3 Connect (recommended)',local:'This computer only',https:'HTTPS / Tailscale',ssh:'Existing SSH tunnel'}).setValue(method).onChange(async value=>{
       this.selectedMachine=null;this.pairingDraft={name:'',address:value==='local'?'http://127.0.0.1:3773':'',code:''};await p.connectionChoice(value as ConnectionMethod);this.refresh();
-    }));
+    });});
     if(method==='connect')this.cloudUI(el);
     else {
       const descriptions={local:'Start T3 on this computer and create a fresh pairing link in T3 Settings → Sharing & access. No T3 account is needed.',https:'Use an HTTPS pairing link from T3 Settings → Sharing & access. For Tailscale, both devices must be connected to your tailnet.',ssh:'Start and maintain the SSH tunnel outside Obsidian. Enter its localhost address and a fresh T3 pairing code. Obsidian does not run SSH.'};
@@ -3883,6 +3889,7 @@ export class T3Settings extends PluginSettingTab {
   }
   cloudUI(el:HTMLElement){
     const p=this.plugin;p.cloudChanged=()=>this.refresh();
+    if(p.nativeAccount||!p.emailLogin)this.clearEmailCode();
     new Setting(el).setName(p.nativeAccount?'T3 account':p.signInExpired?'Refresh authentication':'Sign in to T3').setDesc(p.nativeAccount?'Credentials stay on this device. Directly paired routes do not require this sign-in.':p.signInExpired?REAUTHENTICATE_MESSAGE:'Enable T3 Connect in T3 Code, then sign in here to discover computers.');
     if(p.nativeAccount){
       new Setting(el).setName(p.nativeAccount.identity).setDesc(p.connecting?'Connecting computers and discovering projects…':'Signed in. Connections renew automatically.').addButton(b=>b.setButtonText('Refresh connections').setDisabled(p.connecting).onClick(async()=>{try{await p.refreshMachines();}catch(e){p.cloudError=message(e);}this.refresh();})).addButton(b=>b.setButtonText('Sign out').onClick(async()=>{await p.signOutCloud();this.refresh();}));

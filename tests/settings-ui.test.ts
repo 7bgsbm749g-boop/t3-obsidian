@@ -16,7 +16,8 @@ class Element {
   set textContent(value:string){this.text=value;}
   createEl(tag:string,options:any={}){const el=new Element(tag);el.parentElement=this;el.text=options.text??'';el.attrs={...options.attr};this.children.push(el);return el;}
   createDiv(options:any={}){return this.createEl('div',options);}
-  addClass(){}removeClass(){}empty(){this.children=[];this.controls=[];}
+  // Emptying shrinks the content, so scrolled ancestors lose their position.
+  addClass(){}removeClass(){}empty(){this.children=[];this.controls=[];for(let parent=this.parentElement;parent;parent=parent.parentElement)parent.scrollTop=0;}
   setAttribute(name:string,value:string){this.attrs[name]=value;}
   addEventListener(name:string,callback:any){this.listeners[name]=callback;}
   focus(){this.focused=true;testDocument.activeElement=this;}
@@ -34,7 +35,7 @@ async function harness(mobile=false){
     constructor(parent:Element){this.el=parent.createEl('setting');}
     get descEl(){return this.el;}
     description='';setName(text:string){this.el.text=text;return this;}setDesc(text:string){this.description=text;return this;}setHeading(){return this;}
-    add(callback:any){const control:any={inputEl:this.el.createEl('input'),options:{} as Record<string,string>,setPlaceholder(){return this;},setValue(value:any){this.value=value;return this;},setButtonText(text:string){this.text=text;return this;},setCta(){return this;},setDisabled(){return this;},addOption(key:string,value:string){this.options[key]=value;return this;},addOptions(options:any){Object.assign(this.options,options);return this;},onChange(run:any){this.change=run;return this;},onClick(run:any){this.click=run;return this;}};callback(control);this.el.controls.push(control);return this;}
+    add(callback:any){const control:any={inputEl:this.el.createEl('input'),selectEl:this.el.createEl('select'),options:{} as Record<string,string>,setPlaceholder(){return this;},setValue(value:any){this.value=value;return this;},setButtonText(text:string){this.text=text;return this;},setCta(){return this;},setDisabled(){return this;},addOption(key:string,value:string){this.options[key]=value;return this;},addOptions(options:any){Object.assign(this.options,options);return this;},onChange(run:any){this.change=run;return this;},onClick(run:any){this.click=run;return this;}};callback(control);this.el.controls.push(control);return this;}
     addText(callback:any){return this.add(callback);}addDropdown(callback:any){return this.add(callback);}
     addButton(callback:any){return this.add(callback);}addToggle(callback:any){return this.add(callback);}
   }
@@ -147,4 +148,17 @@ test('Verify and connect keeps the typed code and focus instead of opening the r
  assert.deepEqual(codes,['123456']);assert.equal(code().value,'123456','A failed code stays editable');assert.equal(testDocument.activeElement,code().inputEl);assert.equal(h.updates(),0,'Obsidian update() would focus the route dropdown');
  h.plugin.emailLogin={email:'user@example.com'};h.tab.refresh();assert.equal(code().value,'','A new code request starts with an empty box');
  Object.assign(setting.settingEl,{isConnected:false});h.tab.refresh();assert.equal(h.updates(),1,'A hidden section uses the supported full refresh');
+ Object.assign(setting.settingEl,{isConnected:true});h.plugin.emailLogin=null;row.render(setting);assert.equal(h.tab.emailCode.value,'','The code is cleared once no code is pending');assert.equal(h.tab.emailCodeInput,undefined);
+});
+
+test('a route change returns focus to the route dropdown only on desktop',async()=>{
+ for(const mobile of [false,true]){
+  const h=await harness(mobile),choices:string[]=[];
+  Object.assign(h.plugin,{connectionMethod:'connect',connectionGroups:()=>[],nativeAccount:null,emailLogin:null,signInRetryAt:0,emailSignInPending:null,cloudError:'',signInExpired:false,connectionChoice:async(value:string)=>{choices.push(value);}});
+  const setting=new h.Setting(new Element());h.tab.getSettingDefinitions().find((page:any)=>page.name==='Connection').items[0].render(setting);
+  const route=()=>setting.settingEl.all().flatMap(el=>el.controls).find(control=>control.selectEl===h.tab.routeSelect);
+  route().selectEl.focus();await route().change('https');
+  assert.deepEqual(choices,['https']);assert.equal(h.updates(),0);
+  assert.equal(testDocument.activeElement===route().selectEl,!mobile,mobile?'Focus would open the picker on a phone':'Keyboard focus returns to the route dropdown');
+ }
 });
