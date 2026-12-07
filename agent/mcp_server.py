@@ -45,9 +45,11 @@ TOOLS = [
     dict(name='instructions', description='Read the complete safe Obsidian editing and continuation skill. Before waiting for an automatic next turn, register its reply stream in the same note.',
          inputSchema=dict(type='object', properties={}, additionalProperties=False), annotations=dict(readOnlyHint=True)),
     tool('connected_clients', 'List matching live Obsidian device identities on this T3 machine. No note scan or tokens are returned.', readonly=True),
-    tool('note_context', 'Find the exact source note and response destinations for a send. Supply a note or exact T3 send identity.',
+    tool('read_note', 'Read the current text of a note on the user\'s device. If the message has the note as an attached file, read that file instead. Otherwise call this at the start of the turn, while the device is online; a phone can go offline when Obsidian leaves the foreground. An editor stream never blocks it, and it saves nothing. A refusal seen in an earlier turn or thread is not current: call it again. The note is on the user\'s device, not on this computer: never search this computer\'s disk for it.',
+         dict(notePath=NOTE), ['notePath'], True),
+    tool('note_context', 'Find the send record (thread, message and reply destinations) for a sent note. It does not read the note; use read_note for that. When several sends match, it returns candidates, newest first: choose one and call again with its exact IDs.',
          dict(notePath=NOTE, threadId=string('Exact T3 thread ID.'), messageId=string('Exact T3 message ID.'), environmentId=string('Exact T3 environment ID.')), readonly=True),
-    tool('prepare_note_edit', 'Read the current note and prepare a checked edit. During your own editor stream, give proposed text in your reply and finish the turn. Use Inline agent for a separate edit.',
+    tool('prepare_note_edit', 'Prepare a checked edit of a note. To only read a note, use read_note. During an editor stream this returns a read-only copy and no edit: give proposed text in your reply and finish the turn. Use Inline agent for a separate edit.',
          dict(notePath=NOTE, bindingId=BINDING), ['notePath'], True),
     tool('submit_note_edit', 'Submit the complete proposed note using editId and originalHash. Active editor streams reserve the destination until their final save.',
          dict(editId=string('Prepared edit UUID.'), originalHash=HASH, proposed=string('Complete proposed Markdown, at most 1 MB. Preserve active response frames byte-for-byte.')), ['editId', 'originalHash', 'proposed']),
@@ -83,6 +85,35 @@ def text_result(value, error=False):
     return dict(content=[dict(type='text', text=value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))], isError=error)
 
 
+# A plugin from before read-note refuses the unknown kind at validation, before
+# it runs anything. Its prepare-note-edit reads the same note.
+OLD_KIND = 'Invalid Obsidian note command.'
+
+
+def older_client(result):
+    return isinstance(result, dict) and result.get('ok') is False and not result.get('pending') and result.get('error') == OLD_KIND
+
+
+# 0.0.470 and older refuse even a read while a reply streams into the note.
+OLD_STREAM = 'Finish the editor stream before editing this note.'
+
+
+def read_with_prepare(vault, command, root, client, vault_id, retry):
+    # A derived ID keeps a retry of this read_note on the same prepare request.
+    request = str(uuid.uuid5(uuid.UUID(command['id']), 'prepare-note-edit'))
+    result = send_command(vault, dict(version=1, id=request, kind='prepare-note-edit', notePath=command['notePath']), root=root, client_id=client, vault_id=vault_id, retry=retry, timeout=45)
+    if not isinstance(result, dict):
+        return result
+    if not result.get('ok'):
+        if str(result.get('error', '')).startswith(OLD_STREAM):
+            return dict(id=command['id'], ok=False, error='This Obsidian device runs a plugin older than 0.0.471, which cannot read a note while a reply streams into it. Ask the user to update the plugin on that device and reload it, or wait for the stream to finish, then call read_note again.')
+        # Return the read_note ID, so a retry of the same read reaches this prepare request.
+        return {**result, 'id': command['id']}
+    return dict(id=command['id'], ok=True, notePath=result.get('notePath', command['notePath']), content=result.get('original'),
+                hash=result.get('originalHash'), activeReplyIds=result.get('protectedReplyIds', []),
+                notice='This Obsidian client is older and has no plain read. Its prepare_note_edit result was used. Update the plugin.')
+
+
 def call_tool(name, arguments, root):
     if not isinstance(name, str) or name not in BY_NAME or not isinstance(arguments, dict):
         raise ValueError('Unknown tool or invalid arguments.')
@@ -104,12 +135,24 @@ def call_tool(name, arguments, root):
     arguments = dict(arguments)
     vault = arguments.pop('vault')
     client = arguments.pop('clientId', None)
-    request = str(uuid.UUID(arguments.pop('requestId', str(uuid.uuid4()))))
+    try:
+        request = str(uuid.UUID(arguments.pop('requestId', str(uuid.uuid4()))))
+    except ValueError:
+        raise ValueError('requestId must be a UUID, for example ' + str(uuid.uuid4()) + '. Leave it out to use a new one.') from None
     retry = arguments.pop('retry', False)
     command = dict(version=1, id=request, kind=name.replace('_', '-'), **arguments)
     if name == 'stream_thread':
         command['source'] = {key: command.pop(key) for key in ('threadId', 'projectId', 'environmentId')}
-    result = send_command(vault, command, root=root, client_id=client, retry=retry, timeout=45)
+    vault_id = None
+    if name == 'read_note':
+        # Both the read and any fallback go to the same device.
+        selected = select_client(vault, root, client)
+        if not selected:
+            return text_result(dict(id=request, ok=False, error='No matching Obsidian client is connected. Open the intended vault and connect this T3 machine. No command was sent.'), True)
+        client, vault_id = selected[1]['clientId'], selected[1]['vaultId']
+    result = send_command(vault, command, root=root, client_id=client, vault_id=vault_id, retry=retry, timeout=45)
+    if name == 'read_note' and older_client(result):
+        result = read_with_prepare(vault, command, root, client, vault_id, retry)
     if result is None:
         result = dict(id=request, ok=False, error='No matching Obsidian client is connected. Open the intended vault and connect this T3 machine. No command was sent.')
     return text_result(result, not result.get('ok', False))

@@ -20,6 +20,7 @@ import {PLUGIN_PERMISSIONS,hasPluginPermissions} from './environment-permissions
 import {ensureNoProject} from '../projects/no-project';
 import {AUTO_THREAD_TITLE,promptThreadTitle} from '../conversations/thread-title';
 import {ThreadCatalogCache} from './thread-catalog';
+import {isNoteFileAttachment} from './note-attachment';
 export interface RemoteEnvironmentDescriptor extends Record<string,unknown>{environmentId:string;label:string;orchestrationProtocolVersion:2}
 export interface PairedConnection {id:string;name:string;url:string;environmentId:string;managed?:boolean;routeKind?:'local'|'https'|'ssh'}
 export interface PairedSession {token:string;expiresAt:number;environmentId:string;url:string;dpopKeyId?:string;accountId?:string;permissions?:string[]}
@@ -164,7 +165,11 @@ export async function sendDirect(r:Request,s:PairedSession|undefined,save:()=>Pr
  if(!r.directPlan){
   if(r.threadId){
    const thread=readMetadataSnapshot(await api('threads/'+encodeURIComponent(r.threadId)+'?controlOnly=true')).thread;
-   const turn=existingThreadTurn(thread,{threadId:r.threadId,projectId:r.project.id},commandId(r.id,'turn'),{messageId:commandId(r.id,'message'),role:'user',text:r.prompt,attachments:r.attachments??[],...(r.context?{context:r.context}:{})});
+   // A message with files restarts a running turn on some providers, so a
+   // message to a running thread leaves the optional note file out.
+   const running=thread.session?.status==='running'||!!r.inlineSteering;
+   const attachments=(r.attachments??[]).filter(attachment=>!running||!isNoteFileAttachment(attachment));
+   const turn=existingThreadTurn(thread,{threadId:r.threadId,projectId:r.project.id},commandId(r.id,'turn'),{messageId:commandId(r.id,'message'),role:'user',text:r.prompt,attachments,...(r.context?{context:r.context}:{})});
    if(r.inlineSteering?.activeTurnId&&!responseOwnsActiveTurn(thread,{turnId:r.inlineSteering.activeTurnId}))throw Error('This response no longer owns the active turn. Reopen the chooser before sending.');
    if(r.jobOptions?.modelSelection)turn.modelSelection=structuredClone(r.jobOptions.modelSelection);
    if(r.jobOptions?.interactionMode)turn.interactionMode=r.jobOptions.interactionMode;

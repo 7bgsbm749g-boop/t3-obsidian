@@ -68,6 +68,23 @@ rely on that unsupported operation. Private receipt and edit indexes have
 transactional count/byte limits. Pending edits and ambiguous commands survive
 normal expiry and are never evicted to make room for new work.
 
+A sent note also travels with its message as a T3 file attachment named after
+the note (`src/connection/note-attachment.ts`). The upload starts when a
+whole-note composer opens, to the composer's default destination, and the send
+reuses it while the text is unchanged. If the send goes to another machine,
+carries changed text or goes without the note, the plugin deletes the early
+copy from T3 at once (`attachments.delete`). If T3 or the network refuses the
+upload, or it takes more than 20 seconds, the message is sent without it. A message to a running thread does
+not carry the file, because some providers restart a running turn for files. Agents read the
+attached file on the T3 computer and use `read_note` only as a fallback.
+
+`read-note` (the `read_note` tool) returns the current note text, its checksum
+and the IDs of any active replies in it. It saves nothing, so an editor stream
+never blocks it. An older plugin refuses the unknown kind at validation; the MCP
+server then reads through `prepare-note-edit` and says that the plugin is old.
+`note-context` returns the send record, not the note. When several sends of one
+note match, it returns `ok: false` with up to ten `candidates`, newest first.
+
 `prepare-note-edit` captures the current canonical note through Obsidian and
 returns an edit ID, original content and checksum. Active editor streams reserve the destination note for writes only. During a stream, `prepare_note_edit` returns the current note as a read-only result (`readOnly: true`, no edit ID), so an agent can read its source note while its reply streams there. Submit operations refuse the note until the stream finishes. Proposals already attached by older clients retain their checked final-save and cancellation paths.
 

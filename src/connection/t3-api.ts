@@ -6,6 +6,8 @@ import {T3UnaryRpcPool,type T3UnaryRpcOwner,connectT3Rpc,type T3Api,type T3RpcCo
 import {normalizeV2Snapshot,restoreCompactSnapshot,v2Command} from './orchestration-v2';
 import {htmlRenderFromToolItem} from '../responses/html-results';
 import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
+import {uploadNoteFiles,isNoteFileAttachment} from './note-attachment';
+import {logFailure} from '../app/diagnostics';
 
 interface Attachment {id:string;dataUrl?:string;type?:string;name?:string;mimeType?:string;sizeBytes?:number}
 
@@ -86,7 +88,11 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
       isolated.dispose();
     }
   }
-  async function persistAttachments<T extends OutgoingMessage>(rpc:Awaited<ReturnType<typeof connectT3Rpc>>,threadId:string,message:T){
+  async function persistAttachments<T extends OutgoingMessage>(rpc:Awaited<ReturnType<typeof connectT3Rpc>>,threadId:string,sent:T){
+    // Note files first, on their own connection: a failed note upload leaves
+    // the note out, never the message or the send connection.
+    const createUrl=async(input:unknown)=>{const own=await unary.acquire();try{return await own.call('attachments.createUploadUrl',input);}finally{own.close();}};
+    const message=sent.attachments.some(isNoteFileAttachment)?await uploadNoteFiles(sent,createUrl,origin,error=>logFailure('send.note-attachment',error,{threadId,messageId:sent.messageId})):sent;
     const uploads=message.attachments.filter(a=>typeof a.dataUrl==='string');
     if(!uploads.length)return message;
     const result=await rpc.call('assets.persistChatAttachments',{threadId,messageId:message.messageId,attachments:uploads});
@@ -182,6 +188,14 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
     if(path==='/api/orchestration/no-project'){
       const rpc=await unary.acquire(options?.signal);
       try{return await rpc.call('projects.ensureScratch',{});}finally{rpc.close();}
+    }
+    if(path==='/api/attachments/create-upload-url'){
+      const rpc=await unary.acquire(options?.signal);
+      try{return await rpc.call('attachments.createUploadUrl',payload);}finally{rpc.close();}
+    }
+    if(path==='/api/attachments/delete'){
+      const rpc=await unary.acquire(options?.signal);
+      try{return await rpc.call('attachments.delete',payload);}finally{rpc.close();}
     }
     if(path==='/api/assets/create-url'){
       const rpc=await unary.acquire(options?.signal);

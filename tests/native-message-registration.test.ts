@@ -37,6 +37,7 @@ for(const messageId of [nativeLaunchId,nativeFollowUpId])test(`native identity s
   assert.equal(validSteeringInput({messageId,text:'Synthetic follow-up',sourceResponseId:nativeLaunchId}),false,'A plugin response ID still requires a UUID');
   const records=mergeNoteContexts([{messageId,threadId:request.threadId,projectId:request.projectId,environmentId:request.threadEnvironmentId,notePath:request.notePath,bindingIds:[request.id],createdAt:nativeAt}]);
   const context=noteContext({version:1,id:randomUUID(),kind:'note-context',threadId:request.threadId,messageId,environmentId:request.threadEnvironmentId},records,[request],{name:'synthetic',id:request.vaultId});
+  assert.ok(context.ok);
   assert.equal(context.context.send.messageId,messageId);assert.equal(context.context.destinations[0].bindingId,request.id);
 });
 

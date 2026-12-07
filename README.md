@@ -103,7 +103,7 @@ service is not yet connected.
 
 Connecting a T3 computer in **Settings → T3 Code → Connection** also sets up its enabled, installed Codex, Claude Code, Cursor and OpenCode agents, skipping existing setups. **Verify and connect**, **Refresh connections** and **Pair and discover projects** each do this. The **Agent note editing** status on the same page names any computer or agent that still needs attention, and **Set up agent tools** retries, for example after an offline computer returns. **Advanced agent setup → Remove agent tools** removes this plugin’s setup without stopping current sessions or disconnecting T3.
 
-Python 3.10 or later must be available on each T3 computer. Start a new agent session after setup. The tools and editing skill are included; no repository checkout or Python packages are needed. For another MCP client or a custom configuration, open **Advanced agent setup → Manual setup** in the same section.
+A sent note also goes to T3 as a file attached to the message, so agents can read it on that computer even when your phone is offline. Without the attachment, agents read a note with `read_note`, even while a reply streams into it. They change notes only through checked edits. Python 3.10 or later must be available on each T3 computer. Start a new agent session after setup. The tools and editing skill are included; no repository checkout or Python packages are needed. For another MCP client or a custom configuration, open **Advanced agent setup → Manual setup** in the same section.
 
 Agents can prepare and submit checked note edits through the running plugin. Compatible changes merge, conflicts are kept for review, and active replies use the same safe final save. Keep Obsidian open and connected while editing.
 

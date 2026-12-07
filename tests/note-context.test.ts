@@ -12,19 +12,23 @@ const vault={name:'QLO2',id:'vault',workspaceRoot:'/vault'};
 test('exact context lookup returns all mirrored destinations without exposing prompt or credentials',()=>{
   const send=record(),other=record(),all=bindings(send),before=JSON.stringify(all);
   const result=noteContext({version:1,id:randomUUID(),kind:'note-context',notePath:'Source.md',threadId:send.threadId,messageId:send.messageId},[other,send],all,vault);
+  assert.ok(result.ok);
   assert.deepEqual(result.context.destinations.map(item=>item.notePath),['Destination 0.md','Destination 1.md']);
   assert.equal(Object.hasOwn(result.context.send,'waitForOtherThreads'),false);assert.equal(result.context.destinations[0].stagingSupported,true);
   assert.equal(JSON.stringify(all),before);assert.doesNotMatch(JSON.stringify(result),/initialHash|initialOwner|initialInput|token|prompt/);
 });
-test('note-only lookup refuses multiple sends and identity filters must all agree',()=>{
-  const first=record(),second=record(),command={version:1 as const,id:randomUUID(),kind:'note-context' as const,notePath:'Source.md'};
-  assert.throws(()=>noteContext(command,[first,second],[],vault),/Several sends/);
+test('note-only lookup lists several sends newest first and identity filters must all agree',()=>{
+  const first=record(),second={...record(),createdAt:'2026-10-16T12:05:00Z'},command={version:1 as const,id:randomUUID(),kind:'note-context' as const,notePath:'Source.md'};
+  const several=noteContext(command,mergeNoteContexts([first,second]),[],vault);
+  assert.ok(!several.ok);assert.match(several.error,/Several sends/);
+  assert.deepEqual(several.candidates,[second,first].map(({messageId,threadId,projectId,environmentId,createdAt})=>({messageId,threadId,projectId,environmentId,createdAt})));
+  const exact=noteContext({...command,threadId:second.threadId,messageId:second.messageId,environmentId:second.environmentId},[first,second],bindings(second),vault);assert.equal(exact.ok,true);
   for(const change of [{messageId:randomUUID()},{notePath:'Other.md'},{environmentId:'other'}])assert.throws(()=>noteContext({...command,threadId:first.threadId,...change},[first],bindings(first),vault),/No matching/);
   assert.throws(()=>noteContext({...command,messageId:first.messageId},[first],bindings(first).map(b=>({...b,vaultId:'foreign'})),vault),/unavailable/);
 });
 test('nonstream sends keep context without creating a destination and histories merge deterministically',()=>{
   const send={...record(),bindingIds:[]},other=record();
-  assert.equal(noteContext({version:1,id:randomUUID(),kind:'note-context',messageId:send.messageId},[send],[],vault).context.destinations.length,0);
+  const single=noteContext({version:1,id:randomUUID(),kind:'note-context',messageId:send.messageId},[send],[],vault);assert.ok(single.ok);assert.equal(single.context.destinations.length,0);
   assert.deepEqual(mergeNoteContexts([send],[other]),mergeNoteContexts([other],[send],[send]));
   const many=Array.from({length:300},(_,i)=>({...record(),createdAt:new Date(1700000000000+i*1000).toISOString()}));
   const retained=mergeNoteContexts(many,[{...send,notePath:'../outside.md'}]);assert.equal(retained.length,256);assert.equal(retained[0].messageId,many[44].messageId);

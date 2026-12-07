@@ -23,10 +23,33 @@ match, call `connected_clients` and select the intended `clientId`. Never send
 the same edit to multiple devices, guess another vault after a failed lookup,
 or use direct filesystem edits to bypass a refusal.
 
+## Read a note
+
+A note sent from Obsidian usually comes with the message as an attached file
+named after the note, for example
+`[Attached file "Auto rotate.md" is saved at: /path/on/this/computer]`. That
+file is the whole note when it was sent, already on this T3 computer. The
+message itself may hold only new or selected text. When you need the note,
+read that file. Do not call `read_note` for it.
+
+Call `read_note` with the exact `notePath` only when the message has no such
+attachment, when you need text that changed after the send, or before you edit
+the note. Do it at the start of the turn: a phone can go offline soon after
+Obsidian leaves the foreground. An editor stream never blocks a read, including
+your own reply streaming into the note. A read saves nothing. A refusal or
+"stream" message from an earlier turn or thread is not current: call
+`read_note` again. If it says the device's plugin is too old, tell the user to
+update it. The note itself is on the user's device: apart from the attached
+file, never search this computer's disk for it. If the client is offline, say
+so and ask the user to open Obsidian.
+
 For a request about a sent note or its reply, call `note_context` with `notePath`
-or exact `threadId`, `messageId` and `environmentId`. The source note and reply
-destination can differ. Use the returned destination path and binding UUID; a
-thread ID is not a response binding.
+or exact `threadId`, `messageId` and `environmentId`. It returns the send record
+and reply destinations, not the note text. If several sends match a note, it
+returns `candidates`, newest first; choose the send of this conversation and
+call again with its exact IDs. The source note and reply destination can differ.
+Use the returned destination path and binding UUID; a thread ID is not a
+response binding.
 
 ## Required streaming across continuation turns
 
@@ -73,7 +96,7 @@ only for the intended registration when that change is authorized.
 
 When the composer requests an Inline agent edit, put the requested Markdown inside the edit delimiters specified in the message. Obsidian applies the text at the captured caret or selection as it arrives. Keep commentary outside the delimiters.
 
-For ordinary checked edits, call `prepare_note_edit` with the exact note path, edit the returned original, and submit the complete proposal and original checksum with `submit_note_edit`. Active editor streams reserve their destination note. If you are writing that reply, give the proposed text in your answer and finish the turn. The user can switch to Inline agent for a separate edit. Already submitted proposals from older clients can finish their checked save or be withdrawn.
+For ordinary checked edits, call `prepare_note_edit` with the exact note path, edit the returned original, and submit the complete proposal and original checksum with `submit_note_edit`. Active editor streams reserve their destination note for writes only; `read_note` still works. If you are writing that reply, give the proposed text in your answer and finish the turn. The user can switch to Inline agent for a separate edit. Already submitted proposals from older clients can finish their checked save or be withdrawn.
 
 Unconfirmed commands return their request UUID. Reuse the exact `requestId` and
 input; do not issue the same mutation under a new UUID. Set `retry` only after a
