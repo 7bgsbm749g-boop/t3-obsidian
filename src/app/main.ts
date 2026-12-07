@@ -63,7 +63,7 @@ import {mergeSharedSettingsExcept} from '../storage/shared-settings';
 import {noteThreadTitle,threadTitleGeneration,type ThreadTitleGeneration} from '../conversations/thread-title';
 import {ResponseLocationModal} from '../responses/response-location-ui';
 import {obsidianFooter} from '../notes/obsidian-prompt';
-import {attachesNote,noteFileAttachment,setNoteAttachmentPost,uploadNoteFile,clearNoteUploads,type NoteFileAttachment} from '../connection/note-attachment';
+import {attachesNote,noteFileAttachment,setNoteAttachmentPost,uploadNoteFile,discardNoteUpload,clearNoteUploads,type NoteFileAttachment} from '../connection/note-attachment';
 import {isNoteContextCommand,noteContext,mergeNoteContexts,contextBindingIds,type NoteContextRecord} from '../notes/note-context';
 import {isResponseCommand,validateResponseCommand} from '../responses/response-command';
 import {installStreamBlockControls} from '../responses/stream-block-controls';
@@ -213,6 +213,8 @@ export default class SendToT3 extends Plugin {
   private projectDiscovery?:ProjectDiscovery;
   private catalogScope='';
   private accountCandidates=new Map<string,PairedConnection>();
+  // Early note uploads by note path, until a send reuses or deletes them.
+  private earlyNoteUploads=new Map<string,{environmentId:string;origin:string;file:NoteFileAttachment}>();
   private registryNextAttempt=0;
   private registryFailures=0;
   private codebase?:CodebaseBridge;
@@ -448,7 +450,7 @@ export default class SendToT3 extends Plugin {
     this.addCommand({id:'check-for-plugin-updates',name:'Check for plugin updates',callback:()=>void this.pluginUpdates?.check(true)});
     if(!Platform.isMobile)this.stopContentHash=await (await import('../connection/content-hash-desktop')).installDesktopContentHash();
     setNoteAttachmentPost(async(url,body,contentType)=>({status:(await requestUrl({url,method:'POST',body,contentType,throw:false})).status}));
-    this.register?.(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();});
+    this.register?.(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();this.earlyNoteUploads.clear();});
     if(typeof this.register==='function'&&MarkdownView?.prototype)this.register(nativeResponses(this.app).installLoading(MarkdownView.prototype));
     if(typeof this.registerDomEvent==='function')this.register(watchWorkspaceDocuments(this.app,root=>{
       const review=(event:Event)=>{const detail=(event as CustomEvent<unknown>).detail;if(isRecord(detail)&&typeof detail.bindingId==='string')new ResponseLocationModal(this.app,detail.bindingId,command=>this.executeAgentCommand(command)).open();};
@@ -1946,21 +1948,36 @@ export default class SendToT3 extends Plugin {
       return noteFileAttachment(path,view?this.notePromptDocument(view):await this.app.vault.read(file));
     }catch(error){logFailure('send.note-attachment.read',error,{notePath:path});return;}
   }
-  /** Start the note upload while the user writes, so the send reuses it. A
-   * failure only means the send uploads it again or goes without it. Only a
-   * note with a known destination (its remembered thread or a linked folder)
-   * uploads early; a first send uploads to the machine chosen at Send. */
+  /** Start the note upload as soon as its composer opens, to the composer's
+   * default destination, so the send reuses it. A failure only means the send
+   * uploads it again or goes without it. */
   private preUploadNote(path:string,source?:MarkdownView|MarkdownFileInfo){
     void (async()=>{
-      if(!this.noteThread(path)&&!folderLinkForPath((this.settings.folderLinks??[]).filter(link=>link.folderPath!=='/'),path))return;
       const target=await this.chatTarget(path,undefined,false,undefined,false);
       const environmentId=this.connection(target.project).environmentId;
       const attachment=environmentId?await this.noteAttachment(path,source):undefined;
       if(!environmentId||!attachment||this.stopped)return;
       const access=await this.inlineThreadAccess(environmentId);
-      try{await uploadNoteFile(input=>access.api('/api/attachments/create-upload-url',input),access.origin,attachment);}
-      finally{await access.close?.();}
+      try{
+        await uploadNoteFile(input=>access.api('/api/attachments/create-upload-url',input),access.origin,attachment);
+        // A composer reopened after an edit replaces the earlier copy.
+        this.settleEarlyUpload(path,environmentId,attachment);
+        this.earlyNoteUploads.set(path,{environmentId,origin:access.origin,file:attachment});
+      }finally{await access.close?.();}
     })().catch(error=>logFailure('send.note-attachment.prepare',error,{notePath:path}));
+  }
+  /** A send of this note decides the early upload's fate: it reuses it, or the
+   * plugin deletes it from T3 at once (another machine, changed text, or a send
+   * without the note). */
+  private settleEarlyUpload(path:string,environmentId:string|undefined,file:NoteFileAttachment|undefined){
+    const early=this.earlyNoteUploads.get(path);if(!early)return;
+    this.earlyNoteUploads.delete(path);
+    if(file&&early.environmentId===environmentId&&early.file.id===file.id)return;
+    void (async()=>{
+      const access=await this.inlineThreadAccess(early.environmentId);
+      try{await discardNoteUpload(early.origin,early.file,attachmentId=>access.api('/api/attachments/delete',{attachmentId}));}
+      finally{await access.close?.();}
+    })().catch(error=>logFailure('send.note-attachment.discard',error,{notePath:path}));
   }
   private canonicalChatContext(context:EditorChatContext):EditorChatContext {
     if(!context.anchor||context.canonicalAnchor&&context.snapshot!==undefined)return context;
@@ -2805,8 +2822,9 @@ export default class SendToT3 extends Plugin {
       if(this.stopped)throw Error('The plugin was disabled before sending.');
       const title=await this.requestTitle(connection,project,threadId,note?.path,options?.preparation);
       // An Inline agent edit carries its own text window around the caret.
-      const context=options?.sourceContext,selection=scopedSend(context,prompt)||!!options?.inlineAgent;
-      const noteFile=note&&attachesNote({providerCommand:!!options?.jobOptions?.providerCommand,steer:!!options?.responseId,selection})?await this.noteAttachment(note.path,context?.view):undefined;
+      const context=options?.sourceContext;
+      const noteFile=note&&attachesNote({providerCommand:!!options?.jobOptions?.providerCommand,steer:!!options?.responseId,selection:scopedSend(context,prompt),inlineAgent:!!options?.inlineAgent})?await this.noteAttachment(note.path,context?.view):undefined;
+      if(note)this.settleEarlyUpload(note.path,connection.environmentId,noteFile);
       const attachments=[...(images?.attachments??[]),...(noteFile?[noteFile]:[])];
       request={...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(options?.inlineAgent&&note?{inlineAgentPath:note.path}:{}),...(smartCapture?{smartSend:smartCapture}:{}),...(options?.jobOptions?{jobOptions:options.jobOptions}:{}),id:options?.requestId??randomId(),project:{...project},title,prompt:text,connection,...(attachments.length?{attachments}:{}),...(images?.attachments.length?{context:images.context}:{}),...(threadId?{threadId}:{}),...(note?{noteThread:this.noteThreadIntent(note.path,project,connection)}:{}),...this.folderLinkIntent(link)};
       if(options?.jobOptions?.context?.records?.length)request.context={version:1,records:[...(request.context?.records??[]),...structuredClone(options.jobOptions.context.records)]};
@@ -3372,6 +3390,7 @@ export default class SendToT3 extends Plugin {
       const images=await this.prepareImages(smart.text,file.path,true,content);
       if(inlineView&&this.notePromptDocument(inlineView)!==content)throw Error('The note changed while preparing the send. Try again with the current text.');
       const noteFile=noteFileAttachment(file.path,content);
+      this.settleEarlyUpload(file.path,connection.environmentId,noteFile);
       const link=options?.folderLink??folderLinkForPath(this.settings.folderLinks,file.path)??{id:'manual',folderPath:'/',connectionId:project.connectionId??'',projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self:true};
       request = {...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(smart.capture?{smartSend:smart.capture}:{}),jobOptions,id:options?.id??randomId(),project:{...project},title:await this.requestTitle(connection,project,threadId,file.path,options?.preparation),prompt:images.markdown+this.messageFooter(file.path),attachments:[...images.attachments,...(noteFile?[noteFile]:[])],context:images.context,...(threadId?{threadId}:{}),completion:{notePath:file.path,contentHash:contentHash(content),ctime:file.stat.ctime,...completion,action:'keep'},connection,noteThread:this.noteThreadIntent(file.path,project,connection),...this.folderLinkIntent(link)};
       if(request.prompt.length>120_000) throw new Error('The note and image context exceed T3’s 120,000-character limit. Split the note before sending.');

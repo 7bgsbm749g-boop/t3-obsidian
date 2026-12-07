@@ -69,11 +69,12 @@ transactional count/byte limits. Pending edits and ambiguous commands survive
 normal expiry and are never evicted to make room for new work.
 
 A sent note also travels with its message as a T3 file attachment named after
-the note (`src/connection/note-attachment.ts`). For a note with a remembered
-thread or a linked folder, the upload starts when the composer opens and the
-send reuses it while the text is unchanged; a first send uploads to the machine
-chosen at Send. If T3 or the network refuses the upload, or it takes more than
-20 seconds, the message is sent without it. A message to a running thread does
+the note (`src/connection/note-attachment.ts`). The upload starts when a
+whole-note composer opens, to the composer's default destination, and the send
+reuses it while the text is unchanged. If the send goes to another machine,
+carries changed text or goes without the note, the plugin deletes the early
+copy from T3 at once (`attachments.delete`). If T3 or the network refuses the
+upload, or it takes more than 20 seconds, the message is sent without it. A message to a running thread does
 not carry the file, because some providers restart a running turn for files. Agents read the
 attached file on the T3 computer and use `read_note` only as a fallback.
 

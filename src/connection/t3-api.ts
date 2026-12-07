@@ -193,6 +193,10 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
       const rpc=await unary.acquire(options?.signal);
       try{return await rpc.call('attachments.createUploadUrl',payload);}finally{rpc.close();}
     }
+    if(path==='/api/attachments/delete'){
+      const rpc=await unary.acquire(options?.signal);
+      try{return await rpc.call('attachments.delete',payload);}finally{rpc.close();}
+    }
     if(path==='/api/assets/create-url'){
       const rpc=await unary.acquire(options?.signal);
       try{return await rpc.call('assets.createUrl',payload);}finally{rpc.close();}

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {attachesNote,noteFileAttachment,uploadNoteFile,uploadNoteFiles,setNoteAttachmentPost,clearNoteUploads,MAX_NOTE_ATTACHMENT_BYTES} from '../src/connection/note-attachment';
+import {attachesNote,noteFileAttachment,uploadNoteFile,uploadNoteFiles,discardNoteUpload,setNoteAttachmentPost,clearNoteUploads,MAX_NOTE_ATTACHMENT_BYTES} from '../src/connection/note-attachment';
 import {sendDirect} from '../src/connection/direct';
 import type {Request} from '../src/app/bridge';
 import {modelConfig,settingsSocket} from './rpc-fixture';
@@ -68,7 +68,7 @@ test('a direct send uploads the note and dispatches only its T3 file identity',a
 
 test('selections, Inline agent edits, steers and provider commands do not attach the whole note',()=>{
  assert.equal(attachesNote({}),true);
- for(const send of [{selection:true},{steer:true},{providerCommand:true}])assert.equal(attachesNote(send),false);
+ for(const send of [{selection:true},{inlineAgent:true},{steer:true},{providerCommand:true}])assert.equal(attachesNote(send),false);
 });
 
 test('a stalled upload does not hold the message',async t=>{
@@ -90,4 +90,19 @@ test('a message to a running thread leaves the note file out',async()=>{
   await sendDirect(request,undefined,async()=>{},undefined,{api,origin} as any);
   assert.deepEqual(dispatched.at(-1).message.attachments.map((a:any)=>a.id),status==='running'?['image']:['image',note.id],status);
  }
+});
+
+test('an early upload the send does not use is deleted from T3, once',async t=>{
+ t.after(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();});
+ const s=server(),file=noteFileAttachment('Note.md','Early text\n')!,removed:string[]=[];
+ await uploadNoteFile(s.createUrl,origin,file);
+ assert.equal(await discardNoteUpload(origin,file,async id=>{removed.push(id);}),true);
+ assert.deepEqual(removed,['pending-1-md']);
+ assert.equal(await discardNoteUpload(origin,file,async id=>{removed.push(id);}),false,'nothing left to delete');
+ const again=await uploadNoteFile(s.createUrl,origin,file);
+ assert.equal(again.id,'pending-2-md','a deleted upload is never reused');
+ s.fail(500);const failed=noteFileAttachment('Failed.md','Failed\n')!;
+ await uploadNoteFile(s.createUrl,origin,failed).catch(()=>{});
+ assert.equal(await discardNoteUpload(origin,failed,async id=>{removed.push(id);}),false);
+ assert.deepEqual(removed,['pending-1-md']);
 });

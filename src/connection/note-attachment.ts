@@ -31,7 +31,7 @@ const uploads=new Map<string,{at:number;work:Promise<UploadedFileAttachment>}>()
  * sends only text: T3 restarts a running turn for a message with files, and
  * sendDirect also leaves the note out for any running thread. Provider
  * commands are commands, not questions about the note. */
-export function attachesNote(send:{providerCommand?:boolean;steer?:boolean;selection?:boolean}):boolean {return !send.providerCommand&&!send.steer&&!send.selection;}
+export function attachesNote(send:{providerCommand?:boolean;steer?:boolean;selection?:boolean;inlineAgent?:boolean}):boolean {return !send.providerCommand&&!send.steer&&!send.selection&&!send.inlineAgent;}
 export function isNoteFileAttachment(value:unknown):value is NoteFileAttachment {
   return isRecord(value)&&value.type==='file'&&typeof value.text==='string'&&typeof value.notePath==='string'&&typeof value.name==='string';
 }
@@ -78,5 +78,15 @@ export async function uploadNoteFiles<T extends {attachments:unknown[]}>(message
     finally{cancelTimeout(timer);}
   }
   return {...message,attachments};
+}
+/** Deletes an early upload that its send did not use. T3 deletes only
+ * unclaimed (pending) files; a copy a thread already claimed stays. */
+export async function discardNoteUpload(origin:string,file:NoteFileAttachment,remove:(attachmentId:string)=>Promise<unknown>):Promise<boolean> {
+  const key=JSON.stringify([origin,file.name,contentHash(file.text)]),entry=uploads.get(key);
+  if(!entry)return false;
+  uploads.delete(key);
+  const uploaded=await entry.work.catch(()=>undefined);
+  if(!uploaded)return false;
+  await remove(uploaded.id);return true;
 }
 export function clearNoteUploads(){uploads.clear();}
