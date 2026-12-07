@@ -93,12 +93,16 @@
     "48": {
       "version": "0.0.470",
       "mergeCommit": "f8a5ef4b5a856e9e30085757bf64c96468fc2882"
+    },
+    "49": {
+      "version": "0.0.471",
+      "mergeCommit": "2ac7ee84374b70efd9aff26a1be74979d57d53af"
     }
   },
   "startCommit": "c4dd2722b89929b46e00573a81a421796ede3a41",
   "latest": {
-    "pr": 48,
-    "version": "0.0.470",
-    "source": "f8a5ef4b5a856e9e30085757bf64c96468fc2882"
+    "pr": 49,
+    "version": "0.0.471",
+    "source": "2ac7ee84374b70efd9aff26a1be74979d57d53af"
   }
 }
