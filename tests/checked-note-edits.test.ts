@@ -20,8 +20,11 @@ test('a streaming proposal stays out of the note until the existing final writer
  f.setDocument(original.replace('User tail','User changed tail'));const draft=await checkedStageDraft(f.document,f.binding!,f.files);assert.match(draft,/Agent title/);assert.match(draft,/User changed tail/);assert.ok(draft.includes(responseAnchor(f.id)));
  const replay=await f.submit(snapshot,proposal);assert.equal(replay.status,'submitted');await assert.rejects(f.submit(snapshot,proposal+'Different'),/different content/);
 });
-test('editor streaming rejects new agent edits and preserves the note',async()=>{
- const f=fixture(),original=f.document;await assert.rejects(f.prepare(),/Finish the editor stream/);assert.equal(f.snapshots.size,0);assert.equal(f.document,original);
+test('editor streaming allows a read-only note read but no edit',async()=>{
+ const f=fixture(),original=f.document,read=await f.prepare();
+ assert.equal(read.ok,true);assert.equal(read.readOnly,true);assert.equal(read.original,original);assert.equal(read.originalHash,contentHash(original));assert.deepEqual(read.protectedReplyIds,[f.id]);assert.equal(read.editId,undefined);
+ assert.equal(f.snapshots.size,0);assert.equal(f.document,original);
+ await assert.rejects(f.submit({editId:randomUUID(),originalHash:read.originalHash},String(read.original).replace('Title','Agent title')),/prepared edit is unavailable/);assert.equal(f.document,original);
 });
 test('ordinary notes use a checked native save; an intervening reply or changed write never gets overwritten',async()=>{
  const f=fixture(false),snapshot=await f.prepare();f.setDocument(f.document.replace('User tail','Typed tail'));const saved=await f.submit(snapshot,String(snapshot.original).replace('Title','Agent title'));assert.equal(saved.status,'saved');assert.match(f.document,/Agent title/);assert.match(f.document,/Typed tail/);

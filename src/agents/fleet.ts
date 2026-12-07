@@ -8,6 +8,29 @@ export interface FleetHost {
   prepare?(id:string,runtime:string):Promise<ManualSetup>;machines():AgentMachine[];inspect(id:string):Promise<AgentSetupState>;status(id:string,provider:AgentProvider):Promise<AgentStatus>;
   install(id:string,provider:AgentProvider,runtime:string):Promise<unknown>;remove(id:string,provider:AgentProvider):Promise<void>;
 }
+export type FleetState='needed'|'unchecked'|'ready'|'empty';
+export interface FleetSummary {state:FleetState;configured:number;needed:number;issues:string[]}
+/** Names every computer and agent that needs attention. A computer that could
+ * not be checked (for example, offline) does not make working setups on the
+ * other computers look broken. */
+export function fleetSummary(machines:readonly MachineSetup[]):FleetSummary{
+  const issues:string[]=[];let configured=0,needed=0,active=0,setupProblem=false;
+  for(const machine of machines){
+    if(machine.error){issues.push(`${machine.name}: ${machine.error}`);continue;}
+    for(const target of machine.targets){
+      if(target.available===false)continue;active++;
+      const name=`${machine.name} · ${target.provider.name}`;
+      if(target.custom){setupProblem=true;issues.push(`${name}: existing custom setup kept; connection not verified.`);}
+      else if(target.error){needed++;issues.push(`${name}: ${target.error}`);}
+      else if(!target.installed){needed++;issues.push(`${name}: needs setup.`);}
+      else if(target.needsUpdate){needed++;issues.push(`${name}: update available.`);}
+      else configured++;
+    }
+    for(const item of machine.unsupported){setupProblem=true;issues.push(`${machine.name} · ${item.name}: automatic setup is not available for this harness yet.`);}
+  }
+  const state:FleetState=needed||setupProblem?'needed':machines.some(machine=>machine.error)?'unchecked':active?'ready':'empty';
+  return {state,configured,needed,issues};
+}
 /** Two machines at a time; provider settings on one machine stay serialized. */
 export class AgentFleet {
   snapshot:MachineSetup[]=[];private checking?:Promise<MachineSetup[]>;private action?:Promise<void>;

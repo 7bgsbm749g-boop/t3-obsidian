@@ -64,7 +64,10 @@ export class CheckedNoteEdits {
       const notePath=command.notePath!,document=await this.io.read(notePath);if(document===undefined)throw Error('The current note is unavailable.');
       if(new TextEncoder().encode(document).length>1_000_000)throw Error('This note is too large for a checked edit.');
       const active=responseIds(document);
-      if(active.length||command.bindingId)throw Error('Finish the editor stream before editing this note. If this is your reply, give the proposed text in your answer and finish the turn.');
+      // An active stream reserves only writes. Reading stays available, so an
+      // agent whose reply streams into its source note can still see the note.
+      // No edit is saved, so nothing can be submitted from this read.
+      if(active.length||command.bindingId)return {id:command.id,ok:true,notePath,original:document,originalHash:contentHash(document),readOnly:true,protectedReplyIds:active,notice:'Read-only: an editor stream is writing to this note. If this is your reply, give any proposed text in your answer and finish the turn.'};
       const snapshot:EditSnapshot={editId:command.id,notePath,...(command.bindingId?{bindingId:command.bindingId}:{}),original:document,originalHash:contentHash(document),createdAt:this.io.now?.()??Date.now(),status:'prepared'};
       await this.io.save(snapshot);return {id:command.id,ok:true,...snapshot,protectedReplyIds:active};
     }
