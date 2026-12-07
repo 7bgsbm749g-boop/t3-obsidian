@@ -116,3 +116,13 @@ test('two notes with the same name and text keep separate uploads',async t=>{
  assert.deepEqual(removed,[a.id]);
  assert.equal((await uploadNoteFile(s.createUrl,origin,second)).id,b.id,'the other note keeps its upload');
 });
+
+test('cleanup never deletes an upload a message has taken',async t=>{
+ t.after(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();});
+ const s=server(),file=noteFileAttachment('Note.md','Shared\n')!,removed:string[]=[];
+ const early=uploadNoteFile(s.createUrl,origin,file);
+ const sending=uploadNoteFiles({attachments:[file]},s.createUrl,origin);
+ assert.equal(await discardNoteUpload(origin,file,async id=>{removed.push(id);}),false);
+ assert.deepEqual((await sending).attachments.map((a:any)=>a.id),[(await early).id]);
+ assert.deepEqual(removed,[],'the message keeps its file');
+});

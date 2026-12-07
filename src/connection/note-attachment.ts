@@ -24,7 +24,8 @@ let post:BinaryPost|undefined;
  * sent without an attachment and agents use read_note. */
 export function setNoteAttachmentPost(value:BinaryPost|undefined){post=value;}
 
-const uploads=new Map<string,{at:number;work:Promise<UploadedFileAttachment>}>();
+// `sent`: a message took this upload, so cleanup never deletes it.
+const uploads=new Map<string,{at:number;work:Promise<UploadedFileAttachment>;sent?:boolean}>();
 // One upload per note: deleting one note's copy never touches another's.
 const uploadKey=(origin:string,file:NoteFileAttachment)=>JSON.stringify([origin,file.notePath,file.name,contentHash(file.text)]);
 
@@ -47,10 +48,10 @@ export function noteFileAttachment(notePath:string,text:string):NoteFileAttachme
 
 /** Uploads one note file, sharing an earlier or in-flight upload of the same
  * note text to the same T3 computer. A composer starts this before the send. */
-export function uploadNoteFile(createUrl:CreateUploadUrl,origin:string,file:NoteFileAttachment,now=Date.now()):Promise<UploadedFileAttachment> {
+export function uploadNoteFile(createUrl:CreateUploadUrl,origin:string,file:NoteFileAttachment,now=Date.now(),forSend=false):Promise<UploadedFileAttachment> {
   const key=uploadKey(origin,file);
   for(const [entry,value] of uploads)if(now-value.at>=REUSE_MS)uploads.delete(entry);
-  const prior=uploads.get(key);if(prior)return prior.work;
+  const prior=uploads.get(key);if(prior){if(forSend)prior.sent=true;return prior.work;}
   const work=(async()=>{
     const send=post;if(!send)throw Error('This device cannot upload note files.');
     const signed=await createUrl({type:'file',name:file.name,mimeType:file.mimeType,sizeBytes:file.sizeBytes});
@@ -62,7 +63,7 @@ export function uploadNoteFile(createUrl:CreateUploadUrl,origin:string,file:Note
     if(response.status<200||response.status>=300)throw Error(`T3 refused the note upload (HTTP ${response.status}).`);
     return {type:'file' as const,id:signed.attachmentId,name:file.name,mimeType:file.mimeType,sizeBytes:file.sizeBytes};
   })();
-  uploads.set(key,{at:now,work});
+  uploads.set(key,{at:now,work,...(forSend?{sent:true}:{})});
   work.catch(()=>{if(uploads.get(key)?.work===work)uploads.delete(key);});
   return work;
 }
@@ -76,19 +77,20 @@ export async function uploadNoteFiles<T extends {attachments:unknown[]}>(message
     if(!isNoteFileAttachment(attachment)){attachments.push(attachment);continue;}
     let timer:TimerHandle|undefined;
     const deadline=new Promise<never>((_resolve,reject)=>{timer=scheduleTimeout(()=>reject(Error('The note upload took too long.')),deadlineMs);});
-    try{attachments.push(await Promise.race([uploadNoteFile(createUrl,origin,attachment),deadline]));}catch(error){failed?.(error);}
+    try{attachments.push(await Promise.race([uploadNoteFile(createUrl,origin,attachment,Date.now(),true),deadline]));}catch(error){failed?.(error);}
     finally{cancelTimeout(timer);}
   }
   return {...message,attachments};
 }
 /** Deletes an early upload that its send did not use. T3 deletes only
- * unclaimed (pending) files; a copy a thread already claimed stays. */
+ * unclaimed (pending) files. An upload a message took is never deleted here:
+ * T3 may not have claimed it yet, and it expires after 24 hours. */
 export async function discardNoteUpload(origin:string,file:NoteFileAttachment,remove:(attachmentId:string)=>Promise<unknown>):Promise<boolean> {
   const key=uploadKey(origin,file),entry=uploads.get(key);
   if(!entry)return false;
   uploads.delete(key);
   const uploaded=await entry.work.catch(()=>undefined);
-  if(!uploaded)return false;
+  if(!uploaded||entry.sent)return false;
   await remove(uploaded.id);return true;
 }
 export function clearNoteUploads(){uploads.clear();}
