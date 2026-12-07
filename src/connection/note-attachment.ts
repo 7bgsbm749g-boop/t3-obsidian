@@ -1,0 +1,70 @@
+import {isRecord,replaceControlCharacters} from '../shared/values';
+import {contentHash} from '../responses/completion';
+
+/** The sent note travels with its message as an ordinary T3 file attachment.
+ * The agent then reads the note on the T3 computer, with no round trip to a
+ * device that can be offline. The note text stays in the saved request until
+ * T3 has the file; T3 receives only the pending file identity. */
+export interface NoteFileAttachment {type:'file';id:string;name:string;mimeType:'text/markdown';sizeBytes:number;text:string;notePath:string}
+export interface UploadedFileAttachment {type:'file';id:string;name:string;mimeType:string;sizeBytes:number}
+export type BinaryPost=(url:string,body:ArrayBuffer,contentType:string)=>Promise<{status:number}>;
+export type CreateUploadUrl=(input:{type:'file';name:string;mimeType:string;sizeBytes:number})=>Promise<unknown>;
+
+export const MAX_NOTE_ATTACHMENT_BYTES=1_000_000;
+const UPLOAD_PREFIX='/api/attachments/upload/';
+// T3 keeps an unclaimed upload for 24 hours and copies it into each thread
+// that claims it. Reuse stays well inside that window.
+const REUSE_MS=12*60*60_000;
+
+let post:BinaryPost|undefined;
+/** The app supplies Obsidian's native HTTP transport. Without it, notes are
+ * sent without an attachment and agents use read_note. */
+export function setNoteAttachmentPost(value:BinaryPost|undefined){post=value;}
+
+const uploads=new Map<string,{at:number;work:Promise<UploadedFileAttachment>}>();
+
+export function isNoteFileAttachment(value:unknown):value is NoteFileAttachment {
+  return isRecord(value)&&value.type==='file'&&typeof value.text==='string'&&typeof value.notePath==='string'&&typeof value.name==='string';
+}
+export function noteFileAttachment(notePath:string,text:string):NoteFileAttachment|undefined {
+  const sizeBytes=new TextEncoder().encode(text).length;
+  if(!text.trim()||sizeBytes>MAX_NOTE_ATTACHMENT_BYTES)return;
+  const base=notePath.split(/[\\/]/).pop()||'Note.md';
+  const name=replaceControlCharacters(/\.md$/i.test(base)?base:base+'.md',true).trim().slice(-255)||'Note.md';
+  return {type:'file',id:`obsidian-note-${contentHash(text).slice(0,48)}`,name,mimeType:'text/markdown',sizeBytes,text,notePath};
+}
+
+/** Uploads one note file, sharing an earlier or in-flight upload of the same
+ * text to the same T3 computer. A composer starts this before the send. */
+export function uploadNoteFile(createUrl:CreateUploadUrl,origin:string,file:NoteFileAttachment,now=Date.now()):Promise<UploadedFileAttachment> {
+  const key=JSON.stringify([origin,file.name,contentHash(file.text)]);
+  for(const [entry,value] of uploads)if(now-value.at>=REUSE_MS)uploads.delete(entry);
+  const prior=uploads.get(key);if(prior)return prior.work;
+  const work=(async()=>{
+    const send=post;if(!send)throw Error('This device cannot upload note files.');
+    const signed=await createUrl({type:'file',name:file.name,mimeType:file.mimeType,sizeBytes:file.sizeBytes});
+    if(!isRecord(signed)||typeof signed.attachmentId!=='string'||!/^[a-z0-9_-]{1,128}$/i.test(signed.attachmentId)||typeof signed.relativeUrl!=='string'||!signed.relativeUrl.startsWith(UPLOAD_PREFIX)||signed.relativeUrl.includes('\\'))throw Error('T3 returned an invalid note upload.');
+    const base=new URL(origin),url=new URL(signed.relativeUrl,base);
+    if(url.origin!==base.origin||!url.pathname.startsWith(UPLOAD_PREFIX)||url.username||url.password||url.hash)throw Error('T3 returned an invalid note upload.');
+    const bytes=new TextEncoder().encode(file.text);
+    const response=await send(url.href,bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),file.mimeType);
+    if(response.status<200||response.status>=300)throw Error(`T3 refused the note upload (HTTP ${response.status}).`);
+    return {type:'file' as const,id:signed.attachmentId,name:file.name,mimeType:file.mimeType,sizeBytes:file.sizeBytes};
+  })();
+  uploads.set(key,{at:now,work});
+  work.catch(()=>{if(uploads.get(key)?.work===work)uploads.delete(key);});
+  return work;
+}
+
+/** Replaces note files with uploaded T3 files. A note that cannot be uploaded
+ * is left out: the message still sends, and its footer names the note. */
+export async function uploadNoteFiles<T extends {attachments:unknown[]}>(message:T,createUrl:CreateUploadUrl,origin:string,failed?:(error:unknown)=>void):Promise<T> {
+  if(!message.attachments.some(isNoteFileAttachment))return message;
+  const attachments:unknown[]=[];
+  for(const attachment of message.attachments){
+    if(!isNoteFileAttachment(attachment)){attachments.push(attachment);continue;}
+    try{attachments.push(await uploadNoteFile(createUrl,origin,attachment));}catch(error){failed?.(error);}
+  }
+  return {...message,attachments};
+}
+export function clearNoteUploads(){uploads.clear();}

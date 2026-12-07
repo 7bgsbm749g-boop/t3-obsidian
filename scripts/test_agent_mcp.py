@@ -83,6 +83,19 @@ class AgentMcpTests(unittest.TestCase):
             with self.subTest(refusal=refusal), patch.object(mcp, 'send_command', return_value=refusal) as send:
                 self.assertTrue(mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')['isError'])
                 self.assertEqual(send.call_count, 1)
+        stream = [dict(id=request, ok=False, error=mcp.OLD_KIND), dict(id='derived', ok=False, pending=True, error=mcp.OLD_STREAM + ' If this is your reply, finish the turn.')]
+        with patch.object(mcp, 'send_command', side_effect=stream):
+            result = json.loads(mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')['content'][0]['text'])
+        self.assertEqual((result['id'], result['ok']), (request, False))
+        self.assertIn('older than 0.0.471', result['error'])
+        unconfirmed = [dict(id=request, ok=False, error=mcp.OLD_KIND), dict(id='derived', ok=False, pending=True, error='No command result was confirmed.')]
+        with patch.object(mcp, 'send_command', side_effect=unconfirmed):
+            result = json.loads(mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')['content'][0]['text'])
+        self.assertEqual((result['id'], result['pending']), (request, True))
+        phone = (Path('/test'), dict(clientId='phone-id', vaultId='vault-id'))
+        with patch.object(mcp, 'select_client', return_value=phone), patch.object(mcp, 'send_command', side_effect=old) as send:
+            mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')
+        self.assertEqual([(call.kwargs['client_id'], call.kwargs['vault_id']) for call in send.call_args_list], [('phone-id', 'vault-id')] * 2)
         with self.assertRaisesRegex(ValueError, 'requestId must be a UUID'):
             mcp.call_tool('read_note', dict(vault='Lab', requestId='read-1', notePath='A.md'), '/test')
 

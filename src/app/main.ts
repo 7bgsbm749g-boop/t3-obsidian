@@ -63,6 +63,7 @@ import {mergeSharedSettingsExcept} from '../storage/shared-settings';
 import {noteThreadTitle,threadTitleGeneration,type ThreadTitleGeneration} from '../conversations/thread-title';
 import {ResponseLocationModal} from '../responses/response-location-ui';
 import {obsidianFooter} from '../notes/obsidian-prompt';
+import {noteFileAttachment,setNoteAttachmentPost,uploadNoteFile,clearNoteUploads,type NoteFileAttachment} from '../connection/note-attachment';
 import {isNoteContextCommand,noteContext,mergeNoteContexts,contextBindingIds,type NoteContextRecord} from '../notes/note-context';
 import {isResponseCommand,validateResponseCommand} from '../responses/response-command';
 import {installStreamBlockControls} from '../responses/stream-block-controls';
@@ -444,6 +445,8 @@ export default class SendToT3 extends Plugin {
     const document=workspaceDocument(this.app);
     this.addCommand({id:'check-for-plugin-updates',name:'Check for plugin updates',callback:()=>void this.pluginUpdates?.check(true)});
     if(!Platform.isMobile)this.stopContentHash=await (await import('../connection/content-hash-desktop')).installDesktopContentHash();
+    setNoteAttachmentPost(async(url,body,contentType)=>({status:(await requestUrl({url,method:'POST',body,contentType,throw:false})).status}));
+    this.register?.(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();});
     if(typeof this.register==='function'&&MarkdownView?.prototype)this.register(nativeResponses(this.app).installLoading(MarkdownView.prototype));
     if(typeof this.registerDomEvent==='function')this.register(watchWorkspaceDocuments(this.app,root=>{
       const review=(event:Event)=>{const detail=(event as CustomEvent<unknown>).detail;if(isRecord(detail)&&typeof detail.bindingId==='string')new ResponseLocationModal(this.app,detail.bindingId,command=>this.executeAgentCommand(command)).open();};
@@ -1618,6 +1621,8 @@ export default class SendToT3 extends Plugin {
     return captureCursorInsertion(adapter.saved(),offset);
   }
   private noteComposerHost(file:TFile,selection='',captured?:EditorChatContext,insertion=this.noteSendInsertion(file)):ChatHost {
+    // A note composer is about to send this note: start its upload now.
+    this.preUploadNote(file.path);
     const active=this.app.workspace.getActiveViewOfType(MarkdownView);
     if(!captured&&active?.file?.path===file.path&&active.editor)captured={view:active,editor:active.editor};
     if(captured&&selection.trim()&&!captured.anchor)captured={...captured,anchor:captureEditorSelection(captured.editor)};
@@ -1928,6 +1933,28 @@ export default class SendToT3 extends Plugin {
     return this.sendPreviews.begin(view as MarkdownView,offset);
   }
   private notePromptDocument(view:MarkdownView|MarkdownFileInfo){return nativeResponses(this.app).view(view as MarkdownView)?.canonicalDisplayed()??view.editor?.getValue()??'';}
+  /** The note's current text as the user sees it, for its file attachment.
+   * The attachment is a convenience: failing to read it never blocks a send. */
+  private async noteAttachment(path:string):Promise<NoteFileAttachment|undefined>{
+    try{
+      const file=this.app.vault.getFileByPath(path);if(!file||file.extension!=='md')return;
+      const view=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.file?.path===path);
+      return noteFileAttachment(path,view?this.notePromptDocument(view):await this.app.vault.read(file));
+    }catch(error){logFailure('send.note-attachment.read',error,{notePath:path});return;}
+  }
+  /** Start the note upload while the user writes, so the send reuses it. A
+   * failure only means the send uploads it again or goes without it. */
+  private preUploadNote(path:string){
+    void (async()=>{
+      const target=await this.chatTarget(path,undefined,false,undefined,false);
+      const environmentId=this.connection(target.project).environmentId;
+      const attachment=environmentId?await this.noteAttachment(path):undefined;
+      if(!environmentId||!attachment||this.stopped)return;
+      const access=await this.inlineThreadAccess(environmentId);
+      try{await uploadNoteFile(input=>access.api('/api/attachments/create-upload-url',input),access.origin,attachment);}
+      finally{await access.close?.();}
+    })().catch(error=>logFailure('send.note-attachment.prepare',error,{notePath:path}));
+  }
   private canonicalChatContext(context:EditorChatContext):EditorChatContext {
     if(!context.anchor||context.canonicalAnchor&&context.snapshot!==undefined)return context;
     const display=context.editor.getValue(),range=selectionRange(display,context.anchor);
@@ -2054,6 +2081,7 @@ export default class SendToT3 extends Plugin {
     // before the chooser/network waits: streaming may replace its surroundings.
     if(inline?.anchor)inline=this.canonicalChatContext(inline);
     const send=(text:string,options:{preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions})=>this.sendResolvedChat(text,note,inline,answerOnly,options);
+    if(note)this.preUploadNote(note.path);
     const host:ChatHost=this.withSendAvailability({...this.destinationContext(note,inline),
       beginSend:options=>this.previewSend(note?.path,inline,undefined,options.inline.enabled),
       hasNewContent:note?(destination)=>this.hasSmartContent(this.app.vault.getFileByPath(note.path)!,destination,inline):undefined,
@@ -2305,7 +2333,7 @@ export default class SendToT3 extends Plugin {
           // The send adapter can return HTTP 401 only before handing off the
           // orchestration command. The command itself returns an RPC result.
           const sendSetup=!!options?.sendTransmission&&['/api/orchestration/dispatch','/api/orchestration/launch'].includes(path);
-          const safe=payload===undefined||sendSetup||['/api/auth/websocket-ticket','/api/orchestration/turn-item','/api/assets/create-url'].includes(path);
+          const safe=payload===undefined||sendSetup||['/api/auth/websocket-ticket','/api/orchestration/turn-item','/api/assets/create-url','/api/attachments/create-upload-url'].includes(path);
           if(!(error instanceof T3HttpError)||error.status!==401||!paired.managed||!safe)throw error;
           if(options?.sendTransmission)assertSendPairing();
           await abortableRead(renew(attempted),options?.signal);requestAborted(options?.signal);
@@ -2769,7 +2797,9 @@ export default class SendToT3 extends Plugin {
       }
       if(this.stopped)throw Error('The plugin was disabled before sending.');
       const title=await this.requestTitle(connection,project,threadId,note?.path,options?.preparation);
-      request={...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(options?.inlineAgent&&note?{inlineAgentPath:note.path}:{}),...(smartCapture?{smartSend:smartCapture}:{}),...(options?.jobOptions?{jobOptions:options.jobOptions}:{}),id:options?.requestId??randomId(),project:{...project},title,prompt:text,connection,...(images?.attachments.length?{attachments:images.attachments,context:images.context}:{}),...(threadId?{threadId}:{}),...(note?{noteThread:this.noteThreadIntent(note.path,project,connection)}:{}),...this.folderLinkIntent(link)};
+      const noteFile=note&&!options?.jobOptions?.providerCommand?await this.noteAttachment(note.path):undefined;
+      const attachments=[...(images?.attachments??[]),...(noteFile?[noteFile]:[])];
+      request={...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(options?.inlineAgent&&note?{inlineAgentPath:note.path}:{}),...(smartCapture?{smartSend:smartCapture}:{}),...(options?.jobOptions?{jobOptions:options.jobOptions}:{}),id:options?.requestId??randomId(),project:{...project},title,prompt:text,connection,...(attachments.length?{attachments}:{}),...(images?.attachments.length?{context:images.context}:{}),...(threadId?{threadId}:{}),...(note?{noteThread:this.noteThreadIntent(note.path,project,connection)}:{}),...this.folderLinkIntent(link)};
       if(options?.jobOptions?.context?.records?.length)request.context={version:1,records:[...(request.context?.records??[]),...structuredClone(options.jobOptions.context.records)]};
       if(note&&!options?.barePrompt)await this.prepareNoteSteering(request,note.path,preparedInput,options?.sourceContext,options?.responseId,steeringSource);
       await options?.onPrepared?.(request,preparedInput);
@@ -3332,8 +3362,9 @@ export default class SendToT3 extends Plugin {
       if(!smart.text.trim()){new Notice('Nothing new to send.');return;}
       const images=await this.prepareImages(smart.text,file.path,true,content);
       if(inlineView&&this.notePromptDocument(inlineView)!==content)throw Error('The note changed while preparing the send. Try again with the current text.');
+      const noteFile=noteFileAttachment(file.path,content);
       const link=options?.folderLink??folderLinkForPath(this.settings.folderLinks,file.path)??{id:'manual',folderPath:'/',connectionId:project.connectionId??'',projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self:true};
-      request = {...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(smart.capture?{smartSend:smart.capture}:{}),jobOptions,id:options?.id??randomId(),project:{...project},title:await this.requestTitle(connection,project,threadId,file.path,options?.preparation),prompt:images.markdown+this.messageFooter(file.path),attachments:images.attachments,context:images.context,...(threadId?{threadId}:{}),completion:{notePath:file.path,contentHash:contentHash(content),ctime:file.stat.ctime,...completion,action:'keep'},connection,noteThread:this.noteThreadIntent(file.path,project,connection),...this.folderLinkIntent(link)};
+      request = {...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(smart.capture?{smartSend:smart.capture}:{}),jobOptions,id:options?.id??randomId(),project:{...project},title:await this.requestTitle(connection,project,threadId,file.path,options?.preparation),prompt:images.markdown+this.messageFooter(file.path),attachments:[...images.attachments,...(noteFile?[noteFile]:[])],context:images.context,...(threadId?{threadId}:{}),completion:{notePath:file.path,contentHash:contentHash(content),ctime:file.stat.ctime,...completion,action:'keep'},connection,noteThread:this.noteThreadIntent(file.path,project,connection),...this.folderLinkIntent(link)};
       if(request.prompt.length>120_000) throw new Error('The note and image context exceed T3’s 120,000-character limit. Split the note before sending.');
       const steeringSource={document:content,ranges:smart.ranges};
       if(streaming&&inlineView)await this.prepareStreamBindings(request,options?.destinations?.length?options.destinations:[file.path],undefined,options?.destinationSection,file.path,smart.text,options?.insertion,steeringSource);

@@ -1,0 +1,67 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {noteFileAttachment,uploadNoteFile,uploadNoteFiles,setNoteAttachmentPost,clearNoteUploads,MAX_NOTE_ATTACHMENT_BYTES} from '../src/connection/note-attachment';
+import {sendDirect} from '../src/connection/direct';
+import type {Request} from '../src/app/bridge';
+import {modelConfig,settingsSocket} from './rpc-fixture';
+
+const origin='https://t3.example';
+function server(){
+ const created:any[]=[],posted:{url:string;body:string;type:string}[]=[];let status=204;
+ const createUrl=async(input:any)=>{created.push(input);return {attachmentId:`pending-${created.length}-md`,relativeUrl:`/api/attachments/upload/token-${created.length}.sig`,expiresAt:Date.now()+600_000};};
+ setNoteAttachmentPost(async(url,body,type)=>{posted.push({url,body:new TextDecoder().decode(body),type});return {status};});
+ return {created,posted,createUrl,fail:(value:number)=>{status=value;}};
+}
+
+test('a note becomes a Markdown file named after the note, within the size limit',()=>{
+ const file=noteFileAttachment('Projects/Auto rotate.md','# Auto rotate\n\nKeep the phone upright.\n')!;
+ assert.deepEqual({type:file.type,name:file.name,mimeType:file.mimeType,sizeBytes:file.sizeBytes,notePath:file.notePath},{type:'file',name:'Auto rotate.md',mimeType:'text/markdown',sizeBytes:39,notePath:'Projects/Auto rotate.md'});
+ assert.match(file.id,/^obsidian-note-[a-f0-9]{48}$/);
+ assert.equal(noteFileAttachment('Empty.md','  \n'),undefined);
+ assert.equal(noteFileAttachment('Large.md','x'.repeat(MAX_NOTE_ATTACHMENT_BYTES+1)),undefined);
+});
+
+test('an upload started by the composer is reused by the send; changed text uploads again',async t=>{
+ t.after(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();});
+ const s=server(),file=noteFileAttachment('Note.md','First text\n')!;
+ const [early,atSend]=await Promise.all([uploadNoteFile(s.createUrl,origin,file),uploadNoteFile(s.createUrl,origin,file)]);
+ assert.deepEqual(early,{type:'file',id:'pending-1-md',name:'Note.md',mimeType:'text/markdown',sizeBytes:11});
+ assert.equal(atSend,early);assert.equal(s.created.length,1);
+ assert.deepEqual(s.posted,[{url:origin+'/api/attachments/upload/token-1.sig',body:'First text\n',type:'text/markdown'}]);
+ assert.deepEqual(s.created[0],{type:'file',name:'Note.md',mimeType:'text/markdown',sizeBytes:11});
+ const changed=await uploadNoteFile(s.createUrl,origin,noteFileAttachment('Note.md','Edited text\n')!);
+ assert.equal(changed.id,'pending-2-md');
+ const later=await uploadNoteFile(s.createUrl,origin,file,Date.now()+13*60*60_000);
+ assert.equal(later.id,'pending-3-md','an old upload is not reused near T3’s 24-hour expiry');
+});
+
+test('a refused or foreign upload is not cached, and the message goes without the note',async t=>{
+ t.after(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();});
+ const s=server(),file=noteFileAttachment('Note.md','Text\n')!,image={type:'image',id:'image',name:'a.png',mimeType:'image/png',sizeBytes:1,dataUrl:'data:image/png;base64,YQ=='};
+ s.fail(500);const errors:unknown[]=[];
+ const sent=await uploadNoteFiles({attachments:[image,file]},s.createUrl,origin,error=>errors.push(error));
+ assert.deepEqual(sent.attachments,[image]);assert.match(String(errors[0]),/HTTP 500/);
+ s.fail(204);const retried=await uploadNoteFiles({attachments:[file]},s.createUrl,origin);
+ assert.deepEqual(retried.attachments.map((a:any)=>a.id),['pending-2-md']);assert.ok(!JSON.stringify(retried).includes('Text'));
+ const foreign=async()=>({attachmentId:'pending-x',relativeUrl:'https://other.example/api/attachments/upload/x'});
+ await assert.rejects(uploadNoteFile(foreign,origin,noteFileAttachment('Other.md','Other\n')!),/invalid note upload/);
+ setNoteAttachmentPost(undefined);
+ await assert.rejects(uploadNoteFile(s.createUrl,origin,noteFileAttachment('Third.md','Third\n')!),/cannot upload/);
+});
+
+test('a direct send uploads the note and dispatches only its T3 file identity',async t=>{
+ const before=globalThis.WebSocket;t.after(()=>{globalThis.WebSocket=before;setNoteAttachmentPost(undefined);clearNoteUploads();});
+ const posted:string[]=[];setNoteAttachmentPost(async(url,body)=>{posted.push(url+' '+new TextDecoder().decode(body));return {status:204};});
+ const commands:any[]=[];
+ globalThis.WebSocket=settingsSocket(modelConfig,undefined,(tag,payload)=>{
+  if(tag==='attachments.createUploadUrl'){assert.deepEqual(payload,{type:'file',name:'Named note.md',mimeType:'text/markdown',sizeBytes:13});return {attachmentId:'pending-abc-md',relativeUrl:'/api/attachments/upload/abc.sig',expiresAt:Date.now()+600_000};}
+  assert.equal(tag,'orchestration.dispatchCommand');commands.push(payload);return {sequence:commands.length};
+ }) as any;
+ const url='https://t3.example',eid='environment';
+ const fetcher:any=async(u:string)=>new Response(JSON.stringify(u.endsWith('/environment')?{environmentId:eid,label:'Computer',orchestrationProtocolVersion:2}:u.endsWith('/shell')?{projects:[{id:'p'}]}:{ticket:'test'}));
+ const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf3',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',url,environmentId:eid,host:'direct',executable:''},title:'Named note',prompt:'Prompt',attachments:[noteFileAttachment('Folder/Named note.md','# Named note\n')!]};
+ await sendDirect(request,{url,environmentId:eid,token:'device-token',expiresAt:Date.now()+600000},async()=>{},fetcher);
+ assert.deepEqual(posted,[url+'/api/attachments/upload/abc.sig # Named note\n']);
+ assert.deepEqual(commands.map(c=>c.type),['thread.create','message.dispatch']);
+ assert.deepEqual(commands[1].attachments,[{type:'file',id:'pending-abc-md',name:'Named note.md',mimeType:'text/markdown',sizeBytes:13}]);
+});

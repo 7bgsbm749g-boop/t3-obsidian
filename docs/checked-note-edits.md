@@ -68,6 +68,12 @@ rely on that unsupported operation. Private receipt and edit indexes have
 transactional count/byte limits. Pending edits and ambiguous commands survive
 normal expiry and are never evicted to make room for new work.
 
+A sent note also travels with its message as a T3 file attachment named after
+the note (`src/connection/note-attachment.ts`). The upload starts when the
+composer opens and the send reuses it while the text is unchanged. If T3 or the
+network refuses the upload, the message is sent without it. Agents read the
+attached file on the T3 computer and use `read_note` only as a fallback.
+
 `read-note` (the `read_note` tool) returns the current note text, its checksum
 and the IDs of any active replies in it. It saves nothing, so an editor stream
 never blocks it. An older plugin refuses the unknown kind at validation; the MCP
