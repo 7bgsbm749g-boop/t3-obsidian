@@ -66,6 +66,14 @@ class AgentMcpTests(unittest.TestCase):
 
     def test_read_note_is_a_plain_read_and_falls_back_on_an_older_plugin(self):
         request = '73e8f114-bf46-49e7-9560-482ed8128c5f'
+        with patch.object(mcp, 'select_client', return_value=None), patch.object(mcp, 'send_command') as send:
+            result = json.loads(mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')['content'][0]['text'])
+        self.assertEqual((result['ok'], result['id']), (False, request))
+        self.assertIn('No matching Obsidian client', result['error'])
+        send.assert_not_called()
+        live = patch.object(mcp, 'select_client', return_value=(Path('/test'), dict(clientId='phone-id', vaultId='vault-id')))
+        live.start()
+        self.addCleanup(live.stop)
         self.assertTrue(mcp.BY_NAME['read_note']['annotations']['readOnlyHint'])
         with patch.object(mcp, 'send_command', return_value=dict(id=request, ok=True, notePath='A.md', content='text', hash='h', activeReplyIds=[])) as send:
             result = mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')
@@ -92,8 +100,7 @@ class AgentMcpTests(unittest.TestCase):
         with patch.object(mcp, 'send_command', side_effect=unconfirmed):
             result = json.loads(mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')['content'][0]['text'])
         self.assertEqual((result['id'], result['pending']), (request, True))
-        phone = (Path('/test'), dict(clientId='phone-id', vaultId='vault-id'))
-        with patch.object(mcp, 'select_client', return_value=phone), patch.object(mcp, 'send_command', side_effect=old) as send:
+        with patch.object(mcp, 'send_command', side_effect=old) as send:
             mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')
         self.assertEqual([(call.kwargs['client_id'], call.kwargs['vault_id']) for call in send.call_args_list], [('phone-id', 'vault-id')] * 2)
         with self.assertRaisesRegex(ValueError, 'requestId must be a UUID'):

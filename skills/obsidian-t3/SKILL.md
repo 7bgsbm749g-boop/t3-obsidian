@@ -28,8 +28,9 @@ or use direct filesystem edits to bypass a refusal.
 A note sent from Obsidian usually comes with the message as an attached file
 named after the note, for example
 `[Attached file "Auto rotate.md" is saved at: /path/on/this/computer]`. That
-file is the note's text when it was sent, already on this T3 computer. Read
-that file. Do not call `read_note` for it.
+file is the whole note when it was sent, already on this T3 computer. The
+message itself may hold only new or selected text. When you need the note,
+read that file. Do not call `read_note` for it.
 
 Call `read_note` with the exact `notePath` only when the message has no such
 attachment, when you need text that changed after the send, or before you edit

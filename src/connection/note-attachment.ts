@@ -1,5 +1,6 @@
 import {isRecord,replaceControlCharacters} from '../shared/values';
 import {contentHash} from '../responses/completion';
+import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
 
 /** The sent note travels with its message as an ordinary T3 file attachment.
  * The agent then reads the note on the T3 computer, with no round trip to a
@@ -15,6 +16,8 @@ const UPLOAD_PREFIX='/api/attachments/upload/';
 // T3 keeps an unclaimed upload for 24 hours and copies it into each thread
 // that claims it. Reuse stays well inside that window.
 const REUSE_MS=12*60*60_000;
+// The note is optional: a stalled upload must not hold the message.
+export const NOTE_UPLOAD_DEADLINE_MS=20_000;
 
 let post:BinaryPost|undefined;
 /** The app supplies Obsidian's native HTTP transport. Without it, notes are
@@ -23,6 +26,11 @@ export function setNoteAttachmentPost(value:BinaryPost|undefined){post=value;}
 
 const uploads=new Map<string,{at:number;work:Promise<UploadedFileAttachment>}>();
 
+/** Which sends carry the whole note. An explicit selection sends only that
+ * text (docs/smart-send.md). A steer of a running reply sends only text: T3
+ * restarts a running turn for a message with files. Provider commands are
+ * commands, not questions about the note. */
+export function attachesNote(send:{providerCommand?:boolean;steer?:boolean;selection?:boolean}):boolean {return !send.providerCommand&&!send.steer&&!send.selection;}
 export function isNoteFileAttachment(value:unknown):value is NoteFileAttachment {
   return isRecord(value)&&value.type==='file'&&typeof value.text==='string'&&typeof value.notePath==='string'&&typeof value.name==='string';
 }
@@ -58,12 +66,15 @@ export function uploadNoteFile(createUrl:CreateUploadUrl,origin:string,file:Note
 
 /** Replaces note files with uploaded T3 files. A note that cannot be uploaded
  * is left out: the message still sends, and its footer names the note. */
-export async function uploadNoteFiles<T extends {attachments:unknown[]}>(message:T,createUrl:CreateUploadUrl,origin:string,failed?:(error:unknown)=>void):Promise<T> {
+export async function uploadNoteFiles<T extends {attachments:unknown[]}>(message:T,createUrl:CreateUploadUrl,origin:string,failed?:(error:unknown)=>void,deadlineMs=NOTE_UPLOAD_DEADLINE_MS):Promise<T> {
   if(!message.attachments.some(isNoteFileAttachment))return message;
   const attachments:unknown[]=[];
   for(const attachment of message.attachments){
     if(!isNoteFileAttachment(attachment)){attachments.push(attachment);continue;}
-    try{attachments.push(await uploadNoteFile(createUrl,origin,attachment));}catch(error){failed?.(error);}
+    let timer:TimerHandle|undefined;
+    const deadline=new Promise<never>((_resolve,reject)=>{timer=scheduleTimeout(()=>reject(Error('The note upload took too long.')),deadlineMs);});
+    try{attachments.push(await Promise.race([uploadNoteFile(createUrl,origin,attachment),deadline]));}catch(error){failed?.(error);}
+    finally{cancelTimeout(timer);}
   }
   return {...message,attachments};
 }

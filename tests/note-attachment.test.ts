@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {noteFileAttachment,uploadNoteFile,uploadNoteFiles,setNoteAttachmentPost,clearNoteUploads,MAX_NOTE_ATTACHMENT_BYTES} from '../src/connection/note-attachment';
+import {attachesNote,noteFileAttachment,uploadNoteFile,uploadNoteFiles,setNoteAttachmentPost,clearNoteUploads,MAX_NOTE_ATTACHMENT_BYTES} from '../src/connection/note-attachment';
 import {sendDirect} from '../src/connection/direct';
 import type {Request} from '../src/app/bridge';
 import {modelConfig,settingsSocket} from './rpc-fixture';
@@ -64,4 +64,16 @@ test('a direct send uploads the note and dispatches only its T3 file identity',a
  assert.deepEqual(posted,[url+'/api/attachments/upload/abc.sig # Named note\n']);
  assert.deepEqual(commands.map(c=>c.type),['thread.create','message.dispatch']);
  assert.deepEqual(commands[1].attachments,[{type:'file',id:'pending-abc-md',name:'Named note.md',mimeType:'text/markdown',sizeBytes:13}]);
+});
+
+test('selections, steers and provider commands do not attach the whole note',()=>{
+ assert.equal(attachesNote({}),true);
+ for(const send of [{selection:true},{steer:true},{providerCommand:true}])assert.equal(attachesNote(send),false);
+});
+
+test('a stalled upload does not hold the message',async t=>{
+ t.after(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();});
+ setNoteAttachmentPost(async()=>({status:204}));const errors:unknown[]=[];
+ const sent=await uploadNoteFiles({attachments:[noteFileAttachment('Slow.md','Slow\n')!]},()=>new Promise(()=>{}),origin,error=>errors.push(error),20);
+ assert.deepEqual(sent.attachments,[]);assert.match(String(errors[0]),/too long/);
 });

@@ -63,7 +63,7 @@ import {mergeSharedSettingsExcept} from '../storage/shared-settings';
 import {noteThreadTitle,threadTitleGeneration,type ThreadTitleGeneration} from '../conversations/thread-title';
 import {ResponseLocationModal} from '../responses/response-location-ui';
 import {obsidianFooter} from '../notes/obsidian-prompt';
-import {noteFileAttachment,setNoteAttachmentPost,uploadNoteFile,clearNoteUploads,type NoteFileAttachment} from '../connection/note-attachment';
+import {attachesNote,noteFileAttachment,setNoteAttachmentPost,uploadNoteFile,clearNoteUploads,type NoteFileAttachment} from '../connection/note-attachment';
 import {isNoteContextCommand,noteContext,mergeNoteContexts,contextBindingIds,type NoteContextRecord} from '../notes/note-context';
 import {isResponseCommand,validateResponseCommand} from '../responses/response-command';
 import {installStreamBlockControls} from '../responses/stream-block-controls';
@@ -1621,8 +1621,9 @@ export default class SendToT3 extends Plugin {
     return captureCursorInsertion(adapter.saved(),offset);
   }
   private noteComposerHost(file:TFile,selection='',captured?:EditorChatContext,insertion=this.noteSendInsertion(file)):ChatHost {
-    // A note composer is about to send this note: start its upload now.
-    this.preUploadNote(file.path);
+    // A note composer is about to send this note: start its upload now. A
+    // selection composer sends only the selection.
+    if(!selection.trim()&&!captured?.anchor)this.preUploadNote(file.path);
     const active=this.app.workspace.getActiveViewOfType(MarkdownView);
     if(!captured&&active?.file?.path===file.path&&active.editor)captured={view:active,editor:active.editor};
     if(captured&&selection.trim()&&!captured.anchor)captured={...captured,anchor:captureEditorSelection(captured.editor)};
@@ -1935,10 +1936,11 @@ export default class SendToT3 extends Plugin {
   private notePromptDocument(view:MarkdownView|MarkdownFileInfo){return nativeResponses(this.app).view(view as MarkdownView)?.canonicalDisplayed()??view.editor?.getValue()??'';}
   /** The note's current text as the user sees it, for its file attachment.
    * The attachment is a convenience: failing to read it never blocks a send. */
-  private async noteAttachment(path:string):Promise<NoteFileAttachment|undefined>{
+  private async noteAttachment(path:string,source?:MarkdownView|MarkdownFileInfo):Promise<NoteFileAttachment|undefined>{
     try{
       const file=this.app.vault.getFileByPath(path);if(!file||file.extension!=='md')return;
-      const view=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.file?.path===path);
+      // The pane the user sends from wins over another pane of the same note.
+      const view=source?.file?.path===path?source:this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.file?.path===path);
       return noteFileAttachment(path,view?this.notePromptDocument(view):await this.app.vault.read(file));
     }catch(error){logFailure('send.note-attachment.read',error,{notePath:path});return;}
   }
@@ -2797,7 +2799,8 @@ export default class SendToT3 extends Plugin {
       }
       if(this.stopped)throw Error('The plugin was disabled before sending.');
       const title=await this.requestTitle(connection,project,threadId,note?.path,options?.preparation);
-      const noteFile=note&&!options?.jobOptions?.providerCommand?await this.noteAttachment(note.path):undefined;
+      const context=options?.sourceContext,selection=!!(context?.anchor||context?.canonicalAnchor||context?.smartScope||context?.referenceSelection)||prompt.startsWith('Selected text:\n');
+      const noteFile=note&&attachesNote({providerCommand:!!options?.jobOptions?.providerCommand,steer:!!options?.responseId,selection})?await this.noteAttachment(note.path,context?.view):undefined;
       const attachments=[...(images?.attachments??[]),...(noteFile?[noteFile]:[])];
       request={...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(options?.inlineAgent&&note?{inlineAgentPath:note.path}:{}),...(smartCapture?{smartSend:smartCapture}:{}),...(options?.jobOptions?{jobOptions:options.jobOptions}:{}),id:options?.requestId??randomId(),project:{...project},title,prompt:text,connection,...(attachments.length?{attachments}:{}),...(images?.attachments.length?{context:images.context}:{}),...(threadId?{threadId}:{}),...(note?{noteThread:this.noteThreadIntent(note.path,project,connection)}:{}),...this.folderLinkIntent(link)};
       if(options?.jobOptions?.context?.records?.length)request.context={version:1,records:[...(request.context?.records??[]),...structuredClone(options.jobOptions.context.records)]};

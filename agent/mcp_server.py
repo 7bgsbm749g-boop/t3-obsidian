@@ -147,8 +147,9 @@ def call_tool(name, arguments, root):
     if name == 'read_note':
         # Both the read and any fallback go to the same device.
         selected = select_client(vault, root, client)
-        if selected:
-            client, vault_id = selected[1]['clientId'], selected[1]['vaultId']
+        if not selected:
+            return text_result(dict(id=request, ok=False, error='No matching Obsidian client is connected. Open the intended vault and connect this T3 machine. No command was sent.'), True)
+        client, vault_id = selected[1]['clientId'], selected[1]['vaultId']
     result = send_command(vault, command, root=root, client_id=client, vault_id=vault_id, retry=retry, timeout=45)
     if name == 'read_note' and older_client(result):
         result = read_with_prepare(vault, command, root, client, vault_id, retry)
