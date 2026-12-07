@@ -159,6 +159,7 @@ test('a route change returns focus to the route dropdown only on desktop',async(
   const route=()=>setting.settingEl.all().flatMap(el=>el.controls).find(control=>control.selectEl===h.tab.routeSelect);
   route().selectEl.focus();await route().change('https');
   assert.deepEqual(choices,['https']);assert.equal(h.updates(),0);
+  h.tab.emailCode={login:{},value:'123456'};h.plugin.connectionMethod='https';h.tab.refresh();assert.equal(h.tab.emailCode.value,'','Another route clears a pending code');
   assert.equal(testDocument.activeElement===route().selectEl,!mobile,mobile?'Focus would open the picker on a phone':'Keyboard focus returns to the route dropdown');
  }
 });
