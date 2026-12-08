@@ -2100,10 +2100,12 @@ export default class SendToT3 extends Plugin {
           if(job&&!hosted&&job.path!==note?.path)throw Error('The local response is no longer attached to this editor. Reopen the note before sending.');
           const threadId=source?.threadId??remembered?.threadId;
           if(!threadId)throw Error('This response has not reached a T3 thread. Choose New thread or Existing thread…');
-          const project=source?await abortableRead(this.recoveryProject(source.projectId!,hosted?.record.request.threadEnvironmentId??job?.connection?.environmentId),signal):this.projectForNoteThread(remembered!);
+          let project=source?await abortableRead(this.recoveryProject(source.projectId!,hosted?.record.request.threadEnvironmentId??job?.connection?.environmentId),signal):this.projectForNoteThread(remembered!);
           requestAborted(signal);
-          if(isNoProjectKey(key)){const selected=await abortableRead(this.noProjectTarget(key),signal);if(projectKey(selected.project)!==projectKey(project))throw Error('This conversation belongs to another project. Choose New thread or Existing thread…');}
-          else if(key&&canonicalKey(key)!==projectKey(project))throw Error('This conversation belongs to another project. Choose New thread or Existing thread…');
+          // T3 Connect and This computer can both reach one machine, so compare machines, then keep the route the composer chose.
+          const chosen=isNoProjectKey(key)?(await abortableRead(this.noProjectTarget(key),signal)).project:key&&canonicalKey(key)!==projectKey(project)?[...this.projects(),...this.settings.directProjects,...this.settings.projects].find(item=>projectKey(item)===canonicalKey(key)):project;
+          if(!chosen||!this.sameMachineProject(chosen,project))throw Error('This conversation belongs to another project. Choose New thread or Existing thread…');
+          project=chosen;
           await this.assertNoteMode(note?.path,{...this.connection(project),projectId:project.id,threadId});
           const connection=this.connection(project);
           const thread=await this.readChatThread(connection,project,threadId,signal);
@@ -2884,6 +2886,11 @@ export default class SendToT3 extends Plugin {
     const session=connection&&this.pairedSessions[connection.id];
     const credential=!!session&&session.environmentId===connection?.environmentId&&session.url===connection.url&&session.expiresAt>Date.now()+5000;
     return (this.projectDiscovery?.status(this.sourceKey(connection))==='available'?4:0)+(this.cloudMachines.some(machine=>machine.environmentId===connection?.environmentId&&machine.url===connection.url)?2:0)+(credential?1:0)+(connection&&localRoute(connection)?8:0);
+  }
+  sameMachineProject(a:Project,b:Project){
+    if(projectKey(a)===projectKey(b))return true;
+    if(a.id!==b.id||!a.connectionId||!b.connectionId||!sameWorkspacePath(a.workspaceRoot,b.workspaceRoot))return false;
+    try{const machine=this.connection(a).environmentId;return !!machine&&machine===this.connection(b).environmentId;}catch{return false;}
   }
   connection(project:Project):Connection {
     const exact=this.settings.paired.find(connection=>connection.id===project.connectionId);
