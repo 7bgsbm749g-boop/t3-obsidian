@@ -2103,7 +2103,7 @@ export default class SendToT3 extends Plugin {
           let project=source?await abortableRead(this.recoveryProject(source.projectId!,hosted?.record.request.threadEnvironmentId??job?.connection?.environmentId),signal):this.projectForNoteThread(remembered!);
           requestAborted(signal);
           // T3 Connect and This computer can both reach one machine, so compare machines, then keep the route the composer chose.
-          const chosen=isNoProjectKey(key)?(await abortableRead(this.noProjectTarget(key),signal)).project:key&&canonicalKey(key)!==projectKey(project)?[...this.projects(),...this.settings.directProjects,...this.settings.projects].find(item=>projectKey(item)===canonicalKey(key)):project;
+          const chosen=key?await abortableRead(this.projectForKey(key),signal):project;
           if(!chosen||!this.sameMachineProject(chosen,project))throw Error('This conversation belongs to another project. Choose New thread or Existing thread…');
           project=chosen;
           await this.assertNoteMode(note?.path,{...this.connection(project),projectId:project.id,threadId});
@@ -2205,7 +2205,7 @@ export default class SendToT3 extends Plugin {
     if(hosted&&responsePath!==note.path)await this.checkResponseNote(id,responsePath!,note.path);
     await this.checkRecoveryBlock(id,note.path);
     const project=await this.recoveryProject(projectId,environmentId),key=projectKey(project);
-    if(options?.expectedProjectKey&&options.expectedProjectKey!==key||options?.projectOverrideKey&&options.projectOverrideKey!==key)throw Error('Steering must use the running thread’s project.');
+    for(const chosen of [options?.expectedProjectKey,options?.projectOverrideKey])if(chosen&&chosen!==key){const selected=await this.projectForKey(chosen);if(!selected||!this.sameMachineProject(selected,project))throw Error('Steering must use the running thread’s project.');}
     const connection=this.connection(project);
     const current=await this.readChatThread(connection,project,threadId);
     if(!threadIsActive(current)||!responseOwnsActiveTurn(current,hosted?.record.state??job))throw Error('This response no longer owns the active turn. Reopen the chooser or explicitly choose a thread. No message was sent.');
@@ -2887,6 +2887,8 @@ export default class SendToT3 extends Plugin {
     const credential=!!session&&session.environmentId===connection?.environmentId&&session.url===connection.url&&session.expiresAt>Date.now()+5000;
     return (this.projectDiscovery?.status(this.sourceKey(connection))==='available'?4:0)+(this.cloudMachines.some(machine=>machine.environmentId===connection?.environmentId&&machine.url===connection.url)?2:0)+(credential?1:0)+(connection&&localRoute(connection)?8:0);
   }
+  /** The project a composer key names; No project resolves to that machine's project. */
+  private async projectForKey(key:string){return isNoProjectKey(key)?(await this.noProjectTarget(key)).project:[...this.projects(),...this.settings.directProjects,...this.settings.projects].find(item=>projectKey(item)===key);}
   sameMachineProject(a:Project,b:Project){
     if(projectKey(a)===projectKey(b))return true;
     if(a.id!==b.id||!a.connectionId||!b.connectionId||!sameWorkspacePath(a.workspaceRoot,b.workspaceRoot))return false;
