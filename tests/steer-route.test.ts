@@ -30,3 +30,23 @@ test('a steered thread still refuses another machine, project or workspace',asyn
  assert.equal(p.sameMachineProject(project('local'),project('connect','no-project','/elsewhere')),false);
  assert.equal(p.sameMachineProject(project('local'),project('missing')),false);
 });
+
+async function steer(composerKey:string,composerProject:ReturnType<typeof project>){
+ const p=await plugin(),sent:any[]=[];
+ const job={id:'reply',threadId:'thread',projectId:'no-project',turnId:'turn',connection:{transport:'direct',connectionId:'connect',environmentId:'machine'}};
+ p.inlineChat={find:()=>job};p.steeringRecord=async()=>undefined;p.checkRecoveryBlock=async()=>{};
+ p.recoveryProject=async()=>project('connect');p.projects=()=>[];
+ p.noProjectTarget=async()=>({project:composerProject});
+ p.readChatThread=async()=>({id:'thread',projectId:'no-project',session:{activeTurnId:'turn'}});
+ p.titlePreparation=()=>undefined;
+ p.sendChat=async(_prompt:string,_note:unknown,options:any)=>{sent.push(options.projectOverrideKey);};
+ const context={editor:{},view:{}};
+ await p.sendInlineSteering('reply','Steer',{path:'Note.md'},context,{projectOverrideKey:composerKey});
+ return sent;
+}
+test('a No project composer steers its running thread through the route the composer chose',async()=>{
+ assert.deepEqual(await steer('thread:no-project',project('local')),['local:no-project']);
+});
+test('a No project composer on another machine cannot steer the running thread',async()=>{
+ await assert.rejects(steer('thread:no-project',project('other')),/Steering must use the running thread’s project/);
+});

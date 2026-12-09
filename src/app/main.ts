@@ -2204,8 +2204,10 @@ export default class SendToT3 extends Plugin {
     const responsePath=hosted?.record.state?.notePath??hosted?.record.request.notePath;
     if(hosted&&responsePath!==note.path)await this.checkResponseNote(id,responsePath!,note.path);
     await this.checkRecoveryBlock(id,note.path);
-    const project=await this.recoveryProject(projectId,environmentId),key=projectKey(project);
-    for(const chosen of [options?.expectedProjectKey,options?.projectOverrideKey])if(chosen&&chosen!==key){const selected=await this.projectForKey(chosen);if(!selected||!this.sameMachineProject(selected,project))throw Error('Steering must use the running thread’s project.');}
+    // The composer may name the same project through another route to its machine; send through that route.
+    let project=await this.recoveryProject(projectId,environmentId);
+    for(const chosen of [options?.expectedProjectKey,options?.projectOverrideKey])if(chosen&&chosen!==projectKey(project)){const selected=await this.projectForKey(chosen);if(!selected||!this.sameMachineProject(selected,project))throw Error('Steering must use the running thread’s project.');project=selected;}
+    const key=projectKey(project);
     const connection=this.connection(project);
     const current=await this.readChatThread(connection,project,threadId);
     if(!threadIsActive(current)||!responseOwnsActiveTurn(current,hosted?.record.state??job))throw Error('This response no longer owns the active turn. Reopen the chooser or explicitly choose a thread. No message was sent.');
