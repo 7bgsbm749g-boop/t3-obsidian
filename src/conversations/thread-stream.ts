@@ -22,6 +22,31 @@ export interface ThreadWatch {stop():void;refresh?(read?:boolean,acknowledgement
 export class PendingThreadError extends Error {
   constructor(readonly threadId:string){super('Waiting for the requested T3 thread.');}
 }
+function hasMissingThreadCause(value:unknown,threadId:string){
+  const pending=[value];let inspected=0;
+  while(pending.length&&inspected++<64){
+    const current=pending.pop();
+    if(Array.isArray(current)){for(const entry of current.slice(0,64) as unknown[])pending.push(entry);continue;}
+    if(typeof current==='string'){
+      if(current.includes(`No orchestration projection exists for thread ${threadId}.`))return true;
+      continue;
+    }
+    if(!isRecord(current))continue;
+    if(current._tag==='ProjectionStoreThreadNotFoundError'&&current.threadId===threadId)return true;
+    if(current.cause!==undefined)pending.push(current.cause);
+    if(current.error!==undefined)pending.push(current.error);
+  }
+  return false;
+}
+function missingThreadExit(exit:unknown,threadId:string){
+  if(!isRecord(exit)||exit._tag!=='Failure'||!Array.isArray(exit.cause))return false;
+  return exit.cause.some(reason=>{
+    if(!isRecord(reason)||reason._tag!=='Fail'||!isRecord(reason.error))return false;
+    const error=reason.error;
+    if(error._tag==='EnvironmentResourceNotFoundError'&&error.reason==='thread_not_found')return true;
+    return error._tag==='OrchestrationV2GetThreadProjectionError'&&error.threadId===threadId&&hasMissingThreadCause(error.cause,threadId);
+  });
+}
 export interface InlineHistoryTargets {messageIds:string[];turnIds:string[];recoveryVersion?:string}
 export interface StreamDiagnosticContext {role?:'response'|'title'|'host'|'shared-response';bindingId?:string;environmentId?:string;projectId?:string;messageId?:string;turnId?:string}
 let streamMonitors=0;
@@ -215,7 +240,7 @@ export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,ca
               }
               openedSocket.send(JSON.stringify({_tag:'Ack',requestId:'1'}));
             }else if(frame._tag==='Exit'){
-              throw Error('T3 thread stream ended.');
+              throw missingThreadExit(frame.exit,threadId)?new PendingThreadError(threadId):Error('T3 thread stream ended.');
             }
           }
         }catch(error){fail(error instanceof Error?error:Error('T3 returned an invalid thread stream.'),'stream-frame');}

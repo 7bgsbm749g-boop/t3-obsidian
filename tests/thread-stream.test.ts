@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {watchThread,readInlineEvents,readInlineSnapshot} from '../src/conversations/thread-stream';
+import {watchThread,readInlineEvents,readInlineSnapshot,PendingThreadError} from '../src/conversations/thread-stream';
 import {T3ResponseTooLargeError} from '../src/connection/t3-response-limits';
 import {completedSetup,preparationItem} from './fixtures/worktree-setup';
 import {RouteStatus} from '../src/connection/route-status';
@@ -109,6 +109,25 @@ test('thread subscription authenticates, acknowledges chunks, and interrupts on 
   assert.deepEqual(sent[0],{_tag:'Request',id:'1',tag:'orchestration.subscribeThread',payload:{threadId:'thread-1',acceptBoundedSnapshot:true,acceptCompactTurnItems:true},headers:[]});
   assert.equal(items.length,2);assert.deepEqual(sent[1],{_tag:'Ack',requestId:'1'});
   watcher.stop();assert.deepEqual(sent[2],{_tag:'Interrupt',requestId:'1'});assert.equal(closed,1);
+});
+
+test('a missing thread projection in a stream exit becomes an exact pending-thread error',async()=>{
+ const observeExit=async(threadId:string,exit:unknown)=>{
+  const errors:Error[]=[];let socket:any;
+  class Socket {
+   onopen?:()=>void;onmessage?:(event:{data:string})=>void;onclose?:()=>void;onerror?:()=>void;
+   constructor(){queueMicrotask(()=>this.onopen?.());}
+   send(){}close(){this.onclose?.();}
+  }
+  const watcher=watchThread(threadId,async()=>({origin:'https://fixture',api:async()=>({ticket:'ticket'})}),{item:()=>{},reconnecting:error=>errors.push(error)},(_url:string)=>(socket=new Socket()) as any);
+  try{await new Promise(resolve=>setTimeout(resolve,10));socket.onmessage?.({data:JSON.stringify({_tag:'Exit',requestId:'1',exit})});return errors[0];}
+  finally{watcher.stop();}
+ };
+ const exitFor=(missingThreadId:string)=>({_tag:'Failure',cause:[{_tag:'Fail',error:{_tag:'OrchestrationV2GetThreadProjectionError',threadId:missingThreadId,message:`Failed to load orchestration V2 thread ${missingThreadId}`,cause:[{_tag:'Fail',error:{_tag:'ProjectionStoreThreadNotFoundError',threadId:missingThreadId,message:`No orchestration projection exists for thread ${missingThreadId}.`}}]}}]});
+ const missing=await observeExit('missing',exitFor('missing'));
+ assert.ok(missing instanceof PendingThreadError);assert.equal(missing.threadId,'missing');
+ const unrelated=await observeExit('missing',exitFor('another-thread'));
+ assert.equal(unrelated.message,'T3 thread stream ended.');
 });
 
 test('a quiet subscription refreshes the current thread snapshot',async()=>{
