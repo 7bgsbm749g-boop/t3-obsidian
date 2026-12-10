@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {CheckedNoteEdits,checkedStageDraft,type EditSnapshot,type CheckedStage} from '../src/notes/checked-note-edits';
+import {CheckedNoteEdits,checkedStageDraft,checkMoveSource,type EditSnapshot,type CheckedStage} from '../src/notes/checked-note-edits';
 import {commandBase} from '../src/notes/connect-command-host';
 import {responseAnchor} from '../src/responses/native-response-projection';
 import type {ResponseRequest} from '../src/responses/response-model';
@@ -20,8 +20,22 @@ test('a streaming proposal stays out of the note until the existing final writer
  f.setDocument(original.replace('User tail','User changed tail'));const draft=await checkedStageDraft(f.document,f.binding!,f.files);assert.match(draft,/Agent title/);assert.match(draft,/User changed tail/);assert.ok(draft.includes(responseAnchor(f.id)));
  const replay=await f.submit(snapshot,proposal);assert.equal(replay.status,'submitted');await assert.rejects(f.submit(snapshot,proposal+'Different'),/different content/);
 });
-test('editor streaming rejects new agent edits and preserves the note',async()=>{
- const f=fixture(),original=f.document;await assert.rejects(f.prepare(),/Finish the editor stream/);assert.equal(f.snapshots.size,0);assert.equal(f.document,original);
+test('editor streaming allows a read-only note read but no edit',async()=>{
+ const f=fixture(),original=f.document,read=await f.prepare();
+ assert.equal(read.ok,true);assert.equal(read.readOnly,true);assert.equal(read.original,original);assert.equal(read.originalHash,contentHash(original));assert.deepEqual(read.protectedReplyIds,[f.id]);assert.equal(read.editId,undefined);
+ assert.equal(f.snapshots.size,0);assert.equal(f.document,original);
+ await assert.rejects(f.submit({editId:randomUUID(),originalHash:read.originalHash},String(read.original).replace('Title','Agent title')),/prepared edit is unavailable/);assert.equal(f.document,original);
+});
+test('a plain read works during a stream, saves nothing and refuses unsafe paths',async()=>{
+ for(const active of [true,false]){
+  const f=fixture(active),original=f.document,read=await f.service.execute({version:1,id:randomUUID(),kind:'read-note',notePath:'Note.md'},f.route);
+  assert.deepEqual(Object.keys(read).sort(),['activeReplyIds','content','hash','id','notePath','ok']);
+  assert.equal(read.content,original);assert.equal(read.hash,contentHash(original));assert.deepEqual(read.activeReplyIds,active?[f.id]:[]);
+  assert.equal(f.snapshots.size,0);assert.equal(f.document,original);
+  await assert.rejects(f.service.execute({version:1,id:randomUUID(),kind:'read-note',notePath:'../outside.md'},f.route),/exact note to read/);
+  f.setDocument(undefined as unknown as string);const missing=await f.service.execute({version:1,id:randomUUID(),kind:'read-note',notePath:'Note.md'},f.route);
+  assert.equal(missing.ok,false);assert.match(String(missing.error),/unavailable/);assert.equal(missing.pending,undefined);
+ }
 });
 test('ordinary notes use a checked native save; an intervening reply or changed write never gets overwritten',async()=>{
  const f=fixture(false),snapshot=await f.prepare();f.setDocument(f.document.replace('User tail','Typed tail'));const saved=await f.submit(snapshot,String(snapshot.original).replace('Title','Agent title'));assert.equal(saved.status,'saved');assert.match(f.document,/Agent title/);assert.match(f.document,/Typed tail/);
@@ -44,4 +58,11 @@ test('new notes and moves use native ports with exact paths and reviewed content
  const calls:unknown[]=[],service=new CheckedNoteEdits({load:async()=>undefined,save:async()=>{},read:async()=>undefined,binding:()=>undefined,commit:async()=>false,create:async(path,content)=>{calls.push({path,content});},rename:async(path,destination,expectedHash)=>{calls.push({path,destination,expectedHash});}}),route={environmentId:'machine',workspaceRoot:'/scratch',base:commandBase(randomUUID(),randomUUID())};
  const create={version:1,id:randomUUID(),kind:'create-note',notePath:'Draft/New.md',proposed:'# New note\n'};assert.equal((await service.execute(create,route)).status,'saved');await assert.rejects(service.execute({...create,notePath:'../Outside.md'},route));await assert.rejects(service.execute({...create,proposed:responseAnchor(randomUUID())},route));
  const rename={version:1,id:randomUUID(),kind:'rename-note',notePath:'Draft/New.md',destination:'Settled/0.0.398 New.md',originalHash:'a'.repeat(64)};assert.equal((await service.execute(rename,route)).notePath,rename.destination);assert.equal(calls.length,2);await assert.rejects(service.execute({...rename,originalHash:'invalid'},route));
+});
+test('a move refuses a changed note and a note with an active editor stream',()=>{
+ const note='Title\n\nUser tail\n',streaming='Title\n\n'+responseAnchor(randomUUID())+'\n\nUser tail\n';
+ assert.doesNotThrow(()=>checkMoveSource(note,contentHash(note)));
+ assert.throws(()=>checkMoveSource(note,contentHash(note+'x')),/changed before its move/);assert.throws(()=>checkMoveSource(undefined,contentHash(note)),/changed before its move/);
+ // The read-only result during a stream carries this checksum; it must not allow a move.
+ assert.throws(()=>checkMoveSource(streaming,contentHash(streaming)),/Finish the editor stream/);
 });

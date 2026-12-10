@@ -20,7 +20,7 @@ import {agentAssets,agentBundleHash} from '../agents/assets';
 import {AgentToolsSettings} from '../agents/settings';
 import {ConnectCommandHost,commandBase,type CommandFiles,type CommandRoute} from '../notes/connect-command-host';
 import {connectAgentFiles,connectCommandFiles,connectDiagnosticFiles} from '../notes/connect-command-files';
-import {CheckedNoteEdits,isNoteEditCommand,checkedStageDraft,type EditSnapshot} from '../notes/checked-note-edits';
+import {CheckedNoteEdits,isNoteEditCommand,checkedStageDraft,checkMoveSource,type EditSnapshot} from '../notes/checked-note-edits';
 import {acquireT3UnaryRpc,connectT3Rpc,T3RpcError,T3UnaryRpcOwner,type T3Api} from '../connection/t3-rpc';
 import {ThreadDisplays,isThreadCommand,type ThreadDisplayResult} from '../conversations/thread-displays';
 import type {ThreadTarget as EventTarget} from '../conversations/thread-display';
@@ -63,6 +63,7 @@ import {mergeSharedSettingsExcept} from '../storage/shared-settings';
 import {noteThreadTitle,threadTitleGeneration,type ThreadTitleGeneration} from '../conversations/thread-title';
 import {ResponseLocationModal} from '../responses/response-location-ui';
 import {obsidianFooter} from '../notes/obsidian-prompt';
+import {attachesNote,noteFileAttachment,setNoteAttachmentPost,uploadNoteFile,discardNoteUpload,clearNoteUploads,type NoteFileAttachment} from '../connection/note-attachment';
 import {isNoteContextCommand,noteContext,mergeNoteContexts,contextBindingIds,type NoteContextRecord} from '../notes/note-context';
 import {isResponseCommand,validateResponseCommand} from '../responses/response-command';
 import {installStreamBlockControls} from '../responses/stream-block-controls';
@@ -162,7 +163,11 @@ import {approvalTargets,parseApprovalUrl,clearApprovalControls,type ApprovalTarg
 import {settlementState,type ThreadSettlementJob} from '../conversations/thread-settlement';
 import {ThreadSettlementEvents} from '../conversations/thread-settlement-events';
 import {ThreadVisibility,threadHiding} from '../conversations/thread-visibility';
+type EarlyNoteUpload={environmentId:string;origin:string;file:NoteFileAttachment};
+type NoteFileUse={environmentId?:string;file?:NoteFileAttachment};
 type EditorChatContext={editor:Editor;view:MarkdownView|MarkdownFileInfo;anchor?:SelectionAnchor;canonicalAnchor?:SelectionAnchor;insertion?:CursorInsertion;referenceSelection?:boolean;initialQuestion?:string;responseId?:string;snapshot?:string;smartDocument?:string;smartScope?:Span;smartQuestion?:string};
+/** A send of selected text only: it does not carry the whole note. */
+const scopedSend=(context?:EditorChatContext,prompt?:string)=>!!(context?.anchor||context?.canonicalAnchor||context?.smartScope||context?.referenceSelection)||!!prompt?.startsWith('Selected text:\n');
 type SteeringSource={document:string;ranges:Span[]};
 type PaletteActionContext={file:TFile;editor?:EditorChatContext;insertion:CursorInsertion|null};
 interface InlineStreamingSettings {enabled:boolean;keepIntermediate:boolean;intermediateMode?:IntermediateMode;finalAnswerFormat?:FinalAnswerFormat}
@@ -210,6 +215,8 @@ export default class SendToT3 extends Plugin {
   private projectDiscovery?:ProjectDiscovery;
   private catalogScope='';
   private accountCandidates=new Map<string,PairedConnection>();
+  // Early note uploads by note path, until a send reuses or deletes them.
+  private earlyNoteUploads=new Map<string,Promise<EarlyNoteUpload|undefined>>();
   private registryNextAttempt=0;
   private registryFailures=0;
   private codebase?:CodebaseBridge;
@@ -444,6 +451,8 @@ export default class SendToT3 extends Plugin {
     const document=workspaceDocument(this.app);
     this.addCommand({id:'check-for-plugin-updates',name:'Check for plugin updates',callback:()=>void this.pluginUpdates?.check(true)});
     if(!Platform.isMobile)this.stopContentHash=await (await import('../connection/content-hash-desktop')).installDesktopContentHash();
+    setNoteAttachmentPost(async(url,body,contentType)=>({status:(await requestUrl({url,method:'POST',body,contentType,throw:false})).status}));
+    this.register?.(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();this.earlyNoteUploads.clear();});
     if(typeof this.register==='function'&&MarkdownView?.prototype)this.register(nativeResponses(this.app).installLoading(MarkdownView.prototype));
     if(typeof this.registerDomEvent==='function')this.register(watchWorkspaceDocuments(this.app,root=>{
       const review=(event:Event)=>{const detail=(event as CustomEvent<unknown>).detail;if(isRecord(detail)&&typeof detail.bindingId==='string')new ResponseLocationModal(this.app,detail.bindingId,command=>this.executeAgentCommand(command)).open();};
@@ -1646,6 +1655,9 @@ export default class SendToT3 extends Plugin {
     if(captured&&selection.trim()&&!captured.anchor)captured={...captured,anchor:captureEditorSelection(captured.editor)};
     if(captured&&!captured.anchor)captured={...captured,insertion:captured.insertion??captureCursorInsertion(captured.editor.getValue(),captured.editor.posToOffset(captured.editor.getCursor()))};
     if(captured)captured=this.canonicalChatContext(captured);
+    // A note composer is about to send this note: start its upload now. A
+    // selection composer sends only the selection.
+    if(!selection.trim()&&!scopedSend(captured))this.preUploadNote(file.path,captured?.view);
     const send=async(text:string,key:string|undefined,options:ResolvedJobOptions|undefined,destination?:ChatDestination,newThread=false)=>{
       if(options?.providerCommand==='feedback'){
         if(newThread||!destination?.threadId)throw Error('Start a Codex thread first, then choose it before sending feedback.');
@@ -1951,6 +1963,60 @@ export default class SendToT3 extends Plugin {
     return this.sendPreviews.begin(view as MarkdownView,offset);
   }
   private notePromptDocument(view:MarkdownView|MarkdownFileInfo){return nativeResponses(this.app).view(view as MarkdownView)?.canonicalDisplayed()??view.editor?.getValue()??'';}
+  /** The note's current text as the user sees it, for its file attachment.
+   * The attachment is a convenience: failing to read it never blocks a send. */
+  private async noteAttachment(path:string,source?:MarkdownView|MarkdownFileInfo):Promise<NoteFileAttachment|undefined>{
+    try{
+      const file=this.app.vault.getFileByPath(path);if(!file||file.extension!=='md')return;
+      // The pane the user sends from wins over another pane of the same note.
+      const view=source?.file?.path===path?source:this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.file?.path===path);
+      return noteFileAttachment(path,view?this.notePromptDocument(view):await this.app.vault.read(file));
+    }catch(error){logFailure('send.note-attachment.read',error,{notePath:path});return;}
+  }
+  /** Start the note upload as soon as its composer opens, to the composer's
+   * default destination, so the send reuses it. A failure only means the send
+   * uploads it again or goes without it. */
+  private preUploadNote(path:string,source?:MarkdownView|MarkdownFileInfo){
+    // Registered before it finishes, so a quick send still decides its fate.
+    const work=(async():Promise<EarlyNoteUpload|undefined>=>{
+      const target=await this.chatTarget(path,undefined,false,undefined,false);
+      const environmentId=this.connection(target.project).environmentId;
+      const attachment=environmentId?await this.noteAttachment(path,source):undefined;
+      if(!environmentId||!attachment||this.stopped)return;
+      const access=await this.inlineThreadAccess(environmentId);
+      try{
+        await uploadNoteFile(input=>access.api('/api/attachments/create-upload-url',input),access.origin,attachment);
+        return {environmentId,origin:access.origin,file:attachment};
+      }finally{await access.close?.();}
+    })().catch(error=>{logFailure('send.note-attachment.prepare',error,{notePath:path});return undefined;});
+    // A composer reopened after an edit replaces the earlier copy.
+    const prior=this.earlyNoteUploads.get(path);
+    this.earlyNoteUploads.set(path,work);
+    if(prior)this.discardUnusedUpload(path,prior,work);
+  }
+  /** A send takes the note's early upload; after dispatch it is kept only if
+   * the message used it. */
+  private takeEarlyUpload(path:string){
+    const early=this.earlyNoteUploads.get(path);this.earlyNoteUploads.delete(path);return early;
+  }
+  /** Deletes an early upload from T3 at once unless `kept` is that same file on
+   * the same machine (another machine, changed text or a send without it). */
+  private discardUnusedUpload(path:string,early:Promise<EarlyNoteUpload|undefined>,kept:Promise<NoteFileUse|undefined>){
+    void (async()=>{
+      const upload=await early;if(!upload)return;
+      const use=await kept;
+      if(use?.file&&use.environmentId===upload.environmentId&&use.file.id===upload.file.id)return;
+      const access=await this.inlineThreadAccess(upload.environmentId);
+      try{await discardNoteUpload(upload.origin,upload.file,attachmentId=>access.api('/api/attachments/delete',{attachmentId}));}
+      finally{await access.close?.();}
+    })().catch(error=>logFailure('send.note-attachment.discard',error,{notePath:path}));
+  }
+  /** The note file a dispatched message carried: T3 receives no note file for
+   * a running thread (sendDirect leaves it out). */
+  private noteFileUse(request:Request,file:NoteFileAttachment|undefined):NoteFileUse {
+    const sent=request.directPlan?.turn.message.attachments;
+    return {environmentId:request.connection.environmentId,file:file&&(!sent||sent.some(item=>item.id===file.id))?file:undefined};
+  }
   private canonicalChatContext(context:EditorChatContext):EditorChatContext {
     if(!context.anchor||context.canonicalAnchor&&context.snapshot!==undefined)return context;
     const display=context.editor.getValue(),range=selectionRange(display,context.anchor);
@@ -2057,10 +2123,12 @@ export default class SendToT3 extends Plugin {
           if(job&&!hosted&&job.path!==note?.path)throw Error('The local response is no longer attached to this editor. Reopen the note before sending.');
           const threadId=source?.threadId??remembered?.threadId;
           if(!threadId)throw Error('This response has not reached a T3 thread. Choose New thread or Existing thread…');
-          const project=source?await abortableRead(this.recoveryProject(source.projectId!,hosted?.record.request.threadEnvironmentId??job?.connection?.environmentId),signal):this.projectForNoteThread(remembered!);
+          let project=source?await abortableRead(this.recoveryProject(source.projectId!,hosted?.record.request.threadEnvironmentId??job?.connection?.environmentId),signal):this.projectForNoteThread(remembered!);
           requestAborted(signal);
-          if(isNoProjectKey(key)){const selected=await abortableRead(this.noProjectTarget(key),signal);if(projectKey(selected.project)!==projectKey(project))throw Error('This conversation belongs to another project. Choose New thread or Existing thread…');}
-          else if(key&&canonicalKey(key)!==projectKey(project))throw Error('This conversation belongs to another project. Choose New thread or Existing thread…');
+          // T3 Connect and This computer can both reach one machine, so compare machines, then keep the route the composer chose.
+          const chosen=key?await abortableRead(this.projectForKey(key),signal):project;
+          if(!chosen||!this.sameMachineProject(chosen,project))throw Error('This conversation belongs to another project. Choose New thread or Existing thread…');
+          project=chosen;
           await this.assertNoteMode(note?.path,{...this.connection(project),projectId:project.id,threadId});
           const connection=this.connection(project);
           const thread=await this.readChatThread(connection,project,threadId,signal);
@@ -2077,6 +2145,7 @@ export default class SendToT3 extends Plugin {
     // before the chooser/network waits: streaming may replace its surroundings.
     if(inline?.anchor)inline=this.canonicalChatContext(inline);
     const send=(text:string,options:{preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions})=>this.sendResolvedChat(text,note,inline,answerOnly,options);
+    if(note&&!scopedSend(inline,prompt))this.preUploadNote(note.path,inline?.view);
     const host:ChatHost=this.withSendAvailability({...this.destinationContext(note,inline),
       beginSend:options=>this.previewSend(note?.path,inline,undefined,options.inline.enabled),
       hasNewContent:note?(destination)=>this.hasSmartContent(this.app.vault.getFileByPath(note.path)!,destination,inline):undefined,
@@ -2158,8 +2227,10 @@ export default class SendToT3 extends Plugin {
     const responsePath=hosted?.record.state?.notePath??hosted?.record.request.notePath;
     if(hosted&&responsePath!==note.path)await this.checkResponseNote(id,responsePath!,note.path);
     await this.checkRecoveryBlock(id,note.path);
-    const project=await this.recoveryProject(projectId,environmentId),key=projectKey(project);
-    if(options?.expectedProjectKey&&options.expectedProjectKey!==key||options?.projectOverrideKey&&options.projectOverrideKey!==key)throw Error('Steering must use the running thread’s project.');
+    // The composer may name the same project through another route to its machine; send through that route.
+    let project=await this.recoveryProject(projectId,environmentId);
+    for(const chosen of [options?.expectedProjectKey,options?.projectOverrideKey])if(chosen&&chosen!==projectKey(project)){const selected=await this.projectForKey(chosen);if(!selected||!this.sameMachineProject(selected,project))throw Error('Steering must use the running thread’s project.');project=selected;}
+    const key=projectKey(project);
     const connection=this.connection(project);
     const current=await this.readChatThread(connection,project,threadId);
     if(!threadIsActive(current)||!responseOwnsActiveTurn(current,hosted?.record.state??job))throw Error('This response no longer owns the active turn. Reopen the chooser or explicitly choose a thread. No message was sent.');
@@ -2328,7 +2399,7 @@ export default class SendToT3 extends Plugin {
           // The send adapter can return HTTP 401 only before handing off the
           // orchestration command. The command itself returns an RPC result.
           const sendSetup=!!options?.sendTransmission&&['/api/orchestration/dispatch','/api/orchestration/launch'].includes(path);
-          const safe=payload===undefined||sendSetup||['/api/auth/websocket-ticket','/api/orchestration/turn-item','/api/assets/create-url'].includes(path);
+          const safe=payload===undefined||sendSetup||['/api/auth/websocket-ticket','/api/orchestration/turn-item','/api/assets/create-url','/api/attachments/create-upload-url'].includes(path);
           if(!(error instanceof T3HttpError)||error.status!==401||!paired.managed||!safe)throw error;
           if(options?.sendTransmission)assertSendPairing();
           await abortableRead(renew(attempted),options?.signal);requestAborted(options?.signal);
@@ -2448,7 +2519,7 @@ export default class SendToT3 extends Plugin {
       create:async(path,content)=>{if(this.app.vault.getAbstractFileByPath(path))throw Error('The new note path already exists.');await this.app.vault.create(path,content);},
       rename:async(path,destination,expectedHash)=>{
         const release=await nativeResponses(this.app).beginFinalSave(path);
-        try{const file=this.app.vault.getFileByPath(path),current=await deviceNoteIO(this.app).readNote(path);if(!file||current===undefined||contentHash(current)!==expectedHash)throw Error('The note changed before its move. Prepare it again.');if(this.app.vault.getAbstractFileByPath(destination))throw Error('The destination already exists.');await this.app.fileManager.renameFile(file,destination);}finally{release();}
+        try{const file=this.app.vault.getFileByPath(path),current=await deviceNoteIO(this.app).readNote(path);if(!file)throw Error('The note changed before its move. Prepare it again.');checkMoveSource(current,expectedHash);if(this.app.vault.getAbstractFileByPath(destination))throw Error('The destination already exists.');await this.app.fileManager.renameFile(file,destination);}finally{release();}
       },
       remember:async(path,id,before,after)=>{if(await rememberNoteEdits(this.smartData(),path,id,before,after))await this.save(true);},
     });
@@ -2739,6 +2810,7 @@ export default class SendToT3 extends Plugin {
     if(this.stopped)throw Error('The plugin has been disabled. Re-enable it before sending.');
     this.busy=true;
     const startedAt=Date.now();let request:Request|undefined;
+    let early:Promise<EarlyNoteUpload|undefined>|undefined,use:NoteFileUse|undefined;
     try{
 
       let smartCapture:SmartCapture|undefined,steeringSource:SteeringSource|undefined;
@@ -2792,7 +2864,12 @@ export default class SendToT3 extends Plugin {
       }
       if(this.stopped)throw Error('The plugin was disabled before sending.');
       const title=await this.requestTitle(connection,project,threadId,note?.path,options?.preparation);
-      request={...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(options?.inlineAgent&&note?{inlineAgentPath:note.path}:{}),...(smartCapture?{smartSend:smartCapture}:{}),...(options?.jobOptions?{jobOptions:options.jobOptions}:{}),id:options?.requestId??randomId(),project:{...project},title,prompt:text,connection,...(images?.attachments.length?{attachments:images.attachments,context:images.context}:{}),...(threadId?{threadId}:{}),...(note?{noteThread:this.noteThreadIntent(note.path,project,connection)}:{}),...this.folderLinkIntent(link)};
+      // An Inline agent edit carries its own text window around the caret.
+      const context=options?.sourceContext;
+      const noteFile=note&&attachesNote({providerCommand:!!options?.jobOptions?.providerCommand,steer:!!options?.responseId,selection:scopedSend(context,prompt),inlineAgent:!!options?.inlineAgent})?await this.noteAttachment(note.path,context?.view):undefined;
+      if(note){early=this.takeEarlyUpload(note.path);use={environmentId:connection.environmentId,file:noteFile};}
+      const attachments=[...(images?.attachments??[]),...(noteFile?[noteFile]:[])];
+      request={...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(options?.inlineAgent&&note?{inlineAgentPath:note.path}:{}),...(smartCapture?{smartSend:smartCapture}:{}),...(options?.jobOptions?{jobOptions:options.jobOptions}:{}),id:options?.requestId??randomId(),project:{...project},title,prompt:text,connection,...(attachments.length?{attachments}:{}),...(images?.attachments.length?{context:images.context}:{}),...(threadId?{threadId}:{}),...(note?{noteThread:this.noteThreadIntent(note.path,project,connection)}:{}),...this.folderLinkIntent(link)};
       if(options?.jobOptions?.context?.records?.length)request.context={version:1,records:[...(request.context?.records??[]),...structuredClone(options.jobOptions.context.records)]};
       if(note&&!options?.barePrompt)await this.prepareNoteSteering(request,note.path,preparedInput,options?.sourceContext,options?.responseId,steeringSource);
       await options?.onPrepared?.(request,preparedInput);
@@ -2800,6 +2877,7 @@ export default class SendToT3 extends Plugin {
       this.settings.pending.push(request);
       try{await this.save();logEvent('request.saved',{requestId:request.id});}catch(e){this.settings.pending=this.settings.pending.filter(r=>r!==request);throw e;}
       const accepted=await this.dispatch(request,false,false,preparing);
+      use=this.noteFileUse(request,noteFile);
       if(accepted)options?.onAccepted?.(request,accepted);
       try{
         if(options?.sourceContext?.smartQuestion)this.app.saveLocalStorage(this.chatDraftKey,'');
@@ -2807,7 +2885,7 @@ export default class SendToT3 extends Plugin {
         if(typeof draft==='string'&&draft&&(draft===prompt||prompt.endsWith(`\n\n**USER ASKS:**\n${draft}`)))this.app.saveLocalStorage(this.chatDraftKey,'');
       }catch(error){this.recordSendFailure(request,error,'draft-cleanup',startedAt);}
     }catch(e){if(request)await this.failRequest(request,e,'preparation',startedAt);else if(!(e instanceof ProjectCreationCancelled))this.recordSendFailure(undefined,e,'preparation',startedAt);if(e instanceof ProjectCreationCancelled||e instanceof RequestDeliveryError)throw e;throw new RequestDeliveryError(`${unsavedMessage(e)} No message was sent or queued.`,false,Boolean(request));}
-    finally{clearSmartSendPreparation(this.smartData());this.busy=false;}
+    finally{clearSmartSendPreparation(this.smartData());this.busy=false;if(early&&note)this.discardUnusedUpload(note.path,early,Promise.resolve(use));}
   }
   async exportDiagnostics(){
     this.memoryCheckpoint('manual');await this.diagnosticArchive?.settle();this.syncDiagnosticLogFiles();
@@ -2833,6 +2911,13 @@ export default class SendToT3 extends Plugin {
     const session=connection&&this.pairedSessions[connection.id];
     const credential=!!session&&session.environmentId===connection?.environmentId&&session.url===connection.url&&session.expiresAt>Date.now()+5000;
     return (this.projectDiscovery?.status(this.sourceKey(connection))==='available'?4:0)+(this.cloudMachines.some(machine=>machine.environmentId===connection?.environmentId&&machine.url===connection.url)?2:0)+(credential?1:0)+(connection&&localRoute(connection)?8:0);
+  }
+  /** The project a composer key names; No project resolves to that machine's project. */
+  private async projectForKey(key:string){return isNoProjectKey(key)?(await this.noProjectTarget(key)).project:[...this.projects(),...this.settings.directProjects,...this.settings.projects].find(item=>projectKey(item)===key);}
+  sameMachineProject(a:Project,b:Project){
+    if(projectKey(a)===projectKey(b))return true;
+    if(a.id!==b.id||!a.connectionId||!b.connectionId||!sameWorkspacePath(a.workspaceRoot,b.workspaceRoot))return false;
+    try{const machine=this.connection(a).environmentId;return !!machine&&machine===this.connection(b).environmentId;}catch{return false;}
   }
   connection(project:Project):Connection {
     const exact=this.settings.paired.find(connection=>connection.id===project.connectionId);
@@ -3333,6 +3418,7 @@ export default class SendToT3 extends Plugin {
     this.busy = true;
     const startedAt=Date.now();let request:Request|undefined;
     const completion = {...this.settings.completion};
+    let early:Promise<EarlyNoteUpload|undefined>|undefined,use:NoteFileUse|undefined;
     try {
 
       const savedThread=this.noteThread(file.path);
@@ -3355,8 +3441,10 @@ export default class SendToT3 extends Plugin {
       if(!smart.text.trim()){new Notice('Nothing new to send.');return;}
       const images=await this.prepareImages(smart.text,file.path,true,content);
       if(inlineView&&this.notePromptDocument(inlineView)!==content)throw Error('The note changed while preparing the send. Try again with the current text.');
+      const noteFile=noteFileAttachment(file.path,content);
+      early=this.takeEarlyUpload(file.path);use={environmentId:connection.environmentId,file:noteFile};
       const link=options?.folderLink??folderLinkForPath(this.settings.folderLinks,file.path)??{id:'manual',folderPath:'/',connectionId:project.connectionId??'',projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self:true};
-      request = {...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(smart.capture?{smartSend:smart.capture}:{}),jobOptions,id:options?.id??randomId(),project:{...project},title:await this.requestTitle(connection,project,threadId,file.path,options?.preparation),prompt:images.markdown+this.messageFooter(file.path),attachments:images.attachments,context:images.context,...(threadId?{threadId}:{}),completion:{notePath:file.path,contentHash:contentHash(content),ctime:file.stat.ctime,...completion,action:'keep'},connection,noteThread:this.noteThreadIntent(file.path,project,connection),...this.folderLinkIntent(link)};
+      request = {...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(smart.capture?{smartSend:smart.capture}:{}),jobOptions,id:options?.id??randomId(),project:{...project},title:await this.requestTitle(connection,project,threadId,file.path,options?.preparation),prompt:images.markdown+this.messageFooter(file.path),attachments:[...images.attachments,...(noteFile?[noteFile]:[])],context:images.context,...(threadId?{threadId}:{}),completion:{notePath:file.path,contentHash:contentHash(content),ctime:file.stat.ctime,...completion,action:'keep'},connection,noteThread:this.noteThreadIntent(file.path,project,connection),...this.folderLinkIntent(link)};
       if(request.prompt.length>120_000) throw new Error('The note and image context exceed T3’s 120,000-character limit. Split the note before sending.');
       const steeringSource={document:content,ranges:smart.ranges};
       if(streaming&&inlineView)await this.prepareStreamBindings(request,options?.destinations?.length?options.destinations:[file.path],undefined,options?.destinationSection,file.path,smart.text,options?.insertion,steeringSource);
@@ -3364,9 +3452,10 @@ export default class SendToT3 extends Plugin {
       await options?.onPrepared?.(request);
       this.settings.pending.push(request); await this.save();
       const sentThreadId=await this.dispatch(request,options?.quiet,true,preparing);
+      use=this.noteFileUse(request,noteFile);
       return {threadId:sentThreadId,request};
     } catch(e) {if(request)await this.failRequest(request,e,'preparation',startedAt);else this.recordSendFailure(undefined,e,'preparation',startedAt);const failure=e instanceof RequestDeliveryError?e:new RequestDeliveryError(`${unsavedMessage(e)} No message was sent or queued.`,false,Boolean(request));if(options?.throwOnError)throw failure;new Notice(`T3 Code: ${failure.message}`,12000);}
-    finally {clearSmartSendPreparation(this.smartData());finishPreview();this.busy = false;}
+    finally {clearSmartSendPreparation(this.smartData());finishPreview();this.busy = false;if(early)this.discardUnusedUpload(file.path,early,Promise.resolve(use));}
   }
   /** Resolve against the final thread and its provider turn, never the cursor.
    * Reconnecting bindings block a send until ownership is known. */
@@ -3819,7 +3908,6 @@ export class T3Settings extends PluginSettingTab {
     const block=(name:string,aliases:string[],render:(el:HTMLElement)=>void):SettingDefinition=>({name,aliases,render:setting=>{setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');render(setting.settingEl);}});
     this.plugin.cloudChanged=()=>this.refresh();
     return [
-      {type:'page',name:'Agent tools',items:this.agentDefinitions()},
       {type:'page',name:'Connection',items:this.connectionDefinitions()},
       {type:'page',name:'Replies',items:this.replyPageDefinitions()},
       {type:'page',name:'Projects',items:[block('Linked folders and project files',['Vault connection','Connect vault','Change machine','Unlink','Codebase view','Open project files'],el=>this.projectsUI(el))]},
@@ -3842,13 +3930,19 @@ export class T3Settings extends PluginSettingTab {
     const target=refocus==='code'?this.emailCodeInput:refocus==='route'?this.routeSelect:undefined;
     if(target?.isConnected)target.focus({preventScroll:true});
   }
-  private agentDefinitions():Array<SettingsRow>{return [
-    {name:'Agent tools',aliases:['MCP','Skill','Set up agent','Safe note editing'],render:setting=>{
-      setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');
-      this.agentTools??=new AgentToolsSettings({prepare:(id,runtime)=>this.plugin.agentToolsPrepare(id,runtime),machines:()=>this.plugin.agentToolMachines(),inspect:id=>this.plugin.agentToolsInspect(id),install:(id,provider,runtime)=>this.plugin.agentToolsInstall(id,provider,runtime),remove:(id,provider)=>this.plugin.agentToolsRemove(id,provider),status:(id,provider)=>this.plugin.agentToolsStatus(id,provider)});
-      this.agentTools.render(setting.settingEl);
-    }},
-  ];}
+  private agentToolsSettings(){
+    return this.agentTools??=new AgentToolsSettings({prepare:(id,runtime)=>this.plugin.agentToolsPrepare(id,runtime),machines:()=>this.plugin.agentToolMachines(),inspect:id=>this.plugin.agentToolsInspect(id),install:(id,provider,runtime)=>this.plugin.agentToolsInstall(id,provider,runtime),remove:(id,provider)=>this.plugin.agentToolsRemove(id,provider),status:(id,provider)=>this.plugin.agentToolsStatus(id,provider)});
+  }
+  /** One flow: an explicit connection action also sets up agent tools on the
+   * connected computers. Background reconnects never call this. */
+  private async setupAgentTools(){
+    if(!this.plugin.agentToolMachines().length)return;
+    await this.agentToolsSettings().connect();
+  }
+  private agentRow():SettingsRow{return {name:'Agent note editing',aliases:['Agent tools','MCP','Connect MCP','Skill','Set up agent','Safe note editing'],render:setting=>{
+    setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');
+    this.agentToolsSettings().render(setting.settingEl);
+  }};}
   hide(){this.agentTools?.dispose();this.threadVisibilityStatuses.clear();this.clearEmailCode();}
   private clearEmailCode(){this.emailCode={login:null,value:''};this.emailCodeInput=undefined;}
   refreshThreadVisibilityStatus(){
@@ -3859,7 +3953,7 @@ export class T3Settings extends PluginSettingTab {
       else if(status.textContent!==text)status.textContent=text;
     }
   }
-  private connectionDefinitions():Array<SettingsRow>{return [{name:'Connections',aliases:['Sign in','T3 account email','Email verification code','Refresh connections','Sign out'],render:setting=>{setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');this.connectionSection=setting.settingEl;this.connectionUI(setting.settingEl);}}];}
+  private connectionDefinitions():Array<SettingsRow>{return [{name:'Connections',aliases:['Sign in','T3 account email','Email verification code','Refresh connections','Sign out'],render:setting=>{setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');this.connectionSection=setting.settingEl;this.connectionUI(setting.settingEl);}},this.agentRow()];}
   private connectionSection:HTMLElement|undefined;
   // A redraw keeps the typed code until a new code request replaces the login.
   private emailCode:{login:unknown;value:string}={login:null,value:''};
@@ -3897,7 +3991,7 @@ export class T3Settings extends PluginSettingTab {
       new Setting(el).setName('Connection name').setDesc(this.selectedMachine?'Adding a route to '+this.selectedMachine.name:'Optional. The T3 environment name is used when blank.').addText(input=>input.setValue(this.pairingDraft.name).onChange(value=>this.pairingDraft.name=value));
       new Setting(el).setName('T3 address or pairing link').setDesc(method==='https'?'A reachable HTTPS address, including Tailscale HTTPS.':'The forwarded or local T3 address on this device.').addText(input=>{input.inputEl.type='password';input.inputEl.autocomplete='off';input.setPlaceholder(method==='local'?'http://127.0.0.1:3773':method==='ssh'?'http://127.0.0.1:PORT':'https://computer.tailnet.ts.net').setValue(this.pairingDraft.address|| (method==='local'?'http://127.0.0.1:3773':'')).onChange(value=>this.pairingDraft.address=value);});
       new Setting(el).setName('Pairing code').setDesc('Leave blank when the pairing link already includes it. Credentials stay on this device.').addText(input=>{input.inputEl.type='password';input.inputEl.autocomplete='off';input.onChange(value=>this.pairingDraft.code=value);});
-      new Setting(el).addButton(button=>button.setButtonText('Pair and discover projects').setCta().onClick(async()=>{button.setDisabled(true);try{await p.pairConnection(this.pairingDraft.name,this.pairingDraft.address||(method==='local'?'http://127.0.0.1:3773':''),this.pairingDraft.code,this.selectedMachine?.environmentId,method);this.pairingDraft={name:'',address:'',code:''};this.selectedMachine=null;this.refresh();new Notice('Connected. Projects and agent tools are available.');}catch(error){new Notice(message(error),12000);button.setDisabled(false);}}));
+      new Setting(el).addButton(button=>button.setButtonText('Pair and discover projects').setCta().onClick(async()=>{button.setDisabled(true);try{await p.pairConnection(this.pairingDraft.name,this.pairingDraft.address||(method==='local'?'http://127.0.0.1:3773':''),this.pairingDraft.code,this.selectedMachine?.environmentId,method);this.pairingDraft={name:'',address:'',code:''};this.selectedMachine=null;this.refresh();new Notice('Connected. Setting up agent tools…');}catch(error){new Notice(message(error),12000);button.setDisabled(false);return;}await this.setupAgentTools();}));
     }
     const groups=p.connectionGroups();
     if(!groups.length){new Setting(el).setName('No connected environments').setDesc('Connect locally, sign in to T3 Connect, or pair a remote address above.');return;}
@@ -3916,7 +4010,7 @@ export class T3Settings extends PluginSettingTab {
     if(p.nativeAccount||!p.emailLogin)this.clearEmailCode();
     new Setting(el).setName(p.nativeAccount?'T3 account':p.signInExpired?'Refresh authentication':'Sign in to T3').setDesc(p.nativeAccount?'Credentials stay on this device. Directly paired routes do not require this sign-in.':p.signInExpired?REAUTHENTICATE_MESSAGE:'Enable T3 Connect in T3 Code, then sign in here to discover computers.');
     if(p.nativeAccount){
-      new Setting(el).setName(p.nativeAccount.identity).setDesc(p.connecting?'Connecting computers and discovering projects…':'Signed in. Connections renew automatically.').addButton(b=>b.setButtonText('Refresh connections').setDisabled(p.connecting).onClick(async()=>{try{await p.refreshMachines();}catch(e){p.cloudError=message(e);}this.refresh();})).addButton(b=>b.setButtonText('Sign out').onClick(async()=>{await p.signOutCloud();this.refresh();}));
+      new Setting(el).setName(p.nativeAccount.identity).setDesc(p.connecting?'Connecting computers and discovering projects…':'Signed in. Connections renew automatically.').addButton(b=>b.setButtonText('Refresh connections').setDisabled(p.connecting).onClick(async()=>{try{await p.refreshMachines();}catch(e){p.cloudError=message(e);this.refresh();return;}this.refresh();if(!p.cloudError)await this.setupAgentTools();})).addButton(b=>b.setButtonText('Sign out').onClick(async()=>{await p.signOutCloud();this.refresh();}));
       if(p.connecting)new Setting(el).setDesc('Connecting to T3 and syncing project information…');
       else if(!p.connectionSyncComplete)new Setting(el).setDesc('Connection setup has not completed. Refresh connections to try again.');
       else if(!p.cloudMachines.length)new Setting(el).setDesc('No T3 computers are available yet. Enable T3 Connect on a computer, then refresh.');
@@ -3927,7 +4021,7 @@ export class T3Settings extends PluginSettingTab {
       new Setting(el).setDesc(`Enter the six-digit verification code sent by T3 to ${p.emailLogin.email}.`);
       if(this.emailCode.login!==p.emailLogin)this.emailCode={login:p.emailLogin,value:''};
       const draft=this.emailCode;new Setting(el).setName('Email verification code').addText(t=>{t.inputEl.type='password';t.inputEl.inputMode='numeric';t.inputEl.autocomplete='one-time-code';t.inputEl.maxLength=6;this.emailCodeInput=t.inputEl;t.setPlaceholder('6-digit code').setValue(draft.value).onChange(v=>draft.value=v);});
-      new Setting(el).addButton(b=>b.setButtonText(p.emailSignInPending==='verifying'?'Verifying and connecting…':'Verify and connect').setDisabled(!!p.emailSignInPending||p.signInRetryAt>Date.now()).setCta().onClick(async()=>{try{await p.finishEmailSignIn(draft.value);}catch{/* The sign-in owner reports errors. */}})).addButton(b=>b.setButtonText('Cancel').onClick(()=>p.cancelCloudLogin()));
+      new Setting(el).addButton(b=>b.setButtonText(p.emailSignInPending==='verifying'?'Verifying and connecting…':'Verify and connect').setDisabled(!!p.emailSignInPending||p.signInRetryAt>Date.now()).setCta().onClick(async()=>{try{await p.finishEmailSignIn(draft.value);}catch{/* The sign-in owner reports errors. */return;}if(p.nativeAccount&&!p.cloudError)await this.setupAgentTools();})).addButton(b=>b.setButtonText('Cancel').onClick(()=>p.cancelCloudLogin()));
     }else{
       if(p.cloudAccount)new Setting(el).setDesc('Verify your email once to upgrade from address discovery to automatic connections. Existing manual pairings keep working.');
       let email=p.signInEmail||(p.cloudAccount?.identity.includes('@')?p.cloudAccount.identity:'');

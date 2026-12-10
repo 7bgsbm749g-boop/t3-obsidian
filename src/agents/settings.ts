@@ -1,11 +1,11 @@
 import {Notice,Setting} from 'obsidian';
 import {scheduleTimeout,cancelTimeout} from '../shared/clock';
 import {toError} from '../shared/values';
-import {AgentFleet,type FleetHost} from './fleet';
+import {AgentFleet,fleetSummary,type FleetHost} from './fleet';
 export type AgentToolsHost=FleetHost;
 /** Status reads run in the background. Only explicit buttons change setup. */
 export class AgentToolsSettings {
-  private fleet:AgentFleet;private busy=false;private checking=false;private element?:HTMLElement;
+  private fleet:AgentFleet;private busy=false;private again=false;private checking=false;private element?:HTMLElement;
   private expanded=new Set<string>();private notified='';private timer?:ReturnType<typeof scheduleTimeout>;private lastScan=0;
   constructor(host:AgentToolsHost){this.fleet=new AgentFleet(host);}
   dispose(){if(this.timer!==undefined)cancelTimeout(this.timer);this.element=undefined;}
@@ -19,46 +19,57 @@ export class AgentToolsSettings {
     details.addEventListener('toggle',()=>{if(details.open)this.expanded.add(name);else this.expanded.delete(name);});
     return details;
   }
+  /** Explicit setup after the user connects a computer, or a retry. Only user
+   * actions call this; background checks never change agent settings. */
+  connect(){return this.run('connect');}
+  private async run(kind:'connect'|'disconnect'){
+    // A computer connected during a setup gets its own setup afterwards.
+    if(this.busy){if(kind==='connect')this.again=true;return;}this.busy=true;this.refresh();
+    try{await this.fleet.run(kind);this.lastScan=Date.now();}catch(error){new Notice(toError(error).message,12000);}
+    finally{this.busy=false;this.refresh();}
+    if(this.again){this.again=false;await this.run('connect');}
+  }
   render(el:HTMLElement){
     this.element=el;el.empty();if(this.timer!==undefined)cancelTimeout(this.timer);
     new Setting(el).setName('Agent note editing').setHeading();
     const machines=this.fleet.snapshot,targets=machines.flatMap(machine=>machine.targets);
-    const active=targets.filter(target=>target.available!==false);
-    const configured=active.filter(target=>target.installed&&!target.needsUpdate&&!target.error&&!target.custom).length;
-    const needed=active.filter(target=>!target.custom&&(!target.installed||target.needsUpdate||target.error)).length;
-    const unresolved=machines.some(machine=>machine.error||machine.unsupported.length>0)||targets.some(target=>target.custom||target.error);
-    const state=!this.lastScan?'checking':needed||unresolved?'needed':active.length?'ready':'empty';
+    const summary=fleetSummary(machines),{configured}=summary;
+    const state=!this.lastScan?'checking':summary.state;
+    const setups=(count:number)=>`${count} agent ${count===1?'setup':'setups'}`;
     const status=el.createDiv({cls:'t3-agent-status'});status.dataset.state=state;status.setAttribute('role','status');status.setAttribute('aria-live','polite');
-    status.createEl('strong',{text:state==='checking'?'Checking MCP setup…':state==='needed'?'MCP setup needs attention':state==='ready'?'MCP is configured':machines.length?'No available agents found in T3':'Connect a T3 computer in the Connection section'});
-    status.createEl('p',{text:state==='needed'?'Connect MCP to set up agent note editing on your connected computers. Existing setups are kept.':state==='ready'?`${configured} agent ${configured===1?'setup':'setups'} across ${machines.length} ${machines.length===1?'computer':'computers'}. Start a new agent session after setup.`:'Checks run automatically while this section is open.'});
-    const run=async(kind:'connect'|'disconnect')=>{
-      if(this.busy)return;this.busy=true;this.refresh();
-      try{await this.fleet.run(kind);this.lastScan=Date.now();}catch(error){new Notice(toError(error).message,12000);}
-      finally{this.busy=false;this.refresh();}
-    };
-    new Setting(el).setName('MCP connection').setDesc('Applies to all connected computers and available agents. Does not disconnect your T3 account or stop current sessions.')
-      .addButton(button=>button.setButtonText('Connect MCP').setCta().setDisabled(this.busy||this.checking||!needed&&!machines.some(machine=>machine.error||!machine.manual)).onClick(()=>run('connect')))
-      .addButton(button=>button.setButtonText('Disconnect MCP').setDisabled(this.busy||this.checking||!targets.some(target=>target.owned)).onClick(()=>run('disconnect')));
-    if(this.busy)el.createEl('p',{text:'Updating MCP setup…',cls:'t3-agent-progress'});
+    status.createEl('strong',{text:state==='checking'?'Checking agent tools…':state==='needed'?'Agent tools need attention':state==='unchecked'?'Some computers could not be checked':state==='ready'?'Agent tools are set up':machines.length?'No available agents found in T3':'Connect a T3 computer above'});
+    status.createEl('p',{text:state==='needed'?'Set up agent tools to fix the items below. Existing setups are kept.':state==='unchecked'?(configured?`${setups(configured)} configured on the computers that answered. `:'')+'When the computers below are online and signed in, set up agent tools again.':state==='ready'?`${setups(configured)} across ${machines.length} ${machines.length===1?'computer':'computers'}. Start a new agent session after setup.`:machines.length?'Checks run automatically while this section is open.':'Connecting a computer also sets up its agents so they can read and edit notes.'});
+    if(state==='needed'||state==='unchecked'){
+      const list=status.createEl('ul');for(const issue of summary.issues.slice(0,6))list.createEl('li',{text:issue});
+      if(summary.issues.length>6)status.createEl('p',{text:`${summary.issues.length-6} more in Computers and agents.`});
+    }
+    // Connecting a computer sets up its agents. This button only retries, for
+    // example after an offline computer returns or for existing connections.
+    if(this.busy)el.createEl('p',{text:'Setting up agent tools…',cls:'t3-agent-progress'});
+    else if(state!=='checking'&&(state==='needed'||state==='unchecked'||machines.some(machine=>!machine.manual)))
+      new Setting(el).setDesc('Applies to all connected computers and available agents. Does not change your T3 connections or stop current sessions.')
+        .addButton(button=>button.setButtonText('Set up agent tools').setCta().setDisabled(this.checking).onClick(()=>{void this.run('connect');}));
     if(machines.length){
       const details=this.details(el,'Computers and agents');
       for(const machine of machines){
         new Setting(details).setName(machine.name).setDesc(machine.error??(machine.targets.length?`${machine.targets.filter(target=>target.installed&&!target.custom).length} of ${machine.targets.length} configured`:'No enabled, installed agents found.'));
-        for(const target of machine.targets)details.createEl('p',{text:`${target.provider.name}: ${target.error??(target.available===false?'Disabled or unavailable; Disconnect MCP can remove the retained setup.':target.custom?'Existing custom setup kept; connection not verified.':target.needsUpdate?'Update available':target.installed?'Configured'+(target.lastConnected?' · An agent has loaded the tools.':' · Start a new session to load the tools.'):'Needs setup')}`,cls:target.error?'t3-error':undefined});
+        for(const target of machine.targets)details.createEl('p',{text:`${target.provider.name}: ${target.error??(target.available===false?'Disabled or unavailable; Remove agent tools can remove the retained setup.':target.custom?'Existing custom setup kept; connection not verified.':target.needsUpdate?'Update available':target.installed?'Configured'+(target.lastConnected?' · An agent has loaded the tools.':' · Start a new session to load the tools.'):'Needs setup')}`,cls:target.error?'t3-error':undefined});
         for(const target of machine.unsupported)details.createEl('p',{text:`${target.name}: automatic setup is not available for this harness yet.`,cls:'t3-agent-warning'});
       }
       details.createEl('p',{text:'The tools use Python 3.10 or later on the T3 computer. Custom or conflicting settings need review and are never replaced.'});
     }
-    const advanced=this.details(el,'Advanced');
+    const advanced=this.details(el,'Advanced agent setup');
+    new Setting(advanced).setName('Remove agent tools').setDesc('Removes only this plugin’s agent setup. Current sessions keep running and your T3 connections stay.')
+      .addButton(button=>button.setButtonText('Remove').setDisabled(this.busy||this.checking||!targets.some(target=>target.owned)).onClick(()=>{void this.run('disconnect');}));
     new Setting(advanced).setName('Manual setup').setHeading();
-    advanced.createEl('p',{text:'For other MCP clients or a custom agent configuration, use the server definition for the computer where the agent runs. Connect MCP prepares these files. Keep your other servers and approve only this server in your agent.'});
+    advanced.createEl('p',{text:'For other MCP clients or a custom agent configuration, use the server definition for the computer where the agent runs. Setting up agent tools prepares these files. Keep your other servers and approve only this server in your agent.'});
     for(const machine of machines){
-      new Setting(advanced).setName(machine.name).setDesc(machine.manual?machine.manual.path:'Use Connect MCP when this computer is online to prepare the shared tools.');
+      new Setting(advanced).setName(machine.name).setDesc(machine.manual?machine.manual.path:'Set up agent tools when this computer is online to prepare the shared tools.');
       if(machine.manual){const config=advanced.createEl('textarea',{cls:'t3-agent-config'});config.readOnly=true;config.value=machine.manual.config;config.setAttribute('aria-label',machine.name+' MCP configuration');}
     }
     advanced.createEl('p',{text:'Python 3.10 or later must be available on that computer. Add the definition using your harness’s MCP settings, then start a new agent session. This prepares the same editing tools and skill.'});
     const signature=machines.flatMap(machine=>machine.targets.filter(target=>target.available!==false&&!target.custom&&!target.installed).map(target=>machine.id+':'+target.provider.id)).sort().join('|');
-    if(signature&&signature!==this.notified){this.notified=signature;new Notice('MCP is not set up for all connected agents. Use Connect MCP in the Agent tools settings.',8000);}
+    if(signature&&signature!==this.notified&&!this.busy){this.notified=signature;new Notice('Agent tools are not set up for all connected agents. Use Set up agent tools in Connection settings.',8000);}
     const scan=async()=>{
       if(this.busy||this.checking||!this.element?.isConnected)return;this.checking=true;
       const before=JSON.stringify(this.fleet.snapshot);let changed=!this.lastScan;

@@ -64,6 +64,48 @@ class AgentMcpTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mcp.call_tool('create_note', dict(vault='Lab', notePath='A.md', proposed='x', token='exfiltrate'), '/test')
 
+    def test_read_note_is_a_plain_read_and_falls_back_on_an_older_plugin(self):
+        request = '73e8f114-bf46-49e7-9560-482ed8128c5f'
+        with patch.object(mcp, 'select_client', return_value=None), patch.object(mcp, 'send_command') as send:
+            result = json.loads(mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')['content'][0]['text'])
+        self.assertEqual((result['ok'], result['id']), (False, request))
+        self.assertIn('No matching Obsidian client', result['error'])
+        send.assert_not_called()
+        live = patch.object(mcp, 'select_client', return_value=(Path('/test'), dict(clientId='phone-id', vaultId='vault-id')))
+        live.start()
+        self.addCleanup(live.stop)
+        self.assertTrue(mcp.BY_NAME['read_note']['annotations']['readOnlyHint'])
+        with patch.object(mcp, 'send_command', return_value=dict(id=request, ok=True, notePath='A.md', content='text', hash='h', activeReplyIds=[])) as send:
+            result = mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')
+        self.assertFalse(result['isError'])
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(send.call_args.args[1], dict(version=1, id=request, kind='read-note', notePath='A.md'))
+        old = [dict(id=request, ok=False, error=mcp.OLD_KIND), dict(ok=True, notePath='A.md', original='text', originalHash='h', readOnly=True, protectedReplyIds=['reply'])]
+        with patch.object(mcp, 'send_command', side_effect=old) as send:
+            result = json.loads(mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')['content'][0]['text'])
+        fallback = send.call_args_list[1].args[1]
+        self.assertEqual(fallback['kind'], 'prepare-note-edit')
+        self.assertNotEqual(fallback['id'], request)
+        self.assertEqual((result['content'], result['hash'], result['activeReplyIds'], result['id']), ('text', 'h', ['reply'], request))
+        for refusal in [dict(id=request, ok=False, error='The note is unavailable on this client. Check the exact path.'), dict(id=request, ok=False, pending=True, error=mcp.OLD_KIND), None]:
+            with self.subTest(refusal=refusal), patch.object(mcp, 'send_command', return_value=refusal) as send:
+                self.assertTrue(mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')['isError'])
+                self.assertEqual(send.call_count, 1)
+        stream = [dict(id=request, ok=False, error=mcp.OLD_KIND), dict(id='derived', ok=False, pending=True, error=mcp.OLD_STREAM + ' If this is your reply, finish the turn.')]
+        with patch.object(mcp, 'send_command', side_effect=stream):
+            result = json.loads(mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')['content'][0]['text'])
+        self.assertEqual((result['id'], result['ok']), (request, False))
+        self.assertIn('older than 0.0.471', result['error'])
+        unconfirmed = [dict(id=request, ok=False, error=mcp.OLD_KIND), dict(id='derived', ok=False, pending=True, error='No command result was confirmed.')]
+        with patch.object(mcp, 'send_command', side_effect=unconfirmed):
+            result = json.loads(mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')['content'][0]['text'])
+        self.assertEqual((result['id'], result['pending']), (request, True))
+        with patch.object(mcp, 'send_command', side_effect=old) as send:
+            mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')
+        self.assertEqual([(call.kwargs['client_id'], call.kwargs['vault_id']) for call in send.call_args_list], [('phone-id', 'vault-id')] * 2)
+        with self.assertRaisesRegex(ValueError, 'requestId must be a UUID'):
+            mcp.call_tool('read_note', dict(vault='Lab', requestId='read-1', notePath='A.md'), '/test')
+
     def test_client_listing_never_returns_capability_tokens(self):
         with patch.object(mcp, 'select_client', return_value=[(Path('/test'), dict(vaultName='Lab', clientId='client', token='secret'))]):
             result = mcp.call_tool('connected_clients', dict(vault='Lab'), '/test')
@@ -88,6 +130,7 @@ class AgentMcpTests(unittest.TestCase):
             self.assertIn('submit_note_edit', [item['name'] for item in replies[1]['result']['tools']])
             self.assertIn('stream_thread', [item['name'] for item in replies[1]['result']['tools']])
             self.assertIn('thread_streams', [item['name'] for item in replies[1]['result']['tools']])
+            self.assertIn('read_note', [item['name'] for item in replies[1]['result']['tools']])
             self.assertEqual(replies[0]['result']['instructions'], (destination / 'SKILL.md').read_text())
             self.assertEqual(replies[2]['result']['contents'][0]['text'], (destination / 'SKILL.md').read_text())
             self.assertTrue(replies[3]['result']['isError'])
