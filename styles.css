@@ -921,6 +921,29 @@ a.send-to-t3-subagent:focus-visible { outline:2px solid var(--interactive-accent
 .t3-note-inbox-drop-target.is-over { color:var(--interactive-accent); border-color:var(--interactive-accent); background:var(--background-modifier-hover); }
 
 .t3-composer-launcher { position: absolute; z-index: 5; right: var(--size-4-4); bottom: calc(var(--size-4-4) + env(safe-area-inset-bottom, 0px)); border-radius: 50%; background: var(--background-primary); box-shadow: var(--shadow-s); }
+.cm-tooltip.t3-selection-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+}
+.cm-tooltip.t3-selection-actions[hidden] { display: none; }
+.t3-selection-actions button.clickable-icon {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  min-height: 28px;
+  padding: 3px 7px;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  white-space: nowrap;
+  box-shadow: none;
+}
+.t3-selection-actions svg { display: block; width: 14px; height: 14px; }
 .send-to-t3-panel-host .t3-composer-launcher { z-index: 12; }
 .modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-bottom: 3.5rem; }
 .t3-composer-activity { max-height: min(28vh, 12rem); overflow: auto; margin: 0 var(--size-4-2); border-inline-start: 2px solid var(--interactive-accent); padding-inline-start: var(--size-4-2); }

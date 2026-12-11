@@ -1,9 +1,12 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseHTML} from 'linkedom';
+import {EditorState,StateField} from '@codemirror/state';
+import {showTooltip} from '@codemirror/view';
 import * as threadStream from '../src/conversations/thread-stream';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
+const editorInfoField=StateField.define({create:()=>({file:{path:'Synthetic.md',extension:'md'}}),update:info=>info});
 const compiled=build({entryPoints:['src/conversations/sidebar-thread-view.ts'],bundle:true,platform:'browser',format:'cjs',write:false,external:['./thread-stream']});
 async function fixture(kind='thread',parentRunning=false){
  const {document,window}=parseHTML('<html><body></body></html>');
@@ -17,7 +20,7 @@ async function fixture(kind='thread',parentRunning=false){
  let saves=0;
  const app:any={workspace:{requestSaveLayout(){saves++;},getActiveViewOfType(){},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[],opened:any[]=[];
  class FileReader {result='data:image/png;base64,YWJj';onload?:()=>void;onloadend?:()=>void;readAsDataURL(){this.onload?.();this.onloadend?.();}abort(){}}
- runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,Modal:class{},Setting:class{},setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),console,setTimeout,clearTimeout,performance,URL,URLSearchParams,AbortController,document,FileReader,TextEncoder});
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,editorInfoField,getLanguage:()=> 'zh',Modal:class{},Setting:class{},setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),console,setTimeout,clearTimeout,performance,URL,URLSearchParams,AbortController,document,FileReader,TextEncoder});
  const contentEl=document.createElement('div');document.body.appendChild(contentEl);
  let serial=0,fail=false;
  const owner:any={host:{uuid:()=>`id-${++serial}`,projects:()=>[]},watch:(_id:any,_access:any,callbacks:any)=>{const entry={id:_id,callbacks,stopped:false};watches.push(entry);if(_id==='parent')queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:0,thread:{id:'parent',projectId:'project',title:'Source conversation',messages:[],activities:[],session:{status:parentRunning?'running':'ready',activeTurnId:parentRunning?'parent-run':null}}}}));return {stop:()=>{entry.stopped=true;}};},transport:{snapshot:async(target:any)=>({thread:{id:target.threadId,projectId:'project',title:'Parent',messages:[],activities:[],...(parentRunning?{session:{status:'running',activeTurnId:'parent-run'}}:{})}}),send:async(...args:any[])=>{sent.push(args);if(fail)throw Error('Unconfirmed');}},report:(error:Error)=>notices.push(error.message)};
@@ -87,6 +90,38 @@ test('New chat from the sidebar uses the active note even while the sidebar has 
  const owner=new f.exports.SidebarThreads(f.app,{},host);(f.view as any).owner=owner;
  f.contentEl.querySelector<HTMLButtonElement>('[aria-label="New chat"]')!.click();await new Promise(resolve=>setTimeout(resolve,0));
  assert.equal(draftState.state.target,undefined);assert.equal(draftState.state.notePath,path);assert.equal(draftState.state.project.key,project.key);
+});
+test('selecting note text adds only that excerpt to the visible sidebar draft',async()=>{
+ const f=await fixture(),project={key:'project',label:'Project',projectId:'project',environmentId:'env'};
+ f.owner.host.projects=()=>[project];
+ await f.view.setState({project,draft:'My question',settings:{modelSelection:{instanceId:'codex',model:'model'}}},{});
+ const other=await fixture();other.input('Other draft');
+ const rightSplit={},leaf={view:f.view,getRoot:()=>rightSplit},hiddenLeaf={view:other.view,getRoot:()=>rightSplit};
+ f.contentEl.getClientRects=()=>[{}] as unknown as DOMRectList;other.contentEl.getClientRects=()=>[] as unknown as DOMRectList;
+ const revealed:unknown[]=[];
+ Object.assign(f.app.workspace,{rightSplit,getLeavesOfType:(type:string)=>type==='t3-thread'?[hiddenLeaf,leaf]:[],revealLeaf:async(value:unknown)=>{revealed.push(value);}});
+ const input=f.contentEl.querySelector('textarea')!;
+ input.setRangeText=(text:string,start:number=0,end:number=input.value.length)=>{input.value=input.value.slice(0,start)+text+input.value.slice(end);};
+ let extension:unknown;
+ const plugin={registerView(){},addCommand(){},registerEditorExtension(value:unknown){extension=value;}};
+ new f.exports.SidebarThreads(f.app,plugin,f.owner.host).install();
+ const excerpt='First line\n\nLast line',prefix='Outside the selection\n';
+ const contentDOM=f.window.document.createElement('div');
+ const state=EditorState.create({doc:prefix+excerpt,extensions:[editorInfoField,extension as ReturnType<typeof showTooltip.compute>]});
+ assert.equal(state.facet(showTooltip).filter(Boolean).length,0);
+ const selected=state.update({selection:{anchor:prefix.length+excerpt.length,head:prefix.length}}).state;
+ const tooltip=selected.facet(showTooltip).find(Boolean)!;
+ const {dom}=tooltip.create({state:selected,dom:f.contentEl,contentDOM,root:{activeElement:contentDOM}} as any);
+ assert.equal(dom.hidden,false);
+ const quote=dom.querySelector('button')!;
+ assert.equal(quote.textContent,'引用');quote.click();
+ await new Promise(resolve=>setTimeout(resolve,0));
+ assert.deepEqual(revealed,[leaf]);
+ assert.deepEqual(f.notices,[]);
+ assert.equal(input.value,f.view.getState().draft);
+ assert.equal(f.view.getState().draft,'My question\n\n来源：[[Synthetic.md]]（第 2 行）\n\n> First line\n>\n> Last line\n\n');
+ assert.equal(other.view.getState().draft,'Other draft');
+ assert.equal(f.sent.length,0);
 });
 test('New chat falls back to project selection when the note project is unavailable',async()=>{
  const f=await fixture(),path='11 个人思考/当前笔记.md',project={key:'available-project',label:'Available project',projectId:'project',environmentId:'env',workspaceRoot:'/vault'};
