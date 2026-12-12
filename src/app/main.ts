@@ -117,7 +117,7 @@ import {ensureVaultIdentityRecord} from './vault-identity';
 import { collectImages, imageReferenceDefinitions, MAX_IMAGE_BYTES } from '../notes/images';
 import {vaultHost,loadVaultHost,mergeVaultHost,type VaultHost} from './vault-host';
 import {ensureNoProject,verifiedNoProject,NO_PROJECT,isNoProjectKey,noProjectKey,noProjectMachine} from '../projects/no-project';
-import {machineRoute,noProjectEnvironment} from '../projects/no-project-machine';
+import {machineRoute,pickNoProjectRoute} from '../projects/no-project-machine';
 import {CompletionSettings,CompletionJob,contentHash} from '../responses/completion';
 import {Connection,Project,Request,RequestDeliveryError,acceptedRequestThread,parseProjects,runBridge,prepareSend,sendRequest,configureBridge,retiredConnection,projectKey,projectLabel} from './bridge';
 import {loadFolderLinks,upsertFolderLink,folderLinkForPath,sameWorkspacePath,type FolderLink} from '../projects/folder-link';
@@ -2622,11 +2622,8 @@ export default class SendToT3 extends Plugin {
   /** Routes in Connection settings order: the order the user set, then the best available. */
   private orderedPaired(){return orderedRoutes(this.settings.paired,this.routeOrder,c=>this.connectionScore(c));}
   /** The route for No project: T3's machine choice, reached through that machine's first route. */
-  private defaultNoProjectMachine():string|undefined{
-    const routes=this.orderedPaired(),host=this.vaultConnection(),environment=noProjectEnvironment(routes,this.noProjectChoice,host?.environmentId);
-    // A vault machine that is not connected keeps its own ID, so the send asks to reconnect it.
-    return environment?machineRoute(routes,environment)?.id??(environment===host?.environmentId?host.connectionId||undefined:undefined):undefined;
-  }
+  private defaultNoProjectMachine():string|undefined{return this.noProjectDefault().id;}
+  private noProjectDefault(){return pickNoProjectRoute(this.orderedPaired(),this.noProjectChoice,this.vaultConnection());}
   /** The route a No project key names. A saved route ID names its machine, so use that machine's first route. */
   private noProjectRoute(key:string):string|undefined{
     const machine=noProjectMachine(key);if(!machine)return this.defaultNoProjectMachine();
@@ -2635,7 +2632,7 @@ export default class SendToT3 extends Plugin {
   }
   private knowNoProject(environmentId:string,id:string){if(this.noProjectIds[environmentId]===id)return;this.noProjectIds={...this.noProjectIds,[environmentId]:id};void this.saveDeviceState().catch(error=>logFailure('device.save',error));}
   /** T3's own No project, known this session or saved on this device; the menu lists it as No project. */
-  private isNoProject(project:Project){return [...this.noProjectProjects.values()].some(item=>item.id===project.id)||this.noProjectIds[this.settings.paired.find(c=>c.id===project.connectionId)?.environmentId??'']===project.id;}
+  private isNoProject(project:Project){return this.noProjectIds[this.settings.paired.find(c=>c.id===project.connectionId)?.environmentId??'']===project.id;}
   private rememberNoProjectMachine(id:string){
     const environment=this.settings.paired.find(connection=>connection.id===id)?.environmentId??(id.startsWith('environment:')?id.slice(12):undefined);
     if(!environment||environment===this.noProjectChoice)return;
@@ -2659,6 +2656,8 @@ export default class SendToT3 extends Plugin {
     }
   }
   private async noProjectTarget(key=NO_PROJECT,interactive=true):Promise<{project:Project;link:FolderLink}>{
+    // A guessed machine is remembered once used, so a later change in route scores cannot move the send.
+    const guessed=!noProjectMachine(key)&&this.noProjectDefault().guessed;
     let machine=this.noProjectRoute(key);
     if(machine==='local'){machine=this.settings.paired.find(connection=>localRoute(connection))?.id;if(!machine)throw Error('Pair the selected local T3 machine through T3 Connect.');}
     if(!machine){
@@ -2681,6 +2680,7 @@ export default class SendToT3 extends Plugin {
       this.noProjectProjects.set(paired.id,project);this.noProjectIdentities.set(paired.id,identity);this.knowNoProject(paired.environmentId,project.id);
     }
     this.settings.directProjects=[...this.settings.directProjects.filter(item=>projectKey(item)!==projectKey(project)),{...project}];
+    if(guessed)this.rememberNoProjectMachine(paired.id);
     return {project,link:{id:'no-project',folderPath:'/',connectionId:paired.id,projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self:false,environmentId:paired.environmentId}};
   }
   private async newProjectTarget(notePath?:string,interactive=true,machineId?:string):Promise<{project:Project;link:FolderLink}>{

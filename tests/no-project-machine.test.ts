@@ -3,23 +3,30 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {runInNewContext} from './obsidian-context';
-import {machineRoute,noProjectEnvironment} from '../src/projects/no-project-machine';
+import {machineRoute,pickNoProjectRoute} from '../src/projects/no-project-machine';
 
 const connect={id:'connect',name:'VPS',url:'https://relay.invalid',environmentId:'vps',managed:true};
 const local={id:'local',name:'VPS',url:'http://127.0.0.1:3773',environmentId:'vps'};
 const laptop={id:'laptop',name:'Laptop',url:'https://laptop.invalid',environmentId:'laptop',managed:true};
+const pick=(...args:Parameters<typeof pickNoProjectRoute>)=>JSON.stringify(pickNoProjectRoute(...args));
 
 test('No project uses this computer’s machine first, as T3 does',()=>{
-  assert.equal(noProjectEnvironment([laptop,connect,local],'laptop','laptop'),'vps');
+  assert.equal(pick([laptop,connect,local],'laptop',{connectionId:'laptop',environmentId:'laptop'}),'{"id":"connect"}');
 });
 test('without this computer, No project uses the last chosen machine, then the vault’s machine, then the first machine',()=>{
-  assert.equal(noProjectEnvironment([laptop,connect],'vps','laptop'),'vps');
-  assert.equal(noProjectEnvironment([laptop,connect],undefined,'vps'),'vps');
-  // A vault machine that is not connected is kept, so the send asks to reconnect it.
-  assert.equal(noProjectEnvironment([laptop,connect],undefined,'offline'),'offline');
-  assert.equal(noProjectEnvironment([laptop,connect],'vps','offline'),'vps');
-  assert.equal(noProjectEnvironment([laptop,connect],'removed'),'laptop');
-  assert.equal(noProjectEnvironment([]),undefined);
+  assert.equal(pick([laptop,connect],'vps',{connectionId:'laptop',environmentId:'laptop'}),'{"id":"connect"}');
+  assert.equal(pick([laptop,connect],undefined,{connectionId:'',environmentId:'vps'}),'{"id":"connect"}');
+  assert.equal(pick([laptop,connect],'removed'),'{"id":"laptop","guessed":true}');
+  assert.equal(pick([]),'{}');
+  // A vault that names no machine (this desktop's own folder) does not stop the guess.
+  assert.equal(pick([laptop,connect],undefined,{connectionId:''}),'{"id":"laptop","guessed":true}');
+});
+test('a vault machine that is not connected keeps its identity, so the send asks to reconnect it',()=>{
+  assert.equal(pick([laptop,connect],undefined,{connectionId:'offline',environmentId:'offline'}),'{"id":"offline"}');
+  // Saved with only a machine ID, or (legacy) only a route ID.
+  assert.equal(pick([laptop,connect],undefined,{connectionId:'',environmentId:'offline'}),'{"id":"environment:offline"}');
+  assert.equal(pick([laptop,connect],undefined,{connectionId:'offline'}),'{"id":"offline"}');
+  assert.equal(pick([laptop,connect],'vps',{connectionId:'offline'}),'{"id":"connect"}');
 });
 test('a machine is reached through its first route in Connection settings order',()=>{
   assert.equal(machineRoute([laptop,connect,local],'vps')?.id,'connect');
@@ -63,6 +70,24 @@ test('one machine keeps the plain No project label',async()=>{
   const {value}=await plugin([local,connect]);
   assert.equal(value.noProjectLabel('thread:no-project'),'No project');
 });
+test('a send never moves from a disconnected vault machine to another machine',async()=>{
+  const {value}=await plugin([laptop,connect]);
+  value.readNoProjectProject=async()=>{throw Error('No machine may be read');};
+  value.settings.vaultHost={connectionId:'offline',workspaceRoot:'/vault'};
+  await assert.rejects(value.noProjectTarget(),/Reconnect the selected T3 machine/);
+  value.settings.vaultHost={connectionId:'',environmentId:'offline',workspaceRoot:'/vault'};value.cloudMachines=[];
+  await assert.rejects(value.noProjectTarget(),/Refresh T3 connections/);
+});
+test('a guessed machine is remembered once used, so a change in route scores cannot move the send',async()=>{
+  const {value,saved}=await plugin([laptop,connect]);
+  value.readNoProjectProject=async()=>({id:'laptop-scratch',title:'No project',workspaceRoot:'/scratch'});
+  value.noProjectIdentity=()=>'same';value.invalidateNoProjects=()=>{};
+  assert.equal((await value.noProjectTarget()).project.connectionId,'laptop');
+  assert.equal(saved.at(-1),'laptop');
+  // Discovery now ranks the VPS first; the composer still sends to the machine it showed.
+  value.settings.paired=[connect,laptop];
+  assert.equal(value.defaultNoProjectMachine(),'laptop');
+});
 test('an offline machine’s saved No project stays out of the project list',async()=>{
   const {value}=await plugin([laptop,connect]);
   const scratch=project('laptop','laptop-scratch'),work=project('laptop','laptop-work');
@@ -70,6 +95,8 @@ test('an offline machine’s saved No project stays out of the project list',asy
   value.knowNoProject('laptop','laptop-scratch');
   assert.equal(value.isNoProject(scratch),true);
   assert.equal(value.isNoProject(work),false);
-  // The same ID on another machine is a different project.
+  // The same ID on another machine is a different project, also after this session opens it.
+  assert.equal(value.isNoProject(project('connect','laptop-scratch')),false);
+  value.noProjectProjects.set('laptop',scratch);
   assert.equal(value.isNoProject(project('connect','laptop-scratch')),false);
 });
