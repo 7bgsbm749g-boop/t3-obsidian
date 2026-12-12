@@ -2633,13 +2633,13 @@ export default class SendToT3 extends Plugin {
     const environment=this.settings.paired.find(connection=>connection.id===machine)?.environmentId;
     return environment?machineRoute(this.orderedPaired(),environment)?.id??machine:machine;
   }
-  private knowNoProject(environmentId:string,id:string){if(this.noProjectIds[environmentId]===id)return;this.noProjectIds={...this.noProjectIds,[environmentId]:id};void this.saveDeviceState();}
+  private knowNoProject(environmentId:string,id:string){if(this.noProjectIds[environmentId]===id)return;this.noProjectIds={...this.noProjectIds,[environmentId]:id};void this.saveDeviceState().catch(error=>logFailure('device.save',error));}
   /** T3's own No project, known this session or saved on this device; the menu lists it as No project. */
   private isNoProject(project:Project){return [...this.noProjectProjects.values()].some(item=>item.id===project.id)||this.noProjectIds[this.settings.paired.find(c=>c.id===project.connectionId)?.environmentId??'']===project.id;}
   private rememberNoProjectMachine(id:string){
     const environment=this.settings.paired.find(connection=>connection.id===id)?.environmentId??(id.startsWith('environment:')?id.slice(12):undefined);
     if(!environment||environment===this.noProjectChoice)return;
-    this.noProjectChoice=environment;void this.saveDeviceState();
+    this.noProjectChoice=environment;void this.saveDeviceState().catch(error=>logFailure('device.save',error));
   }
   private noProjectLabel(key:string){
     const machines=this.vaultMachines();if(machines.length<2)return 'No project';
