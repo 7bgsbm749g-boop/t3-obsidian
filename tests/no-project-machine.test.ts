@@ -63,3 +63,13 @@ test('one machine keeps the plain No project label',async()=>{
   const {value}=await plugin([local,connect]);
   assert.equal(value.noProjectLabel('thread:no-project'),'No project');
 });
+test('an offline machine’s saved No project stays out of the project list',async()=>{
+  const {value}=await plugin([laptop,connect]);
+  const scratch=project('laptop','laptop-scratch'),work=project('laptop','laptop-work');
+  assert.equal(value.isNoProject(scratch),false);
+  value.knowNoProject('laptop','laptop-scratch');
+  assert.equal(value.isNoProject(scratch),true);
+  assert.equal(value.isNoProject(work),false);
+  // The same ID on another machine is a different project.
+  assert.equal(value.isNoProject(project('connect','laptop-scratch')),false);
+});
