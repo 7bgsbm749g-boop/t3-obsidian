@@ -117,6 +117,7 @@ import {ensureVaultIdentityRecord} from './vault-identity';
 import { collectImages, imageReferenceDefinitions, MAX_IMAGE_BYTES } from '../notes/images';
 import {vaultHost,loadVaultHost,mergeVaultHost,type VaultHost} from './vault-host';
 import {ensureNoProject,verifiedNoProject,NO_PROJECT,isNoProjectKey,noProjectKey,noProjectMachine} from '../projects/no-project';
+import {machineRoute,noProjectEnvironment} from '../projects/no-project-machine';
 import {CompletionSettings,CompletionJob,contentHash} from '../responses/completion';
 import {Connection,Project,Request,RequestDeliveryError,acceptedRequestThread,parseProjects,runBridge,prepareSend,sendRequest,configureBridge,retiredConnection,projectKey,projectLabel} from './bridge';
 import {loadFolderLinks,upsertFolderLink,folderLinkForPath,sameWorkspacePath,type FolderLink} from '../projects/folder-link';
@@ -175,7 +176,7 @@ type PreparedNote={content:string;images:Awaited<ReturnType<typeof collectImages
 interface Settings {noteInbox?:NoteInboxData;threadNoteMode:ThreadNoteMode;projectCreationLocations:ProjectCreationLocation[];noteContexts?:NoteContextRecord[];smartSend?:SmartSendData;responseBindings?:ResponseBindingData;codebase?:CodebaseState; replyFolders:ReplyFolders;threadTitleGeneration:ThreadTitleGeneration; paired:PairedConnection[];directProjects:Project[];directSelected:string[];directScanId:string; connection: Connection; projects: Project[]; selected: string[]; pending: Request[]; vaultHost?:VaultHost; inlineStreaming:InlineStreamingSettings; completion: CompletionSettings; completionJobs: CompletionJob[]; settlementJobs:ThreadSettlementJob[];autoSettleThreads:boolean;smartSendEnabled:boolean;hideObsidianThreads?:boolean; folderLinks:FolderLink[];folderLinkChanges:FolderLinkChange[];noteThreads:NoteThread[];vaultId:string;vaultLocations:VaultLocation[] }
 type SharedSettings=Omit<Settings,'pending'|'completionJobs'|'settlementJobs'|'connection'|'projects'|'directProjects'|'selected'|'directSelected'|'directScanId'>;
 type StoredSettings=Omit<Partial<Settings>,'inlineStreaming'>&{inlineStreaming?:Partial<InlineStreamingSettings>&{askT3?:boolean;sendToT3?:boolean}};
-interface DeviceSettings {connectionMethod?:ConnectionMethod;routeOrder?:string[];deviceId?:string;mode?:'direct'|'desktop';connection?:Connection;pairedSessions?:Record<string,PairedSession>;cloudAccount?:CloudAccount|null;nativeAccount?:NativeAccount|null;signInEmail?:string;signInExpired?:boolean;signInRetryAt?:number;vaultRegistrations?:Record<string,VaultRegistration>}
+interface DeviceSettings {connectionMethod?:ConnectionMethod;routeOrder?:string[];noProjectMachine?:string;deviceId?:string;mode?:'direct'|'desktop';connection?:Connection;pairedSessions?:Record<string,PairedSession>;cloudAccount?:CloudAccount|null;nativeAccount?:NativeAccount|null;signInEmail?:string;signInExpired?:boolean;signInRetryAt?:number;vaultRegistrations?:Record<string,VaultRegistration>}
 function storedSettings(value:unknown):StoredSettings|null{return isRecord(value)?value:null;}
 interface VisibilityFailure { environmentId:string; message:string }
 export default class SendToT3 extends Plugin {
@@ -184,6 +185,8 @@ export default class SendToT3 extends Plugin {
   mode: 'desktop'|'direct' = 'desktop';
   connectionMethod:ConnectionMethod='connect';
   routeOrder:string[]=[];
+  /** The machine last chosen for No project on this device (an environment ID). */
+  noProjectChoice?:string;
   readonly routeFailures=new Map<string,string>();
   readonly routeStatus=new RouteStatus();
   private smartReplica=loadSmartSend(undefined);
@@ -496,6 +499,7 @@ export default class SendToT3 extends Plugin {
     this.mode='direct';
     this.connectionMethod=['connect','local','https','ssh'].includes(local?.connectionMethod??'')?local!.connectionMethod!:'connect';
     this.routeOrder=Array.isArray(local?.routeOrder)?local.routeOrder.filter((id):id is string=>typeof id==='string'):[];
+    this.noProjectChoice=typeof local?.noProjectMachine==='string'?local.noProjectMachine:undefined;
     this.pairedSessions=local?.pairedSessions??{};
     this.cloudAccount=local?.cloudAccount??null;
     this.nativeAccount=local?.nativeAccount??null;
@@ -1400,7 +1404,7 @@ export default class SendToT3 extends Plugin {
     if(!this.settings.smartSendEnabled)return true;
     if(context?.smartQuestion?.trim()||context?.referenceSelection||context?.smartScope&&context.smartScope[1]>context.smartScope[0])return true;
     if(!file)return true;
-    const selected=isNoProjectKey(destination.projectKey)?this.noProjectProjects.get(noProjectMachine(destination.projectKey!)??this.defaultNoProjectMachine()??''):undefined;
+    const selected=isNoProjectKey(destination.projectKey)?this.noProjectProjects.get(this.noProjectRoute(destination.projectKey!)??''):undefined;
     const project=selected??[...this.settings.projects,...this.settings.directProjects].find(project=>projectKey(project)===destination.projectKey);
     if(!project)return true;
     const active=this.app.workspace.getActiveViewOfType(MarkdownView);
@@ -1577,8 +1581,10 @@ export default class SendToT3 extends Plugin {
     const candidates=[...this.settings.directProjects,...this.settings.projects].filter(item=>item.id===entry.projectId&&sameWorkspacePath(item.workspaceRoot,entry.workspaceRoot)&&(!Platform.isMobile||Boolean(item.connectionId)));
     const sameConnection=entry.connectionId?candidates.find(item=>item.connectionId===entry.connectionId):undefined;
     const connected=candidates.filter(item=>item.connectionId&&this.settings.paired.some(connection=>connection.id===item.connectionId&&(!entry.environmentId||connection.environmentId===entry.environmentId)));
-    const sameEnvironment=entry.environmentId?candidates.find(item=>this.settings.paired.find(connection=>connection.id===item.connectionId)?.environmentId===entry.environmentId):undefined;
-    const project=sameConnection??sameEnvironment??(connected.length===1?connected[0]:candidates.length===1?candidates[0]:undefined);
+    // A thread belongs to a machine, so reach it through that machine's first route.
+    const environment=entry.environmentId??this.settings.paired.find(connection=>connection.id===entry.connectionId)?.environmentId;
+    const sameEnvironment=environment?this.orderedPaired().filter(connection=>connection.environmentId===environment).map(connection=>candidates.find(item=>item.connectionId===connection.id)).find(Boolean):undefined;
+    const project=sameEnvironment??sameConnection??(connected.length===1?connected[0]:candidates.length===1?candidates[0]:undefined);
     if(!project)throw Error('The last used thread’s T3 project is unavailable on this device. Reconnect that project or choose another thread.');
     return project;
   }
@@ -2017,10 +2023,10 @@ export default class SendToT3 extends Plugin {
     const linkKey=(link:FolderLink)=>`${link.connectionId?link.connectionId+':':''}${link.projectId}`;
     const rememberedKey=remembered?(()=>{try{return projectKey(this.projectForNoteThread(remembered));}catch{return `${remembered.connectionId?remembered.connectionId+':':''}${remembered.projectId}`;}})():undefined;
     const selectedKey=rememberedKey??(link?linkKey(link):NO_PROJECT);
-    const canonicalKey=(key?:string)=>isNoProjectKey(key)?(()=>{const project=this.noProjectProjects.get(noProjectMachine(key!)??this.defaultNoProjectMachine()??'');return project&&projectKey(project);})():key;
+    const canonicalKey=(key?:string)=>isNoProjectKey(key)?(()=>{const project=this.noProjectProjects.get(this.noProjectRoute(key!)??'');return project&&projectKey(project);})():key;
     const projectName=(key=selectedKey)=>{
       const link=note?folderLinkForPath(this.settings.folderLinks,note.path):this.settings.folderLinks.find(item=>item.folderPath==='/');
-      if(isNoProjectKey(key))return 'No project';
+      if(isNoProjectKey(key))return this.noProjectLabel(key);
       if(isNewProjectKey(key))return newProjectMachine(key)?`New project · ${this.vaultMachines().find(machine=>machine.id===newProjectMachine(key))?.name??'Unavailable machine'}`:'New project…';
       if(key)return [...this.projects(),...this.settings.directProjects,...this.settings.projects].find(project=>projectKey(project)===key)?.title??'Unavailable project';
       const remembered=this.noteThread(note?.path);
@@ -2029,6 +2035,7 @@ export default class SendToT3 extends Plugin {
     };
     return {
       chooseProject:async key=>{
+        const machine=noProjectMachine(key);if(machine)this.rememberNoProjectMachine(machine);
         if(key!==NEW_FOLDER_PROJECT)return key;
         const machines=this.vaultMachines();if(!machines.length)throw Error('Connect a T3 machine before creating a project.');
         let id=machines.length===1?machines[0].id:await new Promise<string>((resolve,reject)=>new ConnectedMachineModal(this.app,machines,resolve,()=>reject(new ProjectCreationCancelled())).open());
@@ -2084,8 +2091,8 @@ export default class SendToT3 extends Plugin {
       getTargetDescription:key=>`${note?.path??'No note open'} → ${projectName(key)}`,
       onProjectChange:listener=>this.watchProjects(listener),
       getProjectChoices:()=>{
-        const machine=this.defaultNoProjectMachine();
-        return [{key:NEW_FOLDER_PROJECT,label:'New project…'},{key:NO_PROJECT,label:'No project'},...this.vaultMachines().filter(item=>item.id!==machine).map(item=>({key:noProjectKey(item.id),label:`No project · ${item.name}`})),...this.projects().filter(project=>![...this.noProjectProjects.values()].some(item=>projectKey(item)===projectKey(project))).map(project=>({key:projectKey(project),label:this.projectChoiceLabel(project)}))];
+        const machine=this.settings.paired.find(connection=>connection.id===this.defaultNoProjectMachine())?.environmentId;
+        return [{key:NEW_FOLDER_PROJECT,label:'New project…'},{key:NO_PROJECT,label:this.noProjectLabel(NO_PROJECT)},...this.vaultMachines().filter(item=>item.environmentId!==machine).map(item=>({key:noProjectKey(item.id),label:`No project · ${item.name}`})),...this.projects().filter(project=>![...this.noProjectProjects.values()].some(item=>item.id===project.id)).map(project=>({key:projectKey(project),label:this.projectChoiceLabel(project)}))];
       },
       getDefaultThread:key=>!key||canonicalKey(key)===rememberedKey?remembered?.threadId:undefined,
       getAlternativeProjectKey:key=>key??(responseId?rememberedKey??this.responseProjectKey(responseId):selectedKey),
@@ -2609,15 +2616,28 @@ export default class SendToT3 extends Plugin {
     const paired=this.settings.paired.find(item=>item.id===host.connectionId&&(!host.environmentId||item.environmentId===host.environmentId))??this.settings.paired.find(item=>item.environmentId===host.environmentId)??(candidates.length===1?this.settings.paired.find(item=>item.id===candidates[0].connectionId):undefined);
     return paired?{...host,connectionId:paired.id,environmentId:paired.environmentId}:host;
   }
+  /** Routes in Connection settings order: the order the user set, then the best available. */
+  private orderedPaired(){return orderedRoutes(this.settings.paired,this.routeOrder,c=>this.connectionScore(c));}
+  /** The route for No project: T3's machine choice, reached through that machine's first route. */
   private defaultNoProjectMachine():string|undefined{
-    const local=this.settings.paired.find(connection=>localRoute(connection));
-    const selected=this.settings.paired.find(connection=>connection.id===this.settings.directScanId);
-    return local?.id??this.fallbackNoProjectMachine()??selected?.id;
+    const routes=this.orderedPaired(),environment=noProjectEnvironment(routes,this.noProjectChoice,this.vaultConnection()?.environmentId);
+    return environment?machineRoute(routes,environment)?.id:undefined;
   }
-  private fallbackNoProjectMachine():string|undefined {
-    const host=this.vaultConnection();
-    if(host?.connectionId)return host.connectionId;
-    return this.settings.paired.length===1?this.settings.paired[0].id:undefined;
+  /** The route a No project key names. A saved route ID names its machine, so use that machine's first route. */
+  private noProjectRoute(key:string):string|undefined{
+    const machine=noProjectMachine(key);if(!machine)return this.defaultNoProjectMachine();
+    const environment=this.settings.paired.find(connection=>connection.id===machine)?.environmentId;
+    return environment?machineRoute(this.orderedPaired(),environment)?.id??machine:machine;
+  }
+  private rememberNoProjectMachine(id:string){
+    const environment=this.settings.paired.find(connection=>connection.id===id)?.environmentId??(id.startsWith('environment:')?id.slice(12):undefined);
+    if(!environment||environment===this.noProjectChoice)return;
+    this.noProjectChoice=environment;void this.saveDeviceState();
+  }
+  private noProjectLabel(key:string){
+    const machines=this.vaultMachines();if(machines.length<2)return 'No project';
+    const route=this.settings.paired.find(connection=>connection.id===this.noProjectRoute(key));
+    return route?`No project · ${machines.find(machine=>machine.environmentId===route.environmentId)?.name??route.name}`:'No project';
   }
 
 
@@ -2632,12 +2652,13 @@ export default class SendToT3 extends Plugin {
     }
   }
   private async noProjectTarget(key=NO_PROJECT,interactive=true):Promise<{project:Project;link:FolderLink}>{
-    let machine=noProjectMachine(key)??this.defaultNoProjectMachine();
+    let machine=this.noProjectRoute(key);
     if(machine==='local'){machine=this.settings.paired.find(connection=>localRoute(connection))?.id;if(!machine)throw Error('Pair the selected local T3 machine through T3 Connect.');}
     if(!machine){
       if(!interactive)throw Error('Choose a connected T3 machine before sending.');
       const choices=this.vaultMachines();if(!choices.length){this.openSettings();throw Error('Sign in or pair T3 before sending.');}
-      machine=await new Promise<string>((resolve,reject)=>new ConnectedMachineModal(this.app,choices,resolve,reject).open());
+      machine=choices.length===1?choices[0].id:await new Promise<string>((resolve,reject)=>new ConnectedMachineModal(this.app,choices,resolve,reject).open());
+      this.rememberNoProjectMachine(machine);
     }
     if(machine.startsWith('environment:')){const discovered=this.cloudMachines.find(value=>'environment:'+value.environmentId===machine);if(!discovered)throw Error('Refresh T3 connections.');await this.connectAccountMachine(discovered);machine=this.settings.paired.find(connection=>connection.environmentId===discovered.environmentId)?.id;}
     const paired=this.settings.paired.find(connection=>connection.id===machine);if(!paired)throw Error('Reconnect the selected T3 machine.');
@@ -2875,12 +2896,13 @@ export default class SendToT3 extends Plugin {
   }
 
   projects(){
-    const catalog=new Map<string,{project:Project;score:number}>();
+    // Show each machine's project once, through the machine's first route in Connection settings order.
+    const catalog=new Map<string,{project:Project;rank:number}>(),routes=this.orderedPaired();
     for(const project of this.settings.directProjects){
-      const c=this.settings.paired.find(c=>c.id===project.connectionId);
+      const index=routes.findIndex(c=>c.id===project.connectionId),c=routes[index];
       const key=JSON.stringify([c?.environmentId??project.connectionId,project.id]);
-      const score=this.connectionScore(c);
-      if(!catalog.has(key)||score>catalog.get(key)!.score)catalog.set(key,{project,score});
+      const rank=index<0?routes.length:index;
+      if(!catalog.has(key)||rank<catalog.get(key)!.rank)catalog.set(key,{project,rank});
     }
     return [...catalog.values()].map(entry=>entry.project);
   }
@@ -2902,7 +2924,7 @@ export default class SendToT3 extends Plugin {
     const environmentId=this.settings.folderLinks.find(link=>link.projectId===project.id&&sameWorkspacePath(link.workspaceRoot,project.workspaceRoot))?.environmentId;
     const catalogs=this.settings.directProjects.filter(item=>item.id===project.id&&sameWorkspacePath(item.workspaceRoot,project.workspaceRoot)).flatMap(item=>this.settings.paired.filter(connection=>connection.id===item.connectionId));
     const environments=[...new Set(catalogs.map(connection=>connection.environmentId))];
-    const paired=exact??[...this.settings.paired].sort((a,b)=>this.connectionScore(b)-this.connectionScore(a)).find(connection=>connection.environmentId===(environmentId??(environments.length===1?environments[0]:undefined)));
+    const paired=exact??this.orderedPaired().find(connection=>connection.environmentId===(environmentId??(environments.length===1?environments[0]:undefined)));
     if(!paired)throw Error('Connect this project through T3 Connect before sending.');
     return {transport:'direct',host:'direct',executable:'',url:paired.url,connectionId:paired.id,environmentId:paired.environmentId};
   }
@@ -3307,7 +3329,7 @@ export default class SendToT3 extends Plugin {
   }
   private saveDeviceState(state?:unknown) {
     for(const [id,owner] of this.unaryOwners){const paired=this.settings.paired.find(c=>c.id===id);if(!paired||owner.key!==this.unaryCredentialKey(paired,this.pairedSessions[id]))this.disposeUnaryOwner(id);}
-    this.app.saveLocalStorage(this.localKey,jsonClone({deviceId:this.deviceId,mode:this.mode,connectionMethod:this.connectionMethod,routeOrder:this.routeOrder,connection:this.settings.connection,pairedSessions:this.pairedSessions,cloudAccount:this.cloudAccount,nativeAccount:this.nativeAccount,signInEmail:this.signInEmail,signInExpired:this.signInExpired,signInRetryAt:this.signInRetryAt,vaultRegistrations:this.vaultRegistrations}));
+    this.app.saveLocalStorage(this.localKey,jsonClone({deviceId:this.deviceId,mode:this.mode,connectionMethod:this.connectionMethod,routeOrder:this.routeOrder,noProjectMachine:this.noProjectChoice,connection:this.settings.connection,pairedSessions:this.pairedSessions,cloudAccount:this.cloudAccount,nativeAccount:this.nativeAccount,signInEmail:this.signInEmail,signInExpired:this.signInExpired,signInRetryAt:this.signInRetryAt,vaultRegistrations:this.vaultRegistrations}));
     return deviceState(this.deviceId,state??jsonClone({pending:this.settings.pending,completionJobs:this.settings.completionJobs,settlementJobs:this.settings.settlementJobs}));
   }
   private async saveResponseBinding(request:ResponseRequest){
@@ -3344,7 +3366,7 @@ export default class SendToT3 extends Plugin {
     const writeShared=forceShared||JSON.stringify(snapshot)!==JSON.stringify(baseline);
     if(writeShared)this.queuedSharedSnapshot=JSON.stringify(snapshot);
     const state=jsonClone({pending,completionJobs,settlementJobs});
-    this.app.saveLocalStorage(this.localKey,jsonClone({deviceId:this.deviceId,mode:this.mode,connectionMethod:this.connectionMethod,routeOrder:this.routeOrder,connection,pairedSessions:this.pairedSessions,cloudAccount:this.cloudAccount,nativeAccount:this.nativeAccount,signInEmail:this.signInEmail,signInExpired:this.signInExpired,signInRetryAt:this.signInRetryAt,vaultRegistrations:this.vaultRegistrations}));
+    this.app.saveLocalStorage(this.localKey,jsonClone({deviceId:this.deviceId,mode:this.mode,connectionMethod:this.connectionMethod,routeOrder:this.routeOrder,noProjectMachine:this.noProjectChoice,connection,pairedSessions:this.pairedSessions,cloudAccount:this.cloudAccount,nativeAccount:this.nativeAccount,signInEmail:this.signInEmail,signInExpired:this.signInExpired,signInRetryAt:this.signInRetryAt,vaultRegistrations:this.vaultRegistrations}));
     this.saving=this.saving.catch(()=>{}).then(async()=>{
       if(!this.settings.autoSettleThreads){this.settings.settlementJobs=[];state.settlementJobs=[];}
       await deviceState(this.deviceId,state);
