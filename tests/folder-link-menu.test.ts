@@ -232,7 +232,8 @@ test('unlinked and root notes open the project-name destination dialog on deskto
     await h.fileMenu('Unlinked/note.md',false).menu.items[0].callback({ctrlKey:true});
     let modal=h.modals.at(-1);
     assert.equal(modal.host.getProjectName(),'No project');
-    assert.equal(modal.host.getProjectChoices().slice(0,2).map((item:any)=>item.key).join(','),'folder:new,thread:no-project');
+    // The guessed machine is fixed for this composer, so its No project row names that machine.
+    assert.equal(modal.host.getProjectChoices().slice(0,2).map((item:any)=>item.key).join(','),'folder:new,thread:no-project:c');
     modal.close();
     h.plugin.settings.folderLinks=[{id:'root',folderPath:'/',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.project.workspaceRoot,connectionId:'c',self:false}];
     await h.fileMenu('note.md',false).menu.items[0].callback({ctrlKey:true});
@@ -323,6 +324,8 @@ test('a single paired remote No project works without local CLI discovery or a c
   const result=await h.plugin.noProjectTarget();assert.equal(result.project.connectionId,'c');assert.equal(reads.length,1);assert.equal(reads[0].transport,'direct');assert.equal(h.modals.length,0);assert.equal(h.notices.length,notices);
   await assert.rejects(h.plugin.noProjectTarget('thread:no-project:local'),/selected local T3/);assert.equal(reads.length,1);
   h.plugin.defaultNoProjectMachine=()=>undefined;
+  // One machine is used without asking; the picker opens only for two or more.
+  const machines=h.plugin.vaultMachines();h.plugin.vaultMachines=()=>[...machines,{id:'environment:other',name:'Other',environmentId:'other'}];
   const choosing=h.plugin.noProjectTarget(),picker=h.modals.at(-1);
   assert.equal(reads.length,1,'Opening the machine picker must not send or read a project');
   picker.close();picker.onChooseItem(h.plugin.vaultMachines()[0]);
