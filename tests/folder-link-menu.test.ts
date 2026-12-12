@@ -232,7 +232,8 @@ test('unlinked and root notes open the project-name destination dialog on deskto
     await h.fileMenu('Unlinked/note.md',false).menu.items[0].callback({ctrlKey:true});
     let modal=h.modals.at(-1);
     assert.equal(modal.host.getProjectName(),'No project');
-    assert.equal(modal.host.getProjectChoices().slice(0,2).map((item:any)=>item.key).join(','),'folder:new,thread:no-project');
+    // The guessed machine is fixed for this composer, so its No project row names that machine.
+    assert.equal(modal.host.getProjectChoices().slice(0,2).map((item:any)=>item.key).join(','),'folder:new,thread:no-project:c');
     modal.close();
     h.plugin.settings.folderLinks=[{id:'root',folderPath:'/',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.project.workspaceRoot,connectionId:'c',self:false}];
     await h.fileMenu('note.md',false).menu.items[0].callback({ctrlKey:true});

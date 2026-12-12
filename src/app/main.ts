@@ -2025,7 +2025,9 @@ export default class SendToT3 extends Plugin {
     const link=note?folderLinkForPath(this.settings.folderLinks.filter(link=>link.folderPath!=='/'),note.path):undefined;
     const linkKey=(link:FolderLink)=>`${link.connectionId?link.connectionId+':':''}${link.projectId}`;
     const rememberedKey=remembered?(()=>{try{return projectKey(this.projectForNoteThread(remembered));}catch{return `${remembered.connectionId?remembered.connectionId+':':''}${remembered.projectId}`;}})():undefined;
-    const selectedKey=rememberedKey??(link?linkKey(link):NO_PROJECT);
+    // A guessed No project machine is fixed when the composer opens, so a later change in route scores cannot move this send.
+    const guess=this.noProjectDefault(),noProject=guess.guessed&&guess.id?noProjectKey(guess.id):NO_PROJECT;
+    const selectedKey=rememberedKey??(link?linkKey(link):noProject);
     const canonicalKey=(key?:string)=>isNoProjectKey(key)?(()=>{const project=this.noProjectProjects.get(this.noProjectRoute(key!)??'');return project&&projectKey(project);})():key;
     const projectName=(key=selectedKey)=>{
       const link=note?folderLinkForPath(this.settings.folderLinks,note.path):this.settings.folderLinks.find(item=>item.folderPath==='/');
@@ -2094,8 +2096,8 @@ export default class SendToT3 extends Plugin {
       getTargetDescription:key=>`${note?.path??'No note open'} → ${projectName(key)}`,
       onProjectChange:listener=>this.watchProjects(listener),
       getProjectChoices:()=>{
-        const machine=this.settings.paired.find(connection=>connection.id===this.defaultNoProjectMachine())?.environmentId;
-        return [{key:NEW_FOLDER_PROJECT,label:'New project…'},{key:NO_PROJECT,label:this.noProjectLabel(NO_PROJECT)},...this.vaultMachines().filter(item=>item.environmentId!==machine).map(item=>({key:noProjectKey(item.id),label:`No project · ${item.name}`})),...this.projects().filter(project=>!this.isNoProject(project)).map(project=>({key:projectKey(project),label:this.projectChoiceLabel(project)}))];
+        const machine=this.settings.paired.find(connection=>connection.id===this.noProjectRoute(noProject))?.environmentId;
+        return [{key:NEW_FOLDER_PROJECT,label:'New project…'},{key:noProject,label:this.noProjectLabel(noProject)},...this.vaultMachines().filter(item=>item.environmentId!==machine).map(item=>({key:noProjectKey(item.id),label:`No project · ${item.name}`})),...this.projects().filter(project=>!this.isNoProject(project)).map(project=>({key:projectKey(project),label:this.projectChoiceLabel(project)}))];
       },
       getDefaultThread:key=>!key||canonicalKey(key)===rememberedKey?remembered?.threadId:undefined,
       getAlternativeProjectKey:key=>key??(responseId?rememberedKey??this.responseProjectKey(responseId):selectedKey),
@@ -2656,8 +2658,6 @@ export default class SendToT3 extends Plugin {
     }
   }
   private async noProjectTarget(key=NO_PROJECT,interactive=true):Promise<{project:Project;link:FolderLink}>{
-    // A guessed machine is remembered once used, so a later change in route scores cannot move the send.
-    const guessed=!noProjectMachine(key)&&this.noProjectDefault().guessed;
     let machine=this.noProjectRoute(key);
     if(machine==='local'){machine=this.settings.paired.find(connection=>localRoute(connection))?.id;if(!machine)throw Error('Pair the selected local T3 machine through T3 Connect.');}
     if(!machine){
@@ -2680,7 +2680,6 @@ export default class SendToT3 extends Plugin {
       this.noProjectProjects.set(paired.id,project);this.noProjectIdentities.set(paired.id,identity);this.knowNoProject(paired.environmentId,project.id);
     }
     this.settings.directProjects=[...this.settings.directProjects.filter(item=>projectKey(item)!==projectKey(project)),{...project}];
-    if(guessed)this.rememberNoProjectMachine(paired.id);
     return {project,link:{id:'no-project',folderPath:'/',connectionId:paired.id,projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self:false,environmentId:paired.environmentId}};
   }
   private async newProjectTarget(notePath?:string,interactive=true,machineId?:string):Promise<{project:Project;link:FolderLink}>{

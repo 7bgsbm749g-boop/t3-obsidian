@@ -78,15 +78,20 @@ test('a send never moves from a disconnected vault machine to another machine',a
   value.settings.vaultHost={connectionId:'',environmentId:'offline',workspaceRoot:'/vault'};value.cloudMachines=[];
   await assert.rejects(value.noProjectTarget(),/Refresh T3 connections/);
 });
-test('a guessed machine is remembered once used, so a change in route scores cannot move the send',async()=>{
+test('a guessed machine is fixed when the composer opens, and is saved only when the user chooses it',async()=>{
   const {value,saved}=await plugin([laptop,connect]);
-  value.readNoProjectProject=async()=>({id:'laptop-scratch',title:'No project',workspaceRoot:'/scratch'});
-  value.noProjectIdentity=()=>'same';value.invalidateNoProjects=()=>{};
-  assert.equal((await value.noProjectTarget()).project.connectionId,'laptop');
-  assert.equal(saved.at(-1),'laptop');
-  // Discovery now ranks the VPS first; the composer still sends to the machine it showed.
+  value.noteThread=()=>undefined;
+  const composer=value.destinationContext(undefined);
+  const key=composer.getDefaultProjectKey();
+  assert.equal(key,'thread:no-project:laptop');
+  assert.equal(composer.getProjectChoices().map((choice:{key:string})=>choice.key).filter((k:string)=>k.startsWith('thread:no-project')).join(),'thread:no-project:laptop,thread:no-project:connect');
+  // Discovery now ranks the VPS first; this composer still sends to the machine it showed.
   value.settings.paired=[connect,laptop];
-  assert.equal(value.defaultNoProjectMachine(),'laptop');
+  assert.equal(value.noProjectRoute(key),'laptop');
+  assert.equal(value.defaultNoProjectMachine(),'connect');
+  assert.equal(saved.length,0,'Opening the composer saves no machine choice');
+  await composer.chooseProject(key);
+  assert.equal(saved.at(-1),'laptop');
 });
 test('an offline machine’s saved No project stays out of the project list',async()=>{
   const {value}=await plugin([laptop,connect]);
