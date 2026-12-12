@@ -229,7 +229,10 @@ test('a saved vault connection keeps its original remote machine while new No pr
     h.plugin.settings.paired.push({id:'original',name:'Original computer',environmentId:'other-environment',url:'https://original.example'});
     h.plugin.settings.vaultHost={connectionId:'',environmentId:'other-environment',workspaceRoot:h.vaultRoot};
     assert.equal(h.plugin.vaultConnection().connectionId,'original');
-    assert.equal(h.plugin.fallbackNoProjectMachine(),'original');
+    // Without this desktop's T3, No project falls back to the vault's machine.
+    const paired=h.plugin.settings.paired;h.plugin.settings.paired=paired.filter((c:{id:string})=>c.id!=='loopback');
+    assert.equal(h.plugin.defaultNoProjectMachine(),'original');
+    h.plugin.settings.paired=paired;
     assert.equal(h.plugin.defaultNoProjectMachine(),'loopback');
     h.plugin.settings.vaultHost.environmentId='test-environment';
     assert.equal(h.plugin.defaultNoProjectMachine(),'loopback');
