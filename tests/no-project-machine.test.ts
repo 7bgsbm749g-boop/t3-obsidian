@@ -15,6 +15,9 @@ test('No project uses this computer’s machine first, as T3 does',()=>{
 test('without this computer, No project uses the last chosen machine, then the vault’s machine, then the first machine',()=>{
   assert.equal(noProjectEnvironment([laptop,connect],'vps','laptop'),'vps');
   assert.equal(noProjectEnvironment([laptop,connect],undefined,'vps'),'vps');
+  // A vault machine that is not connected is kept, so the send asks to reconnect it.
+  assert.equal(noProjectEnvironment([laptop,connect],undefined,'offline'),'offline');
+  assert.equal(noProjectEnvironment([laptop,connect],'vps','offline'),'vps');
   assert.equal(noProjectEnvironment([laptop,connect],'removed'),'laptop');
   assert.equal(noProjectEnvironment([]),undefined);
 });

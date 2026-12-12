@@ -2620,8 +2620,9 @@ export default class SendToT3 extends Plugin {
   private orderedPaired(){return orderedRoutes(this.settings.paired,this.routeOrder,c=>this.connectionScore(c));}
   /** The route for No project: T3's machine choice, reached through that machine's first route. */
   private defaultNoProjectMachine():string|undefined{
-    const routes=this.orderedPaired(),environment=noProjectEnvironment(routes,this.noProjectChoice,this.vaultConnection()?.environmentId);
-    return environment?machineRoute(routes,environment)?.id:undefined;
+    const routes=this.orderedPaired(),host=this.vaultConnection(),environment=noProjectEnvironment(routes,this.noProjectChoice,host?.environmentId);
+    // A vault machine that is not connected keeps its own ID, so the send asks to reconnect it.
+    return environment?machineRoute(routes,environment)?.id??(environment===host?.environmentId?host.connectionId||undefined:undefined):undefined;
   }
   /** The route a No project key names. A saved route ID names its machine, so use that machine's first route. */
   private noProjectRoute(key:string):string|undefined{
