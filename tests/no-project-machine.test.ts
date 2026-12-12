@@ -8,25 +8,25 @@ import {machineRoute,pickNoProjectRoute} from '../src/projects/no-project-machin
 const connect={id:'connect',name:'VPS',url:'https://relay.invalid',environmentId:'vps',managed:true};
 const local={id:'local',name:'VPS',url:'http://127.0.0.1:3773',environmentId:'vps'};
 const laptop={id:'laptop',name:'Laptop',url:'https://laptop.invalid',environmentId:'laptop',managed:true};
-const pick=(...args:Parameters<typeof pickNoProjectRoute>)=>JSON.stringify(pickNoProjectRoute(...args));
+const pick=pickNoProjectRoute;
 
 test('No project uses this computer’s machine first, as T3 does',()=>{
-  assert.equal(pick([laptop,connect,local],'laptop',{connectionId:'laptop',environmentId:'laptop'}),'{"id":"connect"}');
+  assert.equal(pick([laptop,connect,local],'laptop',{connectionId:'laptop',environmentId:'laptop'}),'connect');
 });
 test('without this computer, No project uses the last chosen machine, then the vault’s machine, then the first machine',()=>{
-  assert.equal(pick([laptop,connect],'vps',{connectionId:'laptop',environmentId:'laptop'}),'{"id":"connect"}');
-  assert.equal(pick([laptop,connect],undefined,{connectionId:'',environmentId:'vps'}),'{"id":"connect"}');
-  assert.equal(pick([laptop,connect],'removed'),'{"id":"laptop","guessed":true}');
-  assert.equal(pick([]),'{}');
+  assert.equal(pick([laptop,connect],'vps',{connectionId:'laptop',environmentId:'laptop'}),'connect');
+  assert.equal(pick([laptop,connect],undefined,{connectionId:'',environmentId:'vps'}),'connect');
+  assert.equal(pick([laptop,connect],'removed'),'laptop');
+  assert.equal(pick([]),undefined);
   // A vault that names no machine (this desktop's own folder) does not stop the guess.
-  assert.equal(pick([laptop,connect],undefined,{connectionId:''}),'{"id":"laptop","guessed":true}');
+  assert.equal(pick([laptop,connect],undefined,{connectionId:''}),'laptop');
 });
 test('a vault machine that is not connected keeps its identity, so the send asks to reconnect it',()=>{
-  assert.equal(pick([laptop,connect],undefined,{connectionId:'offline',environmentId:'offline'}),'{"id":"offline"}');
+  assert.equal(pick([laptop,connect],undefined,{connectionId:'offline',environmentId:'offline'}),'offline');
   // Saved with only a machine ID, or (legacy) only a route ID.
-  assert.equal(pick([laptop,connect],undefined,{connectionId:'',environmentId:'offline'}),'{"id":"environment:offline"}');
-  assert.equal(pick([laptop,connect],undefined,{connectionId:'offline'}),'{"id":"offline"}');
-  assert.equal(pick([laptop,connect],'vps',{connectionId:'offline'}),'{"id":"connect"}');
+  assert.equal(pick([laptop,connect],undefined,{connectionId:'',environmentId:'offline'}),'environment:offline');
+  assert.equal(pick([laptop,connect],undefined,{connectionId:'offline'}),'offline');
+  assert.equal(pick([laptop,connect],'vps',{connectionId:'offline'}),'connect');
 });
 test('a machine is reached through its first route in Connection settings order',()=>{
   assert.equal(machineRoute([laptop,connect,local],'vps')?.id,'connect');
@@ -78,7 +78,7 @@ test('a send never moves from a disconnected vault machine to another machine',a
   value.settings.vaultHost={connectionId:'',environmentId:'offline',workspaceRoot:'/vault'};value.cloudMachines=[];
   await assert.rejects(value.noProjectTarget(),/Refresh T3 connections/);
 });
-test('a guessed machine is fixed when the composer opens, and is saved only when the user chooses it',async()=>{
+test('the No project machine is fixed when the composer opens, and is saved only when the user chooses it',async()=>{
   const {value,saved}=await plugin([laptop,connect]);
   value.noteThread=()=>undefined;
   const composer=value.destinationContext(undefined);
@@ -89,7 +89,16 @@ test('a guessed machine is fixed when the composer opens, and is saved only when
   value.settings.paired=[connect,laptop];
   assert.equal(value.noProjectRoute(key),'laptop');
   assert.equal(value.defaultNoProjectMachine(),'connect');
+  // A synced vault machine change while the composer is open does not move it either.
+  value.settings.vaultHost={connectionId:'connect',environmentId:'vps',workspaceRoot:'/vault'};
+  assert.equal(value.noProjectRoute(key),'laptop');
   assert.equal(saved.length,0,'Opening the composer saves no machine choice');
+  // A sole machine used without the picker is not saved as a choice.
+  const paired=value.settings.paired;value.settings.paired=[];value.settings.vaultHost=undefined;value.cloudMachines=[];
+  value.vaultMachines=()=>[{id:'environment:vps',name:'VPS',environmentId:'vps'}];
+  await assert.rejects(value.noProjectTarget(),/Refresh T3 connections/);
+  assert.equal(saved.length,0);
+  value.settings.paired=paired;
   await composer.chooseProject(key);
   assert.equal(saved.at(-1),'laptop');
 });

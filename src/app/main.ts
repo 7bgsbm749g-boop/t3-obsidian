@@ -2025,8 +2025,8 @@ export default class SendToT3 extends Plugin {
     const link=note?folderLinkForPath(this.settings.folderLinks.filter(link=>link.folderPath!=='/'),note.path):undefined;
     const linkKey=(link:FolderLink)=>`${link.connectionId?link.connectionId+':':''}${link.projectId}`;
     const rememberedKey=remembered?(()=>{try{return projectKey(this.projectForNoteThread(remembered));}catch{return `${remembered.connectionId?remembered.connectionId+':':''}${remembered.projectId}`;}})():undefined;
-    // A guessed No project machine is fixed when the composer opens, so a later change in route scores cannot move this send.
-    const guess=this.noProjectDefault(),noProject=guess.guessed&&guess.id?noProjectKey(guess.id):NO_PROJECT;
+    // The No project machine is fixed when the composer opens, so a later change in routes or settings cannot move this send.
+    const opened=this.defaultNoProjectMachine(),noProject=opened?noProjectKey(opened):NO_PROJECT;
     const selectedKey=rememberedKey??(link?linkKey(link):noProject);
     const canonicalKey=(key?:string)=>isNoProjectKey(key)?(()=>{const project=this.noProjectProjects.get(this.noProjectRoute(key!)??'');return project&&projectKey(project);})():key;
     const projectName=(key=selectedKey)=>{
@@ -2624,8 +2624,7 @@ export default class SendToT3 extends Plugin {
   /** Routes in Connection settings order: the order the user set, then the best available. */
   private orderedPaired(){return orderedRoutes(this.settings.paired,this.routeOrder,c=>this.connectionScore(c));}
   /** The route for No project: T3's machine choice, reached through that machine's first route. */
-  private defaultNoProjectMachine():string|undefined{return this.noProjectDefault().id;}
-  private noProjectDefault(){return pickNoProjectRoute(this.orderedPaired(),this.noProjectChoice,this.vaultConnection());}
+  private defaultNoProjectMachine():string|undefined{return pickNoProjectRoute(this.orderedPaired(),this.noProjectChoice,this.vaultConnection());}
   /** The route a No project key names. A saved route ID names its machine, so use that machine's first route. */
   private noProjectRoute(key:string):string|undefined{
     const machine=noProjectMachine(key);if(!machine)return this.defaultNoProjectMachine();
@@ -2663,8 +2662,8 @@ export default class SendToT3 extends Plugin {
     if(!machine){
       if(!interactive)throw Error('Choose a connected T3 machine before sending.');
       const choices=this.vaultMachines();if(!choices.length){this.openSettings();throw Error('Sign in or pair T3 before sending.');}
-      machine=choices.length===1?choices[0].id:await new Promise<string>((resolve,reject)=>new ConnectedMachineModal(this.app,choices,resolve,reject).open());
-      this.rememberNoProjectMachine(machine);
+      if(choices.length===1)machine=choices[0].id;
+      else{machine=await new Promise<string>((resolve,reject)=>new ConnectedMachineModal(this.app,choices,resolve,reject).open());this.rememberNoProjectMachine(machine);}
     }
     if(machine.startsWith('environment:')){const discovered=this.cloudMachines.find(value=>'environment:'+value.environmentId===machine);if(!discovered)throw Error('Refresh T3 connections.');await this.connectAccountMachine(discovered);machine=this.settings.paired.find(connection=>connection.environmentId===discovered.environmentId)?.id;}
     const paired=this.settings.paired.find(connection=>connection.id===machine);if(!paired)throw Error('Reconnect the selected T3 machine.');
