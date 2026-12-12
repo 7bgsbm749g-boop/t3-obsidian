@@ -93,6 +93,11 @@ test('the No project machine is fixed when the composer opens, and is saved only
   value.settings.vaultHost={connectionId:'connect',environmentId:'vps',workspaceRoot:'/vault'};
   assert.equal(value.noProjectRoute(key),'laptop');
   assert.equal(saved.length,0,'Opening the composer saves no machine choice');
+  // A composer opened on the vault's machine keeps it when Sync changes the vault machine.
+  value.settings.vaultHost={connectionId:'laptop',environmentId:'laptop',workspaceRoot:'/vault'};
+  const vaultKey=value.destinationContext(undefined).getDefaultProjectKey();
+  value.settings.vaultHost={connectionId:'connect',environmentId:'vps',workspaceRoot:'/vault'};
+  assert.equal(value.noProjectRoute(vaultKey),'laptop');
   // A sole machine used without the picker is not saved as a choice.
   const paired=value.settings.paired;value.settings.paired=[];value.settings.vaultHost=undefined;value.cloudMachines=[];
   value.vaultMachines=()=>[{id:'environment:vps',name:'VPS',environmentId:'vps'}];
