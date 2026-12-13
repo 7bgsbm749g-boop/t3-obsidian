@@ -91,9 +91,9 @@ export class SidebarThreadTransport {
     if(target.kind!=='side-chat'||!target.parent)throw Error('Choose a side chat.');
     return this.use(target,async access=>{
       const child=await this.read(access,target),parent=await this.read(access,target.parent!);
-      if(sidebarRunning(parent.thread)||sidebarRunning(child.thread))throw Error('Wait for both threads to finish before bringing the side chat back.');
+      if(sidebarRunning(parent.thread)||sidebarRunning(child.thread))throw Error('Wait for both chats to finish before using the reply in the original chat.');
       const run=Object.values({...child.thread.turns,...(child.thread.latestTurn?{[child.thread.latestTurn.turnId]:child.thread.latestTurn}:{})}).filter(turn=>turn.state==='completed').sort((a,b)=>(b.completedAt??'').localeCompare(a.completedAt??''))[0];
-      if(!run)throw Error('A finished reply is required to bring this chat back.');
+      if(!run)throw Error('A finished reply is required before using it in the original chat.');
       await access.api('/api/orchestration/dispatch',{type:'thread.merge_back',commandId:this.uuid(),createdBy:'user',creationSource:'web',sourceThreadId:target.threadId,targetThreadId:target.parent!.threadId,sourcePoint:{type:'run',runId:run.turnId}});
     });
   }
