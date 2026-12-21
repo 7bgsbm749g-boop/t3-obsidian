@@ -1,7 +1,7 @@
 import type {OutgoingAttachment,OutgoingContext} from '../connection/send-contracts';
-import {FuzzySuggestModal,ItemView,Modal,Notice,Setting,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
+import {FuzzySuggestModal,ItemView,Modal,Notice,Platform,Setting,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
 import {ChatTranscript} from './chat-transcript';
-import {ChatComposer} from './chat-composer';
+import {ChatComposer,type Transcriber} from './chat-composer';
 import {readChatObservations,type ChatObservations} from './chat-observations';
 import {readComposerSettings,type ComposerModel,type ComposerSettings} from './composer-models';
 import type {SidebarSendOptions,SidebarProject} from './sidebar-thread-model';
@@ -115,6 +115,19 @@ class DeleteSideChat extends Modal {
   onOpen(){this.titleEl.setText('Delete side chat?');this.contentEl.createEl('p',{text:'This permanently deletes this side chat and its conversation history.'});new Setting(this.contentEl).addButton(button=>button.setButtonText('Cancel').onClick(()=>this.close())).addButton(button=>button.setButtonText('Delete side chat').setDestructive().onClick(async()=>{button.setDisabled(true);try{await this.remove();this.close();}catch(error){new Notice(error instanceof Error?error.message:String(error));button.setDisabled(false);}}));}
 }
 
+class AllowCloudSpeech extends Modal {
+  private allowed=false;
+  constructor(app:App,private cloud:string,private done:(allowed:boolean)=>void){super(app);}
+  onOpen(){this.titleEl.setText(`Transcribe with ${this.cloud}?`);this.contentEl.createEl('p',{text:`This T3 machine has no speech model of its own. It will send your voice recordings to ${this.cloud}.`});new Setting(this.contentEl).addButton(button=>button.setButtonText('Cancel').onClick(()=>this.close())).addButton(button=>button.setButtonText(`Use ${this.cloud}`).setCta().onClick(()=>{this.allowed=true;this.close();}));}
+  onClose(){this.done(this.allowed);}
+}
+/** Asked once per machine and company on this device. A key saved in T3 is not consent to send audio. */
+async function allowCloudSpeech(app:App,environmentId:string,cloud:string){
+  const key=`t3-code-cloud-speech:${environmentId}:${cloud}`;if(app.loadLocalStorage(key)===true)return true;
+  const allowed=await new Promise<boolean>(resolve=>new AllowCloudSpeech(app,cloud,resolve).open());
+  if(allowed)app.saveLocalStorage(key,true);return allowed;
+}
+
 /** Native workspace shell; note streams own their own editor/save adapters. */
 export class SidebarThreadView extends ItemView {
   target?:SidebarTarget;
@@ -162,11 +175,19 @@ export class SidebarThreadView extends ItemView {
         models:async refresh=>{const target=this.target??this.draftTarget();if(!target)return [];return this.owner.host.catalog?this.owner.host.catalog(target,refresh):this.owner.transport.catalog(target,this.root??this.project?.workspaceRoot,refresh);},
         configure:async settings=>{if(this.target)await this.owner.transport.configure(this.target,settings);this.settings=settings;this.app.workspace.requestSaveLayout();},
         files:async query=>{const target=this.target??this.draftTarget(),cwd=this.root??this.project?.workspaceRoot;if(!target||!cwd)return [];return this.owner.host.files?this.owner.host.files(target,cwd,query):this.owner.transport.files(target,cwd,query);},
+        // Electron ships browser speech recognition without the service behind it, so it always fails there.
+        ...(Platform.isDesktopApp?{transcriber:(signal:AbortSignal)=>this.transcriber(signal)}:{}),
       },this.draft);this.addChild(this.composer);this.composer.restoreContext(this.pending?.options?.context??this.draftContext);this.composer.restoreAttachments(this.pending?.options?.attachments??this.draftAttachments);
     }
     this.updateControls();
   }
   private draftTarget():SidebarTarget|undefined{return this.project?{kind:'thread',threadId:'draft',environmentId:this.project.environmentId,projectId:this.project.projectId,title:'New thread'}:undefined;}
+  private async transcriber(signal:AbortSignal):Promise<Transcriber|undefined>{
+    const target=this.target??this.draftTarget();if(!target)throw Error('Choose a connected T3 thread.');
+    const service=await this.owner.transport.speechService(target,signal);
+    if(service.cloud&&!await allowCloudSpeech(this.app,target.environmentId,service.cloud))return;
+    return (samples,signal)=>this.owner.transport.transcribe(target,service,samples,signal);
+  }
   private setStatus(text?:string){if(this.status){this.status.hidden=!text;this.status.setText(text??'');}}
   private connect(){
     this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;

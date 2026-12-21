@@ -1,0 +1,36 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {environmentApi} from '../src/connection/direct';
+import {speechService,speechUpload,transcribeSpeech} from '../src/connection/speech';
+import {T3HttpError} from '../src/conversations/thread-access-cache';
+
+const api=(replies:Record<string,unknown>,calls:any[]=[])=>(async(path:string,payload?:unknown)=>{calls.push([path,payload]);const reply=replies[path];if(reply instanceof Error)throw reply;return reply;}) as any;
+
+test('the upload frame holds the options length, the options, then Float32 samples',()=>{
+ const samples=new Float32Array([9,0,.5,-1]).subarray(1),body=speechUpload(samples),length=new DataView(body.buffer).getUint32(0,true);
+ const options=JSON.parse(new TextDecoder().decode(body.subarray(4,4+length)));
+ assert.equal(options.speechLanguage,'auto');assert.equal(options.speechSilenceFiltering,true);
+ assert.deepEqual([...new Float32Array(body.slice(4+length).buffer)],[0,.5,-1]);
+});
+test('the machine’s own model is preferred; a cloud service is named; neither explains the setup',async()=>{
+ const ready={supported:true,state:'ready'},missing={supported:true,state:'missing-model'},calls:any[]=[];
+ assert.deepEqual(await speechService(api({'/api/voice/status':ready},calls)),{path:'/api/voice/transcribe'});assert.equal(calls.length,1);
+ for(const status of [missing,{supported:false,reason:'platform'}])assert.deepEqual(await speechService(api({'/api/voice/status':status,'/api/voice/cloud/keys':{openai:false,xai:true}})),{path:'/api/voice/cloud/xai/transcribe',cloud:'xAI'});
+ await assert.rejects(speechService(api({'/api/voice/status':missing,'/api/voice/cloud/keys':{openai:false,xai:false,openrouter:true}})),/not set up/);
+ await assert.rejects(speechService(api({'/api/voice/status':new T3HttpError(404,'T3 returned HTTP 404.')})),/Update T3/);
+});
+test('an invalid transcription is rejected and text is trimmed',async()=>{
+ const service={path:'/api/voice/transcribe'},samples=new Float32Array(2);
+ assert.equal(await transcribeSpeech(api({[service.path]:{text:' Spoken. '}}),service,samples),'Spoken.');
+ await assert.rejects(transcribeSpeech(api({[service.path]:{}}),service,samples),/invalid transcription/);
+});
+test('the authenticated transport sends audio as raw bytes and other requests as JSON',async()=>{
+ const url='https://fixture.example',requests:any[]=[];
+ const fetcher=async(target:any,options:any)=>{if(String(target).endsWith('/.well-known/t3/environment'))return Response.json({environmentId:'env',label:'Fixture',orchestrationProtocolVersion:2});requests.push([target,options]);return Response.json({text:'Spoken.'});};
+ const connection=await environmentApi({id:'c',url,environmentId:'env'} as any,{token:'synthetic',expiresAt:Date.now()+600_000,environmentId:'env',url},fetcher as any);
+ assert.equal(await transcribeSpeech(connection,{path:'/api/voice/transcribe'},new Float32Array(2)),'Spoken.');
+ await connection('/api/other',{a:1});
+ const [[target,audio],[,json]]=requests;
+ assert.equal(target,url+'/api/voice/transcribe');assert.equal(audio.headers['Content-Type'],'application/octet-stream');assert.ok(audio.body instanceof Uint8Array);assert.equal(audio.headers.Authorization,'Bearer synthetic');
+ assert.equal(json.headers['Content-Type'],'application/json');assert.equal(json.body,'{"a":1}');
+});
