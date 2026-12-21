@@ -5,6 +5,7 @@ import {ComposerModelPicker} from './composer-model-picker';
 import {clockForDocument,type TimerHandle} from '../shared/clock';
 import {renderProviderIcon} from './provider-icons';
 import {VoiceRecorder} from './voice-recorder';
+import {VoiceOrb} from './voice-orb';
 
 export type Transcriber=(samples:Float32Array,signal:AbortSignal)=>Promise<string>;
 export interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>;/** Undefined when the user declines the service. */transcriber?(signal:AbortSignal):Promise<Transcriber|undefined>}
@@ -13,7 +14,7 @@ interface Speech {interimResults:boolean;onresult:((event:SpeechResult)=>void)|n
 interface VoiceInput {state:'starting'|'recording'|'transcribing';controller:AbortController;service:Promise<Transcriber|undefined>;recorder?:VoiceRecorder}
 export class ChatComposer extends Component {
  readonly input:HTMLTextAreaElement;private submit:HTMLButtonElement;private modelButton:HTMLButtonElement;private mic:HTMLButtonElement;private attach:HTMLButtonElement;private chips:HTMLElement;private suggestions:HTMLElement;private fileInput:HTMLInputElement;
- private picker?:ComposerModelPicker;private opening=false;private catalog:ComposerModel[]=[];private settings:ComposerSettings={};private running=false;private busy=false;private available=false;private recognition?:Speech;private voice?:VoiceInput;private timer?:TimerHandle;private dead=false;private readers=new Set<FileReader>();private locked=false;private search=0;private references=new Map<string,Record<string,unknown>>();private candidates:string[]=[];private selection=0;private token?:RegExpMatchArray;
+ private picker?:ComposerModelPicker;private opening=false;private catalog:ComposerModel[]=[];private settings:ComposerSettings={};private running=false;private busy=false;private available=false;private recognition?:Speech;private voice?:VoiceInput;private orb?:VoiceOrb;private timer?:TimerHandle;private dead=false;private readers=new Set<FileReader>();private locked=false;private search=0;private references=new Map<string,Record<string,unknown>>();private candidates:string[]=[];private selection=0;private token?:RegExpMatchArray;
  attachments:OutgoingAttachment[]=[];
  private resizer?:ResizeObserver;
  constructor(private app:App,readonly el:HTMLElement,private host:ComposerHost,draft:string){
@@ -82,7 +83,7 @@ export class ChatComposer extends Component {
  }
  private discardVoice(voice:VoiceInput,error?:unknown){
   if(this.voice!==voice)return;
-  this.voice=undefined;voice.controller.abort();voice.recorder?.cancel();if(this.dead)return;this.controls();if(error)this.failure(error);
+  this.voice=undefined;voice.controller.abort();voice.recorder?.cancel();if(this.dead){this.orb?.stop();this.orb=undefined;return;}this.controls();if(error)this.failure(error);
  }
  private controls(){
   this.input.readOnly=this.busy||this.locked;
@@ -90,10 +91,15 @@ export class ChatComposer extends Component {
   const recording=this.voice?.state==='recording';
   this.mic.disabled=!recording&&(!!this.voice||this.busy||this.locked||!this.available||!this.canSpeak());this.mic.title=recording?'Stop recording':this.voice?.state==='transcribing'?'Transcribing…':this.canSpeak()?'Voice input':'Voice input is not available on this device';this.mic.setAttribute('aria-label',this.mic.title);
   setIcon(this.submit,this.running&&!this.hasInput()?'square':'arrow-up');this.submit.setAttribute('aria-label',this.running&&!this.hasInput()?'Stop response':this.running?'Steer response':'Send message');this.submit.title=this.submit.getAttribute('aria-label')!;
-  setIcon(this.mic,recording||this.recognition?'mic-off':this.voice?.state==='transcribing'?'loader-circle':'mic');this.modelButton.empty();
+  this.drawMic();this.modelButton.empty();
   const selection=this.settings.modelSelection,provider=this.catalog.find(model=>model.selection.instanceId===selection?.instanceId);
   renderProviderIcon(this.modelButton,provider?.driver,provider?.provider??selection?.instanceId??'');
   this.modelButton.createSpan({text:composerModelLabel(selection,this.catalog)});
+ }
+ private drawMic(){
+  const voice=this.voice;
+  if(voice?.recorder){this.orb??=new VoiceOrb(this.mic,()=>voice.recorder!.level());this.orb.busy=voice.state==='transcribing';return;}
+  this.orb?.stop();this.orb=undefined;setIcon(this.mic,this.recognition?'mic-off':'mic');
  }
  private hasInput(){return !!this.input.value.trim()||this.attachments.length>0;}
  async addFiles(files:File[]){

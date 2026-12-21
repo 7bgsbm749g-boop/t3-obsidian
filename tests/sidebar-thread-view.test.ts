@@ -26,7 +26,7 @@ async function fixture(kind='thread',parentRunning=false){
  const target={kind,threadId:'thread',projectId:'project',environmentId:'env',title:'Synthetic',...(kind==='thread'?{}:{parent:{threadId:'parent',projectId:'project',environmentId:'env'}})};
  await view.setState({target},{});
  const snapshot=async(extra:any={})=>{[...watches].reverse().find(watch=>watch.id==='thread').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[{id:'user',role:'user',text:'Question',turnId:'run',streaming:false},{id:'reply',role:'assistant',text:'Answer',turnId:'run',streaming:true}],activities:[],...extra}}});await Promise.resolve();await Promise.resolve();};
- return {exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,saves:()=>saves,owner,setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
+ return {frames:0,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,saves:()=>saves,owner,setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
 }
 test('native pages share transcript, preserve composer during updates, reject stale/wrong-source data and stop on close',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retained draft');const field=f.contentEl.querySelector('textarea');assert.match(f.contentEl.textContent!,/Question.*Answer/s);
@@ -175,14 +175,14 @@ test('generated HTML stays visible outside collapsed work and keeps its DOM node
 });
 
 function microphone(f:any){
- const events:string[]=[];
+ const events:string[]=[];f.frames=0;
  class MediaRecorder {state='inactive';mimeType='audio/webm';listeners:Record<string,((event:any)=>void)[]>={};
   addEventListener(name:string,run:(event:any)=>void){(this.listeners[name]??=[]).push(run);}
   start(){this.state='recording';events.push('start');}
   stop(){this.state='inactive';events.push('stop');for(const run of this.listeners.dataavailable??[])run({data:new Blob(['audio'])});for(const run of this.listeners.stop??[])run({});}
  }
  class OfflineAudioContext {destination={};async decodeAudioData(){return {length:3};}createBufferSource(){return {connect(){},start(){}};}async startRendering(){return {getChannelData:()=>new Float32Array([0,.5,-.5])};}}
- Object.defineProperty(f.contentEl.ownerDocument,'defaultView',{configurable:true,value:{navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop:()=>events.push('released')}]})}},MediaRecorder,OfflineAudioContext,setTimeout,clearTimeout}});
+ Object.defineProperty(f.contentEl.ownerDocument,'defaultView',{configurable:true,value:{navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop:()=>events.push('released')}]})}},MediaRecorder,OfflineAudioContext,setTimeout,clearTimeout,requestAnimationFrame:()=>++f.frames,cancelAnimationFrame:()=>{f.frames--;}}});
  return events;
 }
 const settle=()=>new Promise(resolve=>setTimeout(resolve,20));
@@ -193,10 +193,10 @@ test('desktop voice input records, then adds the connected machine’s transcrip
  f.owner.transport.speechService=async(target:any)=>{calls.push(target.environmentId);return {path:'/api/voice/transcribe'};};
  f.owner.transport.transcribe=async(target:any,service:any,samples:Float32Array)=>{calls.push([target.environmentId,service.path,samples.length]);return 'and spoken.';};
  const mic=micButton(f);assert.equal(mic.getAttribute('aria-label'),'Voice input');mic.click();await settle();
- assert.equal(mic.getAttribute('aria-label'),'Stop recording');assert.deepEqual(events,['start']);
+ assert.equal(mic.getAttribute('aria-label'),'Stop recording');assert.deepEqual(events,['start']);assert.equal(mic.querySelectorAll('canvas').length,1);assert.equal(f.frames,1);
  mic.click();await settle();
  assert.deepEqual(calls,['env',['env','/api/voice/transcribe',3]]);assert.deepEqual(events,['start','stop','released']);
- assert.equal(f.view.getState().draft,'Typed and spoken.');assert.equal(mic.getAttribute('aria-label'),'Voice input');assert.deepEqual(f.notices,[]);
+ assert.equal(mic.querySelector('canvas'),null);assert.equal(f.frames,0);assert.equal(f.view.getState().draft,'Typed and spoken.');assert.equal(mic.getAttribute('aria-label'),'Voice input');assert.deepEqual(f.notices,[]);
 });
 test('a voice failure says why, releases the microphone and leaves the draft',async()=>{
  const f=await fixture(),events=microphone(f);await f.snapshot();f.input('Typed');
@@ -210,14 +210,14 @@ test('recording starts at once while a slow machine is still checked',async()=>{
  const f=await fixture(),events=microphone(f);await f.snapshot();let answer!:(service:any)=>void;
  f.owner.transport.speechService=()=>new Promise(resolve=>{answer=resolve;});f.owner.transport.transcribe=async()=>'First words kept.';
  micButton(f).click();await settle();assert.deepEqual(events,['start']);assert.equal(micButton(f).getAttribute('aria-label'),'Stop recording');
- micButton(f).click();await settle();assert.equal(micButton(f).getAttribute('aria-label'),'Transcribing…');
+ micButton(f).click();await settle();assert.equal(micButton(f).getAttribute('aria-label'),'Transcribing…');assert.equal(micButton(f).querySelectorAll('canvas').length,1);
  answer({path:'/api/voice/transcribe'});await settle();assert.equal(f.view.getState().draft,'First words kept.');
 });
 test('closing the chat while recording releases the microphone and sends nothing',async()=>{
  const f=await fixture(),events=microphone(f);let sent=false;await f.snapshot();
  f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});f.owner.transport.transcribe=async()=>{sent=true;return '';};
  micButton(f).click();await settle();f.view.composer.onunload();await settle();
- assert.deepEqual(events,['start','stop','released']);assert.equal(sent,false);
+ assert.deepEqual(events,['start','stop','released']);assert.equal(sent,false);assert.equal(f.frames,0);
 });
 test('a cloud service is asked about once and gets nothing without consent',async()=>{
  const f=await fixture(),events=microphone(f),stored=new Map<string,unknown>();await f.snapshot();let choice='Cancel',asked=0;

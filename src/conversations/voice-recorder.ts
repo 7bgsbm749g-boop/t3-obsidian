@@ -8,9 +8,16 @@ function microphoneError(error:unknown):Error{
 
 /** One recording from the default microphone. The microphone is released on finish and on cancel. */
 export class VoiceRecorder {
- private chunks:Blob[]=[];private released=false;
+ private chunks:Blob[]=[];private released=false;private meter?:{context:AudioContext;analyser:AnalyserNode;samples:Float32Array<ArrayBuffer>};
  private constructor(private stream:MediaStream,private recorder:MediaRecorder,private owner:Window&typeof globalThis){
   recorder.addEventListener('dataavailable',event=>{this.chunks.push(event.data);});
+  // The meter only drives the animation: without it, recording still works.
+  try{const context=new owner.AudioContext(),analyser=context.createAnalyser();analyser.fftSize=1024;context.createMediaStreamSource(stream).connect(analyser);this.meter={context,analyser,samples:new Float32Array(analyser.fftSize)};}catch{this.meter=undefined;}
+ }
+ /** How loud the microphone is now, from 0 to 1. */
+ level():number{
+  if(!this.meter)return 0;const {analyser,samples}=this.meter;analyser.getFloatTimeDomainData(samples);
+  return Math.min(1,8*Math.sqrt(samples.reduce((sum,sample)=>sum+sample*sample,0)/samples.length));
  }
  static async start(owner:Window&typeof globalThis):Promise<VoiceRecorder>{
   let stream:MediaStream|undefined;
@@ -19,7 +26,7 @@ export class VoiceRecorder {
    const recording=new VoiceRecorder(stream,new owner.MediaRecorder(stream),owner);recording.recorder.start();return recording;
   }catch(error){stream?.getTracks().forEach(track=>track.stop());throw microphoneError(error);}
  }
- private release(){if(this.released)return;this.released=true;this.stream.getTracks().forEach(track=>track.stop());}
+ private release(){if(this.released)return;this.released=true;void this.meter?.context.close();this.meter=undefined;this.stream.getTracks().forEach(track=>track.stop());}
  cancel(){if(this.recorder.state!=='inactive')this.recorder.stop();this.release();}
  /** Mono samples at T3's rate. */
  async finish():Promise<Float32Array>{
