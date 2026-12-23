@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -194,6 +195,8 @@ class SavedVaultTests(unittest.TestCase):
         found = self.call('search_notes', query='domains privacy', vault='notes')
         self.assertEqual([item['notePath'] for item in found['results']], ['PROJECT IDEAS/BUY DOMAINS ANONYMOUSLY.md'])
         self.assertEqual(found['results'][0]['matches'], [dict(line=1, text='Use a registrar with free privacy.')])
+        self.assertEqual((found['results'][0]['vault'], found['results'][0]['vaultId']), (str(self.notes), self.VAULT))
+        self.assertEqual(self.call('search_notes', query='“Free privacy”?')['total'], 1)
         for vault in ['Notes', self.VAULT, str(self.notes)]:
             with self.subTest(vault=vault):
                 note = self.call('read_note', vault=vault, notePath='PROJECT IDEAS/BUY DOMAINS ANONYMOUSLY.md')
@@ -253,6 +256,11 @@ class SavedVaultTests(unittest.TestCase):
             note = self.call('read_note', vault='Notes', notePath='Gym.md')
         self.assertNotIn('content', note)
         self.assertIn('not confirmed as the same vault', note['error'])
+        with patch.object(mcp, 'send_command', side_effect=lambda *args, **kwargs: dict(id='x', ok=True, content='other vault')) as send:
+            result = self.call('search_notes', query='monday')['results'][0]
+            self.assertEqual(self.call('read_note', vault=result['vault'], notePath=result['notePath'])['content'], 'Private lessons on Monday.')
+            send.assert_not_called()
+            self.assertIn('not confirmed as the same vault', self.call('read_note', vault='Notes', notePath='Gym.md')['notice'])
         self.assertEqual([(item['saved'], item['openDevices']) for item in self.call('list_vaults')['vaults']], [(True, 0), (False, 1)])
 
     def test_ambiguous_missing_and_damaged_setups_say_what_to_do(self):
@@ -270,6 +278,7 @@ class SavedVaultTests(unittest.TestCase):
             self.call('search_notes', query='gym', vault='Work')
         with self.assertRaisesRegex(ValueError, 'Available: "Notes"'):
             self.call('list_folder', vault='Diary')
+        self.assertIn('"Notes"', self.call('read_note', vault='Phone vault', notePath='Gym.md')['error'])
         self.setup_folders()
         self.assertIn('Vault folders', self.call('search_notes', query='gym')['error'])
         self.assertIn('read the file there directly', self.call('read_note', vault='Notes', notePath='Gym.md')['error'])
@@ -285,6 +294,63 @@ class SavedVaultTests(unittest.TestCase):
         with patch.object(mcp.vault_files, 'MAX_NOTE', 50):
             found = self.call('search_notes', query='private')
         self.assertEqual({item['notePath'] for item in found['results']}, {'Gym.md', 'Large private.md', 'Broken private.md'})
+        self.assertIn('2 notes or folders could not be read', found['warning'])
+        with patch.object(mcp.vault_files, 'SEARCH_SECONDS', -1):
+            self.assertEqual((self.call('search_notes', query='private')['notesSearched'], found['ok']), (0, True))
+        with patch.object(mcp.vault_files, 'cloud_only', return_value=True):
+            self.assertEqual({item['notePath'] for item in self.call('search_notes', query='private')['results']}, {'Large private.md', 'Broken private.md'})
+
+    @unittest.skipIf(not hasattr(os, 'geteuid') or os.geteuid() == 0, 'needs file permissions')
+    def test_a_folder_that_cannot_be_opened_is_never_an_empty_answer(self):
+        blocked = self.notes / 'PROJECT IDEAS'
+        for folder in (blocked, self.notes):
+            self.addCleanup(folder.chmod, 0o700)
+        blocked.chmod(0)
+        found = self.call('search_notes', query='domains')
+        self.assertTrue(found['incomplete'])
+        self.assertIn('1 notes or folders could not be read', found['warning'])
+        self.assertIn('could not open', self.call('read_note', vault='Notes', notePath='PROJECT IDEAS/BUY DOMAINS ANONYMOUSLY.md')['error'])
+        self.notes.chmod(0)
+        self.assertFalse(self.call('search_notes', query='domains')['ok'])
+        self.assertFalse(self.call('list_vaults')['vaults'][0]['saved'])
+        self.assertIn('refused access', self.call('read_note', vault='Notes', notePath='Gym.md')['error'])
+
+    def test_links_that_leave_the_vault_are_reported_and_accents_match_in_both_forms(self):
+        self.note(self.base, 'work/Linked.md', 'private')
+        (self.notes / 'work').symlink_to(self.base / 'work')
+        (self.notes / 'Again').symlink_to(self.notes / 'PROJECT IDEAS')
+        self.assertIn('1 links that leave the vault', self.call('search_notes', query='private')['warning'])
+        self.assertIn('skippedLinks', self.call('list_folder', vault='Notes'))
+        self.assertEqual(self.call('search_notes', query='anonymously')['total'], 1)
+        self.note(self.notes, 'Cafe\u0301/Menu\u0301.md', 'ß' * 600 + ' coffee')
+        self.assertIn('coffee', self.call('search_notes', query='coffee')['results'][0]['matches'][0]['text'])
+        self.assertIn('coffee', self.call('read_note', vault='Notes', notePath='Caf\u00e9/Men\u00fa.md')['content'])
+
+    def test_a_renamed_settings_folder_still_identifies_the_vault(self):
+        (self.notes / '.obsidian').rename(self.notes / '.settings')
+        self.assertEqual(self.call('list_vaults')['vaults'][0]['vaultId'], self.VAULT)
+
+    def test_an_unanswered_read_leaves_no_request_and_a_broken_transport_keeps_saved_reads(self):
+        client = self.device()
+        requests = self.root / f'.t3-obsidian/clients/{self.VAULT}/{client}/requests'
+        real = mcp.send_command
+        with patch.object(mcp, 'send_command', side_effect=lambda *args, **kwargs: real(*args, **{**kwargs, 'timeout': 0.2})):
+            self.assertEqual(self.call('read_note', vault='Notes', notePath='Gym')['source'], 'saved')
+        self.assertEqual(list(requests.iterdir()), [])
+        with patch.object(mcp, 'send_command', return_value=dict(ok=True, content='x')) as send:
+            self.call('read_note', vault='Notes', notePath='Gym')
+            self.assertEqual(send.call_args.args[1]['notePath'], 'Gym.md')
+            self.call('create_note', vault=str(self.notes), notePath='New.md', proposed='x')
+            self.assertEqual(send.call_args.args[0], self.VAULT, 'A folder path from a search selects the open app of the same vault')
+        for name in ['send_command', 'select_client']:
+            with self.subTest(name=name), patch.object(mcp, name, side_effect=OSError('broken')):
+                self.assertEqual(self.call('read_note', vault='Notes', notePath='Gym.md')['source'], 'saved')
+
+    def test_the_start_of_the_skill_has_the_rules_that_agents_need_when_it_is_cut_off(self):
+        # Claude Code shows only the first part of the server instructions.
+        start = (ROOT / 'skills/obsidian-t3/SKILL.md').read_text(encoding='utf-8')[:3000]
+        for text in ['search_notes', 'read_note', 'note_context', 'thread_streams', 'stream_thread', 'Never write to vault files directly', 'call the `instructions` tool']:
+            self.assertIn(text, start)
 
 
 if __name__ == '__main__':

@@ -1,13 +1,13 @@
 import {forEachBounded} from '../shared/bounded-work';
 import {toError} from '../shared/values';
-import type {AgentProvider,AgentSetupState,AgentStatus,ManualSetup,VaultFolders} from './setup';
+import type {AgentProvider,AgentSetupState,AgentStatus,ManualSetup,SavedVaultFolders,VaultFolders} from './setup';
 export interface AgentMachine {id:string;name:string}
 export interface AgentTarget extends AgentStatus {available?:boolean;provider:AgentProvider;error?:string}
 export interface MachineSetup extends AgentMachine {targets:AgentTarget[];unsupported:AgentSetupState['unsupported'];windows?:boolean;manual?:ManualSetup;vaults?:VaultFolders;error?:string}
 export interface FleetHost {
   prepare?(id:string,runtime:string):Promise<ManualSetup>;machines():AgentMachine[];inspect(id:string):Promise<AgentSetupState>;status(id:string,provider:AgentProvider):Promise<AgentStatus>;
   install(id:string,provider:AgentProvider,runtime:string):Promise<unknown>;remove(id:string,provider:AgentProvider):Promise<void>;
-  saveVaultFolders(id:string,shown:readonly string[],input:string):Promise<string[]>;
+  saveVaultFolders(id:string,shown:readonly string[],input:string):Promise<SavedVaultFolders>;
 }
 export type FleetState='needed'|'unchecked'|'ready'|'empty';
 export interface FleetSummary {state:FleetState;configured:number;needed:number;issues:string[]}
@@ -50,10 +50,11 @@ export class AgentFleet {
       return this.snapshot=machines.map(machine=>results.get(machine.id)!);
     })();this.checking=work;void work.finally(()=>{if(this.checking===work)this.checking=undefined;}).catch(()=>{});return work;
   }
-  /** The list belongs to the computer, not to one vault or agent. The scan
-   * afterwards also shows a list that another device changed. */
+  /** Shows the saved list at once: a scan can wait for an offline computer. */
   async saveVaultFolders(id:string,shown:readonly string[],input:string){
-    try{return await this.host.saveVaultFolders(id,shown,input);}finally{await this.fresh();}
+    const saved=await this.host.saveVaultFolders(id,shown,input);
+    this.snapshot=this.snapshot.map(machine=>machine.id===id?{...machine,vaults:{folders:saved.folders}}:machine);
+    return saved;
   }
   /** A scan that started before this call can miss a newly connected
    * computer. Wait for it, then read the current list. */

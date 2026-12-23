@@ -91,13 +91,18 @@ writes `.t3-obsidian/agent-tools/vaults.json`:
 ```
 
 The list belongs to the machine and applies to all its agents, vaults and
-devices. The server reads it for each call, so running sessions see changes. The
-plugin refuses to replace a list that changed after it was shown. There is no
-index, background scan or automatic folder discovery.
+devices. The server reads it for each call, so running sessions see changes. A
+save applies only the lines that the user added or removed, so a change from
+another device stays. Two saves in the same moment can still replace each other.
+Removing the agent tools keeps the list. There is no index, background scan or
+automatic folder discovery.
 
 `list_vaults`, `search_notes`, `list_folder` and `read_note` use these folders.
 They return Markdown files only, refuse paths and links that leave the vault, and
-refuse hidden folders. A search stops at 20,000 notes or 20 seconds and says so.
+refuse hidden folders. A search stops at about 20,000 notes or 20 seconds. It says
+when it stopped, when it could not read a note or folder, and when it skipped a
+link that leaves the vault. It does not download notes that a cloud drive keeps
+online only; their titles still match.
 This limits what these tools return. It is not a sandbox: an agent that has shell
 access on the machine can read other files with it.
 
@@ -105,8 +110,10 @@ access on the machine can read other files with it.
 saved copy when no app is connected, when several devices have the vault open, or
 when the app does not answer within 12 seconds. `source` is `live` or `saved`. The
 saved copy replaces a failed live read only when the vault ID matches
-(`.obsidian/t3-code/vault-identity.json`, or `vaultId` in the plugin settings), so
-a different vault with the same name cannot answer. An exact `clientId` or
+(`t3-code/vault-identity.json` in the Obsidian settings folder, or `vaultId` in the
+plugin settings), so a different vault with the same name cannot answer. A live
+read that is not confirmed as the same vault says so. Search results name a vault
+by its full folder path for the same reason. An exact `clientId` or
 `source: "live"` never falls back. There are no filesystem writes: edits, renames
 and reply streaming need the running plugin.
 

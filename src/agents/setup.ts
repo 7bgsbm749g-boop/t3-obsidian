@@ -12,6 +12,8 @@ interface InstallRecord {version:1;environmentId:string;providerId:string;driver
 export interface ManualSetup {config:string;path:string}
 /** Saved vault folders that agents on one computer can search and read. */
 export interface VaultFolders {folders:string[];error?:string}
+/** `unlikely` folders were saved but do not look like a vault. */
+export interface SavedVaultFolders {folders:string[];unlikely:string[]}
 export interface AgentSetupState {vaults?:VaultFolders;inactive?:AgentProvider[];manual?:ManualSetup;providers:AgentProvider[];unsupported:{id:string;name:string;driver:string}[];windows:boolean}
 export interface AgentStatus {installed:boolean;owned:boolean;needsUpdate?:boolean;custom?:boolean;lastConnected?:number}
 const DIRECTORY='.t3-obsidian/agent-tools';
@@ -51,14 +53,14 @@ function record(value:string|undefined,environmentId:string,provider:AgentProvid
   if(item.environment!==undefined&&(!isRecord(item.environment)||provider.driver!=='opencode'||item.environment.name!=='OPENCODE_CONFIG'||item.environment.value!==join(root,directory+'/opencode-'+contentHash(item.runtime).slice(0,16)+'.json')))throw Error('Invalid MCP environment receipt.');
   return {...item,addedArgs:fragment} as unknown as InstallRecord;
 }
-const absolute=(path:string)=>/^(?:\/|[A-Za-z]:[\\/])/.test(path);
-/** One absolute folder per line. The agent tools read this list for each call. */
+/** One full folder path per line. The agent tools read this list for each call. */
 export function parseVaultFolders(input:string,windows:boolean):string[]{
-  const folders=[...new Set(input.split(/\r?\n/).map(line=>line.trim()).filter(Boolean).map(line=>line.replace(/([^\\/:])[\\/]+$/,'$1')))];
+  const share=/^\\\\[^\\/]+[\\/][^\\/]+/;
+  const folders=[...new Set(input.split(/\r?\n/).map(line=>line.trim().replace(/^(["'])(.*)\1$/,'$2').trim()).filter(Boolean).map(line=>(windows?line:line.replace(/\/{2,}/g,'/')).replace(/([^\\/:])[\\/]+$/,'$1')))];
   if(folders.length>MAX_VAULT_FOLDERS)throw Error(`Add at most ${MAX_VAULT_FOLDERS} vault folders.`);
   for(const folder of folders){
-    if(!validText(folder)||folder.length>1000||!absolute(folder)||!windows&&!folder.startsWith('/'))throw Error('Use the full path of the vault folder on that computer: '+folder.slice(0,200));
     if(/^(?:[A-Za-z]:)?[\\/]*$/.test(folder))throw Error('Choose a vault folder, not the whole disk: '+folder);
+    if(!validText(folder)||folder.length>1000||!(windows?/^[A-Za-z]:[\\/]/.test(folder)||share.test(folder):folder.startsWith('/')))throw Error('Use the full path of the vault folder on that computer: '+folder.slice(0,200));
   }
   return folders;
 }
@@ -79,21 +81,26 @@ export class AgentSetup {
     try{const value:unknown=JSON.parse(raw);if(isRecord(value)&&value.version===1&&Array.isArray(value.folders)&&value.folders.every((item):item is string=>typeof item==='string'))return {folders:value.folders};}catch{/* Reported below. */}
     return {folders:[],error:'The saved list is damaged. Save the folders again to replace it.'};
   }
-  /** Any device can edit this list, so refuse to replace a list that changed
-   * after it was shown. */
-  async saveVaultFolders(shown:readonly string[],input:string):Promise<string[]>{
-    const {state}=configState(await this.rpc.call('server.getConfig',{}),this.environmentId),folders=parseVaultFolders(input,state.windows),before=await this.vaultFolders();
-    if(JSON.stringify(before.folders)!==JSON.stringify(shown))throw Error('Another device changed this list. The current list is shown; make your change again.');
-    for(const folder of folders)if(!before.folders.includes(folder))await this.requireFolder(folder);
+  /** Any device can edit this list. Apply only the lines that the user added
+   * or removed since `shown`, so that another device's change stays. */
+  async saveVaultFolders(shown:readonly string[],input:string):Promise<SavedVaultFolders>{
+    const {state}=configState(await this.rpc.call('server.getConfig',{}),this.environmentId),wanted=parseVaultFolders(input,state.windows),added=wanted.filter(folder=>!shown.includes(folder)),unlikely:string[]=[];
+    for(const folder of added)if(!await this.checkFolder(folder))unlikely.push(folder);
+    const before=await this.vaultFolders(),stored=before.error?shown:before.folders;
+    const folders=[...stored.filter(folder=>wanted.includes(folder)||!shown.includes(folder)),...added.filter(folder=>!stored.includes(folder))];
+    if(folders.length>MAX_VAULT_FOLDERS)throw Error(`Add at most ${MAX_VAULT_FOLDERS} vault folders.`);
     const contents=JSON.stringify({version:1,folders},null,2);
     await this.files.write(VAULTS,contents);
     if(await this.files.read(VAULTS)!==contents)throw Error('T3 did not confirm the vault folder list. Try again.');
-    return folders;
+    return {folders,unlikely};
   }
-  private async requireFolder(folder:string){
+  /** False when the folder has no hidden settings folder, as every vault has. */
+  private async checkFolder(folder:string){
     let result:unknown;
-    try{result=await this.rpc.call('filesystem.browse',{partialPath:folder+'/'});}catch(error){throw Error(`T3 could not open ${folder} on this computer. Check the path.`,{cause:error});}
+    try{result=await this.rpc.call('filesystem.browse',{partialPath:folder+'/'});}
+    catch(error){if(isRecord(error)&&error.kind==='FilesystemBrowseError')throw Error(`T3 could not open ${folder} on this computer. Check the path.`,{cause:error});throw error;}
     if(!isRecord(result)||typeof result.parentPath!=='string'||!sameWorkspacePath(result.parentPath,folder))throw Error(`T3 could not find ${folder} on this computer. Check the path.`);
+    return records(result.entries).some(entry=>typeof entry.name==='string'&&entry.name.startsWith('.')&&entry.name!=='.trash');
   }
   private shared(runtime:string){
     const directory=`${DIRECTORY}/bundles/${this.bundle.hash}`,server=join(this.root,directory+'/mcp_server.py');

@@ -17,6 +17,18 @@ description: "Use when the user asks to find, read, summarize, edit, create, mov
 grants no editing permission. For an ordinary answer, reply in the conversation: the
 plugin streams and saves the registered reply. Do not append another copy to the note.
 
+Always:
+
+- Never write to vault files directly to get around a refusal or an app that is not
+  open. That skips the protection of open editors, streaming replies and concurrent
+  changes. Reading them directly is fine.
+- Before you end a turn that will resume by itself (a wait for checks, a review, a
+  webhook or a notification): `note_context` for the original send, `thread_streams`
+  to find a registration that already covers its notes, and otherwise
+  `stream_thread` with `scope: "thread"` and `start: "future"`. Confirm that it
+  succeeded. Full steps are under "Required streaming".
+- If this text is cut off, call the `instructions` tool for the rest.
+
 ## Find and read notes
 
 Reading does not need Obsidian to be open. The `t3-obsidian` MCP tools read the
@@ -25,11 +37,13 @@ such as Obsidian Sync, keeps those folders current.
 
 - `list_vaults` shows each vault, its saved folder and how many devices have it open.
 - `search_notes` searches titles, folders and text. Use a few distinctive words.
-  Leave `vault` out to search every vault.
+  Leave `vault` out to search every vault. To read a result, give `read_note` its
+  `vault` and `notePath` unchanged. A `warning` means that the search was not complete.
 - `list_folder` shows one folder.
-- `read_note` uses the open app when one is connected, and otherwise the saved
-  copy. `source` in the result says which one. A saved copy can be behind recent
-  edits on another device; say so when that matters.
+- `read_note` uses the open app when exactly one device has the vault open, and
+  otherwise the saved copy. `source` in the result says which one. A saved copy can
+  be behind recent edits on another device; say so when that matters. When several
+  devices are open, a `clientId` reads the unsaved text on one of them.
 
 Do not ask the user to open Obsidian only to find or read a note. If these tools are
 missing, or no saved folder is set up for the vault, and you know where the vault
@@ -51,7 +65,9 @@ is no attachment, or for text that changed after the send.
 An editor stream never blocks a read, including your own reply streaming into the
 note. A refusal or "stream" message from an earlier turn or thread is not current:
 call `read_note` again. If it says the device's plugin is too old, tell the user
-to update it.
+to update it. A phone can go offline soon after Obsidian leaves the foreground: when
+the vault has no saved folder, call `read_note` and `note_context` at the start of
+the turn.
 
 For a request about a sent note's thread or its reply, call `note_context` with
 `notePath` or exact `threadId`, `messageId` and `environmentId`. It returns the send
@@ -71,9 +87,7 @@ an operation, say so and ask the user to open Obsidian.
 
 Use the exact `vault` name or UUID. If several clients match, call
 `connected_clients` and select the intended `clientId`. Never send the same edit
-to multiple devices or guess another vault after a failed lookup. Do not write to
-vault files directly to get around a refusal or an app that is not open: that
-skips the protection of open editors, streaming replies and concurrent changes.
+to multiple devices or guess another vault after a failed lookup.
 
 ## Required streaming across continuation turns
 

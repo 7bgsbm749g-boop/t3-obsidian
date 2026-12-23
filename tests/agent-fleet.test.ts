@@ -13,7 +13,7 @@ function lab(){
     status:async(id,provider)=>({...status.get(id+':'+provider.id)??{installed:false,owned:false}}),
     install:async(id,provider,runtime)=>{calls.push({machine:id,agent:provider.id,runtime,kind:'connect'});status.set(id+':'+provider.id,{installed:true,owned:true});},
     remove:async(id,provider)=>{calls.push({machine:id,agent:provider.id,kind:'disconnect'});status.set(id+':'+provider.id,{installed:false,owned:false});},
-    saveVaultFolders:async()=>[],
+    saveVaultFolders:async()=>({folders:[],unlikely:[]}),
   };
   return {host,status,calls,fleet:new AgentFleet(host)};
 }
@@ -59,7 +59,7 @@ test('machine concurrency is bounded even when many machines are connected',asyn
 });
 
 test('connect leaves inactive owned agents alone and disconnect removes their setup',async()=>{
- const calls:string[]=[],fleet=new AgentFleet({machines:()=>[{id:'machine',name:'Computer'}],inspect:async()=>({providers:[],inactive:[codex],unsupported:[],windows:false}),status:async()=>({installed:true,owned:true}),install:async()=>{calls.push('connect');},remove:async()=>{calls.push('disconnect');},saveVaultFolders:async()=>[]});
+ const calls:string[]=[],fleet=new AgentFleet({machines:()=>[{id:'machine',name:'Computer'}],inspect:async()=>({providers:[],inactive:[codex],unsupported:[],windows:false}),status:async()=>({installed:true,owned:true}),install:async()=>{calls.push('connect');},remove:async()=>{calls.push('disconnect');},saveVaultFolders:async()=>({folders:[],unlikely:[]})});
  await fleet.run('connect');assert.deepEqual(calls,[]);assert.equal(fleet.snapshot[0].targets[0].available,false);
  await fleet.run('disconnect');assert.deepEqual(calls,['disconnect']);
 });
@@ -72,6 +72,11 @@ test('an offline computer does not mark working setups as needing attention and 
   const summary=fleetSummary(h.fleet.snapshot);
   assert.equal(summary.state,'needed');assert.equal(summary.needed,1);
   assert.deepEqual(summary.issues,['Server · Cursor: needs setup.','Laptop: The T3 computer is unreachable.']);
+});
+test('saved vault folders show at once, without a scan that waits for other computers',async()=>{
+  const h=lab();await h.fleet.scan();h.host.inspect=()=>new Promise(()=>{});h.host.saveVaultFolders=async(_id,_shown,input)=>({folders:[input],unlikely:[]});
+  await h.fleet.saveVaultFolders('linux',[],'/vaults/Notes');
+  assert.deepEqual(h.fleet.snapshot.map(machine=>machine.vaults),[{folders:['/vaults/Notes']},undefined]);
 });
 test('the setup summary names updates, custom setups and unsupported harnesses',()=>{
   const summary=fleetSummary([{id:'a',name:'Server',targets:[{provider:codex,installed:true,owned:true,needsUpdate:true},{provider:cursor,installed:true,owned:false,custom:true}],unsupported:[{id:'x',name:'Other',driver:'other'}]}]);

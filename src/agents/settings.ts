@@ -6,7 +6,7 @@ export type AgentToolsHost=FleetHost;
 /** Status reads run in the background. Only explicit buttons change setup. */
 export class AgentToolsSettings {
   private fleet:AgentFleet;private busy=false;private again=false;private checking=false;private element?:HTMLElement;
-  private expanded=new Set<string>();private drafts=new Map<string,string>();private saving=new Set<string>();private notified='';private timer?:ReturnType<typeof scheduleTimeout>;private lastScan=0;
+  private expanded=new Set<string>();private drafts=new Map<string,{base:readonly string[];text:string}>();private stale=false;private editors=new Set<unknown>();private saving=new Set<string>();private notified='';private timer?:ReturnType<typeof scheduleTimeout>;private lastScan=0;
   constructor(host:AgentToolsHost){this.fleet=new AgentFleet(host);}
   dispose(){if(this.timer!==undefined)cancelTimeout(this.timer);this.element=undefined;}
   private refresh(){if(this.element?.isConnected)this.render(this.element);}
@@ -30,26 +30,36 @@ export class AgentToolsSettings {
     if(this.again){this.again=false;await this.run('connect');}
   }
   private vaultFolders(el:HTMLElement){
-    const machines=this.fleet.snapshot.filter(machine=>machine.vaults);if(!machines.length)return;
+    const machines=this.fleet.snapshot.filter(machine=>machine.vaults||machine.error);if(!machines.length)return;
     const details=this.details(el,'Vault folders');
     details.createEl('p',{text:'Agents can search and read the vaults in these folders while Obsidian is closed. Add the full path of each vault folder that is kept on the T3 computer, for example by Obsidian Sync. One path per line. Edits still go through the open app.'});
+    details.createEl('p',{text:'All agents on that computer can use these folders, in any conversation. Notes that they read go to their model provider.'});
     for(const machine of machines){
-      const {folders,error}=machine.vaults!,shown=folders.join('\n'),saving=this.saving.has(machine.id);
+      if(!machine.vaults){new Setting(details).setName(machine.name).setDesc('This computer could not be checked: '+machine.error!);continue;}
+      const {folders,error}=machine.vaults,shown=folders.join('\n'),saving=this.saving.has(machine.id);
       new Setting(details).setName(machine.name).setDesc(error??(folders.length?`${folders.length} vault ${folders.length===1?'folder':'folders'}`:'No vault folders. Agents can read notes only while Obsidian is open.'));
-      const input=details.createEl('textarea',{cls:'t3-agent-vaults'});input.value=this.drafts.get(machine.id)??shown;input.disabled=saving;
+      const draft=this.drafts.get(machine.id),input=details.createEl('textarea',{cls:'t3-agent-vaults'});input.value=draft?.text??shown;input.disabled=saving;this.editors.add(input);
       input.placeholder=machine.windows?'C:\\Users\\you\\Vaults\\Notes':'/home/you/vaults/Notes';input.spellcheck=false;input.setAttribute('aria-label',machine.name+' vault folders');
-      input.addEventListener('input',()=>{if(input.value===shown)this.drafts.delete(machine.id);else this.drafts.set(machine.id,input.value);});
-      new Setting(details).addButton(button=>button.setButtonText(saving?'Saving…':'Save folders').setDisabled(saving).onClick(()=>{void this.saveVaultFolders(machine.id,folders,input.value);}));
+      // Keep the list that a draft started from: a later scan can show a new one.
+      const base=draft?.base??folders;
+      input.addEventListener('input',()=>{if(input.value===shown)this.drafts.delete(machine.id);else this.drafts.set(machine.id,{base,text:input.value});});
+      new Setting(details).addButton(button=>button.setButtonText(saving?'Saving…':'Save folders').setDisabled(saving).onClick(()=>{void this.saveVaultFolders(machine.id,base,input.value);}));
     }
   }
-  private async saveVaultFolders(id:string,shown:readonly string[],value:string){
-    if(this.saving.has(id))return;this.saving.add(id);this.drafts.set(id,value);this.refresh();
-    try{await this.fleet.saveVaultFolders(id,shown,value);this.drafts.delete(id);new Notice('Vault folders saved. Agents can use them now.');}
+  private async saveVaultFolders(id:string,base:readonly string[],text:string){
+    if(this.saving.has(id))return;this.saving.add(id);this.drafts.set(id,{base,text});this.refresh();
+    try{
+      const {unlikely}=await this.fleet.saveVaultFolders(id,base,text);this.drafts.delete(id);
+      const targets=this.fleet.snapshot.find(machine=>machine.id===id)?.targets??[],outdated=!targets.length||targets.some(target=>target.available!==false&&(!target.installed||target.needsUpdate||target.custom));
+      new Notice((outdated?'Vault folders saved. Set up agent tools, then start a new agent session to use them.':'Vault folders saved. Agents can use them now.')+(unlikely.length?` Check ${unlikely.join(', ')}: T3 found no Obsidian settings folder there.`:''),12000);
+    }
     catch(error){new Notice(toError(error).message,12000);}
     finally{this.saving.delete(id);this.refresh();}
   }
+  /** A redraw would take the cursor and the phone keyboard away. */
+  private typing(){return this.editors.has(this.element?.ownerDocument.activeElement);}
   render(el:HTMLElement){
-    this.element=el;el.empty();if(this.timer!==undefined)cancelTimeout(this.timer);
+    this.element=el;this.stale=false;this.editors.clear();el.empty();if(this.timer!==undefined)cancelTimeout(this.timer);
     new Setting(el).setName('Agent note editing').setHeading();
     const machines=this.fleet.snapshot,targets=machines.flatMap(machine=>machine.targets);
     const summary=fleetSummary(machines),{configured}=summary;
@@ -79,7 +89,7 @@ export class AgentToolsSettings {
     }
     this.vaultFolders(el);
     const advanced=this.details(el,'Advanced agent setup');
-    new Setting(advanced).setName('Remove agent tools').setDesc('Removes only this plugin’s agent setup. Current sessions keep running and your T3 connections stay.')
+    new Setting(advanced).setName('Remove agent tools').setDesc('Removes only this plugin’s agent setup. Current sessions keep running, and your T3 connections and vault folders stay. Clear the vault folders to stop note access for sessions that still have the tools.')
       .addButton(button=>button.setButtonText('Remove').setDisabled(this.busy||this.checking||!targets.some(target=>target.owned)).onClick(()=>{void this.run('disconnect');}));
     new Setting(advanced).setName('Manual setup').setHeading();
     advanced.createEl('p',{text:'For other MCP clients or a custom agent configuration, use the server definition for the computer where the agent runs. Setting up agent tools prepares these files. Keep your other servers and approve only this server in your agent.'});
@@ -94,7 +104,7 @@ export class AgentToolsSettings {
       if(this.busy||this.checking||!this.element?.isConnected)return;this.checking=true;
       const before=JSON.stringify(this.fleet.snapshot);let changed=!this.lastScan;
       try{await this.fleet.scan();changed||=before!==JSON.stringify(this.fleet.snapshot);this.lastScan=Date.now();}catch(error){if(this.element?.isConnected)new Notice(toError(error).message,8000);}
-      finally{this.checking=false;if(this.element?.isConnected){if(changed)this.refresh();else this.timer=scheduleTimeout(()=>{void scan();},30_000);}}
+      finally{this.checking=false;this.stale||=changed;if(this.element?.isConnected){if(this.stale&&!this.typing())this.refresh();else this.timer=scheduleTimeout(()=>{void scan();},30_000);}}
     };
     this.timer=scheduleTimeout(()=>{void scan();},this.lastScan?30_000:0);
   }

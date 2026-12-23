@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import uuid
-from connect_commands import atomic_text, select_client, send_command
+from connect_commands import atomic_text, remove_owned, select_client, send_command
 import vault_files
 
 PROTOCOLS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25']
@@ -26,7 +26,7 @@ def string(description):
     return dict(type='string', description=description)
 
 
-TARGET = dict(vault=string('Vault name or UUID, from the message footer, the user or list_vaults.'),
+TARGET = dict(vault=string('Vault name, UUID or path, from the message footer, the user, list_vaults or a search result.'),
               clientId=string('Exact device UUID; required when several clients match.'),
               requestId=string('Stable UUID. Reuse after an unconfirmed result; never replace it to repeat an operation.'),
               retry=dict(type='boolean', description='Explicit retry after a confirmed failure and inspection. Ambiguous execution never replays.'))
@@ -54,12 +54,12 @@ TOOLS = [
     dict(name='instructions', description='Read the complete Obsidian skill: finding, reading and editing notes, and reply streaming. Before waiting for an automatic next turn, register its reply stream in the same note.',
          inputSchema=dict(type='object', properties={}, additionalProperties=False), annotations=dict(readOnlyHint=True)),
     saved_tool('list_vaults', 'List the Obsidian vaults you can use and how: saved folders on this T3 computer (search and read, also while Obsidian is closed) and devices with Obsidian open now (needed only for edits and reply streaming). Start here when the user asks about their notes and you do not know the vault.'),
-    saved_tool('search_notes', 'Search note titles, folders and text in the saved vault folders. Use a few distinctive words; notes with every word come first. Works while Obsidian is closed. Use it when the user mentions a note, or asks what they wrote about something.',
+    saved_tool('search_notes', 'Search note titles, folders and text in the saved vault folders. Use a few distinctive words; notes with every word come first. Works while Obsidian is closed. To read a result, give read_note its vault and notePath unchanged. Use it when the user mentions a note, or asks what they wrote about something.',
                dict(query=string('A few words from the title or text. Letter case does not matter.'), vault=string('Vault name, UUID or path. Leave it out to search every vault.'), folder=FOLDER), ['query']),
     saved_tool('list_folder', 'List the folders and notes in one folder of a saved vault. Not recursive.',
                dict(vault=string('Vault name, UUID or path.'), folder=FOLDER), ['vault']),
     tool('connected_clients', 'List the devices that have this vault open in Obsidian now and are connected to this T3 machine. An empty list does not stop search_notes or read_note.', readonly=True),
-    tool('read_note', 'Read a note. It uses the open Obsidian app when one is connected, and otherwise the saved copy on this T3 computer; source in the result says which. Obsidian does not need to be open for a saved copy. If the message has the note as an attached file, read that file instead. An editor stream never blocks a read, and a read saves nothing. A refusal from an earlier turn is not current: call it again.',
+    tool('read_note', 'Read a note. It uses the open Obsidian app when exactly one device has the vault open, and otherwise the saved copy on this T3 computer; source in the result says which. Obsidian does not need to be open for a saved copy. If the message has the note as an attached file, read that file instead. An editor stream never blocks a read, and a read saves nothing. A refusal from an earlier turn is not current: call it again.',
          dict(notePath=NOTE, source=dict(type='string', enum=['auto', 'live', 'saved'], description='auto is the default. live needs an open Obsidian app. saved reads only the copy on this T3 computer.')), ['notePath'], True),
     tool('note_context', 'Find the send record (thread, message and reply destinations) for a sent note. It does not read the note; use read_note for that. When several sends match, it returns candidates, newest first: choose one and call again with its exact IDs.',
          dict(notePath=NOTE, threadId=string('Exact T3 thread ID.'), messageId=string('Exact T3 message ID.'), environmentId=string('Exact T3 environment ID.')), readonly=True),
@@ -128,6 +128,10 @@ def read_with_prepare(vault, command, root, client, vault_id, retry, timeout=45)
                 notice='This Obsidian client is older and has no plain read. Its prepare_note_edit result was used. Update the plugin.')
 
 
+class AmbiguousDevice(ValueError):
+    pass
+
+
 NO_CLIENT = 'No matching Obsidian client is connected.'
 
 
@@ -155,6 +159,22 @@ def read_live(vault, command, root, client, vault_id, retry, timeout=45):
     return {**result, 'source': 'live'} if result.get('ok') else result
 
 
+def forget(base, request):
+    """Remove an unanswered read, so that abandoned reads do not fill the queue."""
+    for name in [request, str(uuid.uuid5(uuid.UUID(request), 'prepare-note-edit'))]:
+        path = base / 'requests' / (name + '.json')
+        path.with_name(path.name + '.ready').unlink(missing_ok=True)
+        remove_owned(path)
+        remove_owned(base / 'results' / (name + '.json'))
+
+
+def no_saved_folder(vaults):
+    if vaults:
+        return ('No saved vault folder on this T3 computer matches this name. The folder can have another name: '
+                + ', '.join(json.dumps(item['name'], ensure_ascii=False) for item in vaults) + '. See list_vaults.')
+    return 'This vault has no saved folder set up on this T3 computer. The user can open the vault in Obsidian, or add its folder in ' + vault_files.SETTING + '. If you know where the vault is on this computer, read the file there directly.'
+
+
 def read_note(vault, command, root, client, retry, source):
     """Prefer the open app, which has unsaved text. Fall back to the saved copy
     only when both are known to be the same vault."""
@@ -162,40 +182,67 @@ def read_note(vault, command, root, client, retry, source):
     if source == 'saved':
         item = vault_files.required(vault_files.configured(root), vault)
         return vault_files.read_note(item, note) or dict(ok=False, error='This note is not in the saved copy of ' + item['name'] + '. Use search_notes to find its path.')
-    item = saved = problem = None
+    item = saved = detail = None
     if source == 'auto' and not client:
         try:
-            item = vault_files.find(vault_files.configured(root), vault)
-            saved = vault_files.read_note(item, note) if item and item['available'] else None
+            vaults = vault_files.configured(root)
+            item = vault_files.find(vaults, vault)
+            if not item:
+                detail = no_saved_folder(vaults)
+            elif not item['available']:
+                detail = item['problem'] + item['path']
+            else:
+                saved = vault_files.read_note(item, note)
+                detail = 'The note is not in the saved copy on this T3 computer. Use search_notes to find its path.'
         except (ValueError, OSError) as error:
-            problem = str(error)
-    devices = select_client(vault, root, client, all_matches=True)
-    if not devices and item and item['vaultId']:
-        devices = select_client(item['vaultId'], root, all_matches=True)
-    if not devices:
-        if saved:
-            return saved
-        detail = problem or ('The note is not in the saved copy on this T3 computer. Use search_notes to find its path.' if item and item['available']
-                             else 'The folder of this vault is not available on this T3 computer now: ' + item['path'] if item
-                             else 'This vault has no saved folder set up on this T3 computer. The user can open the vault in Obsidian, or add its folder in ' + vault_files.SETTING + '. If you know where the vault is on this computer, read the file there directly.')
-        return dict(id=command['id'], ok=False, error=NO_CLIENT + (' ' + detail if source == 'auto' and not client else ' Open the intended vault and connect this T3 machine. No command was sent.'))
-    same = saved is not None and all(entry['vaultId'] == item['vaultId'] for _, entry in devices)
-    if len(devices) > 1:
-        if same:
-            return {**saved, 'notice': saved['notice'] + ' Several devices have this vault open; for unsaved text, call again with a clientId from connected_clients.'}
-        raise ValueError('More than one connected client matches. Use connected_clients and give a clientId; no command was sent.')
-    device = devices[0][1]
+            detail = str(error)
+    if saved:
+        command['notePath'] = saved['notePath']
+    try:
+        devices = select_client(vault, root, client, all_matches=True)
+        if not devices and item and item['vaultId']:
+            devices = select_client(item['vaultId'], root, all_matches=True)
+        if not devices:
+            return saved or dict(id=command['id'], ok=False, error=NO_CLIENT + ' ' + (detail or 'Open the intended vault and connect this T3 machine. No command was sent.'))
+        same = saved is not None and all(entry['vaultId'] == item['vaultId'] for _, entry in devices)
+        if len(devices) > 1:
+            if same:
+                return {**saved, 'notice': saved['notice'] + ' Several devices have this vault open; for unsaved text, call again with a clientId from connected_clients.'}
+            raise AmbiguousDevice('More than one connected client matches. Use connected_clients and give a clientId' + (', or use source "saved"' if saved else '') + '; no command was sent.')
+    except (ValueError, OSError) as error:
+        # A damaged device registration must not block a saved note.
+        if saved and not isinstance(error, AmbiguousDevice):
+            return {**saved, 'notice': saved['notice'] + ' The open devices could not be checked: ' + str(error)}
+        raise
+    base, device = devices[0]
     # A short wait is enough when the saved copy can answer: a sleeping phone
     # keeps its registration for up to 30 seconds.
-    result = read_live(vault, command, root, device['clientId'], device['vaultId'], retry, 12 if same else 45)
+    try:
+        result = read_live(vault, command, root, device['clientId'], device['vaultId'], retry, 12 if same else 45)
+    except (ValueError, OSError) as error:
+        if not same:
+            raise
+        result = dict(ok=False, error=str(error))
     if result.get('ok'):
+        if saved and not same:
+            result['notice'] = 'This text is from the open app. The saved vault folder with this name is not confirmed as the same vault. To read that folder, use its path from list_vaults or source "saved".'
         return result
     if same:
+        if result.get('pending'):
+            forget(base, command['id'])
         reason = 'did not answer in time.' if result.get('pending') else 'refused: ' + str(result.get('error', 'no result'))
         return {**saved, 'notice': saved['notice'] + ' The open Obsidian app ' + reason}
     if saved:
         result = {**result, 'error': str(result.get('error', '')) + ' A folder with this vault name is on this T3 computer, but it is not confirmed as the same vault. Use source "saved" to read it.'}
     return result
+
+
+def live_vault(vault, root):
+    """Search results name a vault by its folder; devices know it by its ID."""
+    if not Path(vault).is_absolute() or select_client(vault, root, all_matches=True):
+        return vault
+    item = vault_files.find(vault_files.configured(root), vault)
+    return item['vaultId'] if item and item['vaultId'] else vault
 
 
 def call_tool(name, arguments, root):
@@ -232,7 +279,7 @@ def call_tool(name, arguments, root):
     if name == 'list_folder':
         return text_result(vault_files.list_folder(vault_files.required(vault_files.configured(root), arguments['vault']), arguments.get('folder', '')))
     if name == 'connected_clients':
-        matches = select_client(arguments['vault'], root, arguments.get('clientId'), all_matches=True)
+        matches = select_client(live_vault(arguments['vault'], root), root, arguments.get('clientId'), all_matches=True)
         return text_result(dict(ok=True, clients=[{key: item.get(key) for key in ['vaultName', 'vaultId', 'clientId', 'instanceId', 'loadedVersion', 'environmentId', 'expiresAt']} for _, item in matches]))
     arguments = dict(arguments)
     vault = arguments.pop('vault')
@@ -251,7 +298,7 @@ def call_tool(name, arguments, root):
             raise ValueError('clientId selects an open device. Leave it out to read the saved copy.')
         result = read_note(vault, command, root, client, retry, source)
         return text_result(result, not result.get('ok', False))
-    result = send_command(vault, command, root=root, client_id=client, retry=retry, timeout=45)
+    result = send_command(live_vault(vault, root), command, root=root, client_id=client, retry=retry, timeout=45)
     if result is None:
         result = dict(id=request, ok=False, error=NO_CLIENT + ' This operation needs the vault open in Obsidian and connected to this T3 machine. No command was sent.' + (' To only read the note, use read_note.' if name == 'prepare_note_edit' else ''))
     return text_result(result, not result.get('ok', False))

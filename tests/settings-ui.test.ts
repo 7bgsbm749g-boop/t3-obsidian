@@ -188,10 +188,10 @@ test('setup stays offered until each computer has its shared tools; a refresh th
  page.items[1].render(agents);assert.equal(button(agents,'Set up agent tools'),undefined,'Nothing left to set up');
 });
 test('vault folders keep an unsaved change through redraws and a failed save',async()=>{
- const h=await harness(),saves:unknown[]=[];let folders=['/vaults/Notes'],fail=true;
+ const h=await harness(),saves:unknown[]=[];let folders=['/vaults/Notes'],fail=true;testDocument.activeElement=null;
  Object.assign(h.plugin,{agentToolMachines:()=>[{id:'env',name:'Server'}],
   agentToolsInspect:async()=>({providers:[],unsupported:[],windows:false,vaults:{folders}}),
-  agentToolsSaveVaultFolders:async(id:string,shown:string[],input:string)=>{saves.push([id,[...shown],input]);if(fail)throw Error('Check the path.');return folders=input.split('\n');}});
+  agentToolsSaveVaultFolders:async(id:string,shown:string[],input:string)=>{saves.push([id,[...shown],input]);if(fail)throw Error('Check the path.');folders=input.split('\n');return {folders,unlikely:[]};}});
  const agents=new h.Setting(new Element()),row=h.tab.getSettingDefinitions().find((page:any)=>page.name==='Connection').items[1];
  row.render(agents);await h.runTimers();
  const area=()=>agents.settingEl.all().find((el:any)=>el.attrs['aria-label']==='Server vault folders')!;
@@ -202,6 +202,16 @@ test('vault folders keep an unsaved change through redraws and a failed save',as
  fail=false;save();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(folders,['/vaults/Notes','/vaults/Work']);
  assert.deepEqual(saves,[['env',['/vaults/Notes'],'/vaults/Notes\n/vaults/Work'],['env',['/vaults/Notes'],'/vaults/Notes\n/vaults/Work']]);
  assert.equal(area().value,'/vaults/Notes\n/vaults/Work');
+ // Another device adds a folder while this device has a draft and the cursor.
+ const editing=area();editing.value='/vaults/Notes';editing.fire('input');editing.focus();folders=[...folders,'/vaults/Phone'];
+ await h.runTimers();assert.equal(area(),editing,'A scan does not replace the box that the user types in');
+ testDocument.activeElement=null;await h.runTimers();assert.notEqual(area(),editing);assert.equal(area().value,'/vaults/Notes');
+ save();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(saves.at(-1),['env',['/vaults/Notes','/vaults/Work'],'/vaults/Notes'],'The save compares with the list that the draft started from');
+});
+test('an unreachable computer stays visible in Vault folders with its error',async()=>{
+ const h=await harness();testDocument.activeElement=null;Object.assign(h.plugin,{agentToolMachines:()=>[{id:'env',name:'Server'}],agentToolsInspect:async()=>{throw Error('Computer is offline');}});
+ const agents=new h.Setting(new Element());h.tab.getSettingDefinitions().find((page:any)=>page.name==='Connection').items[1].render(agents);await h.runTimers();
+ const details=agents.settingEl.all().find((el:any)=>el.tag==='details'&&el.children[0].text==='Vault folders');assert.ok(details?.all().some((el:any)=>el.text==='Server'));
 });
 test('connecting a computer also sets up its agent tools; failures and background redraws change nothing',async()=>{
  const h=await harness(),installs:string[]=[];let refreshFails=false;const installed=new Set<string>();

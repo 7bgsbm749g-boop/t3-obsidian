@@ -23,6 +23,8 @@ MAX_NOTES = 20_000
 MAX_RESULTS = 20
 MAX_ENTRIES = 500
 SEARCH_SECONDS = 20
+LINK_HELP = 'The user can add the linked folder in ' + SETTING + '.'
+PUNCTUATION = '"\'`.,;:!?()[]{}<>“”‘’«»…'
 SAVED_NOTICE = 'Saved copy on this T3 computer. It can be behind recent edits on another device.'
 
 
@@ -31,18 +33,21 @@ def folded(text):
 
 
 def vault_id(folder):
-    # The plugin keeps a small identity record. Older versions have only the
-    # settings file; no other value from it is used or returned.
+    # The plugin keeps a small identity record in the Obsidian settings folder,
+    # which the user can rename. Older versions have only the plugin settings
+    # file; no other value from it is used or returned.
+    hidden = sorted((entry.name for entry in os.scandir(folder) if entry.name.startswith('.')), key=lambda name: (name != '.obsidian', name))
     for name, limit in [('t3-code/vault-identity.json', 16_000), ('plugins/t-three-code/data.json', MAX_SETTINGS)]:
-        try:
-            path = folder / '.obsidian' / name
-            if path.stat().st_size > limit:
+        for settings in hidden:
+            try:
+                path = folder / settings / name
+                if path.stat().st_size > limit:
+                    continue
+                value = json.loads(path.read_text(encoding='utf-8'))
+                if isinstance(value, dict) and isinstance(value.get('vaultId'), str) and 0 < len(value['vaultId']) <= 512:
+                    return value['vaultId']
+            except (OSError, ValueError):
                 continue
-            value = json.loads(path.read_text(encoding='utf-8'))
-            if isinstance(value, dict) and isinstance(value.get('vaultId'), str) and value['vaultId']:
-                return value['vaultId']
-        except (OSError, ValueError):
-            continue
     return None
 
 
@@ -59,7 +64,8 @@ def configured(root):
     vaults, seen = [], set()
     for item in folders:
         path = Path(item)
-        if not path.is_absolute() or path == Path(path.anchor):
+        # A network share can itself be the vault; a local disk root cannot.
+        if not path.is_absolute() or path == Path(path.anchor) and not path.drive.startswith('\\\\'):
             continue
         try:
             real = path.resolve()
@@ -68,8 +74,13 @@ def configured(root):
         if real in seen:
             continue
         seen.add(real)
-        available = real.is_dir()
-        vaults.append(dict(name=path.name, path=str(path), real=real, available=available, vaultId=vault_id(real) if available else None))
+        entry = dict(name=path.name or str(path), path=str(path), real=real, available=True, vaultId=None)
+        try:
+            entry['vaultId'] = vault_id(real)
+        except OSError as error:
+            entry.update(available=False, problem='The T3 computer refused access to this vault folder: ' if isinstance(error, PermissionError)
+                         else 'This vault folder is not available on this T3 computer now: ')
+        vaults.append(entry)
     return vaults
 
 
@@ -89,7 +100,7 @@ def required(vaults, vault):
         raise ValueError(('No vault folder with this name is set up on this T3 computer. Available: ' + names + '.') if names
                          else 'No vault folders are set up on this T3 computer. The user can add them in ' + SETTING + '. If you know where the vault is on this computer, read its files directly.')
     if not item['available']:
-        raise ValueError('The folder of this vault is not available on this T3 computer now: ' + item['path'])
+        raise ValueError(item['problem'] + item['path'])
     return item
 
 
@@ -107,8 +118,29 @@ def inside(item, relative):
     return path
 
 
+def stored_path(item, relative):
+    """Find a name that differs only in how its accents are encoded."""
+    path = inside(item, relative)
+    if path.exists():
+        return path
+    path = item['real']
+    for part in Path(relative).parts:
+        if not (path / part).exists():
+            names = [entry.name for entry in os.scandir(path) if unicodedata.normalize('NFC', entry.name) == unicodedata.normalize('NFC', part)]
+            if len(names) != 1:
+                return inside(item, relative)
+            part = names[0]
+        path = path / part
+    return inside(item, path.relative_to(item['real']).as_posix())
+
+
 def modified(status):
     return datetime.fromtimestamp(status.st_mtime, timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+
+
+def cloud_only(status):
+    # Opening a file that a cloud drive has not downloaded would download it.
+    return bool(getattr(status, 'st_file_attributes', 0) & 0x401000 or getattr(status, 'st_flags', 0) & 0x40000000)
 
 
 def note_text(path):
@@ -122,32 +154,31 @@ def note_text(path):
 
 def read_note(item, note):
     """Return the saved note, or None when this folder does not have it."""
-    path = inside(item, note)
-    if path.suffix.lower() != '.md':
-        path = inside(item, note + '.md')
-    if not path.is_file():
-        return None
     try:
+        path = stored_path(item, note if note.lower().endswith('.md') else note + '.md')
         content = note_text(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
     except UnicodeDecodeError:
         raise ValueError('This note is not valid UTF-8 text.') from None
+    except OSError as error:
+        raise ValueError('The T3 computer could not open this note: ' + (error.strerror or 'read error') + '.') from None
     return dict(ok=True, source='saved', vault=item['name'], vaultId=item['vaultId'], notePath=path.relative_to(item['real']).as_posix(),
                 content=content, modified=modified(path.stat()), notice=SAVED_NOTICE)
 
 
 def list_folder(item, folder):
-    path = inside(item, folder.strip('/'))
-    if not path.is_dir():
-        raise ValueError('This folder is not in the vault. Use list_folder with / to see the top folders.')
-    folders, notes = [], []
+    path = start_folder(item, folder)
+    folders, notes, links = [], [], 0
     with os.scandir(path) as entries:
         for entry in entries:
             if entry.name.startswith('.'):
                 continue
             relative = (path / entry.name).relative_to(item['real']).as_posix()
             try:
-                if entry.is_symlink():
-                    inside(item, relative)
+                if linked_out(item, path / entry.name):
+                    links += 1
+                    continue
                 if entry.is_dir():
                     folders.append(relative)
                 elif entry.name.lower().endswith('.md'):
@@ -158,35 +189,85 @@ def list_folder(item, folder):
     shown = entries[:MAX_ENTRIES]
     result = dict(ok=True, vault=item['name'], folder='/' if path == item['real'] else path.relative_to(item['real']).as_posix(),
                   folders=[name for kind, name in shown if kind == 'folder'], notes=[name for kind, name in shown if kind == 'note'])
+    if links:
+        result['skippedLinks'] = f'{links} links that leave the vault are not shown. ' + LINK_HELP
     if len(entries) > len(shown):
         result.update(incomplete=True, notice=f'Only the first {MAX_ENTRIES} of {len(entries)} entries are shown. Use search_notes to find a note.')
     return result
 
 
-def walk(item, start):
-    for directory, folders, files in os.walk(start):
-        folders[:] = sorted(name for name in folders if not name.startswith('.'))
-        for name in sorted(files):
-            if name.startswith('.') or not name.lower().endswith('.md'):
-                continue
-            path = Path(directory) / name
-            try:
-                if path.is_symlink():
-                    inside(item, path.relative_to(item['real']).as_posix())
+def start_folder(item, folder):
+    try:
+        path = stored_path(item, folder.strip('/'))
+        with os.scandir(path):
+            return path
+    except (FileNotFoundError, NotADirectoryError):
+        raise ValueError('This folder is not in the vault. Use list_folder with / to see the top folders.') from None
+    except OSError as error:
+        raise ValueError('The T3 computer could not open this folder: ' + (error.strerror or 'read error') + '.') from None
+
+
+def linked_out(item, path):
+    # Resolving also covers Windows junctions, which are not reported as links.
+    try:
+        inside(item, path.relative_to(item['real']).as_posix())
+        return False
+    except ValueError:
+        return True
+
+
+class Search:
+    """Limits and gaps of one search, so that a partial answer says so."""
+    def __init__(self):
+        self.deadline = time.monotonic() + SEARCH_SECONDS
+        self.checked = self.unread = self.links = 0
+        self.stopped = False
+
+    def full(self):
+        self.stopped = self.stopped or self.checked >= MAX_NOTES or time.monotonic() > self.deadline
+        return self.stopped
+
+    def failed(self, error):
+        self.unread += 1
+
+    def walk(self, item, start):
+        for directory, folders, files in os.walk(start, onerror=self.failed):
+            if self.full():
+                return
+            kept = []
+            for name in sorted(folders):
+                path = Path(directory) / name
+                if name.startswith('.'):
+                    continue
+                # A linked folder inside the vault is searched at its real place.
+                if path.resolve() != path:
+                    self.links += linked_out(item, path)
+                    continue
+                kept.append(name)
+            folders[:] = kept
+            for name in sorted(files):
+                if name.startswith('.') or not name.lower().endswith('.md'):
+                    continue
+                if self.full():
+                    return
+                path = Path(directory) / name
+                if path.is_symlink() and linked_out(item, path):
+                    self.links += 1
+                    continue
+                self.checked += 1
                 yield path
-            except ValueError:
-                continue
 
 
 def snippets(path, words):
     lines = []
     try:
         for number, line in enumerate(note_text(path).splitlines(), 1):
-            text = folded(line)
+            text, shown = folded(line), unicodedata.normalize('NFC', line)
             found = [text.find(word) for word in words if word in text]
             if found:
-                start = max(0, min(found) - 80)
-                lines.append((len(found), number, line[start:start + 240].strip()))
+                # Folding can change the length; then only folded text has the position.
+                shown, start = shown if len(shown) == len(text) else text, max(0, min(found) - 80)
+                lines.append((len(found), number, shown[start:start + 240].strip()))
     except (OSError, ValueError):
         return []
     best = sorted(lines, key=lambda line: (-line[0], line[1]))[:3]
@@ -195,45 +276,47 @@ def snippets(path, words):
 
 def search(vaults, query, folder=''):
     """Search titles, folders and text. Notes with every word come first."""
-    phrase = ' '.join(folded(query).split())
-    words = list(dict.fromkeys(phrase.split()))
+    words = [word.strip(PUNCTUATION) or word for word in folded(query).split()]
+    phrase = ' '.join(words)
+    words = list(dict.fromkeys(words))
     if not words:
         raise ValueError('Give at least one search word.')
-    deadline = time.monotonic() + SEARCH_SECONDS
-    found, checked, incomplete = [], 0, False
+    scan, found = Search(), []
     for item in vaults:
-        start = inside(item, folder.strip('/'))
-        if not start.is_dir():
-            raise ValueError('This folder is not in the vault. Use list_folder to see its folders.')
-        for path in walk(item, start):
-            if checked >= MAX_NOTES or time.monotonic() > deadline:
-                incomplete = True
-                break
-            checked += 1
+        for path in scan.walk(item, start_folder(item, folder)):
             relative = path.relative_to(item['real']).as_posix()
             try:
                 status = path.stat()
-                text = folded(note_text(path))
+            except OSError:
+                scan.unread += 1
+                continue
+            try:
+                text = '' if cloud_only(status) else folded(note_text(path))
+                scan.unread += cloud_only(status)
             except (OSError, ValueError):
-                # An unreadable or oversized note can still match by its title.
-                try:
-                    status, text = path.stat(), ''
-                except OSError:
-                    continue
+                # The title of an unreadable or oversized note can still match.
+                scan.unread += 1
+                text = ''
             title, place = folded(path.stem), folded(relative)
             matched = sum(word in place or word in text for word in words)
             if matched:
                 rank = (matched, phrase in title, sum(word in title for word in words), phrase in text, status.st_mtime)
                 found.append((rank, item, path, relative, status))
-        if incomplete:
-            break
     complete = [entry for entry in found if entry[0][0] == len(words)]
     chosen = sorted(complete or found, key=lambda entry: entry[0], reverse=True)
-    results = [dict(vault=item['name'], notePath=relative, modified=modified(status), matches=snippets(path, words))
+    results = [dict(vault=item['path'], vaultId=item['vaultId'], notePath=relative, modified=modified(status),
+                    matches=[] if cloud_only(status) else snippets(path, words))
                for _, item, path, relative, status in chosen[:MAX_RESULTS]]
-    answer = dict(ok=True, results=results, total=len(chosen), notesSearched=checked)
+    answer = dict(ok=True, results=results, total=len(chosen), notesSearched=scan.checked)
     if found and not complete:
         answer['notice'] = 'No note has every word. These notes have some of them.'
-    if incomplete:
-        answer.update(incomplete=True, warning='The search stopped at its limit before it read every note. Search one vault or folder.')
+    gaps = []
+    if scan.stopped:
+        gaps.append('The search stopped at its limit before it read every note. Search one vault or folder.')
+    if scan.unread:
+        gaps.append(f'{scan.unread} notes or folders could not be read, so their text was not searched.')
+    if scan.links:
+        gaps.append(f'{scan.links} links that leave the vault were not searched. ' + LINK_HELP)
+    if gaps:
+        answer.update(incomplete=True, warning=' '.join(gaps))
     return answer
