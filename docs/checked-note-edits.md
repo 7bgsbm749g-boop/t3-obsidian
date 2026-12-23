@@ -104,6 +104,9 @@ when it stopped, when it could not read a vault, folder or note, and when it ski
 a link to a place outside the searched folder. It does not download notes that a cloud drive keeps
 online only; their titles still match. Before macOS 14, iCloud Drive replaces such a note with a
 hidden placeholder. Searches and lists then count the note as not read and do not show its title.
+An entry that gives a file error is counted as not read, and the search continues. The answer
+is then marked as incomplete. The number is not exact: with one saved folder inside another
+one, an entry can be counted twice.
 This limits what these tools return. It is not a sandbox: an agent that has shell
 access on the machine can read other files with it.
 
@@ -115,6 +118,13 @@ is `live` or `saved`. A live result has the name and ID of the open vault, and a
 result has the folder path. An exact `clientId` or `source: "live"` never falls back.
 There are no filesystem writes: edits, renames and reply streaming need the running
 plugin.
+
+These tools give note paths in the form that Obsidian uses: composed accents, and normal
+spaces in place of no-break spaces. They find the file on the disk from that form. The app
+gets the path that the caller gave, in the same form, and never a path from the saved
+folder. The app accepts only the exact letter case. If it refuses the path, the saved file
+can answer, with the refusal in `notice`. `notePath` is then the path that the file system
+reports, which corrects the letter case on Windows only.
 
 ### Known limit: a saved folder and an open vault
 
@@ -129,7 +139,8 @@ they are different. The available data cannot show it:
 - The path that a device reports is a path on that device.
 
 So the two have separate addresses. A saved folder is found by its path, ID or folder
-name. An open vault is found by the name, ID or path that its device reports. An
+name. An open vault is found by the name, ID or path that its device reports. If no
+device has the exact name, letter case is ignored, also for edits. An
 operation that needs the app goes to exactly one matching device. Otherwise nothing is
 sent, and the answer lists the open vaults so that the caller can choose. This has
 these costs:

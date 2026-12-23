@@ -142,6 +142,13 @@ def open_vaults(root):
     return list(live.values())
 
 
+def open_devices(vault, root, client=None):
+    """Devices by exact name, ID or path, otherwise by name without letter case."""
+    exact = select_client(vault, root, client, all_matches=True)
+    return exact or [match for match in select_client(None, root, client, all_matches=True)
+                     if match[1].get('vaultName') and vault_files.folded(match[1]['vaultName']) == vault_files.folded(vault)]
+
+
 def not_one_device(request, matches, root, detail=''):
     """Nothing here decides which open vault was meant: the caller chooses."""
     vaults = open_vaults(root)
@@ -215,11 +222,14 @@ def read_note(vault, command, root, client, retry, source):
     first, which has unsaved text; the folder with that name or ID answers when
     no app does. Each result says which of the two it is."""
     note, request = command['notePath'], command['id']
+    note += '' if note.lower().endswith('.md') else '.md'
+    # Never a path from the saved folder: it can belong to another vault.
+    command['notePath'] = vault_files.app_path(note)
     if source == 'saved':
         item = vault_files.required(vault_files.configured(root, vault), vault)
         return vault_files.read_note(item, note) or dict(ok=False, error='This note is not in ' + item['path'] + '. Use search_notes to find its path.')
     if client or source == 'live':
-        devices = select_client(vault, root, client, all_matches=True)
+        devices = open_devices(vault, root, client)
         return read_live(vault, command, root, devices[0][1], retry) if len(devices) == 1 else not_one_device(request, devices, root)
     item = saved = detail = None
     try:
@@ -236,15 +246,8 @@ def read_note(vault, command, root, client, retry, source):
         detail = str(error)
     if item and normalized_path(item['path']) == normalized_path(vault):
         return saved or dict(id=request, ok=False, error=detail)
-    if saved and not note.lower().endswith('.md'):
-        command['notePath'] = note + '.md'
     try:
-        devices = select_client(vault, root, all_matches=True)
-        # A saved folder is found without regard to letter case, so an open app
-        # with that name must be found too.
-        if not devices:
-            named = [match for match in select_client(None, root, all_matches=True) if match[1].get('vaultName')]
-            devices = [match for match in named if vault_files.folded(match[1]['vaultName']) == vault_files.folded(vault)]
+        devices = open_devices(vault, root)
     except (ValueError, OSError) as error:
         # A damaged device registration must not block a saved note.
         if saved:
@@ -253,6 +256,8 @@ def read_note(vault, command, root, client, retry, source):
     if len(devices) != 1:
         if saved:
             return with_notice(saved, 'Several open devices match this name or ID. For the text in one of them, call again with a clientId from connected_clients.') if devices else saved
+        if not item and not open_vaults(root):
+            detail += ' Or the user can open the vault in Obsidian.'
         return not_one_device(request, devices, root, detail)
     base, device = devices[0]
     # A short wait is enough when the saved file can answer: a sleeping phone
@@ -306,7 +311,7 @@ def call_tool(name, arguments, root):
     if name == 'list_folder':
         return text_result(vault_files.list_folder(vault_files.required(vault_files.configured(root, arguments['vault']), arguments['vault']), arguments.get('folder', '')))
     if name == 'connected_clients':
-        matches = select_client(arguments['vault'], root, arguments.get('clientId'), all_matches=True)
+        matches = open_devices(arguments['vault'], root, arguments.get('clientId'))
         clients = [{key: item.get(key) for key in ['vaultName', 'vaultId', 'clientId', 'instanceId', 'loadedVersion', 'environmentId', 'expiresAt']} for _, item in matches]
         return text_result(dict(ok=True, clients=clients) if clients else dict(ok=True, clients=[], openVaults=open_vaults(root), notice='No open device matches. openVaults lists the vaults that are open now.'))
     arguments = dict(arguments)
@@ -326,7 +331,7 @@ def call_tool(name, arguments, root):
             raise ValueError('clientId selects an open device. Leave it out to read the saved copy.')
         result = read_note(vault, command, root, client, retry, source)
         return text_result(result, not result.get('ok', False))
-    devices = select_client(vault, root, client, all_matches=True)
+    devices = open_devices(vault, root, client)
     hint = 'To only read the note, use read_note.' if name == 'prepare_note_edit' else ''
     if len(devices) != 1:
         return text_result(not_one_device(request, devices, root, hint), True)

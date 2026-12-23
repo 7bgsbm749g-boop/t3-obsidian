@@ -285,8 +285,71 @@ class SavedVaultTests(unittest.TestCase):
                 with self.subTest(name=name, folders=folders, vault=vault), patch.object(mcp, 'send_command', return_value=dict(ok=True, content='unsaved text')) as send:
                     note = self.call('read_note', vault=vault, notePath='Gym.md')
                     self.assertEqual((note['source'], note['vault'], send.call_args.kwargs['client_id']), ('live', name, client))
+                    for exact in [dict(clientId=client), dict(source='live')]:
+                        self.assertEqual(self.call('read_note', vault=vault, notePath='Gym.md', **exact)['source'], 'live')
+                    self.assertEqual([item['clientId'] for item in self.call('connected_clients', vault=vault)['clients']], [client])
+                    self.call('create_note', vault=vault, notePath='New.md', proposed='x')
+                    self.assertEqual(send.call_args.kwargs['client_id'], client)
+        self.device(vault_id='16d3b4a9-a556-45d2-b3a7-ea2c4d304613', name='NOTES')
+        with patch.object(mcp, 'send_command', return_value=dict(ok=True)) as send:
+            self.call('create_note', vault='notes', notePath='New.md', proposed='x')
+            self.assertEqual(send.call_args.kwargs['client_id'], client, 'The exact name comes first')
+            send.reset_mock()
+            refused = self.call('create_note', vault='Notes', notePath='New.md', proposed='x')
+            self.assertEqual((send.called, len(refused['openVaults'])), (False, 2))
+            self.assertIn('More than one open device', refused['error'])
         self.device(vault_id='16d3b4a9-a556-45d2-b3a7-ea2c4d304613', name=None)
         self.assertFalse(self.call('read_note', vault='', notePath='Gym.md')['ok'])
+
+    def test_note_paths_have_the_form_that_obsidian_uses(self):
+        self.note(self.notes, 'Team\u00a0plans/Cafe\u0301\u202fmenu.md', 'espresso')
+        shown = 'Team plans/Caf\u00e9 menu.md'
+        self.assertEqual(self.call('search_notes', query='espresso')['results'][0]['notePath'], shown)
+        self.assertIn('Team plans', self.call('list_folder', vault='Notes')['folders'])
+        listed = self.call('list_folder', vault='Notes', folder='Team plans')
+        self.assertEqual((listed['folder'], listed['notes']), ('Team plans', [shown]))
+        for path in [shown, shown[:-3], 'Team\u00a0plans/Cafe\u0301\u202fmenu']:
+            note = self.call('read_note', vault='Notes', notePath=path)
+            self.assertEqual((note['source'], note['notePath'], note['content']), ('saved', shown, 'espresso'))
+        self.device()
+        for folders in [[self.notes], []]:
+            self.setup_folders(*folders)
+            for path in [shown, shown[:-3], 'Team\u00a0plans/Cafe\u0301\u202fmenu']:
+                for exact in [dict(), dict(source='live')]:
+                    with self.subTest(folders=folders, path=path, exact=exact), patch.object(mcp, 'send_command', return_value=dict(ok=True, content='live')) as send:
+                        self.assertEqual(self.call('read_note', vault='Notes', notePath=path, **exact)['source'], 'live')
+                        self.assertEqual(send.call_args.args[1]['notePath'], shown)
+        self.setup_folders(self.notes)
+        self.note(self.notes, '.Boat.md.icloud', 'placeholder')
+        with patch.object(mcp, 'send_command', return_value=dict(ok=True, content='live')) as send:
+            self.call('read_note', vault='Notes', notePath='Boat')
+            self.call('read_note', vault='Notes', notePath='gym.md')
+            self.assertEqual([call.args[1]['notePath'] for call in send.call_args_list], ['Boat.md', 'gym.md'], 'The app never gets a path from the saved folder')
+
+    def test_a_file_error_affects_one_note_or_one_folder_only(self):
+        other = self.vault('Work', '16d3b4a9-a556-45d2-b3a7-ea2c4d304613')
+        self.note(other, 'Gym.md', 'work gym')
+        self.setup_folders(self.notes, other)
+        real_link, real_path = Path.is_symlink, Path.resolve
+        def broken(real, error, target):
+            return lambda path, *args: (_ for _ in ()).throw(error) if path == target else real(path, *args)
+        with patch.object(Path, 'is_symlink', autospec=True, side_effect=broken(real_link, PermissionError(13, 'denied'), self.notes / 'Gym.md')):
+            found = self.call('search_notes', query='gym')
+        self.assertEqual([item['vault'] for item in found['results']], [str(other)])
+        self.assertIn('1 notes or folders could not be read, so this search can miss them', found['warning'])
+        with patch.object(Path, 'resolve', autospec=True, side_effect=broken(real_path, OSError(362, 'cloud'), self.notes)):
+            found, listed = self.call('search_notes', query='gym'), self.call('list_vaults')
+        self.assertEqual([item['vault'] for item in found['results']], [str(other)])
+        self.assertIn('Not searched. This vault folder is not available on this T3 computer now: ' + str(self.notes), found['warning'])
+        self.assertEqual([item['available'] for item in listed['savedFolders']], [False, True])
+        self.assertIn('This note is not in', self.call('read_note', vault=str(self.notes), notePath='x' * 251, source='saved')['error'])
+
+    def test_a_missing_vault_can_be_opened_only_when_nothing_else_helps(self):
+        advice = 'the user can open the vault in Obsidian'
+        self.assertIn(advice, self.call('read_note', vault='Phone', notePath='Gym.md')['error'])
+        self.assertNotIn(advice, self.call('read_note', vault='Notes', notePath='Wrong.md')['error'])
+        self.device(vault_id='16d3b4a9-a556-45d2-b3a7-ea2c4d304613', name='Work')
+        self.assertNotIn(advice, self.call('read_note', vault='Phone', notePath='Gym.md')['error'])
 
     def test_a_folder_path_sends_an_edit_only_to_the_one_device_that_reports_it(self):
         other, path = '16d3b4a9-a556-45d2-b3a7-ea2c4d304613', str(self.notes)
@@ -401,6 +464,7 @@ class SavedVaultTests(unittest.TestCase):
         found = self.call('search_notes', query='train')
         self.assertEqual((len(found['results']), found['total']), (20, 25))
         self.assertIn('first 20 of 25', found['notice'])
+        self.assertIn('Use more distinctive words', found['notice'])
         self.assertTrue(self.call('read_note', vault='Notes', notePath='Trips/3.md')['modified'].startswith('1968'))
         self.note(self.notes, '.Boat.md.icloud', 'placeholder')
         self.assertIn('1 notes or folders could not be read', self.call('search_notes', query='boat')['warning'])
@@ -444,6 +508,12 @@ class SavedVaultTests(unittest.TestCase):
         (self.notes / 'work').symlink_to(self.base / 'work')
         (self.notes / 'Again').symlink_to(self.notes / 'PROJECT IDEAS')
         self.assertIn('1 links to places outside', self.call('search_notes', query='private')['warning'])
+        (self.notes / 'PROJECT IDEAS/Shortcut.md').symlink_to(self.notes / 'Gym.md')
+        for folders in itertools.permutations([self.notes, self.notes / 'PROJECT IDEAS']):
+            self.setup_folders(*folders)
+            self.assertEqual(self.call('search_notes', query='shortcut')['total'], 1, 'The order of nested folders does not matter')
+        (self.notes / 'PROJECT IDEAS/Shortcut.md').unlink()
+        self.setup_folders(self.notes)
         (self.notes / 'PROJECT IDEAS/Top').symlink_to(self.notes / 'Diary')
         self.note(self.notes, 'Diary/Zebra.md', 'zebra')
         self.assertIn('1 links', self.call('search_notes', query='zebra', vault='Notes', folder='PROJECT IDEAS')['warning'])
