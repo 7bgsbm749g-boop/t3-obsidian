@@ -132,18 +132,30 @@ test('disconnect restores owned options after an agent is disabled without enabl
 });
 const VAULTS='.t3-obsidian/agent-tools/vaults.json';
 function vaultLab(){
-  const h=lab(),call=h.rpc.call,folders=new Map([['/vaults/Notes',['.obsidian','Daily']],['/vaults/Work Notes',['.settings']],['/vaults',['Notes','Work Notes']]]),state={failure:undefined as unknown};
+  const h=lab(),call=h.rpc.call,folders=new Map([['/vaults/Notes',['.obsidian','Daily']],['/vaults/Work Notes',['.settings']],['/vaults',['Notes','Work Notes']]]),state={failure:undefined as unknown,failedReads:0};
   h.rpc.call=async(method,payload)=>{
+    if(method==='projects.readFile'){
+      if(!h.files.has(payload.relativePath)||payload.relativePath===VAULTS&&state.failedReads-->0)throw new T3RpcError('ProjectReadFileError');
+      return {contents:h.files.get(payload.relativePath)};
+    }
+    if(method==='projects.writeFile'){h.files.set(payload.relativePath,payload.contents);return {};}
+    if(method==='projects.listEntries'){
+      const children=[...h.files.keys()].filter(path=>path.startsWith(payload.directoryPath+'/'));if(!children.length)throw new T3RpcError('ProjectListEntriesError');
+      return {entries:children.map(path=>({kind:'file',path}))};
+    }
     if(method!=='filesystem.browse')return call(method,payload);
     if(state.failure)throw state.failure;
     const path=payload.partialPath.replace(/\/$/,''),names=folders.get(path);if(!names)throw new T3RpcError('FilesystemBrowseError');
     return {parentPath:path,entries:names.map(name=>({name,fullPath:path+'/'+name}))};
   };
   const stored=()=>JSON.parse(h.files.get(VAULTS)!).folders;
-  return {...h,state,stored};
+  // The real file scope, so that its path rules apply to the saved list too.
+  const setup=new AgentSetup(h.rpc,connectAgentFiles(h.rpc,'/t3/scratch'),'env','/t3/scratch',{files:h.sources,hash:h.hash});
+  return {...h,setup,state,stored};
 }
 test('vault folders are checked on the computer, saved for its agents and shown again',async()=>{
-  const h=vaultLab();assert.deepEqual((await h.setup.inspect()).vaults,{folders:[]});
+  const h=vaultLab();assert.deepEqual((await h.setup.inspect()).vaults,{folders:[]},'No agent tools folder yet');
+  h.files.set('.t3-obsidian/agent-tools/bundles/a/LICENSE','MIT');assert.deepEqual((await h.setup.inspect()).vaults,{folders:[]},'Agent tools, but no list yet');
   assert.deepEqual(await h.setup.saveVaultFolders([],' /vaults/Notes/ \n\n"/vaults//Work Notes"\n/vaults/Notes','.obsidian'),{folders:['/vaults/Notes','/vaults/Work Notes'],unlikely:['/vaults/Work Notes']},'A renamed settings folder is saved and only asks for a check');
   assert.deepEqual(JSON.parse(h.files.get(VAULTS)!),{version:1,folders:['/vaults/Notes','/vaults/Work Notes']});
   assert.deepEqual((await h.setup.inspect()).vaults,{folders:['/vaults/Notes','/vaults/Work Notes']});assert.equal(h.patches.length,0,'No agent settings change');
@@ -156,11 +168,11 @@ test('a save keeps the folders that another device added or removed',async()=>{
   const h=vaultLab(),write=(folders:string[])=>h.files.set(VAULTS,JSON.stringify({version:1,folders}));
   write(['/a','/b','/other']);assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/vaults/Notes','.obsidian')).folders,['/a','/other','/vaults/Notes']);
   write(['/b']);assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/b\n/vaults/Notes','.obsidian')).folders,['/b','/vaults/Notes']);
-  write(['/a','/b']);const read=h.io.read;let failed=false;h.io.read=async path=>{if(path===VAULTS&&!failed){failed=true;return undefined;}return read(path);};
-  assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/b\n/vaults/Notes','.obsidian')).folders,['/a','/b','/vaults/Notes'],'One failed read keeps the folders that were shown');
-  write(['/a']);h.io.read=async path=>path===VAULTS?undefined:read(path);const list=h.io.list;h.io.list=async()=>[VAULTS] as never[];
+  h.files.delete(VAULTS);
+  assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/b\n/vaults/Notes','.obsidian')).folders,['/a','/b','/vaults/Notes'],'Without a list, the folders that were shown stay');
+  write(['/a']);h.state.failedReads=2;
   await assert.rejects(h.setup.saveVaultFolders([],'/vaults/Notes','.obsidian'),/could not read the saved list/);assert.deepEqual(h.stored(),['/a'],'A list that exists but cannot be read is never replaced');
-  assert.match((await h.setup.inspect()).vaults!.error!,/could not read/);h.io.read=read;h.io.list=list;
+  assert.match((await h.setup.inspect()).vaults!.error!,/could not read/);
   h.files.set(VAULTS,'{');const state=(await h.setup.inspect()).vaults!;assert.deepEqual(state.folders,[]);assert.match(state.error!,/damaged/);
   assert.deepEqual((await h.setup.saveVaultFolders(['/a'],'/a\n/vaults/Notes','.obsidian')).folders,['/a','/vaults/Notes']);
 });
