@@ -23,9 +23,8 @@ MAX_NOTES = 20_000
 MAX_RESULTS = 20
 MAX_ENTRIES = 500
 SEARCH_SECONDS = 20
-LINK_HELP = 'The user can add the linked folder in ' + SETTING + '.'
+LINK_HELP = 'If list_vaults does not show the linked folder, the user can add it in ' + SETTING + '.'
 PUNCTUATION = '"\'`.,;:!?()[]{}<>“”‘’«»…'
-SAVED_NOTICE = 'Saved copy on this T3 computer. It can be behind recent edits on another device.'
 
 
 def folded(text):
@@ -167,7 +166,7 @@ def read_note(item, note):
     except OSError as error:
         raise ValueError('The T3 computer could not open this note: ' + (error.strerror or 'read error') + '.') from None
     return dict(ok=True, source='saved', vault=item['path'], notePath=path.relative_to(item['real']).as_posix(),
-                content=content, modified=modified(path.stat()), notice=SAVED_NOTICE)
+                content=content, modified=modified(path.stat()), notice='This is the file in ' + item['path'] + ' on this T3 computer. It can differ from the note in an open app or on another device.')
 
 
 def list_folder(item, folder):
@@ -226,7 +225,8 @@ def linked_out(item, path):
 
 class Search:
     """Limits and gaps of one search, so that a partial answer says so."""
-    def __init__(self):
+    def __init__(self, starts):
+        self.starts = starts
         self.deadline = time.monotonic() + SEARCH_SECONDS
         self.checked = self.unread = self.online = self.links = 0
         self.stopped = False
@@ -234,6 +234,14 @@ class Search:
     def full(self):
         self.stopped = self.stopped or self.checked >= MAX_NOTES or time.monotonic() > self.deadline
         return self.stopped
+
+    def covers(self, path):
+        """True when this search reads the target of a link at its real place."""
+        try:
+            target = path.resolve()
+        except (OSError, RuntimeError):
+            return False
+        return any(target.is_relative_to(start) and not any(part.startswith('.') for part in target.relative_to(start).parts) for start in self.starts)
 
     def failed(self, error):
         self.unread += 1
@@ -247,10 +255,8 @@ class Search:
                 path = Path(directory) / name
                 if name.startswith('.'):
                     continue
-                # A linked folder inside the vault is searched at its real place.
-                target = path.resolve()
-                if target != path:
-                    self.links += linked_out(item, path) or not target.is_relative_to(start)
+                if path.resolve() != path:
+                    self.links += not self.covers(path)
                     continue
                 kept.append(name)
             folders[:] = kept
@@ -261,7 +267,7 @@ class Search:
                     return
                 path = Path(directory) / name
                 if path.is_symlink() and linked_out(item, path):
-                    self.links += 1
+                    self.links += not self.covers(path)
                     continue
                 if not markdown(path):
                     continue
@@ -288,14 +294,16 @@ def snippets(path, words):
 def search(vaults, query, folder=''):
     """Search titles, folders and text. Notes with every word come first."""
     words = [word.strip(PUNCTUATION) or word for word in folded(query).split()]
-    words = [word for word in words if any(map(str.isalnum, word))] or words
+    # Emoji can mark a note, for example a finished task; other symbols are noise.
+    words = [word for word in words if any(char.isalnum() or unicodedata.category(char) == 'So' for char in word)] or words
     phrase = ' '.join(words)
     words = list(dict.fromkeys(words))
     if not words:
         raise ValueError('Give at least one search word.')
-    scan, found = Search(), []
-    for item in vaults:
-        for path in scan.walk(item, start_folder(item, folder)):
+    starts = [start_folder(item, folder) for item in vaults]
+    scan, found = Search(starts), []
+    for item, start in zip(vaults, starts):
+        for path in scan.walk(item, start):
             relative = path.relative_to(item['real']).as_posix()
             try:
                 status = path.stat()

@@ -36,15 +36,18 @@ Reading does not need Obsidian to be open. The `t3-obsidian` MCP tools read the
 saved vault folders that the user set up on this T3 computer. Another program,
 such as Obsidian Sync, keeps those folders current.
 
-- `list_vaults` shows each vault, its saved folder and how many devices have it open.
+- `list_vaults` shows the saved vault folders, and the vaults that are open in
+  Obsidian now. One vault can be in both lists.
 - `search_notes` searches titles, folders and text. Use a few distinctive words.
-  Leave `vault` out to search every vault. To read a result, give `read_note` its
-  `vault` and `notePath` unchanged. A `warning` means that the search was not complete.
+  Leave `vault` out to search every saved folder. To read a result, give `read_note`
+  its `vault` and `notePath` unchanged. A `warning` means that the search was not
+  complete.
 - `list_folder` shows one folder.
-- `read_note` uses the open app when exactly one device has the vault open, and
-  otherwise the saved copy. `source` in the result says which one. A saved copy can
-  be behind recent edits on another device; say so when that matters. When several
-  devices are open, a `clientId` reads the unsaved text on one of them.
+- `read_note` with a folder path, as in a search result, reads the file on this T3
+  computer. With a vault name or UUID it asks the open app first, and reads the file
+  when no app answers. `source` and `vault` in the result say where the text came
+  from. A file can be behind recent edits; say so when that matters. For text that
+  the user has just typed, use the vault name or UUID.
 
 Do not ask the user to open Obsidian only to find or read a note. If these tools are
 missing, or no saved folder is set up for the vault, and you know where the vault
@@ -86,12 +89,13 @@ device with the vault open and connected to this T3 computer. Mobile delivery
 while the app is in the background is not guaranteed. If no device is open for such
 an operation, say so and ask the user to open Obsidian.
 
-Use the exact `vault` name or UUID, or the path from a search result. A saved
-folder cannot always be matched to an open vault. The tool then sends nothing and
-names the open vault that can be the same: use its ID only if it is the vault that
-the user means. If several clients match, call
-`connected_clients` and select the intended `clientId`. Never send the same edit
-to multiple devices or guess another vault after a failed lookup.
+For these operations, use the exact name or UUID of the open vault, not the folder
+path of a search result. The tools cannot tell whether a saved folder and an open
+vault are the same vault. When no open vault matches, the tool sends nothing and
+lists the vaults that are open: use one of them only if it is the vault that the
+user means. If several clients match, call `connected_clients` and select the
+intended `clientId`. Never send the same edit to multiple devices or guess another
+vault after a failed lookup.
 
 ## Required streaming across continuation turns
 

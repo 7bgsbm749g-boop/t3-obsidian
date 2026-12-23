@@ -24,6 +24,7 @@ class Element {
   all():Element[]{return [this,...this.children.flatMap(child=>child.all())];}
   fire(name:string,event:any={}){this.listeners[name]?.(event);}createSpan(options:any={}){return Reflect.apply(this.createEl,this,['span',options]);}
 }
+const notices:string[]=[];
 async function harness(mobile=false){
   let updates=0,modalOpens=0;const timers:(()=>void)[]=[];
   class Base{}
@@ -39,7 +40,7 @@ async function harness(mobile=false){
     addText(callback:any){return this.add(callback);}addDropdown(callback:any){return this.add(callback);}
     addButton(callback:any){return this.add(callback);}addToggle(callback:any){return this.add(callback);}
   }
-  const api={Plugin:Base,PluginSettingTab:Tab,Setting,Platform:{isMobile:mobile},Modal,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,Notice:class{}};
+  const api={Plugin:Base,PluginSettingTab:Tab,Setting,Platform:{isMobile:mobile},Modal,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,Notice:class{constructor(text:string){notices.push(text);}}};
   const module={exports:{} as any};
   runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},crypto:webcrypto,TextEncoder,TextDecoder,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},console,
    // Scheduled background scans are recorded but never run, so tests decide when work happens.
@@ -207,6 +208,17 @@ test('vault folders keep an unsaved change through redraws and a failed save',as
  await h.runTimers();assert.equal(area(),editing,'A scan does not replace the box that the user types in');
  testDocument.activeElement=null;await h.runTimers();assert.notEqual(area(),editing);assert.equal(area().value,'/vaults/Notes');
  save();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(saves.at(-1),['env',['/vaults/Notes','/vaults/Work'],'/vaults/Notes'],'The save compares with the list that the draft started from');
+});
+test('the save notice does not promise the folders to agents that are disabled',async()=>{
+ const h=await harness(),codex={id:'codex',driver:'codex',name:'Codex'};let enabled=false;testDocument.activeElement=null;
+ Object.assign(h.plugin,{agentToolMachines:()=>[{id:'env',name:'Server'}],
+  agentToolsInspect:async()=>({providers:enabled?[codex]:[],inactive:enabled?[]:[codex],unsupported:[],windows:false,vaults:{folders:[]}}),
+  agentToolsStatus:async()=>({installed:true,owned:true}),
+  agentToolsSaveVaultFolders:async()=>({folders:['/vaults/Work'],unlikely:['/vaults/Work']})});
+ const agents=new h.Setting(new Element()),row=h.tab.getSettingDefinitions().find((page:any)=>page.name==='Connection').items[1];
+ const save=async()=>{row.render(agents);await h.runTimers();row.render(agents);agents.settingEl.all().flatMap((el:any)=>el.controls).find((control:any)=>control.text==='Save folders').click();await new Promise(resolve=>setImmediate(resolve));return notices.at(-1)!;};
+ const text=await save();assert.match(text,/Others need the current tools/);assert.match(text,/no settings folder there with the name that this vault uses/);
+ enabled=true;assert.match(await save(),/Agents can use them now/);
 });
 test('an unreachable computer stays visible in Vault folders with its error',async()=>{
  const h=await harness();testDocument.activeElement=null;Object.assign(h.plugin,{agentToolMachines:()=>[{id:'env',name:'Server'}],agentToolsInspect:async()=>{throw Error('Computer is offline');}});

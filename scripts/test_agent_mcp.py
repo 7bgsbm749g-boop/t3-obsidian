@@ -1,4 +1,5 @@
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,13 @@ spec.loader.exec_module(mcp)
 
 
 class AgentMcpTests(unittest.TestCase):
+    def one_device(self):
+        device = patch.object(mcp, 'select_client', return_value=[(Path('/test'), dict(clientId='phone', vaultId='vault-id', vaultName='Lab'))])
+        device.start()
+        self.addCleanup(device.stop)
+
     def test_continuation_registration_uses_existing_thread_command_without_a_prompt(self):
+        self.one_device()
         request = '73e8f114-bf46-49e7-9560-482ed8128c5f'
         for start, extra in [('future', {}), ('after', dict(afterMessageId='original-prompt'))]:
             with self.subTest(start=start), patch.object(mcp, 'send_command', return_value=dict(ok=True, subscriptionId=request)) as send:
@@ -46,6 +53,7 @@ class AgentMcpTests(unittest.TestCase):
             send.assert_not_called()
 
     def test_thread_follow_inspection_and_management_keep_exact_registration(self):
+        self.one_device()
         subscription = '73e8f114-bf46-49e7-9560-482ed8128c5f'
         for name in ('thread_streams', 'pause_thread_stream', 'resume_thread_stream', 'cancel_thread_stream', 'remove_stream_destination'):
             fields = {} if name == 'thread_streams' else dict(subscriptionId=subscription)
@@ -57,6 +65,7 @@ class AgentMcpTests(unittest.TestCase):
         self.assertTrue(mcp.BY_NAME['thread_streams']['annotations']['readOnlyHint'])
 
     def test_tools_send_exact_checked_commands_and_return_pending_uuid(self):
+        self.one_device()
         with patch.object(mcp, 'send_command', return_value={'ok': False, 'pending': True, 'id': 'preserved'}) as send:
             result = mcp.call_tool('submit_note_edit', dict(vault='Lab', requestId='73e8f114-bf46-49e7-9560-482ed8128c5f', editId='edit', originalHash='hash', proposed='synthetic text'), '/test/scratch')
         self.assertTrue(result['isError'])
@@ -74,9 +83,7 @@ class AgentMcpTests(unittest.TestCase):
         self.assertEqual((result['ok'], result['id']), (False, request))
         self.assertIn('No matching Obsidian client', result['error'])
         send.assert_not_called()
-        live = patch.object(mcp, 'select_client', return_value=[(Path('/test'), dict(clientId='phone-id', vaultId='vault-id'))])
-        live.start()
-        self.addCleanup(live.stop)
+        self.one_device()
         self.assertTrue(mcp.BY_NAME['read_note']['annotations']['readOnlyHint'])
         with patch.object(mcp, 'send_command', return_value=dict(id=request, ok=True, notePath='A.md', content='text', hash='h', activeReplyIds=[])) as send:
             result = mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')
@@ -105,7 +112,7 @@ class AgentMcpTests(unittest.TestCase):
         self.assertEqual((result['id'], result['pending']), (request, True))
         with patch.object(mcp, 'send_command', side_effect=old) as send:
             mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')
-        self.assertEqual([(call.kwargs['client_id'], call.kwargs['vault_id']) for call in send.call_args_list], [('phone-id', 'vault-id')] * 2)
+        self.assertEqual([(call.kwargs['client_id'], call.kwargs['vault_id']) for call in send.call_args_list], [('phone', 'vault-id')] * 2)
         with self.assertRaisesRegex(ValueError, 'requestId must be a UUID'):
             mcp.call_tool('read_note', dict(vault='Lab', requestId='read-1', notePath='A.md'), '/test')
 
@@ -174,11 +181,11 @@ class SavedVaultTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(dict(version=1, folders=[str(folder) for folder in folders])))
 
-    def device(self, vault_id=VAULT, name='Notes'):
+    def device(self, vault_id=VAULT, name='Notes', path=None):
         client = str(uuid.uuid4())
         base = f'.t3-obsidian/clients/{vault_id}/{client}'
         (self.root / base).mkdir(parents=True)
-        (self.root / base / 'ready.json').write_text(json.dumps(dict(version=1, vaultId=vault_id, vaultName=name, clientId=client, instanceId=str(uuid.uuid4()),
+        (self.root / base / 'ready.json').write_text(json.dumps(dict(version=1, vaultId=vault_id, vaultName=name, vaultPath=path, clientId=client, instanceId=str(uuid.uuid4()),
             token='a' * 64, expiresAt=time.time() * 1000 + 25_000, workspaceRoot=str(self.root), base=base)))
         return client
 
@@ -204,8 +211,10 @@ class SavedVaultTests(unittest.TestCase):
             with self.subTest(vault=vault):
                 note = self.call('read_note', vault=vault, notePath='PROJECT IDEAS/BUY DOMAINS ANONYMOUSLY.md')
                 self.assertEqual((note['source'], note['content']), ('saved', 'Use a registrar with free privacy.\nPay by card.'))
-                self.assertIn('can be behind', note['notice'])
-        self.assertEqual(self.call('list_vaults')['vaults'], [dict(name='Notes', vaultId=self.VAULT, path=str(self.notes), saved=True, openDevices=0)])
+                self.assertIn(f'the file in {self.notes} on this T3 computer', note['notice'])
+        self.assertEqual(self.call('list_vaults'), dict(ok=True, savedFolders=[dict(name='Notes', vaultId=self.VAULT, path=str(self.notes), available=True)], openVaults=[]))
+        self.note(self.notes, 'Tasks.md', '\u2705 milk')
+        self.assertEqual([item['notePath'] for item in self.call('search_notes', query='\u2705 + milk')['results']], ['Tasks.md'])
 
     def test_reads_only_notes_inside_the_configured_folders(self):
         self.note(self.base, 'outside.md', 'private')
@@ -232,42 +241,79 @@ class SavedVaultTests(unittest.TestCase):
         self.assertEqual(top['notes'], ['Gym.md'])
         self.assertEqual(self.call('list_folder', vault='Notes', folder='/PROJECT IDEAS/')['notes'], ['PROJECT IDEAS/BUY DOMAINS ANONYMOUSLY.md'])
 
-    def test_an_open_app_answers_first_and_the_saved_copy_covers_a_sleeping_device(self):
-        client = self.device()
-        with patch.object(mcp, 'send_command', return_value=dict(ok=True, notePath='Gym.md', content='unsaved text', hash='h', activeReplyIds=[])) as send:
-            self.assertEqual((note := self.call('read_note', vault='Notes', notePath='Gym.md'))['content'], 'unsaved text')
-            self.assertEqual(note['source'], 'live')
-            self.assertEqual(send.call_args.kwargs['client_id'], client)
-            self.assertLess(send.call_args.kwargs['timeout'], 20)
-            self.assertEqual(self.call('read_note', vault=str(self.notes), notePath='Gym.md')['source'], 'live')
+    def test_a_name_or_id_asks_the_open_app_first_and_a_folder_path_reads_the_folder(self):
+        path, live = str(self.notes), dict(ok=True, notePath='Gym.md', content='unsaved text', hash='h', activeReplyIds=[])
+        client = self.device(path=path)
+        with patch.object(mcp, 'send_command', side_effect=lambda *args, **kwargs: dict(live)) as send:
+            for vault in ['Notes', self.VAULT]:
+                note = self.call('read_note', vault=vault, notePath='Gym.md')
+                self.assertEqual((note['source'], note['content'], note['vault'], note['vaultId']), ('live', 'unsaved text', 'Notes', self.VAULT))
+                self.assertEqual(send.call_args.kwargs['client_id'], client)
+                self.assertLess(send.call_args.kwargs['timeout'], 20)
             send.reset_mock()
             self.assertEqual(self.call('read_note', vault='Notes', notePath='Gym.md', source='saved')['source'], 'saved')
+            self.assertEqual(self.call('read_note', vault=path, notePath='Gym.md')['source'], 'saved')
+            self.assertIn('not in ' + path, self.call('read_note', vault=path, notePath='Missing.md')['error'])
             send.assert_not_called()
-        asleep = dict(id='x', ok=False, pending=True, error='No command result was confirmed.')
-        with patch.object(mcp, 'send_command', return_value=asleep):
-            note = self.call('read_note', vault='Notes', notePath='Gym.md')
-            self.assertEqual((note['source'], note['content']), ('saved', 'Private lessons on Monday.'))
-            self.assertIn('did not answer in time', note['notice'])
-            self.assertFalse(self.call('read_note', vault='Notes', notePath='Gym.md', clientId=client)['ok'], 'An exact device never falls back')
-            self.assertFalse(self.call('read_note', vault='Notes', notePath='Gym.md', source='live')['ok'])
+            self.assertEqual(self.call('read_note', vault=path, notePath='Gym.md', source='live')['source'], 'live')
+            self.setup_folders()
+            self.assertEqual(self.call('read_note', vault=path, notePath='Gym.md')['source'], 'live', 'Without this saved folder, the app that reports the path answers')
+            self.setup_folders(self.notes)
+        for answer, reason in [(dict(id='x', ok=False, pending=True, error='No command result was confirmed.'), 'did not answer in time'),
+                               (dict(id='x', ok=False, error='The note is unavailable.'), 'refused: The note is unavailable.')]:
+            with patch.object(mcp, 'send_command', return_value=answer):
+                for vault in ['Notes', self.VAULT]:
+                    note = self.call('read_note', vault=vault, notePath='Gym.md')
+                    self.assertEqual((note['source'], note['content'], note['vault']), ('saved', 'Private lessons on Monday.', path))
+                    self.assertIn(reason, note['notice'])
+                for exact in [dict(clientId=client), dict(source='live')]:
+                    self.assertNotIn('content', self.call('read_note', vault='Notes', notePath='Gym.md', **exact), 'An exact device never falls back')
         self.device()
         with patch.object(mcp, 'send_command') as send:
-            self.assertIn('Several devices', self.call('read_note', vault='Notes', notePath='Gym.md')['notice'])
+            self.assertIn('Several open devices', self.call('read_note', vault='Notes', notePath='Gym.md')['notice'])
+            refused = self.call('read_note', vault='Notes', notePath='Gym.md', source='live')
+            self.assertIn('clientId of one device', refused['error'])
+            self.assertIn(client, [item for vault in refused['openVaults'] for item in vault['clientIds']])
             send.assert_not_called()
 
-    def test_a_different_vault_with_the_same_name_never_answers_for_an_open_one(self):
-        self.device('16d3b4a9-a556-45d2-b3a7-ea2c4d304613')
-        with patch.object(mcp, 'send_command', return_value=dict(id='x', ok=False, error='The note is unavailable on this client.')):
-            note = self.call('read_note', vault='Notes', notePath='Gym.md')
-        self.assertNotIn('content', note)
-        self.assertIn('different vault', note['error'])
-        with patch.object(mcp, 'send_command', side_effect=lambda *args, **kwargs: dict(id='x', ok=True, content='other vault')) as send:
-            result = self.call('search_notes', query='monday')['results'][0]
-            self.assertEqual(self.call('read_note', vault=result['vault'], notePath=result['notePath'])['content'], 'Private lessons on Monday.')
-            send.assert_not_called()
-            self.assertIn('not confirmed as the same vault', self.call('read_note', vault='Notes', notePath='Gym.md')['notice'])
-            self.assertIn('not confirmed as the same vault', self.call('read_note', vault='Notes', notePath='Only in the app.md')['notice'])
-        self.assertEqual([(item['saved'], item['openDevices']) for item in self.call('list_vaults')['vaults']], [(True, 0), (False, 1)])
+    def test_a_folder_path_sends_an_edit_only_to_the_one_device_that_reports_it(self):
+        other, path = '16d3b4a9-a556-45d2-b3a7-ea2c4d304613', str(self.notes)
+        identity = self.notes / '.obsidian/t3-code/vault-identity.json'
+        for saved_id, name, same_path, second in itertools.product([self.VAULT, other, None], ['Notes', 'Phone'], [True, False], [None, True, False]):
+            with self.subTest(saved_id=saved_id, name=name, same_path=same_path, second=second):
+                shutil.rmtree(self.root / '.t3-obsidian/clients', ignore_errors=True)
+                identity.write_text(json.dumps(dict(version=1, vaultId=saved_id)))
+                reported = [same_path] + ([] if second is None else [second])
+                clients = [self.device(name=name, path=path if item else '/phone/' + name) for item in reported]
+                with patch.object(mcp, 'send_command', return_value=dict(ok=True)) as send:
+                    result = self.call('create_note', vault=path, notePath='New.md', proposed='x')
+                    if sum(reported) == 1:
+                        self.assertEqual((send.call_args.kwargs['client_id'], send.call_args.kwargs['vault_id']), (clients[reported.index(True)], self.VAULT))
+                        continue
+                    send.assert_not_called()
+                    self.assertIn('No command was sent', result['error'])
+                    listed = result['openVaults']
+                    self.assertEqual(({item['name'] for item in listed}, {item['vaultId'] for item in listed}, {client for item in listed for client in item['clientIds']}), ({name}, {self.VAULT}, set(clients)))
+                    note = self.call('read_note', vault=path, notePath='Gym.md')
+                    self.assertEqual((note['source'], note['vault']), ('saved', path))
+                    if not any(reported):
+                        self.assertEqual(self.call('connected_clients', vault=path), dict(ok=True, clients=[], openVaults=listed, notice='No open device matches. openVaults lists the vaults that are open now.'))
+
+    def test_answers_name_the_vault_that_they_come_from_and_never_match_it_to_another(self):
+        phone = self.device('16d3b4a9-a556-45d2-b3a7-ea2c4d304613', 'Phone')
+        listed = self.call('list_vaults')
+        self.assertEqual([item['name'] for item in listed['savedFolders']], ['Notes'])
+        self.assertEqual(listed['openVaults'], [dict(name='Phone', vaultId='16d3b4a9-a556-45d2-b3a7-ea2c4d304613', devicePath=None, clientIds=[phone])])
+        for vault in ['Notes', self.VAULT]:
+            refused = self.call('prepare_note_edit', vault=vault, notePath='Gym.md')
+            self.assertEqual(refused['openVaults'], listed['openVaults'])
+            self.assertIn('use read_note', refused['error'])
+        with patch.object(mcp, 'send_command', return_value=dict(id='x', ok=False, pending=True, error='No command result was confirmed.')) as send:
+            note = self.call('read_note', vault='Phone', notePath='Gym.md')
+            self.assertEqual((note['pending'], send.call_args.kwargs['timeout']), (True, 45))
+            self.assertIn('another name: "Notes"', note['error'])
+        shutil.rmtree(self.root / '.t3-obsidian/clients')
+        self.assertIn('No vault is open', self.call('prepare_note_edit', vault='Notes', notePath='Gym.md')['error'])
 
     def test_ambiguous_missing_and_damaged_setups_say_what_to_do(self):
         other = self.base / 'copy/Notes'
@@ -286,12 +332,20 @@ class SavedVaultTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Available: "Notes"'):
             self.call('list_folder', vault='Diary')
         self.assertIn('"Notes"', self.call('read_note', vault='Phone vault', notePath='Gym.md')['error'])
+        self.setup_folders(self.base / 'gone/Work')
+        for text in [self.call('search_notes', query='gym')['error'], self.call('list_vaults')['notice']]:
+            self.assertIn('not available on this T3 computer now: ' + str(self.base / 'gone/Work'), text)
+            self.assertNotIn('can add one', text)
         self.setup_folders()
         self.assertIn('Vault folders', self.call('search_notes', query='gym')['error'])
         self.assertIn('read the file there directly', self.call('read_note', vault='Notes', notePath='Gym.md')['error'])
         (self.root / mcp.vault_files.CONFIG).write_text('{')
         with self.assertRaisesRegex(ValueError, 'damaged'):
             self.call('list_vaults')
+        client = self.device(path=str(self.notes))
+        with patch.object(mcp, 'send_command', return_value=dict(ok=True)) as send:
+            self.call('create_note', vault=str(self.notes), notePath='New.md', proposed='x')
+            self.assertEqual(send.call_args.kwargs['client_id'], client, 'An edit does not need the folder list')
 
     def test_search_reports_when_it_stops_at_a_limit(self):
         with patch.object(mcp.vault_files, 'MAX_NOTES', 1):
@@ -321,7 +375,7 @@ class SavedVaultTests(unittest.TestCase):
         self.assertIn('could not open', self.call('read_note', vault='Notes', notePath='PROJECT IDEAS/BUY DOMAINS ANONYMOUSLY.md')['error'])
         self.notes.chmod(0)
         self.assertFalse(self.call('search_notes', query='domains')['ok'])
-        self.assertFalse(self.call('list_vaults')['vaults'][0]['saved'])
+        self.assertFalse(self.call('list_vaults')['savedFolders'][0]['available'])
         self.assertIn('refused access', self.call('read_note', vault='Notes', notePath='Gym.md')['error'])
 
     def test_links_that_leave_the_vault_are_reported_and_accents_match_in_both_forms(self):
@@ -333,57 +387,18 @@ class SavedVaultTests(unittest.TestCase):
         self.note(self.notes, 'Diary/Zebra.md', 'zebra')
         self.assertIn('1 links', self.call('search_notes', query='zebra', vault='Notes', folder='PROJECT IDEAS')['warning'])
         self.assertIn('skippedLinks', self.call('list_folder', vault='Notes'))
+        self.setup_folders(self.notes, self.base / 'work')
+        found = self.call('search_notes', query='private')
+        self.assertEqual(({item['notePath'] for item in found['results']}, found.get('warning')), ({'Gym.md', 'Linked.md'}, None), 'The linked folder is searched as its own vault')
+        self.setup_folders(self.notes)
         self.assertEqual(self.call('search_notes', query='anonymously')['total'], 1)
         self.note(self.notes, 'Cafe\u0301/Menu\u0301.md', 'ß' * 600 + ' coffee')
         self.assertIn('coffee', self.call('search_notes', query='coffee')['results'][0]['matches'][0]['text'])
         self.assertIn('coffee', self.call('read_note', vault='Notes', notePath='Caf\u00e9/Men\u00fa.md')['content'])
 
-    def test_a_saved_folder_without_an_id_never_guesses_the_open_vault_for_an_edit(self):
-        (self.notes / '.obsidian/t3-code/vault-identity.json').unlink()
-        client = self.device()
-        path = self.call('search_notes', query='monday')['results'][0]['vault']
-        with patch.object(mcp, 'send_command', return_value=dict(id='x', ok=True, content='live')) as send:
-            with self.assertRaisesRegex(ValueError, f'"Notes" .ID {self.VAULT}.*call again with its ID'):
-                self.call('prepare_note_edit', vault=path, notePath='Gym.md')
-            note = self.call('read_note', vault=path, notePath='Gym.md')
-            self.assertEqual(note['source'], 'saved')
-            self.assertIn(self.VAULT, note['notice'])
-            send.assert_not_called()
-            listed = self.call('connected_clients', vault=path)
-            self.assertEqual([item['clientId'] for item in listed['clients']], [client])
-            self.assertIn('not confirmed', listed['notice'])
-            self.call('prepare_note_edit', vault=self.VAULT, notePath='Gym.md')
-            self.assertEqual(send.call_args.args[0], self.VAULT)
-        with patch.object(mcp, 'send_command', return_value=dict(id=str(uuid.uuid4()), ok=False, pending=True)):
-            self.assertIn('not confirmed', self.call('read_note', vault='Notes', notePath='Gym.md')['notice'])
-
-    def test_a_copied_settings_folder_does_not_send_a_folder_path_to_the_other_vault(self):
-        self.device(name='Home')
-        with patch.object(mcp, 'send_command', return_value=dict(id='x', ok=True, content='text of Home')) as send:
-            for vault in [str(self.notes), 'Notes']:
-                note = self.call('read_note', vault=vault, notePath='Gym.md')
-                self.assertEqual((note['source'], note['content']), ('saved', 'Private lessons on Monday.'))
-                self.assertIn('"Home"', note['notice'])
-            for arguments in [dict(name='create_note', proposed='x'), dict(name='read_note', source='live')]:
-                with self.assertRaisesRegex(ValueError, '"Home"'):
-                    self.call(vault=str(self.notes), notePath='New.md', **arguments)
-            send.assert_not_called()
-        self.assertEqual([(item['name'], item['openDevices']) for item in self.call('list_vaults')['vaults']], [('Notes', 0), ('Home', 1)])
-
-    def test_the_path_of_a_search_result_reaches_one_exact_device(self):
-        client = self.device()
-        with patch.object(mcp, 'send_command', side_effect=lambda *args, **kwargs: dict(id='x', ok=True, content='live')) as send:
-            self.assertEqual(self.call('read_note', vault=str(self.notes), notePath='Gym.md', source='live')['source'], 'live')
-            self.device()
-            self.assertIn('clientId', self.call('read_note', vault=str(self.notes), notePath='Gym.md')['notice'])
-            self.assertEqual(self.call('read_note', vault=str(self.notes), notePath='Gym.md', clientId=client)['source'], 'live')
-            self.assertEqual(send.call_args.kwargs['client_id'], client)
-        with self.assertRaisesRegex(ValueError, 'needs the vault open'):
-            self.call('create_note', vault=str(self.notes), notePath='New.md', proposed='x', clientId=str(uuid.uuid4()))
-
     def test_a_renamed_settings_folder_still_identifies_the_vault(self):
         (self.notes / '.obsidian').rename(self.notes / '.settings')
-        self.assertEqual(self.call('list_vaults')['vaults'][0]['vaultId'], self.VAULT)
+        self.assertEqual(self.call('list_vaults')['savedFolders'][0]['vaultId'], self.VAULT)
 
     def test_an_unanswered_read_leaves_no_request_and_a_broken_transport_keeps_saved_reads(self):
         client = self.device()
@@ -395,14 +410,13 @@ class SavedVaultTests(unittest.TestCase):
         with patch.object(mcp, 'send_command', return_value=dict(ok=True, content='x')) as send:
             self.call('read_note', vault='Notes', notePath='Gym')
             self.assertEqual(send.call_args.args[1]['notePath'], 'Gym.md')
-            self.call('create_note', vault=str(self.notes), notePath='New.md', proposed='x')
-            self.assertEqual(send.call_args.args[0], self.VAULT, 'A folder path from a search selects the open app of the same vault')
         with patch.object(mcp, 'send_command', return_value=dict(ok=False, pending=True)), patch.object(mcp, 'remove_owned', side_effect=PermissionError('in use')):
             self.assertEqual(self.call('read_note', vault='Notes', notePath='Gym')['source'], 'saved')
         with patch.object(mcp, 'select_client', side_effect=ValueError('Too many')):
             listed = self.call('list_vaults')
-            self.assertTrue(listed['vaults'][0]['saved'])
+            self.assertTrue(listed['savedFolders'][0]['available'])
             self.assertIn('Too many', listed['notice'])
+            self.assertNotIn('could not be checked', self.call('read_note', vault=str(self.notes), notePath='Gym.md')['notice'])
         for name in ['send_command', 'select_client']:
             with self.subTest(name=name), patch.object(mcp, name, side_effect=OSError('broken')):
                 self.assertEqual(self.call('read_note', vault='Notes', notePath='Gym.md')['source'], 'saved')

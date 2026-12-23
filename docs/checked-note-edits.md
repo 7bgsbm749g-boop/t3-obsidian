@@ -106,30 +106,38 @@ online only; their titles still match.
 This limits what these tools return. It is not a sandbox: an agent that has shell
 access on the machine can read other files with it.
 
-`read_note` asks the open app first, because it has unsaved text. It returns the
-saved copy when no app is connected, when several devices have the vault open, or
-when the app does not answer within 12 seconds. `source` is `live` or `saved`. An
-exact `clientId` or `source: "live"` never falls back. There are no filesystem
-writes: edits, renames and reply streaming need the running plugin.
+`read_note` with the path of a saved folder reads the file there and asks no device.
+With a vault name or ID it asks the open app first, because the app has unsaved text.
+It reads the saved folder with that name or ID when no app is connected, when several
+devices match, or when the app refuses or does not answer within 12 seconds. `source`
+is `live` or `saved`. A live result has the name and ID of the open vault, and a saved
+result has the folder path. An exact `clientId` or `source: "live"` never falls back.
+There are no filesystem writes: edits, renames and reply streaming need the running
+plugin.
 
-### Known limit: matching a saved folder to an open vault
+### Known limit: a saved folder and an open vault
 
-The tools cannot always know that a saved folder and an open vault are the same.
-The vault ID is in `t3-code/vault-identity.json` in the Obsidian settings folder, or
-in the plugin settings. Obsidian Sync does not copy these files by default, so a
-saved copy can have no ID. A settings folder that was copied to another vault gives
-two vaults the same ID. The rule is:
+The tools never say that a saved folder and an open vault are the same vault, or that
+they are different. The available data cannot show it:
 
-- The same path, or the same ID and the same name: the same vault.
-- Different IDs: different vaults.
-- Only the ID or only the name is the same: not confirmed.
+- Each plugin installation makes its own vault ID unless the plugin settings are
+  synced, and Obsidian Sync does not copy them by default. One vault can thus have two
+  IDs, or a saved folder without an ID.
+- A settings folder that was copied to another vault gives two vaults one ID.
+- Two vaults can have the same name, and one vault can have another name on a phone.
+- The path that a device reports is a path on that device.
 
-Search results name a vault by its full folder path. For a path that is not
-confirmed, `read_note` returns the saved copy and names the open vault, and an edit
-sends nothing and gives the ID to use. This costs one more tool call. For a vault
-name or ID, a live read that is not confirmed says so. A vault that is known to be
-different never gets a saved copy as its answer. Two vaults with both the same ID
-and the same name count as one vault.
+So the two have separate addresses. A saved folder is found by its path, ID or folder
+name. An open vault is found by the name, ID or path that its device reports. An
+operation that needs the app goes to exactly one matching device. Otherwise nothing is
+sent, and the answer lists the open vaults so that the caller can choose. This has
+these costs:
+
+- An edit with the folder path of a search result can need one more call.
+- A read by folder path can miss text that is not saved or synced yet.
+- When two vaults share an ID, the ID reaches the one that is open.
+- A read by name or ID can return the file of another vault with that name or ID. The
+  result shows its folder path.
 
 ## Live reads and edits
 

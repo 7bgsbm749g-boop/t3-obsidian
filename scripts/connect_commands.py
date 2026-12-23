@@ -112,7 +112,7 @@ def select_client(vault, root=None, client_id=None, vault_id=None, all_matches=F
     if all_matches:
         return matches
     if len(matches) > 1:
-        raise ValueError('More than one connected client matches. Use --client-id; no command was sent.')
+        raise ValueError('More than one connected client matches. Give the client ID of one device; no command was sent.')
     return matches[0] if matches else None
 
 
