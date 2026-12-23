@@ -276,6 +276,18 @@ class SavedVaultTests(unittest.TestCase):
             self.assertIn(client, [item for vault in refused['openVaults'] for item in vault['clientIds']])
             send.assert_not_called()
 
+    def test_a_vault_name_in_another_letter_case_still_asks_the_open_app(self):
+        for name, folders in itertools.product(['Notes', 'NOTES', 'notes'], [[self.notes], []]):
+            shutil.rmtree(self.root / '.t3-obsidian/clients', ignore_errors=True)
+            client = self.device(name=name)
+            self.setup_folders(*folders)
+            for vault in ['Notes', 'NOTES', 'notes']:
+                with self.subTest(name=name, folders=folders, vault=vault), patch.object(mcp, 'send_command', return_value=dict(ok=True, content='unsaved text')) as send:
+                    note = self.call('read_note', vault=vault, notePath='Gym.md')
+                    self.assertEqual((note['source'], note['vault'], send.call_args.kwargs['client_id']), ('live', name, client))
+        self.device(vault_id='16d3b4a9-a556-45d2-b3a7-ea2c4d304613', name=None)
+        self.assertFalse(self.call('read_note', vault='', notePath='Gym.md')['ok'])
+
     def test_a_folder_path_sends_an_edit_only_to_the_one_device_that_reports_it(self):
         other, path = '16d3b4a9-a556-45d2-b3a7-ea2c4d304613', str(self.notes)
         identity = self.notes / '.obsidian/t3-code/vault-identity.json'
@@ -392,6 +404,10 @@ class SavedVaultTests(unittest.TestCase):
         self.assertTrue(self.call('read_note', vault='Notes', notePath='Trips/3.md')['modified'].startswith('1968'))
         self.note(self.notes, '.Boat.md.icloud', 'placeholder')
         self.assertIn('1 notes or folders could not be read', self.call('search_notes', query='boat')['warning'])
+        listed = self.call('list_folder', vault='Notes')
+        self.assertTrue(listed['incomplete'])
+        self.assertIn('1 entries could not be read', listed['warning'])
+        self.assertIn('online only in iCloud', self.call('read_note', vault='Notes', notePath='Boat')['error'])
         real = Path.resolve
         with patch.object(Path, 'resolve', autospec=True, side_effect=lambda path, *args: (_ for _ in ()).throw(OSError(362, 'cloud')) if path.name == 'Trips' else real(path, *args)):
             found = self.call('search_notes', query='registrar')

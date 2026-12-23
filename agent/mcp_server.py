@@ -240,9 +240,11 @@ def read_note(vault, command, root, client, retry, source):
         command['notePath'] = note + '.md'
     try:
         devices = select_client(vault, root, all_matches=True)
-        # A saved folder is found without regard to letter case; a device is not.
-        if not devices and item and vault_files.folded(item['name']) == vault_files.folded(vault):
-            devices = select_client(item['name'], root, all_matches=True)
+        # A saved folder is found without regard to letter case, so an open app
+        # with that name must be found too.
+        if not devices:
+            named = [match for match in select_client(None, root, all_matches=True) if match[1].get('vaultName')]
+            devices = [match for match in named if vault_files.folded(match[1]['vaultName']) == vault_files.folded(vault)]
     except (ValueError, OSError) as error:
         # A damaged device registration must not block a saved note.
         if saved:

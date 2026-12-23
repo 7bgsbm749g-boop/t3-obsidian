@@ -151,6 +151,11 @@ def cloud_only(status):
     return bool(getattr(status, 'st_file_attributes', 0) & 0x401000 or getattr(status, 'st_flags', 0) & 0x40000000)
 
 
+def placeholder(name):
+    # Before macOS 14, iCloud Drive keeps '.NAME.md.icloud' for a note that is online only.
+    return name.startswith('.') and name.lower().endswith('.md.icloud')
+
+
 def note_text(path):
     status = path.stat()
     if not S_ISREG(status.st_mode):
@@ -162,12 +167,16 @@ def note_text(path):
 
 def read_note(item, note):
     """Return the saved note, or None when this folder does not have it."""
+    note = note if note.lower().endswith('.md') else note + '.md'
     try:
-        path = stored_path(item, note if note.lower().endswith('.md') else note + '.md')
+        path = stored_path(item, note)
         if path.suffix.lower() != '.md':
             return None
         content = note_text(path)
     except (FileNotFoundError, NotADirectoryError):
+        path = item['real'] / note
+        if path.with_name('.' + path.name + '.icloud').exists():
+            raise ValueError('This note is online only in iCloud Drive and is not on this T3 computer now.') from None
         return None
     except UnicodeDecodeError:
         raise ValueError('This note is not valid UTF-8 text.') from None
@@ -183,6 +192,7 @@ def list_folder(item, folder):
     with os.scandir(path) as entries:
         for entry in entries:
             if entry.name.startswith('.'):
+                unread += placeholder(entry.name)
                 continue
             relative = (path / entry.name).relative_to(item['real']).as_posix()
             try:
@@ -278,8 +288,7 @@ class Search:
                 kept.append(name)
             folders[:] = kept
             for name in sorted(files):
-                # Older macOS versions keep '.NAME.md.icloud' for a note that is online only.
-                self.unread += name.startswith('.') and name.lower().endswith('.md.icloud')
+                self.unread += placeholder(name)
                 if name.startswith('.') or not name.lower().endswith('.md'):
                     continue
                 if self.full():

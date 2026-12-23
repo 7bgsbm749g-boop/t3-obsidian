@@ -102,7 +102,8 @@ They return Markdown files only, refuse paths and links that leave the vault, an
 refuse hidden folders. A search stops at about 20,000 notes or 20 seconds. It says
 when it stopped, when it could not read a vault, folder or note, and when it skipped
 a link to a place outside the searched folder. It does not download notes that a cloud drive keeps
-online only; their titles still match.
+online only; their titles still match. Before macOS 14, iCloud Drive replaces such a note with a
+hidden placeholder. Searches and lists then count the note as not read and do not show its title.
 This limits what these tools return. It is not a sandbox: an agent that has shell
 access on the machine can read other files with it.
 
