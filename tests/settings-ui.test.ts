@@ -39,7 +39,7 @@ async function harness(mobile=false){
     addText(callback:any){return this.add(callback);}addDropdown(callback:any){return this.add(callback);}
     addButton(callback:any){return this.add(callback);}addToggle(callback:any){return this.add(callback);}
   }
-  const api={Plugin:Base,PluginSettingTab:Tab,Setting,Platform:{isMobile:mobile},Modal,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base};
+  const api={Plugin:Base,PluginSettingTab:Tab,Setting,Platform:{isMobile:mobile},Modal,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,Notice:class{}};
   const module={exports:{} as any};
   runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},crypto:webcrypto,TextEncoder,TextDecoder,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},console,
    // Scheduled background scans are recorded but never run, so tests decide when work happens.
@@ -186,6 +186,22 @@ test('setup stays offered until each computer has its shared tools; a refresh th
  assert.ok(button(agents,'Set up agent tools'),'Setup stays available while the shared tools are missing');
  await button(agents,'Set up agent tools').click();await new Promise(resolve=>setImmediate(resolve));assert.equal(prepared,1);assert.deepEqual(installs,[]);
  page.items[1].render(agents);assert.equal(button(agents,'Set up agent tools'),undefined,'Nothing left to set up');
+});
+test('vault folders keep an unsaved change through redraws and a failed save',async()=>{
+ const h=await harness(),saves:unknown[]=[];let folders=['/vaults/Notes'],fail=true;
+ Object.assign(h.plugin,{agentToolMachines:()=>[{id:'env',name:'Server'}],
+  agentToolsInspect:async()=>({providers:[],unsupported:[],windows:false,vaults:{folders}}),
+  agentToolsSaveVaultFolders:async(id:string,shown:string[],input:string)=>{saves.push([id,[...shown],input]);if(fail)throw Error('Check the path.');return folders=input.split('\n');}});
+ const agents=new h.Setting(new Element()),row=h.tab.getSettingDefinitions().find((page:any)=>page.name==='Connection').items[1];
+ row.render(agents);await h.runTimers();
+ const area=()=>agents.settingEl.all().find((el:any)=>el.attrs['aria-label']==='Server vault folders')!;
+ const save=()=>agents.settingEl.all().flatMap((el:any)=>el.controls).find((control:any)=>control.text==='Save folders').click();
+ assert.equal(area().value,'/vaults/Notes');area().value='/vaults/Notes\n/vaults/Work';area().fire('input');row.render(agents);
+ assert.equal(area().value,'/vaults/Notes\n/vaults/Work');
+ save();await new Promise(resolve=>setImmediate(resolve));assert.equal(area().value,'/vaults/Notes\n/vaults/Work');assert.deepEqual(folders,['/vaults/Notes']);
+ fail=false;save();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(folders,['/vaults/Notes','/vaults/Work']);
+ assert.deepEqual(saves,[['env',['/vaults/Notes'],'/vaults/Notes\n/vaults/Work'],['env',['/vaults/Notes'],'/vaults/Notes\n/vaults/Work']]);
+ assert.equal(area().value,'/vaults/Notes\n/vaults/Work');
 });
 test('connecting a computer also sets up its agent tools; failures and background redraws change nothing',async()=>{
  const h=await harness(),installs:string[]=[];let refreshFails=false;const installed=new Set<string>();

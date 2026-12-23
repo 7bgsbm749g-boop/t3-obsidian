@@ -40,7 +40,8 @@ disconnect T3 accounts. Neither action uses ACP.
 Agents exchange data with the running Obsidian plugin through the existing T3
 Connect file APIs. The plugin makes outbound authenticated connections; it
 opens no incoming command port and executes no local program. No T3 server
-change, Obsidian CLI, or local-edit-plus-Sync fallback is used.
+change, Obsidian CLI, or local-edit-plus-Sync fallback is used. Saved vault
+folders are read-only.
 
 Each connected client registers under
 `.t3-obsidian/clients/VAULT_UUID/CLIENT_UUID/` in T3's No project workspace,
@@ -78,6 +79,39 @@ upload, or it takes more than 20 seconds, the message is sent without it. A mess
 not carry the file, because some providers restart a running turn for files. Agents read the
 attached file on the T3 computer and use `read_note` only as a fallback.
 
+## Saved vault folders
+
+`agent/vault_files.py` gives agents read-only access to vault folders that are
+stored on the T3 machine. The user lists them in Agent note editing → Vault
+folders. The plugin checks that a new folder exists (`filesystem.browse`) and
+writes `.t3-obsidian/agent-tools/vaults.json`:
+
+```json
+{"version":1,"folders":["/home/you/vaults/Notes"]}
+```
+
+The list belongs to the machine and applies to all its agents, vaults and
+devices. The server reads it for each call, so running sessions see changes. The
+plugin refuses to replace a list that changed after it was shown. There is no
+index, background scan or automatic folder discovery.
+
+`list_vaults`, `search_notes`, `list_folder` and `read_note` use these folders.
+They return Markdown files only, refuse paths and links that leave the vault, and
+refuse hidden folders. A search stops at 20,000 notes or 20 seconds and says so.
+This limits what these tools return. It is not a sandbox: an agent that has shell
+access on the machine can read other files with it.
+
+`read_note` asks the open app first, because it has unsaved text. It returns the
+saved copy when no app is connected, when several devices have the vault open, or
+when the app does not answer within 12 seconds. `source` is `live` or `saved`. The
+saved copy replaces a failed live read only when the vault ID matches
+(`.obsidian/t3-code/vault-identity.json`, or `vaultId` in the plugin settings), so
+a different vault with the same name cannot answer. An exact `clientId` or
+`source: "live"` never falls back. There are no filesystem writes: edits, renames
+and reply streaming need the running plugin.
+
+## Live reads and edits
+
 `read-note` (the `read_note` tool) returns the current note text, its checksum
 and the IDs of any active replies in it. It saves nothing, so an editor stream
 never blocks it. An older plugin refuses the unknown kind at validation; the MCP
@@ -93,7 +127,7 @@ Ordinary notes use the existing native compare-and-set write immediately.
 checks the current checksum, refuses an existing destination and uses
 `FileManager.renameFile`, preserving native link updates. Parent folders must
 exist. Prepare content proposals after a planned rename. No raw vault writes
-or vault-wide searches are part of these operations.
+or vault-wide searches are part of these plugin operations.
 
 Reply following, imports, response reservations, native streaming, questions,
 Codebase, safe final saves and normal note Sync remain. Existing reply-following

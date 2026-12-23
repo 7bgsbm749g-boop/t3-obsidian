@@ -5,11 +5,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import uuid
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'agent')]
 spec = importlib.util.spec_from_file_location('agent_mcp', ROOT / 'agent/mcp_server.py')
 mcp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mcp)
@@ -66,12 +68,12 @@ class AgentMcpTests(unittest.TestCase):
 
     def test_read_note_is_a_plain_read_and_falls_back_on_an_older_plugin(self):
         request = '73e8f114-bf46-49e7-9560-482ed8128c5f'
-        with patch.object(mcp, 'select_client', return_value=None), patch.object(mcp, 'send_command') as send:
+        with patch.object(mcp, 'select_client', return_value=[]), patch.object(mcp, 'send_command') as send:
             result = json.loads(mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')['content'][0]['text'])
         self.assertEqual((result['ok'], result['id']), (False, request))
         self.assertIn('No matching Obsidian client', result['error'])
         send.assert_not_called()
-        live = patch.object(mcp, 'select_client', return_value=(Path('/test'), dict(clientId='phone-id', vaultId='vault-id')))
+        live = patch.object(mcp, 'select_client', return_value=[(Path('/test'), dict(clientId='phone-id', vaultId='vault-id'))])
         live.start()
         self.addCleanup(live.stop)
         self.assertTrue(mcp.BY_NAME['read_note']['annotations']['readOnlyHint'])
@@ -116,16 +118,18 @@ class AgentMcpTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory)
             shutil.copy(ROOT / 'agent/mcp_server.py', destination)
+            shutil.copy(ROOT / 'agent/vault_files.py', destination)
             shutil.copy(ROOT / 'scripts/connect_commands.py', destination)
             shutil.copy(ROOT / 'skills/obsidian-t3/SKILL.md', destination)
             messages = [dict(jsonrpc='2.0', id=1, method='initialize', params=dict(protocolVersion='2025-11-25', capabilities={}, clientInfo=dict(name='test', version='1'))),
                         dict(jsonrpc='2.0', method='notifications/initialized'), dict(jsonrpc='2.0', id=2, method='tools/list'),
                         dict(jsonrpc='2.0', id=3, method='resources/read', params=dict(uri=mcp.URI)),
-                        dict(jsonrpc='2.0', id=4, method='tools/call', params=dict(name='client_status', arguments=dict(vault='Synthetic')))]
+                        dict(jsonrpc='2.0', id=4, method='tools/call', params=dict(name='client_status', arguments=dict(vault='Synthetic'))),
+                        dict(jsonrpc='2.0', id=5, method='tools/call', params=dict(name='list_vaults', arguments={}))]
             result = subprocess.run([sys.executable, str(destination / 'mcp_server.py'), '--transport-root', str(destination / 'scratch')], input=''.join(json.dumps(message)+'\n' for message in messages), capture_output=True, text=True, timeout=10, check=True)
             self.assertEqual(result.stderr, '')
-            replies = [json.loads(line) for line in result.stdout.splitlines()]
-            self.assertEqual([reply['id'] for reply in replies], [1, 2, 3, 4])
+            replies = sorted((json.loads(line) for line in result.stdout.splitlines()), key=lambda reply: reply['id'])
+            self.assertEqual([reply['id'] for reply in replies], [1, 2, 3, 4, 5])
             self.assertIn('prepare_note_edit', replies[0]['result']['instructions'])
             self.assertIn('submit_note_edit', [item['name'] for item in replies[1]['result']['tools']])
             self.assertIn('stream_thread', [item['name'] for item in replies[1]['result']['tools']])
@@ -134,7 +138,153 @@ class AgentMcpTests(unittest.TestCase):
             self.assertEqual(replies[0]['result']['instructions'], (destination / 'SKILL.md').read_text())
             self.assertEqual(replies[2]['result']['contents'][0]['text'], (destination / 'SKILL.md').read_text())
             self.assertTrue(replies[3]['result']['isError'])
+            self.assertFalse(replies[4]['result']['isError'])
             self.assertTrue((destination / 'last-connected.json').exists())
+
+
+class SavedVaultTests(unittest.TestCase):
+    VAULT = '2a910840-b243-4475-91ba-1698a95bde48'
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        self.root = self.base / 'scratch'
+        self.root.mkdir()
+        self.notes = self.vault('Notes', self.VAULT)
+        self.note(self.notes, 'PROJECT IDEAS/BUY DOMAINS ANONYMOUSLY.md', 'Use a registrar with free privacy.\nPay by card.')
+        self.note(self.notes, 'Gym.md', 'Private lessons on Monday.')
+        self.note(self.notes, '.obsidian/secret.md', 'private domains token')
+        self.note(self.notes, '.trash/Old.md', 'private domains')
+        self.setup_folders(self.notes)
+
+    def vault(self, name, vault_id):
+        folder = self.base / 'vaults' / name
+        (folder / '.obsidian/t3-code').mkdir(parents=True)
+        (folder / '.obsidian/t3-code/vault-identity.json').write_text(json.dumps(dict(version=1, vaultId=vault_id)))
+        return folder
+
+    def note(self, vault, path, text):
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault / path).write_text(text, encoding='utf-8', newline='')
+
+    def setup_folders(self, *folders):
+        path = self.root / mcp.vault_files.CONFIG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict(version=1, folders=[str(folder) for folder in folders])))
+
+    def device(self, vault_id=VAULT, name='Notes'):
+        client = str(uuid.uuid4())
+        base = f'.t3-obsidian/clients/{vault_id}/{client}'
+        (self.root / base).mkdir(parents=True)
+        (self.root / base / 'ready.json').write_text(json.dumps(dict(version=1, vaultId=vault_id, vaultName=name, clientId=client, instanceId=str(uuid.uuid4()),
+            token='a' * 64, expiresAt=time.time() * 1000 + 25_000, workspaceRoot=str(self.root), base=base)))
+        return client
+
+    def call(self, name, **arguments):
+        result = mcp.call_tool(name, arguments, str(self.root))
+        value = json.loads(result['content'][0]['text'])
+        self.assertEqual(result['isError'], not value.get('ok', False))
+        return value
+
+    def test_finds_and_reads_a_saved_note_with_no_device_open(self):
+        found = self.call('search_notes', query='Domains private')
+        self.assertEqual(found['notice'], 'No note has every word. These notes have some of them.')
+        self.assertEqual({item['notePath'] for item in found['results']}, {'PROJECT IDEAS/BUY DOMAINS ANONYMOUSLY.md', 'Gym.md'})
+        found = self.call('search_notes', query='domains privacy', vault='notes')
+        self.assertEqual([item['notePath'] for item in found['results']], ['PROJECT IDEAS/BUY DOMAINS ANONYMOUSLY.md'])
+        self.assertEqual(found['results'][0]['matches'], [dict(line=1, text='Use a registrar with free privacy.')])
+        for vault in ['Notes', self.VAULT, str(self.notes)]:
+            with self.subTest(vault=vault):
+                note = self.call('read_note', vault=vault, notePath='PROJECT IDEAS/BUY DOMAINS ANONYMOUSLY.md')
+                self.assertEqual((note['source'], note['content']), ('saved', 'Use a registrar with free privacy.\nPay by card.'))
+                self.assertIn('can be behind', note['notice'])
+        self.assertEqual(self.call('list_vaults')['vaults'], [dict(name='Notes', vaultId=self.VAULT, path=str(self.notes), saved=True, openDevices=0)])
+
+    def test_reads_only_notes_inside_the_configured_folders(self):
+        self.note(self.base, 'outside.md', 'private')
+        (self.notes / 'Link.md').symlink_to(self.base / 'outside.md')
+        (self.notes / 'Loop.md').symlink_to(self.notes / 'Loop.md')
+        (self.notes / 'Settings.md').symlink_to(self.notes / '.obsidian/secret.md')
+        (self.notes / 'data.json').write_text('{"token":"secret"}')
+        for path in ['../../outside.md', str(self.base / 'outside.md'), 'Link.md', 'Settings.md', '.obsidian/secret.md', '.trash/Old.md', 'PROJECT IDEAS/../.trash/Old.md', 'data.json', 'A\0.md']:
+            for source in ['saved', 'auto']:
+                with self.subTest(path=path, source=source):
+                    try:
+                        self.assertNotIn('content', self.call('read_note', vault='Notes', notePath=path, source=source))
+                    except ValueError:
+                        pass
+        found = self.call('search_notes', query='private')
+        self.assertEqual([item['notePath'] for item in found['results']], ['Gym.md'])
+        for folder in ['..', '.obsidian', '../../scratch']:
+            with self.subTest(folder=folder), self.assertRaises(ValueError):
+                self.call('list_folder', vault='Notes', folder=folder)
+        top = self.call('list_folder', vault='Notes')
+        self.assertEqual((top['folder'], top['folders']), ('/', ['PROJECT IDEAS']))
+        self.assertEqual(top['notes'], ['Gym.md'])
+        self.assertEqual(self.call('list_folder', vault='Notes', folder='/PROJECT IDEAS/')['notes'], ['PROJECT IDEAS/BUY DOMAINS ANONYMOUSLY.md'])
+
+    def test_an_open_app_answers_first_and_the_saved_copy_covers_a_sleeping_device(self):
+        client = self.device()
+        with patch.object(mcp, 'send_command', return_value=dict(ok=True, notePath='Gym.md', content='unsaved text', hash='h', activeReplyIds=[])) as send:
+            self.assertEqual((note := self.call('read_note', vault='Notes', notePath='Gym.md'))['content'], 'unsaved text')
+            self.assertEqual(note['source'], 'live')
+            self.assertEqual(send.call_args.kwargs['client_id'], client)
+            self.assertLess(send.call_args.kwargs['timeout'], 20)
+            self.assertEqual(self.call('read_note', vault=str(self.notes), notePath='Gym.md')['source'], 'live')
+            send.reset_mock()
+            self.assertEqual(self.call('read_note', vault='Notes', notePath='Gym.md', source='saved')['source'], 'saved')
+            send.assert_not_called()
+        asleep = dict(id='x', ok=False, pending=True, error='No command result was confirmed.')
+        with patch.object(mcp, 'send_command', return_value=asleep):
+            note = self.call('read_note', vault='Notes', notePath='Gym.md')
+            self.assertEqual((note['source'], note['content']), ('saved', 'Private lessons on Monday.'))
+            self.assertIn('did not return it', note['notice'])
+            self.assertFalse(self.call('read_note', vault='Notes', notePath='Gym.md', clientId=client)['ok'], 'An exact device never falls back')
+            self.assertFalse(self.call('read_note', vault='Notes', notePath='Gym.md', source='live')['ok'])
+        self.device()
+        with patch.object(mcp, 'send_command') as send:
+            self.assertIn('Several devices', self.call('read_note', vault='Notes', notePath='Gym.md')['notice'])
+            send.assert_not_called()
+
+    def test_a_different_vault_with_the_same_name_never_answers_for_an_open_one(self):
+        self.device('16d3b4a9-a556-45d2-b3a7-ea2c4d304613')
+        with patch.object(mcp, 'send_command', return_value=dict(id='x', ok=False, error='The note is unavailable on this client.')):
+            note = self.call('read_note', vault='Notes', notePath='Gym.md')
+        self.assertNotIn('content', note)
+        self.assertIn('not confirmed as the same vault', note['error'])
+        self.assertEqual([(item['saved'], item['openDevices']) for item in self.call('list_vaults')['vaults']], [(True, 0), (False, 1)])
+
+    def test_ambiguous_missing_and_damaged_setups_say_what_to_do(self):
+        other = self.base / 'copy/Notes'
+        other.mkdir(parents=True)
+        self.note(other, 'Gym.md', 'other')
+        self.setup_folders(self.notes, other, self.base / 'gone/Work', '/', 'relative')
+        with self.assertRaisesRegex(ValueError, 'More than one vault folder'):
+            self.call('search_notes', query='gym', vault='Notes')
+        self.assertIn('More than one vault folder', self.call('read_note', vault='Notes', notePath='Gym.md')['error'])
+        self.assertEqual(self.call('read_note', vault=str(other), notePath='Gym.md')['content'], 'other')
+        found = self.call('search_notes', query='gym')
+        self.assertEqual((found['total'], found['unavailableVaults']), (2, ['Work']))
+        with self.assertRaisesRegex(ValueError, 'not available'):
+            self.call('search_notes', query='gym', vault='Work')
+        with self.assertRaisesRegex(ValueError, 'Available: "Notes"'):
+            self.call('list_folder', vault='Diary')
+        self.setup_folders()
+        self.assertIn('Vault folders', self.call('search_notes', query='gym')['error'])
+        self.assertIn('read the file there directly', self.call('read_note', vault='Notes', notePath='Gym.md')['error'])
+        (self.root / mcp.vault_files.CONFIG).write_text('{')
+        with self.assertRaisesRegex(ValueError, 'damaged'):
+            self.call('list_vaults')
+
+    def test_search_reports_when_it_stops_at_a_limit(self):
+        with patch.object(mcp.vault_files, 'MAX_NOTES', 1):
+            self.assertTrue(self.call('search_notes', query='private')['incomplete'])
+        (self.notes / 'Large private.md').write_bytes(b'x' * 100)
+        (self.notes / 'Broken private.md').write_bytes(b'\xff\xfe')
+        with patch.object(mcp.vault_files, 'MAX_NOTE', 50):
+            found = self.call('search_notes', query='private')
+        self.assertEqual({item['notePath'] for item in found['results']}, {'Gym.md', 'Large private.md', 'Broken private.md'})
 
 
 if __name__ == '__main__':

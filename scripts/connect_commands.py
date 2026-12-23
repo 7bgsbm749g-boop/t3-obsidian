@@ -104,7 +104,7 @@ def select_client(vault, root=None, client_id=None, vault_id=None, all_matches=F
                 continue
             if client_id and item['clientId'] != client_id or vault_id and item['vaultId'] != vault_id:
                 continue
-            if not vault_id and str(vault) not in [item['vaultId'], item.get('vaultName')] and normalized_path(vault) != normalized_path(item.get('vaultPath', '')):
+            if not (vault is None and all_matches) and not vault_id and str(vault) not in [item['vaultId'], item.get('vaultName')] and normalized_path(vault) != normalized_path(item.get('vaultPath', '')):
                 continue
             matches.append((path.parent, item))
         except (ValueError, TypeError, OSError):

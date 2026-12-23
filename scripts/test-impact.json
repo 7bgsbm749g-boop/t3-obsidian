@@ -53,6 +53,7 @@
     ],
     "src/agents/assets.ts": [
       "agent/mcp_server.py",
+      "agent/vault_files.py",
       "scripts/connect_commands.py",
       "skills/obsidian-t3/SKILL.md",
       "LICENSE"

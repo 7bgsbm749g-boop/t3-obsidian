@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {AgentSetup,agentLaunchArguments,type AgentProvider} from '../src/agents/setup';
+import {AgentSetup,agentLaunchArguments,parseVaultFolders,type AgentProvider} from '../src/agents/setup';
 import {contentHash} from '../src/responses/completion';
 import {connectAgentFiles,connectCommandFiles} from '../src/notes/connect-command-files';
 const provider:AgentProvider={id:'codex_work',driver:'codex',name:'Work'};
@@ -15,7 +15,7 @@ function lab(selected=provider){
     return structuredClone(config.settings);
   }};
   const io={read:async(path:string)=>files.get(path),write:async(path:string,text:string)=>{files.set(path,text);},list:async()=>[]};
-  const sources={'mcp_server.py':'# server','connect_commands.py':'# protocol','SKILL.md':'# skill',LICENSE:'MIT'},hash=contentHash(JSON.stringify(sources));
+  const sources={'mcp_server.py':'# server','connect_commands.py':'# protocol','vault_files.py':'# vaults','SKILL.md':'# skill',LICENSE:'MIT'},hash=contentHash(JSON.stringify(sources));
   return {files,patches,io,config,rpc,sources,hash,setup:new AgentSetup(rpc,io,'env','/t3/scratch',{files:sources,hash})};
 }
 test('one setup installs verified source and preserves unrelated instances, credentials and options',async()=>{
@@ -128,4 +128,34 @@ test('disconnect restores owned options after an agent is disabled without enabl
  const state=await h.setup.inspect();assert.equal(state.providers.length,0);assert.equal(state.inactive?.[0].id,provider.id);
  await assert.rejects(h.setup.install(provider,'python3'),/unavailable/);
  await h.setup.remove(provider);assert.equal(h.config.settings.providerInstances[provider.id].config.launchArgs,'--strict-config');assert.equal(h.config.settings.providerInstances[provider.id].enabled,false);assert.equal((await h.setup.status(provider)).owned,false);
+});
+const VAULTS='.t3-obsidian/agent-tools/vaults.json';
+function vaultLab(){
+  const h=lab(),call=h.rpc.call,folders=new Set(['/vaults/Notes','/vaults/Work Notes']);
+  h.rpc.call=async(method,payload)=>{
+    if(method!=='filesystem.browse')return call(method,payload);
+    const path=payload.partialPath.replace(/\/$/,'');if(!folders.has(path))throw Error('No such directory');
+    return {parentPath:path,entries:[]};
+  };
+  return h;
+}
+test('vault folders are checked on the computer, saved for its agents and shown again',async()=>{
+  const h=vaultLab();assert.deepEqual((await h.setup.inspect()).vaults,{folders:[]});
+  assert.deepEqual(await h.setup.saveVaultFolders([],' /vaults/Notes/ \n\n/vaults/Work Notes\n/vaults/Notes'),['/vaults/Notes','/vaults/Work Notes']);
+  assert.deepEqual(JSON.parse(h.files.get(VAULTS)!),{version:1,folders:['/vaults/Notes','/vaults/Work Notes']});
+  assert.deepEqual((await h.setup.inspect()).vaults,{folders:['/vaults/Notes','/vaults/Work Notes']});assert.equal(h.patches.length,0,'No agent settings change');
+  await assert.rejects(h.setup.saveVaultFolders(['/vaults/Notes','/vaults/Work Notes'],'/vaults/Missing'),/could not open \/vaults\/Missing/);
+  assert.equal(JSON.parse(h.files.get(VAULTS)!).folders.length,2);
+  await h.setup.saveVaultFolders(['/vaults/Notes','/vaults/Work Notes'],'');assert.deepEqual((await h.setup.inspect()).vaults,{folders:[]});
+});
+test('a vault folder list that another device changed is not replaced; a damaged one can be saved again',async()=>{
+  const h=vaultLab();await h.setup.saveVaultFolders([],'/vaults/Notes');
+  await assert.rejects(h.setup.saveVaultFolders([],'/vaults/Work Notes'),/Another device changed/);assert.deepEqual(JSON.parse(h.files.get(VAULTS)!).folders,['/vaults/Notes']);
+  h.files.set(VAULTS,'{');const state=(await h.setup.inspect()).vaults!;assert.deepEqual(state.folders,[]);assert.match(state.error!,/damaged/);
+  assert.deepEqual(await h.setup.saveVaultFolders([],'/vaults/Notes'),['/vaults/Notes']);
+});
+test('vault folders must be full paths and never a whole disk',()=>{
+  assert.deepEqual(parseVaultFolders('C:\\Vaults\\Notes\\\r\nD:/Work',true),['C:\\Vaults\\Notes','D:/Work']);
+  for(const [input,windows] of [['Notes',false],['~/Notes',false],['C:\\Vaults',false],['/',false],['//',false],['C:\\',true],['C:',true],['/bad\u0000path',false]] as const)assert.throws(()=>parseVaultFolders(input,windows),/full path|whole disk/,input);
+  assert.throws(()=>parseVaultFolders(Array.from({length:33},(_,index)=>'/v/'+index).join('\n'),false),/at most 32/);
 });

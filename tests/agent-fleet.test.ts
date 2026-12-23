@@ -13,6 +13,7 @@ function lab(){
     status:async(id,provider)=>({...status.get(id+':'+provider.id)??{installed:false,owned:false}}),
     install:async(id,provider,runtime)=>{calls.push({machine:id,agent:provider.id,runtime,kind:'connect'});status.set(id+':'+provider.id,{installed:true,owned:true});},
     remove:async(id,provider)=>{calls.push({machine:id,agent:provider.id,kind:'disconnect'});status.set(id+':'+provider.id,{installed:false,owned:false});},
+    saveVaultFolders:async()=>[],
   };
   return {host,status,calls,fleet:new AgentFleet(host)};
 }
@@ -58,7 +59,7 @@ test('machine concurrency is bounded even when many machines are connected',asyn
 });
 
 test('connect leaves inactive owned agents alone and disconnect removes their setup',async()=>{
- const calls:string[]=[],fleet=new AgentFleet({machines:()=>[{id:'machine',name:'Computer'}],inspect:async()=>({providers:[],inactive:[codex],unsupported:[],windows:false}),status:async()=>({installed:true,owned:true}),install:async()=>{calls.push('connect');},remove:async()=>{calls.push('disconnect');}});
+ const calls:string[]=[],fleet=new AgentFleet({machines:()=>[{id:'machine',name:'Computer'}],inspect:async()=>({providers:[],inactive:[codex],unsupported:[],windows:false}),status:async()=>({installed:true,owned:true}),install:async()=>{calls.push('connect');},remove:async()=>{calls.push('disconnect');},saveVaultFolders:async()=>[]});
  await fleet.run('connect');assert.deepEqual(calls,[]);assert.equal(fleet.snapshot[0].targets[0].available,false);
  await fleet.run('disconnect');assert.deepEqual(calls,['disconnect']);
 });

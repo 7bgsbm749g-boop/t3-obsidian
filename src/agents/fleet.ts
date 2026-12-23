@@ -1,12 +1,13 @@
 import {forEachBounded} from '../shared/bounded-work';
 import {toError} from '../shared/values';
-import type {AgentProvider,AgentSetupState,AgentStatus,ManualSetup} from './setup';
+import type {AgentProvider,AgentSetupState,AgentStatus,ManualSetup,VaultFolders} from './setup';
 export interface AgentMachine {id:string;name:string}
 export interface AgentTarget extends AgentStatus {available?:boolean;provider:AgentProvider;error?:string}
-export interface MachineSetup extends AgentMachine {targets:AgentTarget[];unsupported:AgentSetupState['unsupported'];windows?:boolean;manual?:ManualSetup;error?:string}
+export interface MachineSetup extends AgentMachine {targets:AgentTarget[];unsupported:AgentSetupState['unsupported'];windows?:boolean;manual?:ManualSetup;vaults?:VaultFolders;error?:string}
 export interface FleetHost {
   prepare?(id:string,runtime:string):Promise<ManualSetup>;machines():AgentMachine[];inspect(id:string):Promise<AgentSetupState>;status(id:string,provider:AgentProvider):Promise<AgentStatus>;
   install(id:string,provider:AgentProvider,runtime:string):Promise<unknown>;remove(id:string,provider:AgentProvider):Promise<void>;
+  saveVaultFolders(id:string,shown:readonly string[],input:string):Promise<string[]>;
 }
 export type FleetState='needed'|'unchecked'|'ready'|'empty';
 export interface FleetSummary {state:FleetState;configured:number;needed:number;issues:string[]}
@@ -42,12 +43,17 @@ export class AgentFleet {
       await forEachBounded(machines,2,async machine=>{
         const result:MachineSetup={...machine,targets:[],unsupported:[]};results.set(machine.id,result);
         try{
-          const state=await this.host.inspect(machine.id);result.windows=state.windows;result.unsupported=state.unsupported??[];result.manual=state.manual;
+          const state=await this.host.inspect(machine.id);result.windows=state.windows;result.unsupported=state.unsupported??[];result.manual=state.manual;result.vaults=state.vaults;
           for(const provider of [...state.providers,...state.inactive??[]]){const available=state.providers.some(item=>item.id===provider.id);try{result.targets.push({provider,available,...await this.host.status(machine.id,provider)});}catch(error){result.targets.push({provider,available,installed:false,owned:false,error:toError(error).message});}}
         }catch(error){result.error=toError(error).message;}
       });
       return this.snapshot=machines.map(machine=>results.get(machine.id)!);
     })();this.checking=work;void work.finally(()=>{if(this.checking===work)this.checking=undefined;}).catch(()=>{});return work;
+  }
+  /** The list belongs to the computer, not to one vault or agent. The scan
+   * afterwards also shows a list that another device changed. */
+  async saveVaultFolders(id:string,shown:readonly string[],input:string){
+    try{return await this.host.saveVaultFolders(id,shown,input);}finally{await this.fresh();}
   }
   /** A scan that started before this call can miss a newly connected
    * computer. Wait for it, then read the current list. */
