@@ -277,6 +277,8 @@ class Search:
                 return
             kept = []
             for name in sorted(folders):
+                if self.full():
+                    return
                 path = Path(directory) / name
                 if name.startswith('.'):
                     continue
@@ -292,6 +294,8 @@ class Search:
                 kept.append(name)
             folders[:] = kept
             for name in sorted(files):
+                if self.full():
+                    return
                 self.unread += placeholder(name)
                 path = Path(directory) / name
                 if name.startswith('.'):
@@ -300,8 +304,6 @@ class Search:
                     # os.walk gives a link to a missing folder as a file.
                     self.links += os.path.islink(path) and not os.path.exists(path) and not self.covers(path)
                     continue
-                if self.full():
-                    return
                 # One saved folder can be inside another one, or a link to it.
                 if path in self.seen:
                     continue

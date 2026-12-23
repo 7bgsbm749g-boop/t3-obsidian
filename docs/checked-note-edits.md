@@ -99,7 +99,10 @@ automatic folder discovery.
 
 `list_vaults`, `search_notes`, `list_folder` and `read_note` use these folders.
 They return Markdown files only, refuse paths and links that leave the vault, and
-refuse hidden folders. A search stops at about 20,000 notes or 20 seconds. It says
+refuse hidden folders. A search stops at about 20,000 notes or 20 seconds. While it
+looks for notes, a search checks this limit before each file and folder. It then reads
+the shown notes again for their matching lines. It cannot stop a file call that has
+already started, or the listing of one folder and its subfolders. It says
 when it stopped, when it could not read a vault, folder or note, and when it skipped
 a link to a place outside the searched folder. It does not download notes that a cloud drive keeps
 online only; their titles still match. Before macOS 14, iCloud Drive replaces such a note with a

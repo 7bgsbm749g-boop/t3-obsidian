@@ -209,8 +209,28 @@ test('vault folders keep an unsaved change through redraws and a failed save',as
  testDocument.activeElement=null;await h.runTimers();assert.notEqual(area(),editing);assert.equal(area().value,'/vaults/Notes');
  save();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(saves.at(-1),['env',['/vaults/Notes','/vaults/Work'],'/vaults/Notes'],'The save compares with the list that the draft started from');
  let finish=()=>{};Object.assign(h.plugin,{agentToolsSaveVaultFolders:()=>new Promise(resolve=>{finish=()=>{resolve({folders,unlikely:[]});};})});
- save();const typing=area();typing.focus();finish();await new Promise(resolve=>setImmediate(resolve));assert.equal(area(),typing,'The end of a save does not replace the box that the user types in');
+ area().focus();const clicked=area();save();const typing=area();assert.notEqual(typing,clicked,'The start of a save draws the locked box');assert.equal((typing as any).disabled,true);typing.focus();finish();await new Promise(resolve=>setImmediate(resolve));assert.equal(area(),typing,'The end of a save does not replace the box that the user types in');
  testDocument.activeElement=null;await h.runTimers();assert.notEqual(area(),typing);
+});
+test('agent setup does not replace the vault folder box while the user types',async()=>{
+ const h=await harness(),setups:(()=>void)[]=[];testDocument.activeElement=null;
+ Object.assign(h.plugin,{connectionMethod:'connect',connectionGroups:()=>[],nativeAccount:{identity:'user@example.com'},emailLogin:null,signInRetryAt:0,emailSignInPending:null,cloudError:'',signInExpired:false,connecting:false,connectionSyncComplete:true,cloudMachines:[{environmentId:'env'}],machineErrors:{},
+  refreshMachines:async()=>{},agentToolMachines:()=>[{id:'env',name:'Server'}],
+  agentToolsInspect:async()=>({providers:[{id:'codex',driver:'codex',name:'Codex'}],unsupported:[],windows:false,vaults:{folders:['/vaults/Notes']}}),
+  agentToolsStatus:async()=>({installed:false,owned:false}),
+  agentToolsPrepare:()=>new Promise(resolve=>{setups.push(()=>{resolve({path:'/scratch/mcp.json',config:'{}'});});}),
+  agentToolsInstall:async()=>{},agentToolsRemove:async()=>{}});
+ const page=h.tab.getSettingDefinitions().find((page:any)=>page.name==='Connection'),connection=new h.Setting(new Element()),agents=new h.Setting(new Element());
+ page.items[0].render(connection);page.items[1].render(agents);await h.runTimers();
+ const area=()=>agents.settingEl.all().find((el:any)=>el.attrs['aria-label']==='Server vault folders')!;
+ const connect=()=>{connection.settingEl.all().flatMap((el:any)=>el.controls).find((control:any)=>control.text==='Refresh connections').click();};
+ const until=async(done:()=>boolean)=>{for(let turn=0;turn<50&&!done();turn++)await new Promise(resolve=>setImmediate(resolve));assert.ok(done());};
+ const typing=area();typing.focus();connect();await until(()=>setups.length===1);
+ assert.equal(area(),typing,'The start of a setup keeps the box');
+ connect();await new Promise(resolve=>setImmediate(resolve));setups[0]!();await until(()=>setups.length===2);
+ assert.equal(area(),typing,'The setup of a computer that was connected during a setup keeps the box');
+ setups[1]!();await new Promise(resolve=>setImmediate(resolve));assert.equal(area(),typing);
+ testDocument.activeElement=null;await h.runTimers();assert.notEqual(area(),typing,'The page is drawn again after the user leaves the box');
 });
 test('the save notice does not promise the folders to agents that are disabled',async()=>{
  const h=await harness(),codex={id:'codex',driver:'codex',name:'Codex'};let enabled=false;testDocument.activeElement=null;

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 import uuid
 from unittest.mock import patch
@@ -473,6 +474,31 @@ class SavedVaultTests(unittest.TestCase):
             found = self.call('search_notes', query='private')
             self.assertEqual({item['notePath'] for item in found['results']}, {'Large private.md', 'Broken private.md'})
             self.assertIn('online only', found['warning'])
+
+    def test_the_time_limit_also_stops_a_search_between_folders_and_files_that_are_not_notes(self):
+        now, calls = [0], []
+        def slow(real):
+            def run(path, *args, **options):
+                if Path(path).parent.name == 'Many':
+                    now[0] += 1
+                    calls.append(path)
+                return real(path, *args, **options)
+            return run
+        def seconds():
+            now[0] = 0
+            calls.clear()
+            with patch.object(mcp.vault_files, 'time', SimpleNamespace(monotonic=lambda: now[0])), \
+                    patch.object(os.path, 'islink', slow(os.path.islink)), patch.object(Path, 'resolve', slow(Path.resolve)):
+                found = self.call('search_notes', query='private')
+            self.assertIn('stopped at its limit', found['warning'])
+            return len(calls)
+        for number in range(60):
+            self.note(self.notes, f'Many/{number}.pdf', '')
+        self.assertLessEqual(seconds(), 21)
+        shutil.rmtree(self.notes / 'Many')
+        for number in range(60):
+            (self.notes / f'Many/{number}').mkdir(parents=True)
+        self.assertLessEqual(seconds(), 21)
 
     def test_search_covers_nested_folders_once_and_says_what_it_leaves_out(self):
         self.setup_folders(self.notes, self.notes / 'PROJECT IDEAS')

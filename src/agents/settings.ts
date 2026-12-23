@@ -25,7 +25,7 @@ export class AgentToolsSettings {
   connect(){return this.run('connect');}
   private async run(kind:'connect'|'disconnect'){
     // A computer connected during a setup gets its own setup afterwards.
-    if(this.busy){if(kind==='connect')this.again=true;return;}this.busy=true;this.refresh();
+    if(this.busy){if(kind==='connect')this.again=true;return;}this.busy=true;this.refreshLater();
     try{await this.fleet.run(kind);this.lastScan=Date.now();}catch(error){new Notice(toError(error).message,12000);}
     finally{this.busy=false;this.refreshLater();}
     if(this.again){this.again=false;await this.run('connect');}
