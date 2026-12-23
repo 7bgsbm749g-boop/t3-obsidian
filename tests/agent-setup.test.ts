@@ -156,6 +156,8 @@ test('a save keeps the folders that another device added or removed',async()=>{
   const h=vaultLab(),write=(folders:string[])=>h.files.set(VAULTS,JSON.stringify({version:1,folders}));
   write(['/a','/b','/other']);assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/vaults/Notes','.obsidian')).folders,['/a','/other','/vaults/Notes']);
   write(['/b']);assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/b\n/vaults/Notes','.obsidian')).folders,['/b','/vaults/Notes']);
+  write(['/a','/b']);const read=h.io.read;let failed=false;h.io.read=async path=>{if(path===VAULTS&&!failed){failed=true;return undefined;}return read(path);};
+  assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/b\n/vaults/Notes','.obsidian')).folders,['/a','/b','/vaults/Notes'],'One failed read keeps the folders that were shown');
   h.files.set(VAULTS,'{');const state=(await h.setup.inspect()).vaults!;assert.deepEqual(state.folders,[]);assert.match(state.error!,/damaged/);
   assert.deepEqual((await h.setup.saveVaultFolders(['/a'],'/a\n/vaults/Notes','.obsidian')).folders,['/a','/vaults/Notes']);
 });

@@ -5,7 +5,7 @@ edits go through the running Obsidian plugin, which protects open editors,
 streaming replies and concurrent changes.
 """
 from __future__ import annotations
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -51,7 +51,9 @@ def vault_id(folder):
     return None
 
 
-def configured(root):
+def configured(root, vault=None):
+    """The saved vault folders. The path of one of them checks only that one, so
+    that an unreachable network folder does not delay it."""
     try:
         value = json.loads(read_text(Path(root).expanduser() / CONFIG))
     except FileNotFoundError:
@@ -61,25 +63,26 @@ def configured(root):
     folders = value.get('folders') if isinstance(value, dict) and value.get('version') == 1 else None
     if not isinstance(folders, list) or len(folders) > MAX_VAULTS or any(not isinstance(item, str) for item in folders):
         raise ValueError('The vault folder list on this T3 computer is invalid. Save it again in ' + SETTING + '.')
+    named = [item for item in folders if vault and normalized_path(item) == normalized_path(vault)]
     vaults, seen = [], set()
-    for item in folders:
+    for item in named or folders:
         path = Path(item)
         # A network share can itself be the vault; a local disk root cannot.
         if not path.is_absolute() or path == Path(path.anchor) and not path.drive.startswith('\\\\'):
             continue
+        if normalized_path(path) in seen:
+            continue
+        seen.add(normalized_path(path))
         try:
             real = path.resolve()
         except (OSError, RuntimeError):
             real = path
-        if real in seen:
-            continue
-        seen.add(real)
         entry = dict(name=path.name or str(path), path=str(path), real=real, available=True, vaultId=None)
         try:
             entry['vaultId'] = vault_id(real)
         except OSError as error:
-            entry.update(available=False, problem='The T3 computer refused access to this vault folder: ' if isinstance(error, PermissionError)
-                         else 'This vault folder is not available on this T3 computer now: ')
+            entry.update(available=False, problem=('The T3 computer refused access to this vault folder: ' if isinstance(error, PermissionError)
+                                                   else 'This vault folder is not available on this T3 computer now: ') + entry['path'] + '.')
         vaults.append(entry)
     return vaults
 
@@ -88,7 +91,7 @@ def find(vaults, vault):
     """Match one vault by exact path or ID, then by folder name."""
     exact = [item for item in vaults if item['vaultId'] == vault or normalized_path(item['path']) == normalized_path(vault)]
     matches = exact or [item for item in vaults if folded(item['name']) == folded(vault)]
-    if len(matches) > 1:
+    if len({item['real'] for item in matches}) > 1:
         raise ValueError('More than one vault folder matches. Use the full path from list_vaults.')
     return matches[0] if matches else None
 
@@ -100,7 +103,7 @@ def required(vaults, vault):
         raise ValueError(('No vault folder with this name is set up on this T3 computer. Available: ' + names + '.') if names
                          else 'No vault folders are set up on this T3 computer. The user can add them in ' + SETTING + '. If you know where the vault is on this computer, read its files directly.')
     if not item['available']:
-        raise ValueError(item['problem'] + item['path'])
+        raise ValueError(item['problem'])
     return item
 
 
@@ -135,7 +138,12 @@ def stored_path(item, relative):
 
 
 def modified(status):
-    return datetime.fromtimestamp(status.st_mtime, timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    # Windows refuses to convert times before 1970 with fromtimestamp.
+    try:
+        moment = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=status.st_mtime)
+    except OverflowError:
+        return None
+    return moment.isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
 def cloud_only(status):
@@ -171,13 +179,14 @@ def read_note(item, note):
 
 def list_folder(item, folder):
     path = start_folder(item, folder)
-    folders, notes, links = [], [], 0
+    folders, notes, links, unread = [], [], 0, 0
     with os.scandir(path) as entries:
         for entry in entries:
             if entry.name.startswith('.'):
                 continue
             relative = (path / entry.name).relative_to(item['real']).as_posix()
             try:
+                relative.encode('utf-8')
                 if linked_out(item, path / entry.name):
                     links += 1
                     continue
@@ -186,13 +195,15 @@ def list_folder(item, folder):
                 elif markdown(path / entry.name):
                     notes.append(relative)
             except (OSError, ValueError):
-                continue
+                unread += 1
     entries = [('folder', name) for name in sorted(folders, key=folded)] + [('note', name) for name in sorted(notes, key=folded)]
     shown = entries[:MAX_ENTRIES]
     result = dict(ok=True, vault=item['path'], folder='/' if path == item['real'] else path.relative_to(item['real']).as_posix(),
                   folders=[name for kind, name in shown if kind == 'folder'], notes=[name for kind, name in shown if kind == 'note'])
     if links:
         result['skippedLinks'] = f'{links} links that leave the vault are not shown. ' + LINK_HELP
+    if unread:
+        result.update(incomplete=True, warning=f'{unread} entries could not be read and are not shown.')
     if len(entries) > len(shown):
         result.update(incomplete=True, notice=f'Only the first {MAX_ENTRIES} of {len(entries)} entries are shown. Use search_notes to find a note.')
     return result
@@ -226,7 +237,7 @@ def linked_out(item, path):
 class Search:
     """Limits and gaps of one search, so that a partial answer says so."""
     def __init__(self, starts):
-        self.starts = starts
+        self.starts, self.seen = starts, set()
         self.deadline = time.monotonic() + SEARCH_SECONDS
         self.checked = self.unread = self.online = self.links = 0
         self.stopped = False
@@ -255,17 +266,34 @@ class Search:
                 path = Path(directory) / name
                 if name.startswith('.'):
                     continue
-                if path.resolve() != path:
+                try:
+                    name.encode('utf-8')
+                    linked = path.resolve() != path
+                except (OSError, RuntimeError, ValueError):
+                    self.unread += 1
+                    continue
+                if linked:
                     self.links += not self.covers(path)
                     continue
                 kept.append(name)
             folders[:] = kept
             for name in sorted(files):
+                # Older macOS versions keep '.NAME.md.icloud' for a note that is online only.
+                self.unread += name.startswith('.') and name.lower().endswith('.md.icloud')
                 if name.startswith('.') or not name.lower().endswith('.md'):
                     continue
                 if self.full():
                     return
                 path = Path(directory) / name
+                # One saved folder can be inside another one, or a link to it.
+                if path in self.seen:
+                    continue
+                self.seen.add(path)
+                try:
+                    name.encode('utf-8')
+                except ValueError:
+                    self.unread += 1
+                    continue
                 if path.is_symlink() and linked_out(item, path):
                     self.links += not self.covers(path)
                     continue
@@ -328,8 +356,13 @@ def search(vaults, query, folder=''):
                     matches=[] if cloud_only(status) else snippets(path, words))
                for _, item, path, relative, status in chosen[:MAX_RESULTS]]
     answer = dict(ok=True, results=results, total=len(chosen), notesSearched=scan.checked)
+    notices = []
     if found and not complete:
-        answer['notice'] = 'No note has every word. These notes have some of them.'
+        notices.append('No note has every word. These notes have some of them.')
+    if len(chosen) > len(results):
+        notices.append(f'Only the first {len(results)} of {len(chosen)} matches are shown. Use more words, or search one folder.')
+    if notices:
+        answer['notice'] = ' '.join(notices)
     gaps = []
     if scan.stopped:
         gaps.append('The search stopped at its limit before it read every note. Search one vault or folder.')

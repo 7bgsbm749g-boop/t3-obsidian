@@ -156,20 +156,25 @@ def not_one_device(request, matches, root, detail=''):
 
 def nothing_saved(vaults):
     if vaults:
-        return 'No saved vault folder can be read now, so search_notes cannot work. ' + ' '.join(item['problem'] + item['path'] + '.' for item in vaults)
+        return 'No saved vault folder can be read now, so search_notes cannot work. ' + ' '.join(item['problem'] for item in vaults)
     return 'No saved vault folder is set up on this T3 computer, so search_notes cannot work. The user can add one in ' + vault_files.SETTING + '. If you know where a vault is on this computer, read its files directly.'
 
 
 def list_vaults(root):
-    saved, notices = vault_files.configured(root), []
+    saved, notices = [], []
+    try:
+        saved = vault_files.configured(root)
+        if not any(item['available'] for item in saved):
+            notices.append(nothing_saved(saved))
+    except ValueError as error:
+        notices.append(str(error))
     try:
         live = open_vaults(root)
     except (ValueError, OSError) as error:
         live = []
         notices.append('The open devices could not be checked: ' + str(error))
-    if not any(item['available'] for item in saved):
-        notices.insert(0, nothing_saved(saved))
-    return dict(ok=True, savedFolders=[{key: item[key] for key in ['name', 'vaultId', 'path', 'available']} for item in saved],
+    folders = [{key: item[key] for key in ['name', 'vaultId', 'path', 'available', 'problem'] if key in item} for item in saved]
+    return dict(ok=True, savedFolders=folders,
                 openVaults=live, **(dict(notice=' '.join(notices)) if notices else {}))
 
 
@@ -198,7 +203,7 @@ def no_saved_folder(vaults):
     if vaults:
         return ('No saved vault folder on this T3 computer has this name or ID. The folder can have another name: '
                 + ', '.join(json.dumps(item['name'], ensure_ascii=False) for item in vaults) + '. See list_vaults.')
-    return 'This vault has no saved folder set up on this T3 computer. The user can open the vault in Obsidian, or add its folder in ' + vault_files.SETTING + '. If you know where the vault is on this computer, read the file there directly.'
+    return 'This vault has no saved folder set up on this T3 computer. The user can add its folder in ' + vault_files.SETTING + '. If you know where the vault is on this computer, read the file there directly.'
 
 
 def with_notice(result, text):
@@ -211,19 +216,19 @@ def read_note(vault, command, root, client, retry, source):
     no app does. Each result says which of the two it is."""
     note, request = command['notePath'], command['id']
     if source == 'saved':
-        item = vault_files.required(vault_files.configured(root), vault)
+        item = vault_files.required(vault_files.configured(root, vault), vault)
         return vault_files.read_note(item, note) or dict(ok=False, error='This note is not in ' + item['path'] + '. Use search_notes to find its path.')
     if client or source == 'live':
         devices = select_client(vault, root, client, all_matches=True)
         return read_live(vault, command, root, devices[0][1], retry) if len(devices) == 1 else not_one_device(request, devices, root)
     item = saved = detail = None
     try:
-        vaults = vault_files.configured(root)
+        vaults = vault_files.configured(root, vault)
         item = vault_files.find(vaults, vault)
         if not item:
             detail = no_saved_folder(vaults)
         elif not item['available']:
-            detail = item['problem'] + item['path'] + '.'
+            detail = item['problem']
         else:
             saved = vault_files.read_note(item, note)
             detail = 'The note is not in ' + item['path'] + ' on this T3 computer. Use search_notes to find its path.'
@@ -231,10 +236,13 @@ def read_note(vault, command, root, client, retry, source):
         detail = str(error)
     if item and normalized_path(item['path']) == normalized_path(vault):
         return saved or dict(id=request, ok=False, error=detail)
-    if saved:
-        command['notePath'] = saved['notePath']
+    if saved and not note.lower().endswith('.md'):
+        command['notePath'] = note + '.md'
     try:
         devices = select_client(vault, root, all_matches=True)
+        # A saved folder is found without regard to letter case; a device is not.
+        if not devices and item and vault_files.folded(item['name']) == vault_files.folded(vault):
+            devices = select_client(item['name'], root, all_matches=True)
     except (ValueError, OSError) as error:
         # A damaged device registration must not block a saved note.
         if saved:
@@ -280,7 +288,7 @@ def call_tool(name, arguments, root):
     if name == 'list_vaults':
         return text_result(list_vaults(root))
     if name == 'search_notes':
-        vaults = vault_files.configured(root)
+        vaults = vault_files.configured(root, arguments.get('vault'))
         if arguments.get('vault'):
             vaults = [vault_files.required(vaults, arguments['vault'])]
         elif arguments.get('folder', '').strip('/'):
@@ -291,10 +299,10 @@ def call_tool(name, arguments, root):
         result = vault_files.search(ready, arguments['query'], arguments.get('folder', ''))
         for item in vaults:
             if not item['available']:
-                result.update(incomplete=True, warning=' '.join(filter(None, [result.get('warning'), 'Not searched. ' + item['problem'] + item['path'] + '.'])))
+                result.update(incomplete=True, warning=' '.join(filter(None, [result.get('warning'), 'Not searched. ' + item['problem']])))
         return text_result(result)
     if name == 'list_folder':
-        return text_result(vault_files.list_folder(vault_files.required(vault_files.configured(root), arguments['vault']), arguments.get('folder', '')))
+        return text_result(vault_files.list_folder(vault_files.required(vault_files.configured(root, arguments['vault']), arguments['vault']), arguments.get('folder', '')))
     if name == 'connected_clients':
         matches = select_client(arguments['vault'], root, arguments.get('clientId'), all_matches=True)
         clients = [{key: item.get(key) for key in ['vaultName', 'vaultId', 'clientId', 'instanceId', 'loadedVersion', 'environmentId', 'expiresAt']} for _, item in matches]

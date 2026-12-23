@@ -76,10 +76,10 @@ export class AgentSetup {
       const receipt=record(await this.files.read(this.receipt(candidate)),this.environmentId,candidate,this.root);
       if(receipt&&receipt.status!=='removed')inactive.push(candidate);
     }
-    return {...data.state,inactive,manual:await this.manual(data.state.windows?'python':'python3'),vaults:await this.vaultFolders()};
+    return {...data.state,inactive,manual:await this.manual(data.state.windows?'python':'python3'),vaults:this.vaultFolders(await this.files.read(VAULTS))};
   }
-  private async vaultFolders():Promise<VaultFolders>{
-    const raw=await this.files.read(VAULTS);if(raw===undefined)return {folders:[]};
+  private vaultFolders(raw:string|undefined):VaultFolders{
+    if(raw===undefined)return {folders:[]};
     try{const value:unknown=JSON.parse(raw);if(isRecord(value)&&value.version===1&&Array.isArray(value.folders)&&value.folders.every((item):item is string=>typeof item==='string'))return {folders:value.folders};}catch{/* Reported below. */}
     return {folders:[],error:'The saved list is damaged. Save the folders again to replace it.'};
   }
@@ -88,7 +88,8 @@ export class AgentSetup {
   async saveVaultFolders(shown:readonly string[],input:string,configDir:string):Promise<SavedVaultFolders>{
     const {state}=configState(await this.rpc.call('server.getConfig',{}),this.environmentId),wanted=parseVaultFolders(input,state.windows),added=wanted.filter(folder=>!shown.includes(folder)),unlikely:string[]=[];
     for(const folder of added)if(!await this.checkFolder(folder,configDir))unlikely.push(folder);
-    const before=await this.vaultFolders(),stored=before.error?shown:before.folders;
+    // Clearing keeps the file, so a missing one after `shown` is a failed read.
+    const raw=await this.files.read(VAULTS),before=this.vaultFolders(raw),stored=raw===undefined||before.error?shown:before.folders;
     const folders=[...stored.filter(folder=>wanted.includes(folder)||!shown.includes(folder)),...added.filter(folder=>!stored.includes(folder))];
     if(folders.length>MAX_VAULT_FOLDERS)throw Error(`Add at most ${MAX_VAULT_FOLDERS} vault folders.`);
     const contents=JSON.stringify({version:1,folders},null,2);

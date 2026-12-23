@@ -135,7 +135,7 @@ these costs:
 
 - An edit with the folder path of a search result can need one more call.
 - A read by folder path can miss text that is not saved or synced yet.
-- When two vaults share an ID, the ID reaches the one that is open.
+- When two vaults share a name or an ID, that name or ID reaches the one that is open.
 - A read by name or ID can return the file of another vault with that name or ID. The
   result shows its folder path.
 

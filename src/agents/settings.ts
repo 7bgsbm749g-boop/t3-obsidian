@@ -49,9 +49,9 @@ export class AgentToolsSettings {
   private async saveVaultFolders(id:string,base:readonly string[],text:string){
     if(this.saving.has(id))return;this.saving.add(id);this.drafts.set(id,{base,text});this.refresh();
     try{
-      const {unlikely}=await this.fleet.saveVaultFolders(id,base,text);this.drafts.delete(id);
+      const {folders,unlikely}=await this.fleet.saveVaultFolders(id,base,text);this.drafts.delete(id);
       const targets=this.fleet.snapshot.find(machine=>machine.id===id)?.targets??[],ready=targets.some(target=>target.available!==false)&&targets.every(target=>target.available===false||target.installed&&!target.needsUpdate&&!target.custom);
-      new Notice('Vault folders saved. '+(ready?'Agents can use them now.':'Agents that already have the current agent tools can use them now. Others need the current tools and a new session.')+(unlikely.length?` Check ${unlikely.join(', ')}: T3 found no settings folder there with the name that this vault uses.`:''),12000);
+      new Notice(!folders.length?'Vault folders cleared. The agent tools can no longer read saved notes on this computer.':'Vault folders saved. '+(ready?'Agents can use them now.':'Agents that already have the current agent tools can use them now. Others need the current tools and a new session.')+(unlikely.length?` Check ${unlikely.join(', ')}: T3 found no settings folder there with the name that this vault uses.`:''),12000);
     }
     catch(error){new Notice(toError(error).message,12000);}
     finally{this.saving.delete(id);this.refresh();}

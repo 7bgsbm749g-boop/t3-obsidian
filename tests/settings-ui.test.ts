@@ -216,9 +216,10 @@ test('the save notice does not promise the folders to agents that are disabled',
   agentToolsStatus:async()=>({installed:true,owned:true}),
   agentToolsSaveVaultFolders:async()=>({folders:['/vaults/Work'],unlikely:['/vaults/Work']})});
  const agents=new h.Setting(new Element()),row=h.tab.getSettingDefinitions().find((page:any)=>page.name==='Connection').items[1];
- const save=async()=>{row.render(agents);await h.runTimers();row.render(agents);agents.settingEl.all().flatMap((el:any)=>el.controls).find((control:any)=>control.text==='Save folders').click();await new Promise(resolve=>setImmediate(resolve));return notices.at(-1)!;};
+ const save=async()=>{const before=notices.length;row.render(agents);await h.runTimers();row.render(agents);agents.settingEl.all().flatMap((el:any)=>el.controls).find((control:any)=>control.text==='Save folders').click();for(let turn=0;turn<20&&notices.length===before;turn++)await new Promise(resolve=>setImmediate(resolve));assert.equal(notices.length,before+1);return notices.at(-1)!;};
  const text=await save();assert.match(text,/Others need the current tools/);assert.match(text,/no settings folder there with the name that this vault uses/);
  enabled=true;assert.match(await save(),/Agents can use them now/);
+ Object.assign(h.plugin,{agentToolsSaveVaultFolders:async()=>({folders:[],unlikely:[]})});assert.match(await save(),/folders cleared.*no longer read/);
 });
 test('an unreachable computer stays visible in Vault folders with its error',async()=>{
  const h=await harness();testDocument.activeElement=null;Object.assign(h.plugin,{agentToolMachines:()=>[{id:'env',name:'Server'}],agentToolsInspect:async()=>{throw Error('Computer is offline');}});
