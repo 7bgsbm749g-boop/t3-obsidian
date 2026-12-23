@@ -26,7 +26,8 @@ Always:
   webhook or a notification): `note_context` for the original send, `thread_streams`
   to find a registration that already covers its notes, and otherwise
   `stream_thread` with `scope: "thread"` and `start: "future"`. Confirm that it
-  succeeded. Full steps are under "Required streaming".
+  succeeded. Do not replace a registration that the user paused or cancelled; report
+  it. Full steps are under "Required streaming".
 - If this text is cut off, call the `instructions` tool for the rest.
 
 ## Find and read notes
@@ -85,7 +86,10 @@ device with the vault open and connected to this T3 computer. Mobile delivery
 while the app is in the background is not guaranteed. If no device is open for such
 an operation, say so and ask the user to open Obsidian.
 
-Use the exact `vault` name or UUID. If several clients match, call
+Use the exact `vault` name or UUID, or the path from a search result. A saved
+folder cannot always be matched to an open vault. The tool then sends nothing and
+names the open vault that can be the same: use its ID only if it is the vault that
+the user means. If several clients match, call
 `connected_clients` and select the intended `clientId`. Never send the same edit
 to multiple devices or guess another vault after a failed lookup.
 

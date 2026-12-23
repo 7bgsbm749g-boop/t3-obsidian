@@ -77,6 +77,9 @@ test('saved vault folders show at once, without a scan that waits for other comp
   const h=lab();await h.fleet.scan();h.host.inspect=()=>new Promise(()=>{});h.host.saveVaultFolders=async(_id,_shown,input)=>({folders:[input],unlikely:[]});
   await h.fleet.saveVaultFolders('linux',[],'/vaults/Notes');
   assert.deepEqual(h.fleet.snapshot.map(machine=>machine.vaults),[{folders:['/vaults/Notes']},undefined]);
+  let finish=()=>{};h.host.inspect=()=>new Promise(resolve=>{finish=()=>resolve({providers:[],unsupported:[],windows:false,vaults:{folders:[]}});});h.host.machines=()=>[{id:'linux',name:'Linux'}];
+  const fleet=new AgentFleet(h.host),scan=fleet.scan();await new Promise(resolve=>setImmediate(resolve));await fleet.saveVaultFolders('linux',[],'/vaults/New');finish();await scan;
+  assert.deepEqual(fleet.snapshot[0]!.vaults,{folders:['/vaults/New']},'A scan that read the old list does not bring it back');
 });
 test('the setup summary names updates, custom setups and unsupported harnesses',()=>{
   const summary=fleetSummary([{id:'a',name:'Server',targets:[{provider:codex,installed:true,owned:true,needsUpdate:true},{provider:cursor,installed:true,owned:false,custom:true}],unsupported:[{id:'x',name:'Other',driver:'other'}]}]);

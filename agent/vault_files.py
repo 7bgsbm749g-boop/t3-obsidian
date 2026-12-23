@@ -29,7 +29,8 @@ SAVED_NOTICE = 'Saved copy on this T3 computer. It can be behind recent edits on
 
 
 def folded(text):
-    return unicodedata.normalize('NFC', text).casefold()
+    # Phones type curly apostrophes; a search word can have the straight form.
+    return unicodedata.normalize('NFC', text).casefold().replace('\u2019', "'")
 
 
 def vault_id(folder):
@@ -156,6 +157,8 @@ def read_note(item, note):
     """Return the saved note, or None when this folder does not have it."""
     try:
         path = stored_path(item, note if note.lower().endswith('.md') else note + '.md')
+        if path.suffix.lower() != '.md':
+            return None
         content = note_text(path)
     except (FileNotFoundError, NotADirectoryError):
         return None
@@ -163,7 +166,7 @@ def read_note(item, note):
         raise ValueError('This note is not valid UTF-8 text.') from None
     except OSError as error:
         raise ValueError('The T3 computer could not open this note: ' + (error.strerror or 'read error') + '.') from None
-    return dict(ok=True, source='saved', vault=item['name'], vaultId=item['vaultId'], notePath=path.relative_to(item['real']).as_posix(),
+    return dict(ok=True, source='saved', vault=item['path'], notePath=path.relative_to(item['real']).as_posix(),
                 content=content, modified=modified(path.stat()), notice=SAVED_NOTICE)
 
 
@@ -181,13 +184,13 @@ def list_folder(item, folder):
                     continue
                 if entry.is_dir():
                     folders.append(relative)
-                elif entry.name.lower().endswith('.md'):
+                elif markdown(path / entry.name):
                     notes.append(relative)
             except (OSError, ValueError):
                 continue
     entries = [('folder', name) for name in sorted(folders, key=folded)] + [('note', name) for name in sorted(notes, key=folded)]
     shown = entries[:MAX_ENTRIES]
-    result = dict(ok=True, vault=item['name'], folder='/' if path == item['real'] else path.relative_to(item['real']).as_posix(),
+    result = dict(ok=True, vault=item['path'], folder='/' if path == item['real'] else path.relative_to(item['real']).as_posix(),
                   folders=[name for kind, name in shown if kind == 'folder'], notes=[name for kind, name in shown if kind == 'note'])
     if links:
         result['skippedLinks'] = f'{links} links that leave the vault are not shown. ' + LINK_HELP
@@ -207,6 +210,11 @@ def start_folder(item, folder):
         raise ValueError('The T3 computer could not open this folder: ' + (error.strerror or 'read error') + '.') from None
 
 
+def markdown(path):
+    # A link with this name can point to another kind of file.
+    return path.name.lower().endswith('.md') and (not path.is_symlink() or path.resolve().suffix.lower() == '.md')
+
+
 def linked_out(item, path):
     # Resolving also covers Windows junctions, which are not reported as links.
     try:
@@ -220,7 +228,7 @@ class Search:
     """Limits and gaps of one search, so that a partial answer says so."""
     def __init__(self):
         self.deadline = time.monotonic() + SEARCH_SECONDS
-        self.checked = self.unread = self.links = 0
+        self.checked = self.unread = self.online = self.links = 0
         self.stopped = False
 
     def full(self):
@@ -240,8 +248,9 @@ class Search:
                 if name.startswith('.'):
                     continue
                 # A linked folder inside the vault is searched at its real place.
-                if path.resolve() != path:
-                    self.links += linked_out(item, path)
+                target = path.resolve()
+                if target != path:
+                    self.links += linked_out(item, path) or not target.is_relative_to(start)
                     continue
                 kept.append(name)
             folders[:] = kept
@@ -253,6 +262,8 @@ class Search:
                 path = Path(directory) / name
                 if path.is_symlink() and linked_out(item, path):
                     self.links += 1
+                    continue
+                if not markdown(path):
                     continue
                 self.checked += 1
                 yield path
@@ -277,6 +288,7 @@ def snippets(path, words):
 def search(vaults, query, folder=''):
     """Search titles, folders and text. Notes with every word come first."""
     words = [word.strip(PUNCTUATION) or word for word in folded(query).split()]
+    words = [word for word in words if any(map(str.isalnum, word))] or words
     phrase = ' '.join(words)
     words = list(dict.fromkeys(words))
     if not words:
@@ -292,7 +304,7 @@ def search(vaults, query, folder=''):
                 continue
             try:
                 text = '' if cloud_only(status) else folded(note_text(path))
-                scan.unread += cloud_only(status)
+                scan.online += cloud_only(status)
             except (OSError, ValueError):
                 # The title of an unreadable or oversized note can still match.
                 scan.unread += 1
@@ -304,7 +316,7 @@ def search(vaults, query, folder=''):
                 found.append((rank, item, path, relative, status))
     complete = [entry for entry in found if entry[0][0] == len(words)]
     chosen = sorted(complete or found, key=lambda entry: entry[0], reverse=True)
-    results = [dict(vault=item['path'], vaultId=item['vaultId'], notePath=relative, modified=modified(status),
+    results = [dict(vault=item['path'], notePath=relative, modified=modified(status),
                     matches=[] if cloud_only(status) else snippets(path, words))
                for _, item, path, relative, status in chosen[:MAX_RESULTS]]
     answer = dict(ok=True, results=results, total=len(chosen), notesSearched=scan.checked)
@@ -315,8 +327,10 @@ def search(vaults, query, folder=''):
         gaps.append('The search stopped at its limit before it read every note. Search one vault or folder.')
     if scan.unread:
         gaps.append(f'{scan.unread} notes or folders could not be read, so their text was not searched.')
+    if scan.online:
+        gaps.append(f'{scan.online} notes are online only in a cloud drive, so only their titles were searched. read_note downloads one.')
     if scan.links:
-        gaps.append(f'{scan.links} links that leave the vault were not searched. ' + LINK_HELP)
+        gaps.append(f'{scan.links} links to places outside the searched folder were not searched. If the target is in the vault, search the whole vault. ' + LINK_HELP)
     if gaps:
         answer.update(incomplete=True, warning=' '.join(gaps))
     return answer

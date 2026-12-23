@@ -50,8 +50,8 @@ export class AgentToolsSettings {
     if(this.saving.has(id))return;this.saving.add(id);this.drafts.set(id,{base,text});this.refresh();
     try{
       const {unlikely}=await this.fleet.saveVaultFolders(id,base,text);this.drafts.delete(id);
-      const targets=this.fleet.snapshot.find(machine=>machine.id===id)?.targets??[],outdated=!targets.length||targets.some(target=>target.available!==false&&(!target.installed||target.needsUpdate||target.custom));
-      new Notice((outdated?'Vault folders saved. Set up agent tools, then start a new agent session to use them.':'Vault folders saved. Agents can use them now.')+(unlikely.length?` Check ${unlikely.join(', ')}: T3 found no Obsidian settings folder there.`:''),12000);
+      const targets=this.fleet.snapshot.find(machine=>machine.id===id)?.targets??[],ready=targets.length>0&&targets.every(target=>target.available===false||target.installed&&!target.needsUpdate&&!target.custom);
+      new Notice('Vault folders saved. '+(ready?'Agents can use them now.':'Agents that already have the current agent tools can use them now. Others need the current tools and a new session.')+(unlikely.length?` Check ${unlikely.join(', ')}: T3 found no Obsidian settings folder there.`:''),12000);
     }
     catch(error){new Notice(toError(error).message,12000);}
     finally{this.saving.delete(id);this.refresh();}

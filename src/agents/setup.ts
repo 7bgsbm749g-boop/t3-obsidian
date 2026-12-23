@@ -55,8 +55,10 @@ function record(value:string|undefined,environmentId:string,provider:AgentProvid
 }
 /** One full folder path per line. The agent tools read this list for each call. */
 export function parseVaultFolders(input:string,windows:boolean):string[]{
-  const share=/^\\\\[^\\/]+[\\/][^\\/]+/;
-  const folders=[...new Set(input.split(/\r?\n/).map(line=>line.trim().replace(/^(["'])(.*)\1$/,'$2').trim()).filter(Boolean).map(line=>(windows?line:line.replace(/\/{2,}/g,'/')).replace(/([^\\/:])[\\/]+$/,'$1')))];
+  const share=/^\\\\[^\\?.][^\\]*\\[^\\]+/;
+  // Paths copied from code or a config file have doubled or forward slashes.
+  const clean=(line:string)=>windows?line.replace(/[\\/]+/g,'\\').replace(/^\\/,/^[\\/]{2}/.test(line)?'\\\\':'\\').replace(/^\\\\\?\\(?=[A-Za-z]:)/,''):line.replace(/\/{2,}/g,'/');
+  const folders=[...new Set(input.split(/\r?\n/).map(line=>line.trim().replace(/^(["'])(.*)\1$/,'$2').trim()).filter(Boolean).map(line=>clean(line).replace(/([^\\/:])[\\/]+$/,'$1')))];
   if(folders.length>MAX_VAULT_FOLDERS)throw Error(`Add at most ${MAX_VAULT_FOLDERS} vault folders.`);
   for(const folder of folders){
     if(/^(?:[A-Za-z]:)?[\\/]*$/.test(folder))throw Error('Choose a vault folder, not the whole disk: '+folder);
@@ -83,9 +85,9 @@ export class AgentSetup {
   }
   /** Any device can edit this list. Apply only the lines that the user added
    * or removed since `shown`, so that another device's change stays. */
-  async saveVaultFolders(shown:readonly string[],input:string):Promise<SavedVaultFolders>{
+  async saveVaultFolders(shown:readonly string[],input:string,configDir:string):Promise<SavedVaultFolders>{
     const {state}=configState(await this.rpc.call('server.getConfig',{}),this.environmentId),wanted=parseVaultFolders(input,state.windows),added=wanted.filter(folder=>!shown.includes(folder)),unlikely:string[]=[];
-    for(const folder of added)if(!await this.checkFolder(folder))unlikely.push(folder);
+    for(const folder of added)if(!await this.checkFolder(folder,configDir))unlikely.push(folder);
     const before=await this.vaultFolders(),stored=before.error?shown:before.folders;
     const folders=[...stored.filter(folder=>wanted.includes(folder)||!shown.includes(folder)),...added.filter(folder=>!stored.includes(folder))];
     if(folders.length>MAX_VAULT_FOLDERS)throw Error(`Add at most ${MAX_VAULT_FOLDERS} vault folders.`);
@@ -94,13 +96,14 @@ export class AgentSetup {
     if(await this.files.read(VAULTS)!==contents)throw Error('T3 did not confirm the vault folder list. Try again.');
     return {folders,unlikely};
   }
-  /** False when the folder has no hidden settings folder, as every vault has. */
-  private async checkFolder(folder:string){
+  /** False when the folder lacks the settings folder name of the open vault. A
+   * vault with another name for it is saved too; its notice asks for a check. */
+  private async checkFolder(folder:string,configDir:string){
     let result:unknown;
     try{result=await this.rpc.call('filesystem.browse',{partialPath:folder+'/'});}
     catch(error){if(isRecord(error)&&error.kind==='FilesystemBrowseError')throw Error(`T3 could not open ${folder} on this computer. Check the path.`,{cause:error});throw error;}
     if(!isRecord(result)||typeof result.parentPath!=='string'||!sameWorkspacePath(result.parentPath,folder))throw Error(`T3 could not find ${folder} on this computer. Check the path.`);
-    return records(result.entries).some(entry=>typeof entry.name==='string'&&entry.name.startsWith('.')&&entry.name!=='.trash');
+    return records(result.entries).some(entry=>entry.name===configDir);
   }
   private shared(runtime:string){
     const directory=`${DIRECTORY}/bundles/${this.bundle.hash}`,server=join(this.root,directory+'/mcp_server.py');

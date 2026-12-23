@@ -100,22 +100,36 @@ automatic folder discovery.
 `list_vaults`, `search_notes`, `list_folder` and `read_note` use these folders.
 They return Markdown files only, refuse paths and links that leave the vault, and
 refuse hidden folders. A search stops at about 20,000 notes or 20 seconds. It says
-when it stopped, when it could not read a note or folder, and when it skipped a
-link that leaves the vault. It does not download notes that a cloud drive keeps
+when it stopped, when it could not read a vault, folder or note, and when it skipped
+a link to a place outside the searched folder. It does not download notes that a cloud drive keeps
 online only; their titles still match.
 This limits what these tools return. It is not a sandbox: an agent that has shell
 access on the machine can read other files with it.
 
 `read_note` asks the open app first, because it has unsaved text. It returns the
 saved copy when no app is connected, when several devices have the vault open, or
-when the app does not answer within 12 seconds. `source` is `live` or `saved`. The
-saved copy replaces a failed live read only when the vault ID matches
-(`t3-code/vault-identity.json` in the Obsidian settings folder, or `vaultId` in the
-plugin settings), so a different vault with the same name cannot answer. A live
-read that is not confirmed as the same vault says so. Search results name a vault
-by its full folder path for the same reason. An exact `clientId` or
-`source: "live"` never falls back. There are no filesystem writes: edits, renames
-and reply streaming need the running plugin.
+when the app does not answer within 12 seconds. `source` is `live` or `saved`. An
+exact `clientId` or `source: "live"` never falls back. There are no filesystem
+writes: edits, renames and reply streaming need the running plugin.
+
+### Known limit: matching a saved folder to an open vault
+
+The tools cannot always know that a saved folder and an open vault are the same.
+The vault ID is in `t3-code/vault-identity.json` in the Obsidian settings folder, or
+in the plugin settings. Obsidian Sync does not copy these files by default, so a
+saved copy can have no ID. A settings folder that was copied to another vault gives
+two vaults the same ID. The rule is:
+
+- The same path, or the same ID and the same name: the same vault.
+- Different IDs: different vaults.
+- Only the ID or only the name is the same: not confirmed.
+
+Search results name a vault by its full folder path. For a path that is not
+confirmed, `read_note` returns the saved copy and names the open vault, and an edit
+sends nothing and gives the ID to use. This costs one more tool call. For a vault
+name or ID, a live read that is not confirmed says so. A vault that is known to be
+different never gets a saved copy as its answer. Two vaults with both the same ID
+and the same name count as one vault.
 
 ## Live reads and edits
 

@@ -34,10 +34,11 @@ export function fleetSummary(machines:readonly MachineSetup[]):FleetSummary{
 }
 /** Two machines at a time; provider settings on one machine stay serialized. */
 export class AgentFleet {
-  snapshot:MachineSetup[]=[];private checking?:Promise<MachineSetup[]>;private action?:Promise<void>;
+  snapshot:MachineSetup[]=[];private checking?:Promise<MachineSetup[]>;private saved=new Map<string,VaultFolders>();private action?:Promise<void>;
   constructor(private host:FleetHost){}
   scan():Promise<MachineSetup[]>{
     if(this.checking)return this.checking;
+    this.saved.clear();
     const work=(async()=>{
       const machines=[...new Map(this.host.machines().map(machine=>[machine.id,machine])).values()],results=new Map<string,MachineSetup>();
       await forEachBounded(machines,2,async machine=>{
@@ -47,13 +48,14 @@ export class AgentFleet {
           for(const provider of [...state.providers,...state.inactive??[]]){const available=state.providers.some(item=>item.id===provider.id);try{result.targets.push({provider,available,...await this.host.status(machine.id,provider)});}catch(error){result.targets.push({provider,available,installed:false,owned:false,error:toError(error).message});}}
         }catch(error){result.error=toError(error).message;}
       });
-      return this.snapshot=machines.map(machine=>results.get(machine.id)!);
+      // A save during this scan is newer than the list that the scan read.
+      return this.snapshot=machines.map(machine=>{const result=results.get(machine.id)!,vaults=this.saved.get(machine.id);return vaults?{...result,vaults}:result;});
     })();this.checking=work;void work.finally(()=>{if(this.checking===work)this.checking=undefined;}).catch(()=>{});return work;
   }
   /** Shows the saved list at once: a scan can wait for an offline computer. */
   async saveVaultFolders(id:string,shown:readonly string[],input:string){
-    const saved=await this.host.saveVaultFolders(id,shown,input);
-    this.snapshot=this.snapshot.map(machine=>machine.id===id?{...machine,vaults:{folders:saved.folders}}:machine);
+    const saved=await this.host.saveVaultFolders(id,shown,input),vaults={folders:saved.folders};this.saved.set(id,vaults);
+    this.snapshot=this.snapshot.map(machine=>machine.id===id?{...machine,vaults}:machine);
     return saved;
   }
   /** A scan that started before this call can miss a newly connected

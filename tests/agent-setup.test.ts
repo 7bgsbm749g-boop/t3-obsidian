@@ -144,23 +144,24 @@ function vaultLab(){
 }
 test('vault folders are checked on the computer, saved for its agents and shown again',async()=>{
   const h=vaultLab();assert.deepEqual((await h.setup.inspect()).vaults,{folders:[]});
-  assert.deepEqual(await h.setup.saveVaultFolders([],' /vaults/Notes/ \n\n"/vaults//Work Notes"\n/vaults/Notes'),{folders:['/vaults/Notes','/vaults/Work Notes'],unlikely:[]});
+  assert.deepEqual(await h.setup.saveVaultFolders([],' /vaults/Notes/ \n\n"/vaults//Work Notes"\n/vaults/Notes','.obsidian'),{folders:['/vaults/Notes','/vaults/Work Notes'],unlikely:['/vaults/Work Notes']},'A renamed settings folder is saved and only asks for a check');
   assert.deepEqual(JSON.parse(h.files.get(VAULTS)!),{version:1,folders:['/vaults/Notes','/vaults/Work Notes']});
   assert.deepEqual((await h.setup.inspect()).vaults,{folders:['/vaults/Notes','/vaults/Work Notes']});assert.equal(h.patches.length,0,'No agent settings change');
-  await assert.rejects(h.setup.saveVaultFolders(h.stored(),'/vaults/Missing'),/could not open \/vaults\/Missing/);assert.equal(h.stored().length,2);
-  h.state.failure=Error('Connection lost.');await assert.rejects(h.setup.saveVaultFolders([],'/vaults'),/Connection lost/);h.state.failure=undefined;
-  assert.deepEqual((await h.setup.saveVaultFolders(h.stored(),'/vaults')).unlikely,['/vaults'],'A folder of vaults is saved with a hint');
-  await h.setup.saveVaultFolders(['/vaults'],'');assert.deepEqual((await h.setup.inspect()).vaults,{folders:[]});
+  await assert.rejects(h.setup.saveVaultFolders(h.stored(),'/vaults/Missing','.obsidian'),/could not open \/vaults\/Missing/);assert.equal(h.stored().length,2);
+  h.state.failure=Error('Connection lost.');await assert.rejects(h.setup.saveVaultFolders([],'/vaults','.obsidian'),/Connection lost/);h.state.failure=undefined;
+  assert.deepEqual((await h.setup.saveVaultFolders(h.stored(),'/vaults','.obsidian')).unlikely,['/vaults'],'A folder of vaults is saved with a hint');
+  await h.setup.saveVaultFolders(['/vaults'],'','.obsidian');assert.deepEqual((await h.setup.inspect()).vaults,{folders:[]});
 });
 test('a save keeps the folders that another device added or removed',async()=>{
   const h=vaultLab(),write=(folders:string[])=>h.files.set(VAULTS,JSON.stringify({version:1,folders}));
-  write(['/a','/b','/other']);assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/vaults/Notes')).folders,['/a','/other','/vaults/Notes']);
-  write(['/b']);assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/b\n/vaults/Notes')).folders,['/b','/vaults/Notes']);
+  write(['/a','/b','/other']);assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/vaults/Notes','.obsidian')).folders,['/a','/other','/vaults/Notes']);
+  write(['/b']);assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/b\n/vaults/Notes','.obsidian')).folders,['/b','/vaults/Notes']);
   h.files.set(VAULTS,'{');const state=(await h.setup.inspect()).vaults!;assert.deepEqual(state.folders,[]);assert.match(state.error!,/damaged/);
-  assert.deepEqual((await h.setup.saveVaultFolders(['/a'],'/a\n/vaults/Notes')).folders,['/a','/vaults/Notes']);
+  assert.deepEqual((await h.setup.saveVaultFolders(['/a'],'/a\n/vaults/Notes','.obsidian')).folders,['/a','/vaults/Notes']);
 });
 test('vault folders must be full paths and never a whole disk',()=>{
-  assert.deepEqual(parseVaultFolders('C:\\Vaults\\Notes\\\r\nD:/Work\n"C:\\My Vault"\n\\\\server\\share\\Notes',true),['C:\\Vaults\\Notes','D:/Work','C:\\My Vault','\\\\server\\share\\Notes']);
-  for(const [input,windows] of [['Notes',false],['~/Notes',false],['C:\\Vaults',false],['/home',true],['/',false],['//',false],['C:\\',true],['C:',true],['/bad\u0000path',false]] as const)assert.throws(()=>parseVaultFolders(input,windows),/full path|whole disk/,input);
+  assert.deepEqual(parseVaultFolders('C:\\Vaults\\Notes\\\r\nD:/Work\n"C:\\My Vault"\n\\\\server\\share\\Notes',true),['C:\\Vaults\\Notes','D:\\Work','C:\\My Vault','\\\\server\\share\\Notes']);
+  assert.deepEqual(parseVaultFolders('C:\\\\Vaults\\\\Notes\n//server/share/Notes\n\\\\\\\\server\\\\share\\\\Work\n\\\\?\\D:\\Work',true),['C:\\Vaults\\Notes','\\\\server\\share\\Notes','\\\\server\\share\\Work','D:\\Work']);
+  for(const [input,windows] of [['Notes',false],['~/Notes',false],['C:\\Vaults',false],['/home',true],['/',false],['//',false],['C:\\',true],['C:',true],['\\\\?\\C:\\',true],['\\Notes\\Work',true],['/bad\u0000path',false]] as const)assert.throws(()=>parseVaultFolders(input,windows),/full path|whole disk/,input);
   assert.throws(()=>parseVaultFolders(Array.from({length:33},(_,index)=>'/v/'+index).join('\n'),false),/at most 32/);
 });
