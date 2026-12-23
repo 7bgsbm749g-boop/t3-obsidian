@@ -40,7 +40,8 @@ disconnect T3 accounts. Neither action uses ACP.
 Agents exchange data with the running Obsidian plugin through the existing T3
 Connect file APIs. The plugin makes outbound authenticated connections; it
 opens no incoming command port and executes no local program. No T3 server
-change, Obsidian CLI, or local-edit-plus-Sync fallback is used.
+change, Obsidian CLI, or local-edit-plus-Sync fallback is used. Saved vault
+folders are read-only.
 
 Each connected client registers under
 `.t3-obsidian/clients/VAULT_UUID/CLIENT_UUID/` in T3's No project workspace,
@@ -78,6 +79,83 @@ upload, or it takes more than 20 seconds, the message is sent without it. A mess
 not carry the file, because some providers restart a running turn for files. Agents read the
 attached file on the T3 computer and use `read_note` only as a fallback.
 
+## Saved vault folders
+
+`agent/vault_files.py` gives agents read-only access to vault folders that are
+stored on the T3 machine. The user lists them in Agent note editing → Vault
+folders. The plugin checks that a new folder exists (`filesystem.browse`) and
+writes `.t3-obsidian/agent-tools/vaults.json`:
+
+```json
+{"version":1,"folders":["/home/you/vaults/Notes"]}
+```
+
+The list belongs to the machine and applies to all its agents, vaults and
+devices. The server reads it for each call, so running sessions see changes. A
+save applies only the lines that the user added or removed, so a change from
+another device stays. Two saves in the same moment can still replace each other.
+Removing the agent tools keeps the list. There is no index, background scan or
+automatic folder discovery.
+
+`list_vaults`, `search_notes`, `list_folder` and `read_note` use these folders.
+They return Markdown files only, refuse paths and links that leave the vault, and
+refuse hidden folders. A search stops at about 20,000 notes or 20 seconds. While it
+looks for notes, a search checks this limit before each file and folder. It then reads
+the shown notes again for their matching lines. It cannot stop a file call that has
+already started, or the listing of one folder and its subfolders. It says
+when it stopped, when it could not read a vault, folder or note, and when it skipped
+a link to a place outside the searched folder. It does not download notes that a cloud drive keeps
+online only; their titles still match. Before macOS 14, iCloud Drive replaces such a note with a
+hidden placeholder. Searches and lists then count the note as not read and do not show its title.
+An entry that gives a file error is counted as not read, and the search continues. The answer
+is then marked as incomplete. The number is not exact: with one saved folder inside another
+one, an entry can be counted twice.
+This limits what these tools return. It is not a sandbox: an agent that has shell
+access on the machine can read other files with it.
+
+`read_note` with the path of a saved folder reads the file there and asks no device.
+With a vault name or ID it asks the open app first, because the app has unsaved text.
+It reads the saved folder with that name or ID when no app is connected, when several
+devices match, or when the app refuses or does not answer within 12 seconds. `source`
+is `live` or `saved`. A live result has the name and ID of the open vault, and a saved
+result has the folder path. An exact `clientId` or `source: "live"` never falls back.
+There are no filesystem writes: edits, renames and reply streaming need the running
+plugin.
+
+These tools give note paths in the form that Obsidian uses: composed accents, and normal
+spaces in place of no-break spaces. They find the file on the disk from that form. The app
+gets the path that the caller gave, in the same form, and never a path from the saved
+folder. The app accepts only the exact letter case. If it refuses the path, the saved file
+can answer, with the refusal in `notice`. `notePath` is then the path that the file system
+reports, which corrects the letter case on Windows only.
+
+### Known limit: a saved folder and an open vault
+
+The tools never say that a saved folder and an open vault are the same vault, or that
+they are different. The available data cannot show it:
+
+- Each plugin installation makes its own vault ID unless the plugin settings are
+  synced, and Obsidian Sync does not copy them by default. One vault can thus have two
+  IDs, or a saved folder without an ID.
+- A settings folder that was copied to another vault gives two vaults one ID.
+- Two vaults can have the same name, and one vault can have another name on a phone.
+- The path that a device reports is a path on that device.
+
+So the two have separate addresses. A saved folder is found by its path, ID or folder
+name. An open vault is found by the name, ID or path that its device reports. If no
+device has the exact name, letter case is ignored, also for edits. An
+operation that needs the app goes to exactly one matching device. Otherwise nothing is
+sent, and the answer lists the open vaults so that the caller can choose. This has
+these costs:
+
+- An edit with the folder path of a search result can need one more call.
+- A read by folder path can miss text that is not saved or synced yet.
+- When two vaults share a name or an ID, that name or ID reaches the one that is open.
+- A read by name or ID can return the file of another vault with that name or ID. The
+  result shows its folder path.
+
+## Live reads and edits
+
 `read-note` (the `read_note` tool) returns the current note text, its checksum
 and the IDs of any active replies in it. It saves nothing, so an editor stream
 never blocks it. An older plugin refuses the unknown kind at validation; the MCP
@@ -93,7 +171,7 @@ Ordinary notes use the existing native compare-and-set write immediately.
 checks the current checksum, refuses an existing destination and uses
 `FileManager.renameFile`, preserving native link updates. Parent folders must
 exist. Prepare content proposals after a planned rename. No raw vault writes
-or vault-wide searches are part of these operations.
+or vault-wide searches are part of these plugin operations.
 
 Reply following, imports, response reservations, native streaming, questions,
 Codebase, safe final saves and normal note Sync remain. Existing reply-following

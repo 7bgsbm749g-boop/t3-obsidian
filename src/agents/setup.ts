@@ -1,7 +1,8 @@
-import {hasControlCharacters,isRecord,records} from '../shared/values';
+import {hasControlCharacters,isRecord,records,toError} from '../shared/values';
 import {supportsAgent,agentLaunchArguments,type AgentDriver} from './adapters';
 export {agentLaunchArguments} from './adapters';
 import {contentHash} from '../responses/completion';
+import {sameWorkspacePath} from '../projects/folder-link';
 import type {CommandFiles} from '../notes/connect-command-host';
 
 type Rpc={call(method:string,input:unknown):Promise<unknown>};
@@ -9,9 +10,16 @@ export interface AgentProvider {id:string;driver:AgentDriver;name:string}
 export interface AgentBundle {files:Record<string,string>;hash:string}
 interface InstallRecord {version:1;environmentId:string;providerId:string;driver:AgentProvider['driver'];originalArgs:string;installedArgs:string;bundle:string;runtime:string;status:'prepared'|'installed'|'removed';addedArgs?:string;createdInstance?:boolean;environment?:{name:string;value:string}}
 export interface ManualSetup {config:string;path:string}
-export interface AgentSetupState {inactive?:AgentProvider[];manual?:ManualSetup;providers:AgentProvider[];unsupported:{id:string;name:string;driver:string}[];windows:boolean}
+/** Saved vault folders that agents on one computer can search and read. */
+export interface VaultFolders {folders:string[];error?:string}
+/** `unlikely` folders were saved but do not look like a vault. */
+export interface SavedVaultFolders {folders:string[];unlikely:string[]}
+export interface AgentSetupState {vaults?:VaultFolders;inactive?:AgentProvider[];manual?:ManualSetup;providers:AgentProvider[];unsupported:{id:string;name:string;driver:string}[];windows:boolean}
 export interface AgentStatus {installed:boolean;owned:boolean;needsUpdate?:boolean;custom?:boolean;lastConnected?:number}
 const DIRECTORY='.t3-obsidian/agent-tools';
+const VAULTS=DIRECTORY+'/vaults.json';const MAX_VAULT_FOLDERS=32;
+/** Windows puts an invisible direction mark before a path copied from file properties. */
+const INVISIBLE_ENDS=/^[\s\u200e\u200f\u202a-\u202e]+|[\s\u200e\u200f\u202a-\u202e]+$/g;
 const slug=(value:unknown):value is string=>typeof value==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value);
 const validText=(value:string)=>!hasControlCharacters(value);
 function text(value:unknown){if(typeof value!=='string')throw Error('T3 returned invalid agent settings.');return value;}
@@ -47,6 +55,19 @@ function record(value:string|undefined,environmentId:string,provider:AgentProvid
   if(item.environment!==undefined&&(!isRecord(item.environment)||provider.driver!=='opencode'||item.environment.name!=='OPENCODE_CONFIG'||item.environment.value!==join(root,directory+'/opencode-'+contentHash(item.runtime).slice(0,16)+'.json')))throw Error('Invalid MCP environment receipt.');
   return {...item,addedArgs:fragment} as unknown as InstallRecord;
 }
+/** One full folder path per line. The agent tools read this list for each call. */
+export function parseVaultFolders(input:string,windows:boolean):string[]{
+  const share=/^\\\\[^\\?.][^\\]*\\[^\\]+/;
+  // Paths copied from code or a config file have doubled or forward slashes.
+  const clean=(line:string)=>windows?line.replace(/[\\/]+/g,'\\').replace(/^\\/,/^[\\/]{2}/.test(line)?'\\\\':'\\').replace(/^\\\\\?\\(?=[A-Za-z]:)/,''):line.replace(/\/{2,}/g,'/');
+  const folders=[...new Set(input.split(/\r?\n/).map(line=>line.replace(INVISIBLE_ENDS,'').replace(/^(["'])(.*)\1$/,'$2').trim()).filter(Boolean).map(line=>clean(line).replace(/([^\\/:])[\\/]+$/,'$1')))];
+  if(folders.length>MAX_VAULT_FOLDERS)throw Error(`Add at most ${MAX_VAULT_FOLDERS} vault folders.`);
+  for(const folder of folders){
+    if(/^(?:[A-Za-z]:)?[\\/]*$/.test(folder))throw Error('Choose a vault folder, not the whole disk: '+folder);
+    if(!validText(folder)||folder.length>1000||!(windows?/^[A-Za-z]:[\\/]/.test(folder)||share.test(folder):folder.startsWith('/')))throw Error('Use the full path of the vault folder on that computer: '+folder.slice(0,200));
+  }
+  return folders;
+}
 export class AgentSetup {
   constructor(private rpc:Rpc,private files:CommandFiles,private environmentId:string,private root:string,private bundle:AgentBundle){}
   async inspect(){
@@ -57,7 +78,41 @@ export class AgentSetup {
       const receipt=record(await this.files.read(this.receipt(candidate)),this.environmentId,candidate,this.root);
       if(receipt&&receipt.status!=='removed')inactive.push(candidate);
     }
-    return {...data.state,inactive,manual:await this.manual(data.state.windows?'python':'python3')};
+    return {...data.state,inactive,manual:await this.manual(data.state.windows?'python':'python3'),vaults:await this.vaultFolders().catch(error=>({folders:[],error:toError(error).message}))??{folders:[]}};
+  }
+  /** Undefined when there is no list yet. */
+  private async vaultFolders():Promise<VaultFolders|undefined>{
+    const raw=await this.files.read(VAULTS);
+    if(raw===undefined){
+      // A failed read looks like a missing file, but the folder still lists it.
+      if((await this.files.list(DIRECTORY)).includes(VAULTS))throw Error('T3 could not read the saved list. Try again.');
+      return;
+    }
+    try{const value:unknown=JSON.parse(raw);if(isRecord(value)&&value.version===1&&Array.isArray(value.folders)&&value.folders.every((item):item is string=>typeof item==='string'))return {folders:value.folders};}catch{/* Reported below. */}
+    return {folders:[],error:'The saved list is damaged. Save the folders again to replace it.'};
+  }
+  /** Any device can edit this list. Apply only the lines that the user added
+   * or removed since `shown`, so that another device's change stays. */
+  async saveVaultFolders(shown:readonly string[],input:string,configDir:string):Promise<SavedVaultFolders>{
+    const {state}=configState(await this.rpc.call('server.getConfig',{}),this.environmentId),wanted=parseVaultFolders(input,state.windows),added=wanted.filter(folder=>!shown.includes(folder)),unlikely:string[]=[];
+    for(const folder of added)if(!await this.checkFolder(folder,configDir))unlikely.push(folder);
+    // Clearing keeps the file, so without it `shown` is the last known list.
+    const before=await this.vaultFolders(),stored=!before||before.error?shown:before.folders;
+    const folders=[...stored.filter(folder=>wanted.includes(folder)||!shown.includes(folder)),...added.filter(folder=>!stored.includes(folder))];
+    if(folders.length>MAX_VAULT_FOLDERS)throw Error(`Add at most ${MAX_VAULT_FOLDERS} vault folders.`);
+    const contents=JSON.stringify({version:1,folders},null,2);
+    await this.files.write(VAULTS,contents);
+    if(await this.files.read(VAULTS)!==contents)throw Error('T3 did not confirm the vault folder list. Try again.');
+    return {folders,unlikely};
+  }
+  /** False when the folder lacks the settings folder name of the open vault. A
+   * vault with another name for it is saved too; its notice asks for a check. */
+  private async checkFolder(folder:string,configDir:string){
+    let result:unknown;
+    try{result=await this.rpc.call('filesystem.browse',{partialPath:folder+'/'});}
+    catch(error){if(isRecord(error)&&error.kind==='FilesystemBrowseError')throw Error(`T3 could not open ${folder} on this computer. Check the path.`,{cause:error});throw error;}
+    if(!isRecord(result)||typeof result.parentPath!=='string'||!sameWorkspacePath(result.parentPath,folder))throw Error(`T3 could not find ${folder} on this computer. Check the path.`);
+    return records(result.entries).some(entry=>entry.name===configDir);
   }
   private shared(runtime:string){
     const directory=`${DIRECTORY}/bundles/${this.bundle.hash}`,server=join(this.root,directory+'/mcp_server.py');
@@ -71,7 +126,7 @@ export class AgentSetup {
     return {config:item.config,path:join(this.root,item.path)};
   }
   async prepare(runtime:string):Promise<ManualSetup>{
-    const names=['mcp_server.py','connect_commands.py','SKILL.md','LICENSE'];
+    const names=['mcp_server.py','connect_commands.py','vault_files.py','SKILL.md','LICENSE'];
     if(Object.keys(this.bundle.files).sort().join('|')!==[...names].sort().join('|')||!/^[a-f0-9]{64}$/.test(this.bundle.hash)||contentHash(JSON.stringify(this.bundle.files))!==this.bundle.hash)throw Error('The bundled agent tools failed verification.');
     const item=this.shared(runtime);
     for(const [name,source] of [...Object.entries(this.bundle.files).map(([name,value])=>[item.directory+'/'+name,value]),[item.path,item.config]]){

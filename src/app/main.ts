@@ -2477,6 +2477,7 @@ export default class SendToT3 extends Plugin {
   agentToolsInspect(environmentId:string){return this.withAgentTools(environmentId,setup=>setup.inspect());}
   agentToolsInstall(environmentId:string,provider:AgentProvider,runtime:string){return this.serializeCommand(()=>this.withAgentTools(environmentId,setup=>setup.install(provider,runtime),true));}
   agentToolsRemove(environmentId:string,provider:AgentProvider){return this.serializeCommand(()=>this.withAgentTools(environmentId,setup=>setup.remove(provider),true));}
+  agentToolsSaveVaultFolders(environmentId:string,shown:readonly string[],input:string){return this.withAgentTools(environmentId,setup=>setup.saveVaultFolders(shown,input,this.app.vault.configDir));}
   agentToolsStatus(environmentId:string,provider:AgentProvider){return this.withAgentTools(environmentId,setup=>setup.status(provider));}
   private async commandFiles(route:CommandRoute):Promise<CommandFiles>{
     const project=await this.commandProject(route.environmentId);
@@ -3935,7 +3936,7 @@ export class T3Settings extends PluginSettingTab {
     if(target?.isConnected)target.focus({preventScroll:true});
   }
   private agentToolsSettings(){
-    return this.agentTools??=new AgentToolsSettings({prepare:(id,runtime)=>this.plugin.agentToolsPrepare(id,runtime),machines:()=>this.plugin.agentToolMachines(),inspect:id=>this.plugin.agentToolsInspect(id),install:(id,provider,runtime)=>this.plugin.agentToolsInstall(id,provider,runtime),remove:(id,provider)=>this.plugin.agentToolsRemove(id,provider),status:(id,provider)=>this.plugin.agentToolsStatus(id,provider)});
+    return this.agentTools??=new AgentToolsSettings({prepare:(id,runtime)=>this.plugin.agentToolsPrepare(id,runtime),machines:()=>this.plugin.agentToolMachines(),inspect:id=>this.plugin.agentToolsInspect(id),install:(id,provider,runtime)=>this.plugin.agentToolsInstall(id,provider,runtime),remove:(id,provider)=>this.plugin.agentToolsRemove(id,provider),status:(id,provider)=>this.plugin.agentToolsStatus(id,provider),saveVaultFolders:(id,shown,input)=>this.plugin.agentToolsSaveVaultFolders(id,shown,input)});
   }
   /** One flow: an explicit connection action also sets up agent tools on the
    * connected computers. Background reconnects never call this. */
@@ -3943,7 +3944,7 @@ export class T3Settings extends PluginSettingTab {
     if(!this.plugin.agentToolMachines().length)return;
     await this.agentToolsSettings().connect();
   }
-  private agentRow():SettingsRow{return {name:'Agent note editing',aliases:['Agent tools','MCP','Connect MCP','Skill','Set up agent','Safe note editing'],render:setting=>{
+  private agentRow():SettingsRow{return {name:'Agent note editing',aliases:['Agent tools','Vault folders','MCP','Connect MCP','Skill','Set up agent','Safe note editing'],render:setting=>{
     setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');
     this.agentToolsSettings().render(setting.settingEl);
   }};}

@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {AgentSetup,agentLaunchArguments,type AgentProvider} from '../src/agents/setup';
+import {AgentSetup,agentLaunchArguments,parseVaultFolders,type AgentProvider} from '../src/agents/setup';
 import {contentHash} from '../src/responses/completion';
+import {T3RpcError} from '../src/connection/t3-rpc';
 import {connectAgentFiles,connectCommandFiles} from '../src/notes/connect-command-files';
 const provider:AgentProvider={id:'codex_work',driver:'codex',name:'Work'};
 function lab(selected=provider){
@@ -15,7 +16,7 @@ function lab(selected=provider){
     return structuredClone(config.settings);
   }};
   const io={read:async(path:string)=>files.get(path),write:async(path:string,text:string)=>{files.set(path,text);},list:async()=>[]};
-  const sources={'mcp_server.py':'# server','connect_commands.py':'# protocol','SKILL.md':'# skill',LICENSE:'MIT'},hash=contentHash(JSON.stringify(sources));
+  const sources={'mcp_server.py':'# server','connect_commands.py':'# protocol','vault_files.py':'# vaults','SKILL.md':'# skill',LICENSE:'MIT'},hash=contentHash(JSON.stringify(sources));
   return {files,patches,io,config,rpc,sources,hash,setup:new AgentSetup(rpc,io,'env','/t3/scratch',{files:sources,hash})};
 }
 test('one setup installs verified source and preserves unrelated instances, credentials and options',async()=>{
@@ -128,4 +129,57 @@ test('disconnect restores owned options after an agent is disabled without enabl
  const state=await h.setup.inspect();assert.equal(state.providers.length,0);assert.equal(state.inactive?.[0].id,provider.id);
  await assert.rejects(h.setup.install(provider,'python3'),/unavailable/);
  await h.setup.remove(provider);assert.equal(h.config.settings.providerInstances[provider.id].config.launchArgs,'--strict-config');assert.equal(h.config.settings.providerInstances[provider.id].enabled,false);assert.equal((await h.setup.status(provider)).owned,false);
+});
+const VAULTS='.t3-obsidian/agent-tools/vaults.json';
+function vaultLab(){
+  const h=lab(),call=h.rpc.call,folders=new Map([['/vaults/Notes',['.obsidian','Daily']],['/vaults/Work Notes',['.settings']],['/vaults',['Notes','Work Notes']]]),state={failure:undefined as unknown,failedReads:0};
+  h.rpc.call=async(method,payload)=>{
+    if(method==='projects.readFile'){
+      if(!h.files.has(payload.relativePath)||payload.relativePath===VAULTS&&state.failedReads-->0)throw new T3RpcError('ProjectReadFileError');
+      return {contents:h.files.get(payload.relativePath)};
+    }
+    if(method==='projects.writeFile'){h.files.set(payload.relativePath,payload.contents);return {};}
+    if(method==='projects.listEntries'){
+      const children=[...h.files.keys()].filter(path=>path.startsWith(payload.directoryPath+'/'));if(!children.length)throw new T3RpcError('ProjectListEntriesError');
+      return {entries:children.map(path=>({kind:'file',path}))};
+    }
+    if(method!=='filesystem.browse')return call(method,payload);
+    if(state.failure)throw state.failure;
+    const path=payload.partialPath.replace(/\/$/,''),names=folders.get(path);if(!names)throw new T3RpcError('FilesystemBrowseError');
+    return {parentPath:path,entries:names.map(name=>({name,fullPath:path+'/'+name}))};
+  };
+  const stored=()=>JSON.parse(h.files.get(VAULTS)!).folders;
+  // The real file scope, so that its path rules apply to the saved list too.
+  const setup=new AgentSetup(h.rpc,connectAgentFiles(h.rpc,'/t3/scratch'),'env','/t3/scratch',{files:h.sources,hash:h.hash});
+  return {...h,setup,state,stored};
+}
+test('vault folders are checked on the computer, saved for its agents and shown again',async()=>{
+  const h=vaultLab();assert.deepEqual((await h.setup.inspect()).vaults,{folders:[]},'No agent tools folder yet');
+  h.files.set('.t3-obsidian/agent-tools/bundles/a/LICENSE','MIT');assert.deepEqual((await h.setup.inspect()).vaults,{folders:[]},'Agent tools, but no list yet');
+  assert.deepEqual(await h.setup.saveVaultFolders([],' /vaults/Notes/ \n\n"/vaults//Work Notes"\n/vaults/Notes','.obsidian'),{folders:['/vaults/Notes','/vaults/Work Notes'],unlikely:['/vaults/Work Notes']},'A renamed settings folder is saved and only asks for a check');
+  assert.deepEqual(JSON.parse(h.files.get(VAULTS)!),{version:1,folders:['/vaults/Notes','/vaults/Work Notes']});
+  assert.deepEqual((await h.setup.inspect()).vaults,{folders:['/vaults/Notes','/vaults/Work Notes']});assert.equal(h.patches.length,0,'No agent settings change');
+  await assert.rejects(h.setup.saveVaultFolders(h.stored(),'/vaults/Missing','.obsidian'),/could not open \/vaults\/Missing/);assert.equal(h.stored().length,2);
+  h.state.failure=Error('Connection lost.');await assert.rejects(h.setup.saveVaultFolders([],'/vaults','.obsidian'),/Connection lost/);h.state.failure=undefined;
+  assert.deepEqual((await h.setup.saveVaultFolders(h.stored(),'/vaults','.obsidian')).unlikely,['/vaults'],'A folder of vaults is saved with a hint');
+  await h.setup.saveVaultFolders(['/vaults'],'','.obsidian');assert.deepEqual((await h.setup.inspect()).vaults,{folders:[]});
+});
+test('a save keeps the folders that another device added or removed',async()=>{
+  const h=vaultLab(),write=(folders:string[])=>h.files.set(VAULTS,JSON.stringify({version:1,folders}));
+  write(['/a','/b','/other']);assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/vaults/Notes','.obsidian')).folders,['/a','/other','/vaults/Notes']);
+  write(['/b']);assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/b\n/vaults/Notes','.obsidian')).folders,['/b','/vaults/Notes']);
+  h.files.delete(VAULTS);
+  assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/b\n/vaults/Notes','.obsidian')).folders,['/a','/b','/vaults/Notes'],'Without a list, the folders that were shown stay');
+  write(['/a']);h.state.failedReads=2;
+  await assert.rejects(h.setup.saveVaultFolders([],'/vaults/Notes','.obsidian'),/could not read the saved list/);assert.deepEqual(h.stored(),['/a'],'A list that exists but cannot be read is never replaced');
+  assert.match((await h.setup.inspect()).vaults!.error!,/could not read/);
+  h.files.set(VAULTS,'{');const state=(await h.setup.inspect()).vaults!;assert.deepEqual(state.folders,[]);assert.match(state.error!,/damaged/);
+  assert.deepEqual((await h.setup.saveVaultFolders(['/a'],'/a\n/vaults/Notes','.obsidian')).folders,['/a','/vaults/Notes']);
+});
+test('vault folders must be full paths and never a whole disk',()=>{
+  assert.deepEqual(parseVaultFolders('C:\\Vaults\\Notes\\\r\nD:/Work\n"C:\\My Vault"\n\\\\server\\share\\Notes',true),['C:\\Vaults\\Notes','D:\\Work','C:\\My Vault','\\\\server\\share\\Notes']);
+  assert.deepEqual(parseVaultFolders('C:\\\\Vaults\\\\Notes\n//server/share/Notes\n\\\\\\\\server\\\\share\\\\Work\n\\\\?\\D:\\Work',true),['C:\\Vaults\\Notes','\\\\server\\share\\Notes','\\\\server\\share\\Work','D:\\Work']);
+  assert.deepEqual(parseVaultFolders('\u202aC:\\Vaults\\Notes\u202c ',true),['C:\\Vaults\\Notes'],'The invisible mark of a copied Windows path is removed');
+  for(const [input,windows] of [['Notes',false],['~/Notes',false],['C:\\Vaults',false],['/home',true],['/',false],['//',false],['C:\\',true],['C:',true],['\\\\?\\C:\\',true],['\\Notes\\Work',true],['/bad\u0000path',false]] as const)assert.throws(()=>parseVaultFolders(input,windows),/full path|whole disk/,input);
+  assert.throws(()=>parseVaultFolders(Array.from({length:33},(_,index)=>'/v/'+index).join('\n'),false),/at most 32/);
 });
