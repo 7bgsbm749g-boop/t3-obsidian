@@ -191,7 +191,8 @@ def read_note(vault, command, root, client, retry, source):
     if result.get('ok'):
         return result
     if same:
-        return {**saved, 'notice': saved['notice'] + ' The open Obsidian app did not return it: ' + str(result.get('error', 'no result'))}
+        reason = 'did not answer in time.' if result.get('pending') else 'refused: ' + str(result.get('error', 'no result'))
+        return {**saved, 'notice': saved['notice'] + ' The open Obsidian app ' + reason}
     if saved:
         result = {**result, 'error': str(result.get('error', '')) + ' A folder with this vault name is on this T3 computer, but it is not confirmed as the same vault. Use source "saved" to read it.'}
     return result

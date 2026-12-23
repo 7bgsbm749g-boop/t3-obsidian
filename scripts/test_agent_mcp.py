@@ -239,7 +239,7 @@ class SavedVaultTests(unittest.TestCase):
         with patch.object(mcp, 'send_command', return_value=asleep):
             note = self.call('read_note', vault='Notes', notePath='Gym.md')
             self.assertEqual((note['source'], note['content']), ('saved', 'Private lessons on Monday.'))
-            self.assertIn('did not return it', note['notice'])
+            self.assertIn('did not answer in time', note['notice'])
             self.assertFalse(self.call('read_note', vault='Notes', notePath='Gym.md', clientId=client)['ok'], 'An exact device never falls back')
             self.assertFalse(self.call('read_note', vault='Notes', notePath='Gym.md', source='live')['ok'])
         self.device()
