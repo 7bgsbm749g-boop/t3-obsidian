@@ -208,6 +208,9 @@ test('vault folders keep an unsaved change through redraws and a failed save',as
  await h.runTimers();assert.equal(area(),editing,'A scan does not replace the box that the user types in');
  testDocument.activeElement=null;await h.runTimers();assert.notEqual(area(),editing);assert.equal(area().value,'/vaults/Notes');
  save();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(saves.at(-1),['env',['/vaults/Notes','/vaults/Work'],'/vaults/Notes'],'The save compares with the list that the draft started from');
+ let finish=()=>{};Object.assign(h.plugin,{agentToolsSaveVaultFolders:()=>new Promise(resolve=>{finish=()=>{resolve({folders,unlikely:[]});};})});
+ save();const typing=area();typing.focus();finish();await new Promise(resolve=>setImmediate(resolve));assert.equal(area(),typing,'The end of a save does not replace the box that the user types in');
+ testDocument.activeElement=null;await h.runTimers();assert.notEqual(area(),typing);
 });
 test('the save notice does not promise the folders to agents that are disabled',async()=>{
  const h=await harness(),codex={id:'codex',driver:'codex',name:'Codex'};let enabled=false;testDocument.activeElement=null;

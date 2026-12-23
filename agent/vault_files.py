@@ -92,7 +92,7 @@ def configured(root, vault=None):
 def find(vaults, vault):
     """Match one vault by exact path or ID, then by folder name."""
     exact = [item for item in vaults if item['vaultId'] == vault or normalized_path(item['path']) == normalized_path(vault)]
-    matches = exact or [item for item in vaults if folded(item['name']) == folded(vault)]
+    matches = exact or [item for item in vaults if item['name'] == vault] or [item for item in vaults if folded(item['name']) == folded(vault)]
     if len({item['real'] for item in matches}) > 1:
         raise ValueError('More than one vault folder matches. Use the full path from list_vaults.')
     return matches[0] if matches else None
@@ -197,6 +197,9 @@ def list_folder(item, folder):
                 continue
             relative = app_path((path / entry.name).relative_to(item['real']).as_posix())
             try:
+                # Attachments need no slower check. A junction counts as a folder here.
+                if not (entry.name.lower().endswith('.md') or entry.is_dir(follow_symlinks=False) or entry.is_symlink()):
+                    continue
                 relative.encode('utf-8')
                 if linked_out(item, path / entry.name):
                     links += 1
@@ -290,11 +293,15 @@ class Search:
             folders[:] = kept
             for name in sorted(files):
                 self.unread += placeholder(name)
-                if name.startswith('.') or not name.lower().endswith('.md'):
+                path = Path(directory) / name
+                if name.startswith('.'):
+                    continue
+                if not name.lower().endswith('.md'):
+                    # os.walk gives a link to a missing folder as a file.
+                    self.links += os.path.islink(path) and not os.path.exists(path) and not self.covers(path)
                     continue
                 if self.full():
                     return
-                path = Path(directory) / name
                 # One saved folder can be inside another one, or a link to it.
                 if path in self.seen:
                     continue
@@ -316,7 +323,7 @@ class Search:
 def snippets(path, words):
     lines = []
     try:
-        for number, line in enumerate(note_text(path).splitlines(), 1):
+        for number, line in enumerate(note_text(path).replace('\r\n', '\n').replace('\r', '\n').split('\n'), 1):
             text, shown = folded(line), unicodedata.normalize('NFC', line)
             found = [text.find(word) for word in words if word in text]
             if found:
@@ -338,9 +345,16 @@ def search(vaults, query, folder=''):
     words = list(dict.fromkeys(words))
     if not words:
         raise ValueError('Give at least one search word.')
-    starts = [start_folder(item, folder) for item in vaults]
-    scan, found = Search(starts), []
-    for item, start in zip(vaults, starts):
+    starts = []
+    for item in vaults:
+        try:
+            starts.append((item, start_folder(item, folder)))
+        except ValueError:
+            if len(vaults) == 1:
+                raise
+    scan, found = Search([start for _, start in starts]), []
+    scan.unread = len(vaults) - len(starts)
+    for item, start in starts:
         for path in scan.walk(item, start):
             relative = app_path(path.relative_to(item['real']).as_posix())
             try:

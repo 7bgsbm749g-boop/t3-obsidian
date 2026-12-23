@@ -158,12 +158,16 @@ test('a save keeps the folders that another device added or removed',async()=>{
   write(['/b']);assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/b\n/vaults/Notes','.obsidian')).folders,['/b','/vaults/Notes']);
   write(['/a','/b']);const read=h.io.read;let failed=false;h.io.read=async path=>{if(path===VAULTS&&!failed){failed=true;return undefined;}return read(path);};
   assert.deepEqual((await h.setup.saveVaultFolders(['/a','/b'],'/a\n/b\n/vaults/Notes','.obsidian')).folders,['/a','/b','/vaults/Notes'],'One failed read keeps the folders that were shown');
+  write(['/a']);h.io.read=async path=>path===VAULTS?undefined:read(path);const list=h.io.list;h.io.list=async()=>[VAULTS] as never[];
+  await assert.rejects(h.setup.saveVaultFolders([],'/vaults/Notes','.obsidian'),/could not read the saved list/);assert.deepEqual(h.stored(),['/a'],'A list that exists but cannot be read is never replaced');
+  assert.match((await h.setup.inspect()).vaults!.error!,/could not read/);h.io.read=read;h.io.list=list;
   h.files.set(VAULTS,'{');const state=(await h.setup.inspect()).vaults!;assert.deepEqual(state.folders,[]);assert.match(state.error!,/damaged/);
   assert.deepEqual((await h.setup.saveVaultFolders(['/a'],'/a\n/vaults/Notes','.obsidian')).folders,['/a','/vaults/Notes']);
 });
 test('vault folders must be full paths and never a whole disk',()=>{
   assert.deepEqual(parseVaultFolders('C:\\Vaults\\Notes\\\r\nD:/Work\n"C:\\My Vault"\n\\\\server\\share\\Notes',true),['C:\\Vaults\\Notes','D:\\Work','C:\\My Vault','\\\\server\\share\\Notes']);
   assert.deepEqual(parseVaultFolders('C:\\\\Vaults\\\\Notes\n//server/share/Notes\n\\\\\\\\server\\\\share\\\\Work\n\\\\?\\D:\\Work',true),['C:\\Vaults\\Notes','\\\\server\\share\\Notes','\\\\server\\share\\Work','D:\\Work']);
+  assert.deepEqual(parseVaultFolders('\u202aC:\\Vaults\\Notes\u202c ',true),['C:\\Vaults\\Notes'],'The invisible mark of a copied Windows path is removed');
   for(const [input,windows] of [['Notes',false],['~/Notes',false],['C:\\Vaults',false],['/home',true],['/',false],['//',false],['C:\\',true],['C:',true],['\\\\?\\C:\\',true],['\\Notes\\Work',true],['/bad\u0000path',false]] as const)assert.throws(()=>parseVaultFolders(input,windows),/full path|whole disk/,input);
   assert.throws(()=>parseVaultFolders(Array.from({length:33},(_,index)=>'/v/'+index).join('\n'),false),/at most 32/);
 });

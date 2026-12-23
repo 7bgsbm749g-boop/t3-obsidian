@@ -2477,7 +2477,7 @@ export default class SendToT3 extends Plugin {
   agentToolsInspect(environmentId:string){return this.withAgentTools(environmentId,setup=>setup.inspect());}
   agentToolsInstall(environmentId:string,provider:AgentProvider,runtime:string){return this.serializeCommand(()=>this.withAgentTools(environmentId,setup=>setup.install(provider,runtime),true));}
   agentToolsRemove(environmentId:string,provider:AgentProvider){return this.serializeCommand(()=>this.withAgentTools(environmentId,setup=>setup.remove(provider),true));}
-  agentToolsSaveVaultFolders(environmentId:string,shown:readonly string[],input:string){return this.serializeCommand(()=>this.withAgentTools(environmentId,setup=>setup.saveVaultFolders(shown,input,this.app.vault.configDir)));}
+  agentToolsSaveVaultFolders(environmentId:string,shown:readonly string[],input:string){return this.withAgentTools(environmentId,setup=>setup.saveVaultFolders(shown,input,this.app.vault.configDir));}
   agentToolsStatus(environmentId:string,provider:AgentProvider){return this.withAgentTools(environmentId,setup=>setup.status(provider));}
   private async commandFiles(route:CommandRoute):Promise<CommandFiles>{
     const project=await this.commandProject(route.environmentId);

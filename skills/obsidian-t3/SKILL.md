@@ -69,9 +69,9 @@ is no attachment, or for text that changed after the send.
 An editor stream never blocks a read, including your own reply streaming into the
 note. A refusal or "stream" message from an earlier turn or thread is not current:
 call `read_note` again. If it says the device's plugin is too old, tell the user
-to update it. A phone can go offline soon after Obsidian leaves the foreground: when
-the vault has no saved folder, call `read_note` and `note_context` at the start of
-the turn.
+to update it. A phone can go offline soon after Obsidian leaves the foreground. Call
+`note_context` at the start of the turn when the work can continue in a later turn,
+and `read_note` when the vault has no saved folder.
 
 For a request about a sent note's thread or its reply, call `note_context` with
 `notePath` or exact `threadId`, `messageId` and `environmentId`. It returns the send

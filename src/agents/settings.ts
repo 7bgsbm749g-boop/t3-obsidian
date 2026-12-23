@@ -10,6 +10,7 @@ export class AgentToolsSettings {
   constructor(host:AgentToolsHost){this.fleet=new AgentFleet(host);}
   dispose(){if(this.timer!==undefined)cancelTimeout(this.timer);this.element=undefined;}
   private refresh(){if(this.element?.isConnected)this.render(this.element);}
+  private refreshLater(){if(this.typing())this.stale=true;else this.refresh();}
   private details(el:HTMLElement,name:string){
     const details=el.createEl('details',{cls:'t3-settings-details'}),summary=details.createEl('summary',{text:name});
     details.open=this.expanded.has(name);
@@ -26,7 +27,7 @@ export class AgentToolsSettings {
     // A computer connected during a setup gets its own setup afterwards.
     if(this.busy){if(kind==='connect')this.again=true;return;}this.busy=true;this.refresh();
     try{await this.fleet.run(kind);this.lastScan=Date.now();}catch(error){new Notice(toError(error).message,12000);}
-    finally{this.busy=false;this.refresh();}
+    finally{this.busy=false;this.refreshLater();}
     if(this.again){this.again=false;await this.run('connect');}
   }
   private vaultFolders(el:HTMLElement){
@@ -51,10 +52,10 @@ export class AgentToolsSettings {
     try{
       const {folders,unlikely}=await this.fleet.saveVaultFolders(id,base,text);this.drafts.delete(id);
       const targets=this.fleet.snapshot.find(machine=>machine.id===id)?.targets??[],ready=targets.some(target=>target.available!==false)&&targets.every(target=>target.available===false||target.installed&&!target.needsUpdate&&!target.custom);
-      new Notice(!folders.length?'Vault folders cleared. The agent tools can no longer read saved notes on this computer.':'Vault folders saved. '+(ready?'Agents can use them now.':'Agents that already have the current agent tools can use them now. Others need the current tools and a new session.')+(unlikely.length?` Check ${unlikely.join(', ')}: T3 found no settings folder there with the name that this vault uses.`:''),12000);
+      new Notice(!folders.length?'Vault folders cleared. The agent tools can no longer read saved notes on this computer.':'Vault folders saved. '+(ready?'Agents can use them now.':'Agents that already have the current agent tools can use them now. Others need the current tools and a new session.')+(unlikely.length?` Check ${unlikely.join(', ')}: T3 found no settings folder there with the name that this vault uses, or it has no permission to read the folder.`:''),12000);
     }
     catch(error){new Notice(toError(error).message,12000);}
-    finally{this.saving.delete(id);this.refresh();}
+    finally{this.saving.delete(id);this.refreshLater();}
   }
   /** A redraw would take the cursor and the phone keyboard away. */
   private typing(){return this.editors.has(this.element?.ownerDocument.activeElement);}
@@ -101,7 +102,8 @@ export class AgentToolsSettings {
     const signature=machines.flatMap(machine=>machine.targets.filter(target=>target.available!==false&&!target.custom&&!target.installed).map(target=>machine.id+':'+target.provider.id)).sort().join('|');
     if(signature&&signature!==this.notified&&!this.busy){this.notified=signature;new Notice('Agent tools are not set up for all connected agents. Use Set up agent tools in Connection settings.',8000);}
     const scan=async()=>{
-      if(this.busy||this.checking||!this.element?.isConnected)return;this.checking=true;
+      if(this.checking||!this.element?.isConnected)return;
+      if(this.busy){this.timer=scheduleTimeout(()=>{void scan();},30_000);return;}this.checking=true;
       const before=JSON.stringify(this.fleet.snapshot);let changed=!this.lastScan;
       try{await this.fleet.scan();changed||=before!==JSON.stringify(this.fleet.snapshot);this.lastScan=Date.now();}catch(error){if(this.element?.isConnected)new Notice(toError(error).message,8000);}
       finally{this.checking=false;this.stale||=changed;if(this.element?.isConnected){if(this.stale&&!this.typing())this.refresh();else this.timer=scheduleTimeout(()=>{void scan();},30_000);}}

@@ -1,4 +1,4 @@
-import {hasControlCharacters,isRecord,records} from '../shared/values';
+import {hasControlCharacters,isRecord,records,toError} from '../shared/values';
 import {supportsAgent,agentLaunchArguments,type AgentDriver} from './adapters';
 export {agentLaunchArguments} from './adapters';
 import {contentHash} from '../responses/completion';
@@ -18,6 +18,8 @@ export interface AgentSetupState {vaults?:VaultFolders;inactive?:AgentProvider[]
 export interface AgentStatus {installed:boolean;owned:boolean;needsUpdate?:boolean;custom?:boolean;lastConnected?:number}
 const DIRECTORY='.t3-obsidian/agent-tools';
 const VAULTS=DIRECTORY+'/vaults.json';const MAX_VAULT_FOLDERS=32;
+/** Windows puts an invisible direction mark before a path copied from file properties. */
+const INVISIBLE_ENDS=/^[\s\u200e\u200f\u202a-\u202e]+|[\s\u200e\u200f\u202a-\u202e]+$/g;
 const slug=(value:unknown):value is string=>typeof value==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value);
 const validText=(value:string)=>!hasControlCharacters(value);
 function text(value:unknown){if(typeof value!=='string')throw Error('T3 returned invalid agent settings.');return value;}
@@ -58,7 +60,7 @@ export function parseVaultFolders(input:string,windows:boolean):string[]{
   const share=/^\\\\[^\\?.][^\\]*\\[^\\]+/;
   // Paths copied from code or a config file have doubled or forward slashes.
   const clean=(line:string)=>windows?line.replace(/[\\/]+/g,'\\').replace(/^\\/,/^[\\/]{2}/.test(line)?'\\\\':'\\').replace(/^\\\\\?\\(?=[A-Za-z]:)/,''):line.replace(/\/{2,}/g,'/');
-  const folders=[...new Set(input.split(/\r?\n/).map(line=>line.trim().replace(/^(["'])(.*)\1$/,'$2').trim()).filter(Boolean).map(line=>clean(line).replace(/([^\\/:])[\\/]+$/,'$1')))];
+  const folders=[...new Set(input.split(/\r?\n/).map(line=>line.replace(INVISIBLE_ENDS,'').replace(/^(["'])(.*)\1$/,'$2').trim()).filter(Boolean).map(line=>clean(line).replace(/([^\\/:])[\\/]+$/,'$1')))];
   if(folders.length>MAX_VAULT_FOLDERS)throw Error(`Add at most ${MAX_VAULT_FOLDERS} vault folders.`);
   for(const folder of folders){
     if(/^(?:[A-Za-z]:)?[\\/]*$/.test(folder))throw Error('Choose a vault folder, not the whole disk: '+folder);
@@ -76,10 +78,16 @@ export class AgentSetup {
       const receipt=record(await this.files.read(this.receipt(candidate)),this.environmentId,candidate,this.root);
       if(receipt&&receipt.status!=='removed')inactive.push(candidate);
     }
-    return {...data.state,inactive,manual:await this.manual(data.state.windows?'python':'python3'),vaults:this.vaultFolders(await this.files.read(VAULTS))};
+    return {...data.state,inactive,manual:await this.manual(data.state.windows?'python':'python3'),vaults:await this.vaultFolders().catch(error=>({folders:[],error:toError(error).message}))??{folders:[]}};
   }
-  private vaultFolders(raw:string|undefined):VaultFolders{
-    if(raw===undefined)return {folders:[]};
+  /** Undefined when there is no list yet. */
+  private async vaultFolders():Promise<VaultFolders|undefined>{
+    const raw=await this.files.read(VAULTS);
+    if(raw===undefined){
+      // A failed read looks like a missing file, but the folder still lists it.
+      if((await this.files.list(DIRECTORY)).includes(VAULTS))throw Error('T3 could not read the saved list. Try again.');
+      return;
+    }
     try{const value:unknown=JSON.parse(raw);if(isRecord(value)&&value.version===1&&Array.isArray(value.folders)&&value.folders.every((item):item is string=>typeof item==='string'))return {folders:value.folders};}catch{/* Reported below. */}
     return {folders:[],error:'The saved list is damaged. Save the folders again to replace it.'};
   }
@@ -88,8 +96,8 @@ export class AgentSetup {
   async saveVaultFolders(shown:readonly string[],input:string,configDir:string):Promise<SavedVaultFolders>{
     const {state}=configState(await this.rpc.call('server.getConfig',{}),this.environmentId),wanted=parseVaultFolders(input,state.windows),added=wanted.filter(folder=>!shown.includes(folder)),unlikely:string[]=[];
     for(const folder of added)if(!await this.checkFolder(folder,configDir))unlikely.push(folder);
-    // Clearing keeps the file, so a missing one after `shown` is a failed read.
-    const raw=await this.files.read(VAULTS),before=this.vaultFolders(raw),stored=raw===undefined||before.error?shown:before.folders;
+    // Clearing keeps the file, so without it `shown` is the last known list.
+    const before=await this.vaultFolders(),stored=!before||before.error?shown:before.folders;
     const folders=[...stored.filter(folder=>wanted.includes(folder)||!shown.includes(folder)),...added.filter(folder=>!stored.includes(folder))];
     if(folders.length>MAX_VAULT_FOLDERS)throw Error(`Add at most ${MAX_VAULT_FOLDERS} vault folders.`);
     const contents=JSON.stringify({version:1,folders},null,2);

@@ -232,9 +232,12 @@ def read_note(vault, command, root, client, retry, source):
         devices = open_devices(vault, root, client)
         return read_live(vault, command, root, devices[0][1], retry) if len(devices) == 1 else not_one_device(request, devices, root)
     item = saved = detail = None
+    needs_app = True
     try:
         vaults = vault_files.configured(root, vault)
+        needs_app = False
         item = vault_files.find(vaults, vault)
+        needs_app = not item or not item['available']
         if not item:
             detail = no_saved_folder(vaults)
         elif not item['available']:
@@ -256,7 +259,7 @@ def read_note(vault, command, root, client, retry, source):
     if len(devices) != 1:
         if saved:
             return with_notice(saved, 'Several open devices match this name or ID. For the text in one of them, call again with a clientId from connected_clients.') if devices else saved
-        if not item and not open_vaults(root):
+        if needs_app and not open_vaults(root):
             detail += ' Or the user can open the vault in Obsidian.'
         return not_one_device(request, devices, root, detail)
     base, device = devices[0]
@@ -273,7 +276,8 @@ def read_note(vault, command, root, client, retry, source):
     if saved:
         if result.get('pending'):
             forget(base, request)
-        return with_notice(saved, 'The open Obsidian app ' + ('did not answer in time.' if result.get('pending') else 'refused: ' + str(result.get('error', 'no result'))))
+        error = str(result.get('error', 'no result'))
+        return with_notice(saved, 'The open Obsidian app ' + ('did not answer in time.' if error.startswith('No command result was confirmed') else 'refused: ' + error))
     return {**result, 'error': ' '.join(filter(None, [result.get('error'), detail]))}
 
 

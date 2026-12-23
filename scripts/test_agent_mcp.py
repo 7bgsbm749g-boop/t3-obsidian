@@ -260,7 +260,8 @@ class SavedVaultTests(unittest.TestCase):
             self.assertEqual(self.call('read_note', vault=path, notePath='Gym.md')['source'], 'live', 'Without this saved folder, the app that reports the path answers')
             self.setup_folders(self.notes)
         for answer, reason in [(dict(id='x', ok=False, pending=True, error='No command result was confirmed.'), 'did not answer in time'),
-                               (dict(id='x', ok=False, error='The note is unavailable.'), 'refused: The note is unavailable.')]:
+                               (dict(id='x', ok=False, error='The note is unavailable.'), 'refused: The note is unavailable.'),
+                               (dict(id='x', ok=False, pending=True, error='The current note is unavailable.'), 'refused: The current note is unavailable.')]:
             with patch.object(mcp, 'send_command', return_value=answer):
                 for vault in ['Notes', self.VAULT]:
                     note = self.call('read_note', vault=vault, notePath='Gym.md')
@@ -343,11 +344,31 @@ class SavedVaultTests(unittest.TestCase):
         self.assertIn('Not searched. This vault folder is not available on this T3 computer now: ' + str(self.notes), found['warning'])
         self.assertEqual([item['available'] for item in listed['savedFolders']], [False, True])
         self.assertIn('This note is not in', self.call('read_note', vault=str(self.notes), notePath='x' * 251, source='saved')['error'])
+        start = mcp.vault_files.start_folder
+        with patch.object(mcp.vault_files, 'start_folder', side_effect=lambda item, folder: (_ for _ in ()).throw(ValueError('gone')) if item['path'] == str(other) else start(item, folder)):
+            found = self.call('search_notes', query='gym')
+            self.assertEqual(([item['vault'] for item in found['results']], found['incomplete']), ([str(self.notes)], True))
+            with self.assertRaisesRegex(ValueError, 'gone'):
+                self.call('search_notes', query='gym', vault='Work')
+
+    def test_an_exact_folder_name_comes_first_and_line_numbers_match_the_file(self):
+        other = self.base / 'more/NOTES'
+        other.mkdir(parents=True)
+        self.note(other, 'Lines.md', 'one\u2028two\r\nboat\n\x0cboat')
+        self.setup_folders(self.notes, other)
+        found = self.call('search_notes', query='boat', vault='NOTES')
+        self.assertEqual([item['line'] for item in found['results'][0]['matches']], [2, 3])
+        with self.assertRaisesRegex(ValueError, 'More than one vault folder'):
+            self.call('search_notes', query='boat', vault='notes')
 
     def test_a_missing_vault_can_be_opened_only_when_nothing_else_helps(self):
         advice = 'the user can open the vault in Obsidian'
         self.assertIn(advice, self.call('read_note', vault='Phone', notePath='Gym.md')['error'])
         self.assertNotIn(advice, self.call('read_note', vault='Notes', notePath='Wrong.md')['error'])
+        self.setup_folders(self.notes, self.base / 'copy/Notes', self.base / 'gone/Work')
+        (self.base / 'copy/Notes').mkdir(parents=True)
+        self.assertNotIn(advice, self.call('read_note', vault='Notes', notePath='Gym.md')['error'], 'The full path works')
+        self.assertIn(advice, self.call('read_note', vault='Work', notePath='Gym.md')['error'])
         self.device(vault_id='16d3b4a9-a556-45d2-b3a7-ea2c4d304613', name='Work')
         self.assertNotIn(advice, self.call('read_note', vault='Phone', notePath='Gym.md')['error'])
 
@@ -508,6 +529,9 @@ class SavedVaultTests(unittest.TestCase):
         (self.notes / 'work').symlink_to(self.base / 'work')
         (self.notes / 'Again').symlink_to(self.notes / 'PROJECT IDEAS')
         self.assertIn('1 links to places outside', self.call('search_notes', query='private')['warning'])
+        (self.notes / 'Unmounted').symlink_to(self.base / 'nas')
+        self.assertIn('2 links', self.call('search_notes', query='zebra')['warning'], 'A link to a missing folder is reported')
+        (self.notes / 'Unmounted').unlink()
         (self.notes / 'PROJECT IDEAS/Shortcut.md').symlink_to(self.notes / 'Gym.md')
         for folders in itertools.permutations([self.notes, self.notes / 'PROJECT IDEAS']):
             self.setup_folders(*folders)
