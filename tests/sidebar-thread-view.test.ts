@@ -14,8 +14,11 @@ async function fixture(kind='thread',parentRunning=false){
  class ItemView extends Component{app:any;contentEl:any;constructor(leaf:any){super();this.app=app;this.contentEl=leaf.contentEl;}async setState(){}}
  let saves=0;
  const app:any={workspace:{requestSaveLayout(){saves++;},getActiveViewOfType(){},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[];
+ let answer=()=>'Cancel';
+ class DialogModal {titleEl=document.createElement('div');contentEl=document.createElement('div');open(){(this as any).onOpen();const label=answer();Array.from(this.contentEl.querySelectorAll('button')).find(button=>button.textContent===label)?.click();}close(){(this as any).onClose?.();}}
+ class DialogSetting {constructor(private el:any){}addButton(build:(button:any)=>void){const el=document.createElement('button');this.el.appendChild(el);const button={setButtonText:(text:string)=>{el.textContent=text;return button;},setCta:()=>button,setDestructive:()=>button,setDisabled:()=>button,onClick:(run:()=>void)=>{el.addEventListener('click',run);return button;}};build(button);return this;}}
  class FileReader {result='data:image/png;base64,YWJj';onload?:()=>void;onloadend?:()=>void;readAsDataURL(){this.onload?.();this.onloadend?.();}abort(){}}
- runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({ItemView,Component,FuzzySuggestModal:class{},Modal:class{},Setting:class{},setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),console,setTimeout,clearTimeout,performance,URL,URLSearchParams,AbortController,document,FileReader,TextEncoder});
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({ItemView,Component,FuzzySuggestModal:class{},Modal:DialogModal,Setting:DialogSetting,Platform:{isDesktopApp:true},setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),console,setTimeout,clearTimeout,performance,URL,URLSearchParams,AbortController,document,FileReader,TextEncoder,Blob});
  const contentEl=document.createElement('div');document.body.appendChild(contentEl);
  let serial=0,fail=false;
  const owner:any={host:{uuid:()=>`id-${++serial}`,projects:()=>[]},watch:(_id:any,_access:any,callbacks:any)=>{const entry={id:_id,callbacks,stopped:false};watches.push(entry);if(_id==='parent')queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:0,thread:{id:'parent',projectId:'project',messages:[],activities:[],session:{status:parentRunning?'running':'ready',activeTurnId:parentRunning?'parent-run':null}}}}));return {stop:()=>{entry.stopped=true;}};},transport:{snapshot:async(target:any)=>({thread:{id:target.threadId,projectId:'project',title:'Parent',messages:[],activities:[],...(parentRunning?{session:{status:'running',activeTurnId:'parent-run'}}:{})}}),send:async(...args:any[])=>{sent.push(args);if(fail)throw Error('Unconfirmed');}},report:(error:Error)=>notices.push(error.message)};
@@ -23,7 +26,7 @@ async function fixture(kind='thread',parentRunning=false){
  const target={kind,threadId:'thread',projectId:'project',environmentId:'env',title:'Synthetic',...(kind==='thread'?{}:{parent:{threadId:'parent',projectId:'project',environmentId:'env'}})};
  await view.setState({target},{});
  const snapshot=async(extra:any={})=>{[...watches].reverse().find(watch=>watch.id==='thread').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[{id:'user',role:'user',text:'Question',turnId:'run',streaming:false},{id:'reply',role:'assistant',text:'Answer',turnId:'run',streaming:true}],activities:[],...extra}}});await Promise.resolve();await Promise.resolve();};
- return {exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,saves:()=>saves,owner,setFail:(value:boolean)=>{fail=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
+ return {frames:0,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,saves:()=>saves,owner,setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
 }
 test('native pages share transcript, preserve composer during updates, reject stale/wrong-source data and stop on close',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retained draft');const field=f.contentEl.querySelector('textarea');assert.match(f.contentEl.textContent!,/Question.*Answer/s);
@@ -169,4 +172,61 @@ test('generated HTML stays visible outside collapsed work and keeps its DOM node
  assert.ok(result.nextElementSibling?.classList.contains('t3-chat-answer'));
  await f.snapshot({activities,messages:[{id:'reply',role:'assistant',text:'Updated answer',turnId:'run',streaming:false}],turns:{run:{turnId:'run',state:'completed'}}});
  assert.equal(f.contentEl.querySelector('.t3-chat-result'),result);assert.match(result.nextElementSibling!.textContent!,/Updated answer/);
+});
+
+function microphone(f:any){
+ const events:string[]=[];f.frames=0;
+ class MediaRecorder {state='inactive';mimeType='audio/webm';listeners:Record<string,((event:any)=>void)[]>={};
+  addEventListener(name:string,run:(event:any)=>void){(this.listeners[name]??=[]).push(run);}
+  start(){this.state='recording';events.push('start');}
+  stop(){this.state='inactive';events.push('stop');for(const run of this.listeners.dataavailable??[])run({data:new Blob(['audio'])});for(const run of this.listeners.stop??[])run({});}
+ }
+ class OfflineAudioContext {destination={};async decodeAudioData(){return {length:3};}createBufferSource(){return {connect(){},start(){}};}async startRendering(){return {getChannelData:()=>new Float32Array([0,.5,-.5])};}}
+ Object.defineProperty(f.contentEl.ownerDocument,'defaultView',{configurable:true,value:{navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop:()=>events.push('released')}]})}},MediaRecorder,OfflineAudioContext,setTimeout,clearTimeout,requestAnimationFrame:()=>++f.frames,cancelAnimationFrame:()=>{f.frames--;}}});
+ return events;
+}
+const settle=()=>new Promise(resolve=>setTimeout(resolve,20));
+const micButton=(f:any)=>f.contentEl.querySelector('.t3-composer-submit').previousElementSibling as HTMLButtonElement;
+
+test('desktop voice input records, then adds the connected machine’s transcription to the draft',async()=>{
+ const f=await fixture(),events=microphone(f),calls:any[]=[];await f.snapshot();f.input('Typed');
+ f.owner.transport.speechService=async(target:any)=>{calls.push(target.environmentId);return {path:'/api/voice/transcribe'};};
+ f.owner.transport.transcribe=async(target:any,service:any,samples:Float32Array)=>{calls.push([target.environmentId,service.path,samples.length]);return 'and spoken.';};
+ const mic=micButton(f);assert.equal(mic.getAttribute('aria-label'),'Voice input');mic.click();await settle();
+ assert.equal(mic.getAttribute('aria-label'),'Stop recording');assert.deepEqual(events,['start']);assert.equal(mic.querySelectorAll('canvas').length,1);assert.equal(f.frames,1);
+ mic.click();await settle();
+ assert.deepEqual(calls,['env',['env','/api/voice/transcribe',3]]);assert.deepEqual(events,['start','stop','released']);
+ assert.equal(mic.querySelector('canvas'),null);assert.equal(f.frames,0);assert.equal(f.view.getState().draft,'Typed and spoken.');assert.equal(mic.getAttribute('aria-label'),'Voice input');assert.deepEqual(f.notices,[]);
+});
+test('a voice failure says why, releases the microphone and leaves the draft',async()=>{
+ const f=await fixture(),events=microphone(f);await f.snapshot();f.input('Typed');
+ f.owner.transport.speechService=async()=>{throw Error('Voice input is not set up on this T3 machine.');};
+ micButton(f).click();await settle();assert.equal(events.at(-1),'released');assert.match(f.notices[0],/not set up/);events.length=0;
+ f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});f.owner.transport.transcribe=async()=>{throw Error('T3 returned HTTP 500.');};
+ micButton(f).click();await settle();micButton(f).click();await settle();
+ assert.deepEqual(events,['start','stop','released']);assert.match(f.notices[1],/HTTP 500/);assert.equal(f.view.getState().draft,'Typed');assert.equal(micButton(f).disabled,false);
+});
+test('recording starts at once while a slow machine is still checked',async()=>{
+ const f=await fixture(),events=microphone(f);await f.snapshot();let answer!:(service:any)=>void;
+ f.owner.transport.speechService=()=>new Promise(resolve=>{answer=resolve;});f.owner.transport.transcribe=async()=>'First words kept.';
+ micButton(f).click();await settle();assert.deepEqual(events,['start']);assert.equal(micButton(f).getAttribute('aria-label'),'Stop recording');
+ micButton(f).click();await settle();assert.equal(micButton(f).getAttribute('aria-label'),'Transcribing…');assert.equal(micButton(f).querySelectorAll('canvas').length,1);
+ answer({path:'/api/voice/transcribe'});await settle();assert.equal(f.view.getState().draft,'First words kept.');
+});
+test('closing the chat while recording releases the microphone and sends nothing',async()=>{
+ const f=await fixture(),events=microphone(f);let sent=false;await f.snapshot();
+ f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});f.owner.transport.transcribe=async()=>{sent=true;return '';};
+ micButton(f).click();await settle();f.view.composer.onunload();await settle();
+ assert.deepEqual(events,['start','stop','released']);assert.equal(sent,false);assert.equal(f.frames,0);
+});
+test('a cloud service is asked about once and gets nothing without consent',async()=>{
+ const f=await fixture(),events=microphone(f),stored=new Map<string,unknown>();await f.snapshot();let choice='Cancel',asked=0;
+ f.app.loadLocalStorage=(key:string)=>stored.get(key)??null;f.app.saveLocalStorage=(key:string,value:unknown)=>{stored.set(key,value);};
+ f.setModal(()=>{asked++;return choice;});
+ f.owner.transport.speechService=async()=>({path:'/api/voice/cloud/openai/transcribe',cloud:'OpenAI'});
+ let sent=0;f.owner.transport.transcribe=async()=>{sent++;return 'Spoken.';};
+ micButton(f).click();await settle();assert.equal(events.at(-1),'released');assert.equal(micButton(f).getAttribute('aria-label'),'Voice input');assert.equal(stored.size,0);assert.deepEqual(f.notices,[]);
+ choice='Use OpenAI';micButton(f).click();await settle();assert.equal(sent,0);
+ micButton(f).click();await settle();assert.equal(sent,1);assert.equal(f.view.getState().draft,'Spoken.');
+ micButton(f).click();await settle();assert.equal(asked,2);
 });

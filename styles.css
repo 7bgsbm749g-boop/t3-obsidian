@@ -731,6 +731,9 @@ button.send-to-t3-response-activity { display: inline-flex; align-items: center;
 .t3-chat-context button { min-width: 0; max-width: 80%; color: var(--text-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: inherit; }
 .t3-chat-status { color: var(--text-muted); font-size: var(--font-ui-small); padding: var(--size-4-2) var(--size-4-4); }
 .t3-chat-transcript { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; overflow-wrap: anywhere; padding: var(--size-4-3) clamp(var(--size-4-4), 5%, 32px) var(--size-4-2); font-size: var(--font-ui-small); line-height: 1.55; user-select: text; }
+/* The log's label is for screen readers. Obsidian would also show it as a hover tooltip over the whole chat. */
+.t3-chat-transcript { --no-tooltip: true; }
+.t3-chat-transcript > * { --no-tooltip: initial; }
 .t3-chat-transcript::before { content: ''; flex: 1 0 0; }
 .t3-chat-turn { flex-shrink: 0; margin-bottom: var(--size-4-6); }
 .t3-chat-turn:last-child { margin-bottom: 0; }
@@ -773,6 +776,9 @@ button.send-to-t3-response-activity { display: inline-flex; align-items: center;
 .t3-composer-model .t3-composer-provider { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: none; }
 .t3-composer-controls .t3-composer-submit { width: 32px; height: 32px; border-radius: 50%; background: var(--background-modifier-hover); color: var(--text-normal); }
 .t3-composer-controls button:disabled { color: var(--text-faint); opacity: .6; }
+/* While recording, a ball of dots replaces the microphone. Its canvas draws in this text color. */
+.t3-composer-controls button.t3-voice-orb, .t3-composer-controls button.t3-voice-orb:disabled { width: 28px; height: 28px; padding: 0; border-radius: var(--radius-m); background: var(--background-modifier-hover); color: var(--text-accent); opacity: 1; }
+.t3-voice-orb canvas { display: block; width: 28px; height: 28px; }
 .t3-composer-attachments { display: flex; flex-wrap: wrap; gap: var(--size-4-1); padding: var(--size-4-2); }
 .t3-composer-attachment { display: inline-flex; align-items: center; max-width: 100%; font-size: var(--font-ui-small); background: var(--background-secondary); border-radius: var(--radius-s); padding-left: var(--size-4-2); }
 .t3-composer-suggestions { position: absolute; left: 0; bottom: 100%; width: 100%; max-height: 240px; overflow-y: auto; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-primary); box-shadow: var(--shadow-s); z-index: var(--layer-popover); }

@@ -95,9 +95,12 @@ and its conversation connection. Prompts appear as right-aligned bubbles;
 completed work folds above the answer. The composer provides image attachments,
 provider/model and reasoning options, permissions, plan mode when supported,
 and file/skill/command suggestions. Enter sends, Shift+Enter inserts a new line,
-and an empty composer shows Stop while a reply runs. Voice input is available
-only on devices with browser speech recognition; T3’s remote transcription
-service is not yet connected.
+and an empty composer shows Stop while a reply runs. On desktop, voice input
+records until you click the microphone again, then transcribes on the connected
+T3 machine with its installed speech model, or else its first configured cloud
+speech key (OpenAI, xAI or ElevenLabs), after asking once before audio goes to
+that company. On mobile, voice input is available only where the browser
+provides speech recognition.
 
 ## Let agents edit notes
 

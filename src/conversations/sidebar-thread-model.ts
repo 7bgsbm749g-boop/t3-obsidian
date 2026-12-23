@@ -1,4 +1,5 @@
 import {acquireT3UnaryRpc} from '../connection/t3-rpc';
+import {speechService,transcribeSpeech,type SpeechService} from '../connection/speech';
 import {delegatedWork} from './inline-delegation';
 import {readNewThreadDefaults} from './model-defaults';
 import {readComposerModels,type ComposerSettings} from './composer-models';
@@ -61,6 +62,8 @@ export class SidebarThreadTransport {
     }finally{rpc.close();}
   });}
   async files(target:ThreadTarget,cwd:string,query:string){return this.use(target,async access=>{const rpc=await acquireT3UnaryRpc(access.api,access.origin);try{const result=await rpc.call('projects.searchEntries',{cwd,query:query.slice(0,256),limit:100,kind:'file'});return isRecord(result)&&Array.isArray(result.entries)?result.entries.flatMap(row=>isRecord(row)&&typeof row.path==='string'?[row.path]:[]):[];}finally{rpc.close();}});}
+  speechService(target:ThreadTarget,signal?:AbortSignal){return this.use(target,access=>speechService(access.api,signal));}
+  transcribe(target:ThreadTarget,service:SpeechService,samples:Float32Array,signal?:AbortSignal){return this.use(target,access=>transcribeSpeech(access.api,service,samples,signal));}
   async configure(target:SidebarTarget,settings:ComposerSettings){
     if(target.kind==='subagent')throw Error('Subagent threads are read-only.');
     return this.use(target,async access=>{const {thread}=await this.read(access,target);for(const [field,type] of [['modelSelection','thread.model-selection.set'],['runtimeMode','thread.runtime-mode.set'],['interactionMode','thread.interaction-mode.set']] as const)if(settings[field]!==undefined&&JSON.stringify(settings[field])!==JSON.stringify(thread[field]))await access.api('/api/orchestration/dispatch',{type,commandId:this.uuid(),threadId:target.threadId,[field]:settings[field]});});
