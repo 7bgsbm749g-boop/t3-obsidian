@@ -36,7 +36,7 @@ export class AgentToolsSettings {
     for(const machine of machines){
       const {folders,error}=machine.vaults!,shown=folders.join('\n'),saving=this.saving.has(machine.id);
       new Setting(details).setName(machine.name).setDesc(error??(folders.length?`${folders.length} vault ${folders.length===1?'folder':'folders'}`:'No vault folders. Agents can read notes only while Obsidian is open.'));
-      const input=details.createEl('textarea',{cls:'t3-agent-config t3-agent-vaults'});input.value=this.drafts.get(machine.id)??shown;input.disabled=saving;
+      const input=details.createEl('textarea',{cls:'t3-agent-vaults'});input.value=this.drafts.get(machine.id)??shown;input.disabled=saving;
       input.placeholder=machine.windows?'C:\\Users\\you\\Vaults\\Notes':'/home/you/vaults/Notes';input.spellcheck=false;input.setAttribute('aria-label',machine.name+' vault folders');
       input.addEventListener('input',()=>{if(input.value===shown)this.drafts.delete(machine.id);else this.drafts.set(machine.id,input.value);});
       new Setting(details).addButton(button=>button.setButtonText(saving?'Saving…':'Save folders').setDisabled(saving).onClick(()=>{void this.saveVaultFolders(machine.id,folders,input.value);}));
