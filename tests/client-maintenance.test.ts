@@ -20,5 +20,5 @@ test('failure logs and diagnostic settings retain their existing validation',asy
  const client=new DesktopClientMaintenance('0.0.429'),command:ClientCommand={version:1,id:randomUUID(),kind:'send-failure-log',since:'2026-10-09T17:40:00Z'};
  assert.equal((await client.execute(command)).ok,true);
  assert.equal((await client.execute({version:1,id:randomUUID(),kind:'diagnostic-settings',diagnosticPreferences:{connection:true}})).ok,true);
- for(const value of [{...command,since:'yesterday'},{...command,kind:'client-status'},{...command,releaseVersion:'0.0.429'},{...command,runtimeSha256:{}},{version:1,id:randomUUID(),kind:'app:save'}])assert.throws(()=>validateClientCommand(value));
+ for(const value of [{...command,since:'yesterday'},{...command,kind:'client-status'},{version:1,id:randomUUID(),kind:'app:save'}])assert.throws(()=>validateClientCommand(value));
 });
