@@ -1,7 +1,6 @@
 import {App,Modal,Setting} from 'obsidian';
 import type {VaultHost} from '../app/vault-host';
-import type {VaultRemote} from './vault-connection';
-import {discoverVaultRoots} from './vault-connection';
+import {discoverVaultRoots,type VaultRemote} from './vault-connection';
 
 export interface VaultMachine {id:string;name:string;detail?:string;environmentId?:string}
 interface VaultSetupHost {

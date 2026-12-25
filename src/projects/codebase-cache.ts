@@ -1,3 +1,4 @@
+import {errorText} from '../shared/values';
 import {relativeCodebasePath,scopeKey,type CodebaseScope,type CodebaseIO,type CodebaseEntry} from './codebase-core';
 interface FolderSnapshot {scope:CodebaseScope;directory:string;entries:CodebaseEntry[];at:number}
 export interface BrowseState {version:1;folders:FolderSnapshot[];workspaces:Array<{scope:CodebaseScope;entries:CodebaseScope[];at:number}>}
@@ -21,7 +22,7 @@ export class CodebaseBrowseCache {
   private request(key:string,at:number|undefined,force:boolean,fetch:()=>Promise<void>){
     const pending=this.pending.get(key);if(pending)return pending;
     if(this.stopped||!force&&(at!==undefined&&this.now()-at<15000||this.now()-(this.failures.get(key)??-Infinity)<5000))return Promise.resolve();
-    const task=(async()=>{await this.slot();try{if(this.stopped)return;await fetch();if(this.stopped)return;this.errors.delete(key);this.failures.delete(key);this.persist(this.state());}catch(error){if(!this.stopped){this.errors.set(key,error instanceof Error?error.message:String(error));this.failures.set(key,this.now());}}finally{const next=this.waiting.shift();if(next)next();else this.running--;}})();
+    const task=(async()=>{await this.slot();try{if(this.stopped)return;await fetch();if(this.stopped)return;this.errors.delete(key);this.failures.delete(key);this.persist(this.state());}catch(error){if(!this.stopped){this.errors.set(key,errorText(error));this.failures.set(key,this.now());}}finally{const next=this.waiting.shift();if(next)next();else this.running--;}})();
     this.pending.set(key,task);this.changed(key);void task.finally(()=>{this.pending.delete(key);if(!this.stopped)this.changed(key);});return task;
   }
   private async slot(){if(this.running<4){this.running++;return;}await new Promise<void>(resolve=>this.waiting.push(resolve));}

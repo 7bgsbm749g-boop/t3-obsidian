@@ -1,7 +1,7 @@
 import {outgoingMessage,type OutgoingAttachment,type OutgoingMessage} from './send-contracts';
 import {readRawSnapshot,readHistory,readThreadList} from './wire-readers';
 import type {WireSnapshot,WireMessage,WireTurnItem} from './wire-types';
-import {toError,isRecord} from '../shared/values';
+import {toError,isRecord,isUuid} from '../shared/values';
 import {T3UnaryRpcPool,type T3UnaryRpcOwner,connectT3Rpc,type T3Api,type T3RpcConnection,type SocketFactory} from './t3-rpc';
 import {normalizeV2Snapshot,restoreCompactSnapshot,terminal,v2Command} from './orchestration-v2';
 import {htmlRenderFromToolItem} from '../responses/html-results';
@@ -45,7 +45,6 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
   const outputs=new Map<string,WireTurnItem>();
   const outputSizes=new Map<string,number>();let outputCharacters=0;
   const senderTitles=new Map<string,{title?:string;absentUntil?:number}>();let senderRefresh=-Infinity;
-  const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   async function mutate(options:T3RequestOptions|undefined,run:(rpc:T3RpcConnection,submit:T3RpcConnection['call'])=>Promise<unknown>){
     const signal=options?.signal;
     if(!options?.sendTransmission){
@@ -114,7 +113,7 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
   }
   async function senderMessages(snapshot:WireSnapshot,refresh:boolean,signal?:AbortSignal){
     const messages=snapshot.projection.messages;
-    const ids=[...new Set<string>(messages.filter(m=>m.createdBy==='agent'&&uuid.test(m.senderThreadId??'')).map(m=>m.senderThreadId!))].slice(-256);
+    const ids=[...new Set<string>(messages.filter(m=>m.createdBy==='agent'&&isUuid(m.senderThreadId)).map(m=>m.senderThreadId!))].slice(-256);
     // Each read of an archived sender costs one request for its whole family.
     const now=Date.now(),age=now-senderRefresh,asked=ids.filter(id=>(senderTitles.get(id)?.absentUntil??0)<=now);
     if(refresh&&asked.length&&(age>=30_000||age>=1000&&asked.some(id=>!senderTitles.has(id)))){
@@ -134,7 +133,7 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
         }
       }catch{requestAborted(signal);/* Missing sender metadata must not block reply recovery. */}
     }
-    return messages.map(m=>m.createdBy==='agent'&&uuid.test(m.senderThreadId??'')?{...m,senderThreadTitle:senderTitles.get(m.senderThreadId!)?.title??m.senderThreadTitle}:m);
+    return messages.map(m=>m.createdBy==='agent'&&isUuid(m.senderThreadId)?{...m,senderThreadTitle:senderTitles.get(m.senderThreadId)?.title??m.senderThreadTitle}:m);
   }
   async function hydrate(snapshot:WireSnapshot,deferred?:T3RequestOptions['deferHistoricalDetails'],signal?:AbortSignal){
     const messages=await senderMessages(snapshot,!deferred,signal);requestAborted(signal);

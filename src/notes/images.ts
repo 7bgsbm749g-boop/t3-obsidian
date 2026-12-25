@@ -3,6 +3,7 @@ import remarkParse from 'remark-parse';
 import { sha256 } from '@noble/hashes/sha2';
 import { Buffer } from 'buffer/';
 import {byteView} from '../shared/bytes';
+import {errorText} from '../shared/values';
 import type { Root, RootContent } from 'mdast';
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -57,7 +58,7 @@ export async function collectImages(markdown:string, read:(embed:ImageEmbed)=>Pr
     let attachment=byLink.get(embed.link);
     if(!attachment) {
       let loaded;
-      try{loaded=await read(embed);}catch(e){throw new Error(`Image on line ${embed.line}: ${e instanceof Error?e.message:String(e)}`);}
+      try{loaded=await read(embed);}catch(e){throw new Error(`Image on line ${embed.line}: ${errorText(e)}`);}
       const {bytes,name}=loaded;
       if(!bytes.length||bytes.length>MAX_IMAGE_BYTES) throw new Error(`Image on line ${embed.line} must be between 1 byte and 10 MiB.`);
       const hash=Buffer.from(sha256(bytes)).toString('hex');attachment=byHash.get(hash);

@@ -1,6 +1,7 @@
 import {Notice,TFile,setIcon,type App,type EventRef,type Menu,type WorkspaceLeaf} from 'obsidian';
 import {NativeInboxTree,nativeExplorerTree,type NativeExplorerTree,type NativeTreeItem} from './native-inbox-tree';
 import {NoteInboxDrag} from './note-inbox-drag';
+import {errorText} from '../shared/values';
 import {INBOX_SECTIONS,type InboxAction,type InboxNote,type InboxSection} from './note-inbox';
 
 const SHELVES=['working','snoozed','settled'] as const;
@@ -108,7 +109,7 @@ export class NoteInboxView {
     });
   }
   private change(note:InboxNote,action:InboxAction){void this.host.change(note,action).then(()=>this.refresh()).catch(error=>this.report(error));}
-  private report(error:unknown){new Notice(error instanceof Error?error.message:String(error));}
+  private report(error:unknown){new Notice(errorText(error));}
   private menu(menu:Menu,note:InboxNote){
     menu.addSeparator();
     menu.addItem(item=>item.setTitle(note.pinned?'Unpin note':'Pin note').setIcon(note.pinned?'pin-off':'pin').onClick(()=>this.change(note,{kind:'pin',value:!note.pinned})));

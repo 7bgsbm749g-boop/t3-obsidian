@@ -1,4 +1,4 @@
-import {isRecord,records as recordValues} from '../shared/values';
+import {isRecord,isUuid,records as recordValues} from '../shared/values';
 import {turnForMessage,type InlineMessage,type InlineThreadState,type SelectionAnchor} from './inline-thread';
 import {responseRegion} from '../responses/native-response-projection';
 import {responseIds} from '../responses/response-container';
@@ -39,7 +39,7 @@ export function validSteeringInput(input:unknown):input is SteeringInput {
   const validAnchor=(a:unknown):a is SelectionAnchor=>isRecord(a)&&typeof a.start==='number'&&typeof a.end==='number'&&typeof a.text==='string'&&!!a.text&&Number.isSafeInteger(a.start)&&a.start>=0&&Number.isSafeInteger(a.end)&&a.end===a.start+a.text.length&&typeof a.before==='string'&&typeof a.after==='string';
   return isT3MessageId(value.messageId)&&typeof value.text==='string'&&!!value.text.trim()&&value.text.length<=120_000&&
     (!value.selection||validAnchor(value.selection))&&(!value.selections||Array.isArray(value.selections)&&value.selections.length<=120_000&&value.selections.every(validAnchor)&&value.selections.reduce((size,a)=>size+a.text.length,0)<=120_000)&&
-    (!value.sourceResponseId||/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.sourceResponseId));
+    (!value.sourceResponseId||isUuid(value.sourceResponseId));
 }
 
 /** End of the last blank line outside a code fence. */
@@ -87,16 +87,15 @@ export function steeringSegments(messages:InlineMessage[],steering:InlineSteerin
 /** Native v2 sender identity takes precedence. Older fleet messages retain
  * their validated display convention. Neither path changes delivery/bindings. */
 export function incomingLabel(message:InlineMessage,local=false):string {
-  const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-  if(message.createdBy==='agent'&&uuid.test(message.senderThreadId??'')){
+  if(message.createdBy==='agent'&&isUuid(message.senderThreadId)){
     const title=message.senderThreadTitle;
-    return `Agent · ${typeof title==='string'&&title.trim()&&title.length<=160?title:message.senderThreadId!.slice(0,8)}`;
+    return `Agent · ${typeof title==='string'&&title.trim()&&title.length<=160?title:message.senderThreadId.slice(0,8)}`;
   }
   const records=isRecord(message.context)?message.context.records:undefined;
   const senders=recordValues(records).filter(record=>record.kind==='fleet-sender');
   if(senders.length===1){
     const record=senders[0],p=isRecord(record.payload)?record.payload:undefined;
-    if(record.version===1&&p?.version===1&&p.kind==='agent'&&typeof p.environmentId==='string'&&uuid.test(p.environmentId)&&typeof p.threadId==='string'&&uuid.test(p.threadId)&&typeof p.title==='string'&&p.title.trim()&&p.title.length<=160)return `Agent · ${p.title}`;
+    if(record.version===1&&p?.version===1&&p.kind==='agent'&&isUuid(p.environmentId)&&isUuid(p.threadId)&&typeof p.title==='string'&&p.title.trim()&&p.title.length<=160)return `Agent · ${p.title}`;
   }
   // Server-delivered task results and agent steers can omit senderThreadId.
   // Their canonical author still identifies them without guessing from prose.
