@@ -264,7 +264,7 @@ export function applyThreadItem(previous:InlineThreadState,input:unknown):{state
     const message:InlineMessage={id:p.messageId,role:p.role,turnId:p.turnId??null,streaming:p.streaming===true,text:old&&!p.replace?(p.streaming?old.text+p.text:p.text||old.text):p.text,itemId:p.itemId??old?.itemId,updatedAt:p.updatedAt??old?.updatedAt,createdAt:old?.createdAt??p.createdAt,context:p.context??old?.context,createdBy:p.createdBy??old?.createdBy,creationSource:p.creationSource??old?.creationSource,senderThreadId,senderThreadTitle,delegatedCompletion:p.delegatedCompletion??old?.delegatedCompletion};
     const latestTurn=p.role==='assistant'&&p.turnId&&state.latestTurn&&state.latestTurn.turnId===p.turnId?{...state.latestTurn,assistantMessageId:p.messageId}:state.latestTurn;
     const starts={...state.starts};
-    // T3's detail stream omits turn-start-requested. A message-mode question
+    // T3's detail stream omits start requests. A message-mode question
     // resolution and its exact async-answer message carry the same accepted
     // start identity; retain it for the subsequent provider lifecycle. Native
     // answers, bare appended messages and mismatched timestamps prove no start.

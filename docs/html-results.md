@@ -38,7 +38,7 @@ and invalid attachment content. No vault attachment directory is created.
 
 Rejections are `HtmlResultError` with fixed public messages, `code`, `stage` and an
 optional numeric `status`. HTTP 401 counts as sign-in-required. Diagnostics use only
-those three fields, including nonfatal `cache-read`, `cache-write` and `close` events.
+those three fields, including nonfatal `cache-read` and `cache-write` events.
 Raw server text, causes, credentials and signed URLs are never copied into errors,
 diagnostics or viewer text. Only a sign-in-required card has a **Sign in** button,
 which opens the account settings.
