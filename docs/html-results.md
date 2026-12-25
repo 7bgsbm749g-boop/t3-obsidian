@@ -37,11 +37,9 @@ and invalid attachment content. No vault attachment directory is created.
 ### Errors and recovery
 
 Rejections are `HtmlResultError` with fixed public messages, `code`, `stage` and an
-optional numeric `status`. HTTP 401 counts as sign-in-required. Diagnostics use only
-those three fields, including nonfatal `cache-read`, `cache-write` and `close` events.
-Raw server text, causes, credentials and signed URLs are never copied into errors,
-diagnostics or viewer text. Only a sign-in-required card has a **Sign in** button,
-which opens the account settings.
+optional numeric `status`. HTTP 401 counts as sign-in-required. Raw server text,
+causes, credentials and signed URLs are never copied into errors or viewer text. Only
+a sign-in-required card has a **Sign in** button, which opens the account settings.
 
 `HtmlResultViews.recover(environmentId)` runs once per successful connection or
 sign-in transition and when the device comes online; without an ID it covers all

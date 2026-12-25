@@ -590,7 +590,7 @@ export default class SendToT3 extends Plugin {
       const store=new HtmlResultStore({read:key=>deviceState(prefix+key),write:async(key,value)=>{await deviceState(prefix+key,value);}},environmentId=>this.inlineThreadAccess(environmentId),async url=>{
         const response=await requestUrl({url,headers:{Accept:'text/html'},throw:false});
         return {status:response.status,mimeType:Object.entries(response.headers).find(([key])=>key.toLowerCase()==='content-type')?.[1]??'',bytes:response.arrayBuffer};
-      },{isSignInError:signInRequired,onDiagnostic:diagnostic=>logEvent('html.result.failure',diagnostic as unknown as Record<string,unknown>,'warning')});
+      },{isSignInError:signInRequired});
       this.htmlResults=new HtmlResultViews(this.app,store,{onSignIn:()=>this.openSettings()});this.htmlResults.install(this);
       this.registerDomEvent(window,'online',()=>{this.deviceInline?.reconnect();void this.htmlResults?.recover();});
     }

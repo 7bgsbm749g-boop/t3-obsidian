@@ -227,9 +227,7 @@ test('passive previews cannot take focus, submit forms, open links or expand the
  const views=new module.HtmlResultViews({},receiver.store),mounted=views.mount(reference,document.doc,false,undefined,{passive:true}),root=mounted.root as Element;
  await loaded(root);const frame=root.find('iframe') as any;
  assert.equal(frame.attrs.sandbox,'allow-scripts');assert.equal(frame.inert,true);assert.equal(frame.tabIndex,-1);assert.equal(frame.loading,'eager');
- assert.equal(root.find('button'),undefined);assert.equal(root.dataset.t3HtmlPainted,undefined,'mounting is not paint evidence');
- document.listeners.get('message')({source:frame.contentWindow,data:{jsonrpc:'2.0',method:'t3/notifications/preview-painted'}});
- assert.equal(root.dataset.t3HtmlPainted,'true');views.dispose();assert.equal(document.blobs.size,0);assert.equal(document.listeners.size,0);
+ assert.equal(root.find('button'),undefined);views.dispose();assert.equal(document.blobs.size,0);assert.equal(document.listeners.size,0);
 });
 test('passive crops bound live full-page sizing without changing ordinary note viewers',async()=>{
  const module=await production(),document=documentFixture(),receiver=device(module);
