@@ -58,7 +58,7 @@ test('mobile account sign-in connects all machines, preserves selections, surviv
   addButton(callback:any){const button:any={text:'',setButtonText(text:string){this.text=text;return this;},setCta(){return this;},setDisabled(value:boolean){this.disabled=value;return this;},onClick(run:any){this.run=run;return this;}};callback(button);ui.buttons.push(button);return this;}
  }
  class Plugin{
-  app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,v:any)=>{local=v;},workspace:{getLeavesOfType:()=>[],onLayoutReady:()=>{},on:()=>{}},vault:{read:async()=> 'Account connection test',getMarkdownFiles:()=>[],getName:()=> 'Notes'},metadataCache:{}};
+  app={loadLocalStorage:()=>local,saveLocalStorage:(key:string,v:any)=>{if(key==='send-to-t3-code-device-v1')local=v;},workspace:{getLeavesOfType:()=>[],onLayoutReady:()=>{},on:()=>{}},vault:{read:async()=> 'Account connection test',getMarkdownFiles:()=>[],getName:()=> 'Notes'},metadataCache:{}};
   async loadData(){return shared.at(-1)??initial;}async saveData(d:any){shared.push(d);}addSettingTab(tab:any){settingsTab=tab;}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
  }
  const api={Plugin,Setting,Platform:{isMobile:true},TFile:File,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base,requestUrl};

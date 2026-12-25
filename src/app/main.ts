@@ -450,8 +450,8 @@ export default class SendToT3 extends Plugin {
     if(!Platform.isMobile)this.stopContentHash=await (await import('../connection/content-hash-desktop')).installDesktopContentHash();
     setNoteAttachmentPost(async(url,body,contentType)=>({status:(await requestUrl({url,method:'POST',body,contentType,throw:false})).status}));
     this.register(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();this.earlyNoteUploads.clear();});
-    if(MarkdownView?.prototype)this.register(nativeResponses(this.app).installLoading(MarkdownView.prototype));
-    if(typeof this.registerDomEvent==='function')this.register(watchWorkspaceDocuments(this.app,root=>{
+    this.register(nativeResponses(this.app).installLoading(MarkdownView.prototype));
+    this.register(watchWorkspaceDocuments(this.app,root=>{
       const toggle=(event:Event)=>{
         const details=event.target as HTMLDetailsElement;if(!details?.matches?.('details[data-t3-tool-ref]')||!details.open)return;
         const ref=details.getAttribute('data-t3-tool-ref')!,old=this.toolRenderings.get(details);if(old?.ref===ref)return;
@@ -525,11 +525,9 @@ export default class SendToT3 extends Plugin {
     await this.diagnostics.load();configureDiagnostics(this.diagnostics);streamMemory.reset();
     for(const failure of sendFailureLog(this.app.loadLocalStorage(this.failureKey()),pluginManifest.version,this.deviceId).failures)this.diagnosticArchive.record({at:failure.at,sequence:1,sessionId:`legacy-send-failure-${contentHash(JSON.stringify(failure))}`,deviceId:this.deviceId,event:'response.send.failure',level:'error',fields:failure as unknown as Record<string,unknown>});
     this.addCommand({id:'export-diagnostics',name:'View diagnostic log files',callback:()=>void this.exportDiagnostics().catch(error=>new Notice(message(error)))});
-    if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
-      this.registerDomEvent(document,'visibilitychange',()=>logEvent('connection.client-state',{cause:'visibilitychange',visibility:document.visibilityState}));
-      for(const event of ['online','offline'] as const)this.registerDomEvent(window,event,()=>logEvent('connection.client-state',{cause:event}));
-      this.register(watchWorkspaceDocuments(this.app,root=>this.sendGesture.watch(root.defaultView!)));
-    }
+    this.registerDomEvent(document,'visibilitychange',()=>logEvent('connection.client-state',{cause:'visibilitychange',visibility:document.visibilityState}));
+    for(const event of ['online','offline'] as const)this.registerDomEvent(window,event,()=>logEvent('connection.client-state',{cause:event}));
+    this.register(watchWorkspaceDocuments(this.app,root=>this.sendGesture.watch(root.defaultView!)));
     const sendCommand=(choose:boolean)=>(checking:boolean,editor:Editor,view:MarkdownView|MarkdownFileInfo)=>{
       const file=view.file;
       if(this.stopped||this.busy||this.defaultSending||!file||file.extension.toLowerCase()!=='md')return false;
@@ -547,23 +545,20 @@ export default class SendToT3 extends Plugin {
       return !continuation?.host||responseBindingRequests(this.settings.responseBindings??{}).some(binding=>binding.id===continuation.jobId);
     });
     this.inlineChat=new InlineChatManager(this.app,`${this.localKey}-inline-${this.settings.vaultId}`,{prepare:(job,request)=>this.prepareHostedInline(job,request),stop:job=>job.localOnly?this.stopLocalInline(job):this.stopHostedInline(job.id),status:job=>this.deviceInline?.responseStatus(job.id)});
-    if(typeof this.registerEditorExtension==='function')this.registerEditorExtension([EditorState.transactionFilter.of(transaction=>nativeResponses(this.app).filter(transaction)),responseMoveHistory()]);
-    if(typeof this.registerMarkdownCodeBlockProcessor==='function'){
-      const storage=(prefix:string)=>({read:(key:string)=>deviceState(prefix+key),write:async(key:string,value:unknown)=>{await deviceState(prefix+key,value);}});
-      const download=(accept:string)=>async(url:string)=>{
-        const response=await requestUrl({url,headers:{Accept:accept},throw:false});
-        return {status:response.status,mimeType:Object.entries(response.headers).find(([key])=>key.toLowerCase()==='content-type')?.[1]??'',bytes:response.arrayBuffer};
-      };
-      installImageResults(this.app,this,new ImageResultStore(storage(`image-result:v1:${this.settings.vaultId}:`),environmentId=>this.inlineThreadAccess(environmentId),download('image/png,image/jpeg,image/gif,image/webp')));
-      const store=new HtmlResultStore(storage(`html-result:v1:${this.settings.vaultId}:`),environmentId=>this.inlineThreadAccess(environmentId),download('text/html'),{isSignInError:signInRequired});
-      this.htmlResults=new HtmlResultViews(this.app,store,{onSignIn:()=>this.openSettings()});this.htmlResults.install(this);
-      this.registerDomEvent(window,'online',()=>{this.deviceInline?.reconnect();void this.htmlResults?.recover();});
-    }
+    this.registerEditorExtension([EditorState.transactionFilter.of(transaction=>nativeResponses(this.app).filter(transaction)),responseMoveHistory()]);
+    const storage=(prefix:string)=>({read:(key:string)=>deviceState(prefix+key),write:async(key:string,value:unknown)=>{await deviceState(prefix+key,value);}});
+    const download=(accept:string)=>async(url:string)=>{
+      const response=await requestUrl({url,headers:{Accept:accept},throw:false});
+      return {status:response.status,mimeType:Object.entries(response.headers).find(([key])=>key.toLowerCase()==='content-type')?.[1]??'',bytes:response.arrayBuffer};
+    };
+    installImageResults(this.app,this,new ImageResultStore(storage(`image-result:v1:${this.settings.vaultId}:`),environmentId=>this.inlineThreadAccess(environmentId),download('image/png,image/jpeg,image/gif,image/webp')));
+    const store=new HtmlResultStore(storage(`html-result:v1:${this.settings.vaultId}:`),environmentId=>this.inlineThreadAccess(environmentId),download('text/html'),{isSignInError:signInRequired});
+    this.htmlResults=new HtmlResultViews(this.app,store,{onSignIn:()=>this.openSettings()});this.htmlResults.install(this);
+    this.registerDomEvent(window,'online',()=>{this.deviceInline?.reconnect();void this.htmlResults?.recover();});
     const previewKey=`native-preview:${this.deviceId}:${this.settings.vaultId}`;
     let savedPreviews:unknown;try{savedPreviews=await deviceState(previewKey);}catch{/* Start without the saved previews. */}
     nativeResponses(this.app).configurePreviewCache(this.settings.vaultId,savedPreviews,async snapshot=>{await deviceState(previewKey,snapshot);});
     try{await nativeResponses(this.app).configureStoppedStore(nativeStoppedStore(this.deviceId,this.settings.vaultId));}catch{new Notice('T3 Code: Frozen response recovery is waiting for device storage. Saved recovery text is retained.',10000);}
-    if(typeof this.registerView==='function'){
     this.codebase=new CodebaseBridge(this.app,this,codebaseTransport((environmentId,rejected)=>this.inlineThreadAccess(environmentId,rejected)),()=>this.settings.folderLinks.map(link=>({...link,environmentId:link.environmentId??this.pairedEnvironment(link.connectionId)??this.eventLocalEnvironmentId})),this.settings.vaultId,{environments:()=>[...new Set([...this.settings.paired.map(c=>c.environmentId),...(this.eventLocalEnvironmentId?[this.eventLocalEnvironmentId]:[])])],load:()=>this.settings.codebase,save:async state=>{this.settings.codebase=state;await this.save();},projectChanged:async(scope,change)=>{await this.updateCodebaseProjectLinks(scope,change);}});
     await this.codebase.install();
     this.sidebarThreads=new SidebarThreads(this.app,this,{
@@ -577,7 +572,6 @@ export default class SendToT3 extends Plugin {
       renderRequests:(element,target,state)=>this.renderRunRequests(element,target,state),
     } satisfies SidebarHost);
     this.sidebarThreads.install();
-    }
     this.deviceInline=new DeviceResponseManager(this.inlineActor,this.settings.vaultId,{
       threadSources:this.conversationSources,
       ...deviceNoteIO(this.app),
@@ -646,7 +640,7 @@ export default class SendToT3 extends Plugin {
       if(!checking)void this.openImportStreams(file).catch(error=>new Notice(`T3 streams: ${message(error)}`,10000));return true;
     }});
     const indicatorRoots=new Set<HTMLElement>();
-    if(typeof Reflect.get(document,'querySelectorAll')==='function')this.register(watchWorkspaceDocuments(this.app,root=>{
+    this.register(watchWorkspaceDocuments(this.app,root=>{
       const presentation=installResponsePresentation(root,setIcon),shine=installActivityShine(root);indicatorRoots.add(root.body);
       const subagentLinks=installSubagentLinks(root,async reference=>{if(!this.sidebarThreads)throw Error('The subagent sidebar is unavailable.');await this.sidebarThreads.openSubagent(reference);},error=>new Notice(message(error),10000));
       const controls=installStreamBlockControls(this.app,root,setIcon,error=>new Notice(`T3: ${message(error)}`,10000),()=>this.openSettings(),async(id,view)=>{
@@ -673,10 +667,10 @@ export default class SendToT3 extends Plugin {
     const questionPaths:unknown=this.app.loadLocalStorage(`${questionStorage}-paths`);if(Array.isArray(questionPaths))for(const path of questionPaths)if(typeof path==='string'){this.questionPaths.add(path);this.changedPromptNotes.add(path);}
     let dismissalRevision=this.questions.dismissalRevision;
     this.questions.subscribe(()=>{if(dismissalRevision===this.questions!.dismissalRevision)return;dismissalRevision=this.questions!.dismissalRevision;void this.cleanDismissedQuestions();});
-    if(typeof MutationObserver!=='undefined')this.register(watchWorkspaceDocuments(this.app,root=>installQuestionLinks(root,this.questions!,(target,button)=>{const view=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.containerEl.contains(button));this.openQuestion(target,view?.file?.path);})));
-    if(typeof window!=='undefined'&&typeof window.addEventListener==='function')this.registerDomEvent(window,'pagehide',()=>{try{this.questions?.flushDrafts();}catch{/* The page can close without this save. */}});
-    if(typeof this.registerEditorExtension==='function'){this.registerEditorExtension(hiddenInlineMarkerExtension());this.registerEditorExtension(questionEditorExtension(this.questions,(target,path)=>this.openQuestion(target,path)));this.registerEditorExtension(approvalEditorExtension(this.approvals));}
-    if(typeof this.registerMarkdownPostProcessor==='function')this.registerMarkdownPostProcessor((element,ctx)=>{
+    this.register(watchWorkspaceDocuments(this.app,root=>installQuestionLinks(root,this.questions!,(target,button)=>{const view=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.containerEl.contains(button));this.openQuestion(target,view?.file?.path);})));
+    this.registerDomEvent(window,'pagehide',()=>{try{this.questions?.flushDrafts();}catch{/* The page can close without this save. */}});
+    this.registerEditorExtension(hiddenInlineMarkerExtension());this.registerEditorExtension(questionEditorExtension(this.questions,(target,path)=>this.openQuestion(target,path)));this.registerEditorExtension(approvalEditorExtension(this.approvals));
+    this.registerMarkdownPostProcessor((element,ctx)=>{
       hideResponseContainerBoundaries(element,ctx);
       for(const link of Array.from(element.querySelectorAll<HTMLAnchorElement>('a[href^="t3-question:"]'))){
         const target=parseQuestionToken((link.getAttribute('href')??'').slice('t3-question:'.length));if(!target)continue;
@@ -827,37 +821,35 @@ export default class SendToT3 extends Plugin {
     this.registerEvent(this.app.workspace.on('file-open',()=>{this.prepareConnectionRenewal();this.inlineChat?.flushAvailable();}));
     this.registerEvent(this.app.workspace.on('layout-change',()=>this.inlineChat?.flushAvailable()));
     this.app.workspace.onLayoutReady(()=>{if(!this.stopped&&this.app.workspace.containerEl)this.startPluginUpdates();});
-    if(typeof this.app.vault?.on==='function'){
-      const changed=(file:TAbstractFile)=>{this.deviceInline?.changed(file.path);};
-      this.registerEvent(this.app.vault.on('create',changed));this.registerEvent(this.app.vault.on('modify',changed));
-      this.registerEvent(this.app.vault.on('delete',file=>{this.completionGlow?.relocate(file.path);this.deviceInline?.deleted(file.path);nativeResponses(this.app).deleted(file.path);this.folderIndicators?.refresh();}));
-      this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>this.inlineChat?.renamed(oldPath,file.path)));
-      this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFolder)void this.renameLinkedFolder(oldPath,file.path).catch(error=>new Notice(`T3 folder links: ${message(error)}`,10000));}));
-      this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{this.completionGlow?.relocate(oldPath,file.path);nativeResponses(this.app).renamed(oldPath,file.path);this.deviceInline?.renamed(oldPath,file.path);}));
-      this.registerEvent(this.app.vault.on('delete',file=>{
-        this.inlineChat?.deleted(file.path);
-        this.questionPaths.delete(file.path);
-        this.changedPromptNotes.delete(file.path);
-        this.notePrompts.delete(file.path);
-      }));
-      const discoverPrompts=(file:TAbstractFile)=>{
-        if(file instanceof TFile&&file.extension==='md')this.changedPromptNotes.add(file.path);
-      };
-      this.registerEvent(this.app.vault.on('create',discoverPrompts));
-      this.registerEvent(this.app.vault.on('modify',discoverPrompts));
-      this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{
-        for(const path of new Set([...this.questionPaths,...this.changedPromptNotes])){
-          if(path!==oldPath&&!path.startsWith(oldPath+'/'))continue;
-          this.questionPaths.delete(path);
-          this.changedPromptNotes.delete(path);
-          this.notePrompts.delete(path);
-          this.changedPromptNotes.add(file.path+path.slice(oldPath.length));
-        }
-        discoverPrompts(file);
-      }));
-      this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{void this.relocateNoteThreads(oldPath,file.path,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
-      this.registerEvent(this.app.vault.on('delete',file=>{void this.relocateNoteThreads(file.path,undefined,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
-    }
+    const changed=(file:TAbstractFile)=>{this.deviceInline?.changed(file.path);};
+    this.registerEvent(this.app.vault.on('create',changed));this.registerEvent(this.app.vault.on('modify',changed));
+    this.registerEvent(this.app.vault.on('delete',file=>{this.completionGlow?.relocate(file.path);this.deviceInline?.deleted(file.path);nativeResponses(this.app).deleted(file.path);this.folderIndicators?.refresh();}));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>this.inlineChat?.renamed(oldPath,file.path)));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFolder)void this.renameLinkedFolder(oldPath,file.path).catch(error=>new Notice(`T3 folder links: ${message(error)}`,10000));}));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{this.completionGlow?.relocate(oldPath,file.path);nativeResponses(this.app).renamed(oldPath,file.path);this.deviceInline?.renamed(oldPath,file.path);}));
+    this.registerEvent(this.app.vault.on('delete',file=>{
+      this.inlineChat?.deleted(file.path);
+      this.questionPaths.delete(file.path);
+      this.changedPromptNotes.delete(file.path);
+      this.notePrompts.delete(file.path);
+    }));
+    const discoverPrompts=(file:TAbstractFile)=>{
+      if(file instanceof TFile&&file.extension==='md')this.changedPromptNotes.add(file.path);
+    };
+    this.registerEvent(this.app.vault.on('create',discoverPrompts));
+    this.registerEvent(this.app.vault.on('modify',discoverPrompts));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{
+      for(const path of new Set([...this.questionPaths,...this.changedPromptNotes])){
+        if(path!==oldPath&&!path.startsWith(oldPath+'/'))continue;
+        this.questionPaths.delete(path);
+        this.changedPromptNotes.delete(path);
+        this.notePrompts.delete(path);
+        this.changedPromptNotes.add(file.path+path.slice(oldPath.length));
+      }
+      discoverPrompts(file);
+    }));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{void this.relocateNoteThreads(oldPath,file.path,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
+    this.registerEvent(this.app.vault.on('delete',file=>{void this.relocateNoteThreads(file.path,undefined,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
     this.registerEvent(this.app.workspace.on('file-menu',(menu,file,source) => {
       if(file instanceof TFolder){
         const folder=this.folderForMenu(file);
