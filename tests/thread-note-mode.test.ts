@@ -43,7 +43,7 @@ async function pluginFixture(){
   class Base{}
   const module={exports:{} as any},api={Plugin:Base,PluginSettingTab:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,Notice:Base,Platform:{isMobile:true}};
   runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},crypto:webcrypto,URL,TextEncoder,TextDecoder,console,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
-  const p=new module.exports.default();p.settings={threadNoteMode:'one-to-one',noteThreads:[pair()],paired:[{id:'connection',environmentId:'machine'}],completion:{action:'keep'},inlineStreaming:{enabled:true},pending:[]};
+  const p=new module.exports.default();p.settings={threadNoteMode:'one-to-one',noteThreads:[pair()],paired:[{id:'connection',environmentId:'machine'}],inlineStreaming:{enabled:true},pending:[]};
   const project={id:'project',workspaceRoot:'/project',connectionId:'connection'};
   p.connection=()=>({connectionId:'connection',environmentId:'machine'});p.projectForNoteThread=()=>project;
   p.chatTarget=async()=>({project,link:{}});p.projectReadinessError=()=>undefined;p.recordSendFailure=()=>{};
@@ -54,7 +54,7 @@ test('real Send, Ask, import, attachment and dispatch boundaries reject conflict
   const {p,project}=await pluginFixture();let mutations=0;
   const forbidden=async()=>{mutations++;throw Error('unexpected side effect');};
   p.app={workspace:{getLeavesOfType:()=>[]}};p.editorForNoteSend=forbidden;p.readImportHistory=forbidden;p.deviceInline={};p.captureNoteContext=forbidden;p.save=async()=>{};
-  await assert.rejects(p.send({path:'A.md'},project,{newThread:true,throwOnError:true}),/1:1 mode/);
+  await assert.rejects(p.send({path:'A.md'},project,{newThread:true}),/1:1 mode/);
   await assert.rejects(p.sendChat('Question',{path:'A.md'},{newThread:true}),/1:1 mode/);
   await assert.rejects(p.importRun('B.md',project,'one','message'),/1:1 mode/);
   await assert.rejects(p.prepareStreamBindings({project,connection:p.connection(),threadId:'one'},['B.md'],undefined,undefined,'A.md'),/1:1 mode/);

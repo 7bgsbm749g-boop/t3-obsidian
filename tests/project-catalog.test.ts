@@ -27,7 +27,7 @@ async function harness(){
 }
 
 test('startup shows cached unchecked projects immediately, discovers every connection without settings, preserves routing/history, and never syncs derived cache',async()=>{
- const h=await harness(),p=h.plugin;assert.equal(p.projects().length,2);assert.equal(p.settings.directSelected.length,0);
+ const h=await harness(),p=h.plugin;assert.equal(p.projects().length,2);
  const menu:any={items:[],addSeparator(){},addItem(cb:Function){const item:any={setTitle(title:string){this.title=title;return this;},setIcon(){return this;},setSubmenu:()=>menu,setDisabled(){return this;},onClick(){return this;}};cb(item);menu.items.push(item);return menu;}};
  h.events.get('file-menu')!(menu,new h.Folder(),'file-explorer-context-menu');assert.ok(menu.items.some((i:any)=>i.title.startsWith('Link to Same name · Laptop')));assert.ok(menu.items.some((i:any)=>i.title.startsWith('Link to Same name · VPS')));
  const startup=h.layouts.find(cb=>cb.toString().includes('refreshProjectsInBackground(true)'));assert.ok(startup,'startup registers automatic discovery');startup!();await p.refreshMachines();assert.equal(h.reads(),2);assert.equal(p.projects().length,4);assert.equal(h.saves(),0);

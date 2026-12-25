@@ -25,7 +25,7 @@ test('mobile upgrade removes old credentials and ends uncertain sends without re
  }
  const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};
  const module={exports:{} as any};runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},URL,TextEncoder,TextDecoder,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout,clearTimeout,console},{timeout:5000});
- const p=new module.exports.default();await p.onload();assert.equal(p.mode,'direct');assert.equal(p.settings.pending.length,0);assert.equal(p.settings.completion.action,'keep');
+ const p=new module.exports.default();await p.onload();assert.equal(p.settings.pending.length,0);
  assert.equal(typeof p.retry,'undefined');assert.equal((await deviceState<{pending:unknown[]}>(local.deviceId))!.pending.length,0);assert.ok(!(localValues.get(`t3-send-failures-v1:${p.settings.vaultId}`) as any[])?.some(e=>e.stage==='failure-save'));
  assert.ok(!('tokens' in local));for(const d of shared){assert.ok(!('remote' in d));assert.ok(!('remoteProjects' in d));assert.ok(!JSON.stringify(d).includes('old-secret'));}
 });
@@ -49,7 +49,7 @@ test('direct pairing works in mobile bundle, keeps sessions local, and never rep
  const localValues=new Map<string,unknown>();
  class Base{};class File{path='direct.md';name='direct.md';basename='direct';extension='md';stat={ctime:123,size:50};};const file=new File();
  class Plugin{
-  app={loadLocalStorage:(key:string)=>key==='send-to-t3-code-device-v1'?local:localValues.get(key),saveLocalStorage:(key:string,v:any)=>{if(key==='send-to-t3-code-device-v1')local=v;else localValues.set(key,v);},workspace:{onLayoutReady:()=>{},on:()=>{},getLeavesOfType:()=>[]},vault:{read:async()=>markdown,readBinary:async()=>Uint8Array.from(Buffer.from(png,'base64')).buffer,getName:()=> 'Notes'},metadataCache:{getFirstLinkpathDest:()=>file}};
+  app={loadLocalStorage:(key:string)=>key==='send-to-t3-code-device-v1'?local:localValues.get(key),saveLocalStorage:(key:string,v:any)=>{if(key==='send-to-t3-code-device-v1')local=v;else localValues.set(key,v);},workspace:{onLayoutReady:()=>{},on:()=>{},getLeavesOfType:()=>[]},vault:{getFileByPath:()=>null,read:async()=>markdown,readBinary:async()=>Uint8Array.from(Buffer.from(png,'base64')).buffer,getName:()=> 'Notes'},metadataCache:{getFirstLinkpathDest:()=>file}};
   async loadData(){return {paired:[{id:'c',name:'Laptop',url:'https://t3.example',environmentId:'env'}],directScanId:'c',directProjects:[project],directSelected:['c:p']};}
   async saveData(d:any){shared.push(d);}addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
  }
@@ -79,7 +79,7 @@ test('direct pairing works in mobile bundle, keeps sessions local, and never rep
   }
  }
  const module={exports:{} as any};runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},fetch:fetcher,WebSocket:PausableSocket,AbortController,URLSearchParams,URL,TextEncoder,TextDecoder,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout:schedule,clearTimeout,console},{timeout:5000});
- const p=new module.exports.default();await p.onload();assert.equal(p.mode,'direct');assert.equal(p.projects()[0].connectionId,'c');p.settings.inlineStreaming.enabled=false;await p.send(file,project);assert.equal(p.settings.pending.length,0);assert.equal(commands[0].title,file.basename);const sent=commands[1];assert.ok(sent.text.startsWith('# Mobile 🧪\nBefore\n'));assert.equal(sent.text.split('t3-context://').length-1,2);p.onunload();
+ const p=new module.exports.default();await p.onload();assert.equal(p.projects()[0].connectionId,'c');p.settings.inlineStreaming.enabled=false;await assert.rejects(p.send(file,project),/T3 did not confirm delivery/);assert.equal(p.settings.pending.length,0);assert.equal(commands[0].title,file.basename);const sent=commands[1];assert.ok(sent.text.startsWith('# Mobile 🧪\nBefore\n'));assert.equal(sent.text.split('t3-context://').length-1,2);p.onunload();
  const q=new module.exports.default();await q.onload();assert.equal(commands.length,2);assert.equal(typeof q.retry,'undefined');assert.equal(q.settings.pending.length,0);
  const cleanup:string[]=[],recovery:string[]=[];
  q.captureNoteContext=async()=>{};
@@ -147,8 +147,7 @@ test('direct pairing works in mobile bundle, keeps sessions local, and never rep
  resumeStaleUpload();await stale.failure;
  const forgotten=startUpload(/pairing was removed or changed before sending/);
  const resumeForgottenUpload=await forgotten.uploading;
- q.refreshProjectsInBackground=()=>{};
- await q.forgetPairing('c');
+ await q.removeConnection('c');
  await forgotten.failure;resumeForgottenUpload();
  assert.equal(commands.length,4);
  assert.equal(local.pairedSessions.c,undefined);

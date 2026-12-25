@@ -48,7 +48,7 @@ async function harness(existing:boolean){
     Plugin:class {
       app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},
         workspace:{getLeavesOfType:()=>[],onLayoutReady:()=>{},on:()=>{},getActiveViewOfType:()=>activeFile?{file:activeFile}:undefined},
-        vault:{getAbstractFileByPath:(path:string)=>folders.get(path),getRoot:()=>root,getName:()=> 'Vault café with spaces',adapter:new FileAdapter(),
+        vault:{getFileByPath:()=>null,getAbstractFileByPath:(path:string)=>folders.get(path),getRoot:()=>root,getName:()=> 'Vault café with spaces',adapter:new FileAdapter(),
           read:()=>assert.fail('Chat must not read Markdown'),readBinary:()=>assert.fail('Chat must not read images')},
       };
       async loadData(){return shared.at(-1)??{};}
@@ -181,6 +181,7 @@ test('old vault conversations remain selectable while new notes ignore the legac
   try{
     const link={id:'old-root',folderPath:'/',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.vaultRoot,connectionId:'',self:true};
     const remembered={notePath:'Old.md',projectId:h.project.id,workspaceRoot:h.vaultRoot,connectionId:'',threadId:randomUUID(),selectedAt:new Date().toISOString()};
+    h.plugin.app.vault.getFileByPath=(path:string)=>({path});
     h.plugin.settings.folderLinks=[link];h.plugin.settings.directProjects=[h.project];h.plugin.settings.noteThreads=[remembered];
     const before=JSON.stringify({links:h.plugin.settings.folderLinks,threads:h.plugin.settings.noteThreads});
     assert.equal((await h.plugin.chatTarget('Old.md')).project.id,h.project.id);

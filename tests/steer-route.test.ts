@@ -13,7 +13,7 @@ async function plugin(){
   {id:'connect',name:'T3 Connect',url:'https://relay.invalid',environmentId:'machine'},
   {id:'local',name:'This computer',url:'http://127.0.0.1:3773',environmentId:'machine'},
   {id:'other',name:'Other',url:'https://other.invalid',environmentId:'other-machine'},
- ],folderLinks:[],directProjects:[],projects:[]};
+ ],folderLinks:[],directProjects:[]};
  return value;
 }
 const project=(connectionId:string,id='no-project',workspaceRoot='/scratch')=>({id,title:'No project',workspaceRoot,connectionId});

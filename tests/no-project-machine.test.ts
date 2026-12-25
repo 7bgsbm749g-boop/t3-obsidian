@@ -39,7 +39,7 @@ async function plugin(paired:object[],routeOrder:string[]=[]){
   runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(id:string)=>{assert.equal(id,'obsidian');return {Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:false},Notice:class{}};},crypto:webcrypto,URL,TextEncoder,TextDecoder,console,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
   const value=new module.exports.default(),saved:any[]=[];
   value.app={vault:{adapter:{}}};value.saveDeviceState=async()=>{saved.push(value.noProjectChoice);};
-  value.settings={paired,folderLinks:[],directProjects:[],projects:[]};value.routeOrder=routeOrder;
+  value.settings={paired,folderLinks:[],directProjects:[]};value.routeOrder=routeOrder;
   return {value,saved};
 }
 const project=(connectionId:string,id='project')=>({id,title:'Project',workspaceRoot:'/work',connectionId});

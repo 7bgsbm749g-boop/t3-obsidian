@@ -157,7 +157,7 @@ test('project creation locations sync as complete machine/path choices and persi
   const locations=[{connectionId:'laptop',environmentId:'windows',parentPath:'C:\\Projects',selectedAt:'2026-10-20T12:00:00Z'}];
   h.setCurrent({...h.current(),projectCreationLocations:locations});await h.plugin.onExternalSettingsChange();
   assert.deepEqual(JSON.parse(JSON.stringify(h.plugin.settings.projectCreationLocations)),locations);
-  h.plugin.settings.completion.archiveFolder='Local';await h.plugin.save();
+  h.plugin.settings.smartSendEnabled=true;await h.plugin.save();
   const restarted=await harness(h.current());assert.deepEqual(JSON.parse(JSON.stringify(restarted.plugin.settings.projectCreationLocations)),locations);
   h.plugin.settings.projectCreationLocations=[{connectionId:'vps',environmentId:'linux',parentPath:'/work',selectedAt:'2026-10-20T13:00:00Z'}];
   const newer=[{connectionId:'laptop',environmentId:'windows',parentPath:'D:\\Projects',selectedAt:'2026-10-20T14:00:00Z'}];
@@ -195,8 +195,8 @@ test('external refresh preserves shared preferences but cannot reactivate retire
   h.setCurrent({...h.current(),inlineStreaming:{enabled:false,keepIntermediate:true,intermediateMode:'collapse',finalAnswerFormat:'raw-markdown'},vaultHost:{connectionId:'c',environmentId:'env',workspaceRoot:'/vault'},completion:{action:'archive',archiveFolder:'Remote'}});
   await h.plugin.onExternalSettingsChange();
   assert.equal(h.plugin.settings.inlineStreaming.enabled,false);assert.equal(h.plugin.settings.vaultHost.workspaceRoot,'/vault');
-  h.plugin.settings.completion.archiveFolder='Local';await h.plugin.save();
-  assert.equal(h.current().inlineStreaming.enabled,false);assert.equal(h.current().inlineStreaming.finalAnswerFormat,'raw-markdown');assert.equal(h.current().completion.action,'keep');
+  h.plugin.settings.smartSendEnabled=true;await h.plugin.save();
+  assert.equal(h.current().inlineStreaming.enabled,false);assert.equal(h.current().inlineStreaming.finalAnswerFormat,'raw-markdown');assert.equal(Object.hasOwn(h.current(),'completion'),false);
 });
 
 
@@ -206,7 +206,7 @@ test('title generation defaults safely and follows synced settings without losin
   h.setCurrent({...h.current(),threadTitleGeneration:'always'});
   await h.plugin.onExternalSettingsChange();
   assert.equal(h.plugin.settings.threadTitleGeneration,'always');
-  h.plugin.settings.completion.archiveFolder='Local';await h.plugin.save();
+  h.plugin.settings.smartSendEnabled=true;await h.plugin.save();
   assert.equal(h.current().threadTitleGeneration,'always');
   h.plugin.settings.threadTitleGeneration='untitled-only';await h.plugin.save();
   const restarted=await harness(h.current());
