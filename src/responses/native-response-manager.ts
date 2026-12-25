@@ -353,9 +353,8 @@ export class NativeResponseManager {
           const region=responseRegion(saved,id);
           if(!region||saved.slice(region.from,region.to)!==responseAnchor(id,saved))continue;
           const importing=record.request.importTurn?.messageId===previewMessageId(record);
-          const body=this.streams.get(id)?.body??record.state?.body??regionBody(initialRegion(id,record.request.initialInput,record.request.notePath.split('/').at(-1)!.replace(/\.md$/i,''),record.request.intermediateMode,{startedAt:record.request.createdAt},importing?'importing':'sending').text,id)!.body;
+          const stream=this.streams.get(id),body=stream?.body??record.state?.body??regionBody(initialRegion(id,record.request.initialInput,record.request.notePath.split('/').at(-1)!.replace(/\.md$/i,''),record.request.intermediateMode,{startedAt:record.request.createdAt},importing?'importing':'sending').text,id)!.body;
           const cached=this.cached.get(id),restoring=cached&&this.reconnecting.has(id)&&previewMatches(cached,record);
-          const stream=this.streams.get(id);
           if(!restoring)this.rememberPreview(record,body);
           const terminal=['complete','interrupted','error'].includes(record.state?.status??'')||stream?.completionVerified||['complete','interrupted','error'].includes(stream?.phase??'');
           const connection=this.connectionIssues.get(id),visible=restoring?cached.body:body;
