@@ -2,7 +2,7 @@
  * saved document, never to a native view containing transient output. */
 import {responseBoundaries} from './response-container';
 export interface SavedEdit {from:number;to:number;text:string;preserveBoundaryInsertions?:boolean}
-export type MergeResult={ok:true;text:string;edits:SavedEdit[]}|{ok:false;reason:string};
+type MergeResult={ok:true;text:string}|{ok:false;reason:string};
 
 /** A single changed interval deliberately treats separated edits as one area.
  * This can ask for resolution more often, but cannot guess at repeated text. */
@@ -70,7 +70,7 @@ export function mergeSavedEdits(original:string,latest:string,proposed:readonly 
       l=anchor.to;r=anchor.end;
     }
   }else users=changedEdits(original,latest);
-  if(!users.length)return {ok:true,text:applySavedEdits(original,proposed),edits:[...proposed]};
+  if(!users.length)return {ok:true,text:applySavedEdits(original,proposed)};
   const mapped:SavedEdit[]=[];
   for(const edit of proposed){
     // A checked response replacement owns the comment pair, but ordinary
@@ -92,5 +92,5 @@ export function mergeSavedEdits(original:string,latest:string,proposed:readonly 
     const shift=users.filter(user=>edit.from>user.to||outside(user)&&user.to===edit.from).reduce((delta,user)=>delta+user.text.length-(user.to-user.from),0);
     mapped.push({from:edit.from+shift,to:edit.to+shift,text:edit.text});
   }
-  return {ok:true,text:applySavedEdits(latest,mapped),edits:mapped};
+  return {ok:true,text:applySavedEdits(latest,mapped)};
 }

@@ -2,6 +2,7 @@ import {unified} from 'unified';
 import remarkParse from 'remark-parse';
 import type {Root,RootContent} from 'mdast';
 import {tableRowAt} from '../conversations/inline-thread';
+import {escapedAt} from './reply-html';
 
 export interface ReplyReference {source:string;original:string;image:boolean;label:string;offset:number}
 
@@ -22,8 +23,7 @@ export function replyReferences(markdown:string):ReplyReference[] {
     if(node.type!=='text')return;
     const raw=markdown.slice(start,end);
     for(const match of raw.matchAll(/(!?)\[\[([^\]\n]+)\]\]/g)){
-      const index=match.index;let slashes=0;for(let i=index-1;i>=0&&raw[i]==='\\';i--)slashes++;
-      if(slashes%2)continue;
+      const index=match.index;if(escapedAt(raw,index))continue;
       const [source,label]=match[2].split('|');
       if(!/\.[a-z0-9]{1,12}(?:#.*)?$/i.test(source.trim()))continue;
       found.push({source:source.trim(),original:match[0],image:match[1]==='!',label:label??'',offset:start+index});

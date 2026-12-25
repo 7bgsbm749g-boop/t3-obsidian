@@ -190,7 +190,7 @@ export class NativeResponseView {
     const {Transaction}=cmState;
     const {isolateHistory}=cmCommands;
     this.scroll.suspend();
-    cm.dispatch(cm.state.update({effects:responseMoveEffect().of({id,key,before,after:next.text,edits:next.edits,inverse:next.inverse}),annotations:[Transaction.userEvent.of('move.response'),isolateHistory.of('full')],filter:false,scrollIntoView:false}));
+    cm.dispatch(cm.state.update({effects:responseMoveEffect.of({id,key,before,after:next.text,edits:next.edits,inverse:next.inverse}),annotations:[Transaction.userEvent.of('move.response'),isolateHistory.of('full')],filter:false,scrollIntoView:false}));
     const moved=this.saved()===next.text;if(moved)this.view.requestSave();return moved;
   }
   toolGroup(ref:string):string|undefined {

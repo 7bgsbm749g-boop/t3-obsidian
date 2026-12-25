@@ -39,6 +39,6 @@ export async function checkFinalResponse(access:ThreadAccess,threadId:string,sta
   if(!isRecord(item)||item.updatedAt!==undefined&&typeof item.updatedAt!=='string'||item.id!==message.itemId||item.threadId!==threadId||item.runId!==turnId||item.messageId!==message.id||item.type!=='assistant_message'||item.streaming!==false||item.status!=='completed'||typeof item.text!=='string')throw Error('T3 did not return the final reply for this response.');
   if(message.updatedAt&&(!item.updatedAt||item.updatedAt<message.updatedAt))throw Error('T3 returned an older final reply.');
   logEvent('response.lifecycle.verification',{threadId,turnId,messageId:message.id,itemId:message.itemId,elapsedMs:Date.now()-started,characters:item.text.length,corrected:item.text!==message.text});
-  const corrected={...message,text:item.text,updatedAt:typeof item.updatedAt==='string'?item.updatedAt:undefined,streaming:false};
+  const corrected={...message,text:item.text,updatedAt:item.updatedAt,streaming:false};
   return {state:{...state,messages:state.messages.map(m=>m.id===message.id?corrected:m)},verified:true};
 }

@@ -1,4 +1,4 @@
-import {markdownCodeRanges} from './reply-html';
+import {escapedAt,markdownCodeRanges} from './reply-html';
 
 export const containerStart=(id:string)=>`:::send-to-t3-response data-t3-response="${id}"`;
 export const containerEnd=':::/send-to-t3-response';
@@ -41,7 +41,6 @@ export function htmlCodeRanges(tags:ReadonlyArray<{from:number;to:number;text:st
   }
   return ranges;
 }
-export function escapedAt(document:string,position:number):boolean{let count=0;while(position>count&&document[position-count-1]==='\\')count++;return count%2===1;}
 
 /** Parse a complete Markdown container, excluding literal code. Its directive
  * lines leave the body's native Markdown grammar unchanged. Legacy comments

@@ -7,12 +7,11 @@ type Activation={ctrlKey:boolean;metaKey:boolean;altKey:boolean;shiftKey:boolean
 export class SendGesture {
   private windows=new WeakMap<Window,Activation>();
   watch(win:Window):()=>void {
-    const update=(event:KeyboardEvent)=>{this.windows.set(win,{ctrlKey:event.ctrlKey,metaKey:event.metaKey,altKey:event.altKey,shiftKey:event.shiftKey,key:event.key});};
+    const update=(event:KeyboardEvent|MouseEvent)=>{this.windows.set(win,{ctrlKey:event.ctrlKey,metaKey:event.metaKey,altKey:event.altKey,shiftKey:event.shiftKey,key:'key' in event?event.key:''});};
     const clear=()=>{this.windows.delete(win);};
-    const pointer=(event:MouseEvent)=>{this.windows.set(win,{ctrlKey:event.ctrlKey,metaKey:event.metaKey,altKey:event.altKey,shiftKey:event.shiftKey,key:''});};
     win.addEventListener('keydown',update,true);win.addEventListener('keyup',update,true);
-    win.addEventListener('pointerdown',pointer,true);win.addEventListener('blur',clear);
-    return ()=>{win.removeEventListener('keydown',update,true);win.removeEventListener('keyup',update,true);win.removeEventListener('pointerdown',pointer,true);win.removeEventListener('blur',clear);clear();};
+    win.addEventListener('pointerdown',update,true);win.addEventListener('blur',clear);
+    return ()=>{win.removeEventListener('keydown',update,true);win.removeEventListener('keyup',update,true);win.removeEventListener('pointerdown',update,true);win.removeEventListener('blur',clear);clear();};
   }
   selector(win?:Window|null,hotkeys:Hotkey[]=[],mac=false):boolean {
     const event=win&&this.windows.get(win);

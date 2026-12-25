@@ -26,7 +26,7 @@ export function failedContinuations(state:InlineThreadState,owned:string[],prose
   };
   for(let count=0;count<Object.keys(turns).length;count++){
     const link=next(turnIds.at(-1)??'');if(!link||turnIds.includes(link.turnId))break;
-    links[link.sourceTurnId]=link;turnIds.push(link.turnId);
+    turnIds.push(link.turnId);
   }
   const messages=new Set<string>(),inputBoundaries={...state.inputBoundaries};
   for(const id of turnIds){const link=next(id);if(link&&turnIds.includes(link.turnId)){
