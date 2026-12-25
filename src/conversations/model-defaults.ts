@@ -4,7 +4,7 @@ import {acquireT3UnaryRpc,type T3Api,type T3RpcConnection,type SocketFactory} fr
 export interface ModelSelection {instanceId:string;model:string;options?:{id:string;value:unknown}[]}
 export type RuntimeMode='approval-required'|'auto-accept-edits'|'auto'|'full-access';
 export type WorkspaceStrategy={type:'root'}|{type:'worktree';baseRef:string;startFromOrigin:boolean};
-export interface NewThreadDefaults {modelSelection:ModelSelection;runtimeMode:RuntimeMode;workspaceStrategy?:WorkspaceStrategy}
+export interface NewThreadDefaults {modelSelection:ModelSelection;runtimeMode:RuntimeMode;workspaceStrategy:WorkspaceStrategy}
 interface Provider {instanceId:string;enabled:boolean;availability?:string;status:string;models:{slug:string;isDefault?:boolean;isCustom?:boolean}[]}
 interface Project {id:string;workspaceRoot?:string;defaultModelSelection?:ModelSelection|null;defaultThreadEnvMode?:'local'|'worktree'|null}
 
@@ -81,7 +81,7 @@ export async function readNewThreadDefaults(api:T3Api,origin:string,project:Proj
     // Current servers migrate aggregate defaults into projectSettingsOverrides.
     if(readLegacyProject&&!migrated)project=await readLegacyProject();
     const defaults=resolveNewThreadDefaults(config,project);
-    if(defaults.workspaceStrategy?.type==='worktree'&&project.workspaceRoot){
+    if(defaults.workspaceStrategy.type==='worktree'&&project.workspaceRoot){
       const head=migrated&&readLegacyProject?await (headRead??readRepositoryHead(rpc,project.workspaceRoot)):undefined;
       if(head){defaults.workspaceStrategy.baseRef=head;return defaults;}
       const readRefs=(cwd:string)=>rpc.call('vcs.listRefs',{cwd,refKind:'local',limit:1,refresh:true});
@@ -105,12 +105,6 @@ export async function readNewThreadDefaults(api:T3Api,origin:string,project:Proj
     }
     return defaults;
   }
-  finally{rpc.close();}
-}
-
-export async function readNewThreadModel(api:T3Api,origin:string,project:Project,makeSocket?:SocketFactory):Promise<ModelSelection>{
-  const rpc=await acquireT3UnaryRpc(api,origin,makeSocket);
-  try{return resolveNewThreadModel(await rpc.call('server.getConfig',{}),project);}
   finally{rpc.close();}
 }
 

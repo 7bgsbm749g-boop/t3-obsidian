@@ -1,22 +1,19 @@
-import {isRecord} from '../shared/values';
-import {hasControlCharacters} from '../shared/values';
+import {errorText,hasControlCharacters,isRecord} from '../shared/values';
 import {validateDestinationSection} from '../notes/destination-section';
 import {commandId} from '../connection/direct';
 import {safeNotePath,type ResponseRequest} from '../responses/response-model';
 import {turnForMessage,type InlineMessage,type InlineThreadState} from './inline-thread';
 export interface ThreadTarget {threadId:string;projectId:string;environmentId:string}
-type EventTarget=ThreadTarget;
 import {isRunInput} from './run-input';
 import {isT3MessageId} from '../connection/t3-message-id';
 
-export interface ThreadResponseReservation extends EventTarget {messageId:string;responses:Array<{path:string;bindingId:string}>}
-export interface ThreadResponseReservationCommand {version:1;id:string;kind:'reserve-thread-response';source:EventTarget;messageId:string;responses:ThreadResponseReservation['responses']}
+export interface ThreadResponseReservation extends ThreadTarget {messageId:string;responses:Array<{path:string;bindingId:string}>}
+export interface ThreadResponseReservationCommand {version:1;id:string;kind:'reserve-thread-response';source:ThreadTarget;messageId:string;responses:ThreadResponseReservation['responses']}
 export function validateResponseReservation(input:unknown):ThreadResponseReservationCommand {
   if(!isRecord(input))throw Error('Invalid command object.');
-  // Retain every command-specific validation below before exposing the domain value.
   const value=input as unknown as ThreadResponseReservationCommand;
   const uuid=(id:unknown)=>typeof id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
-  if(value?.version!==1||!uuid(value.id)||value.kind!=='reserve-thread-response'||!value.source||![value.source.threadId,value.source.projectId,value.source.environmentId].every(id=>typeof id==='string'&&id.length>0&&id.length<=200&&!hasControlCharacters(id))||!isT3MessageId(value.messageId))throw Error('Invalid response stream reservation.');
+  if(value.version!==1||!uuid(value.id)||value.kind!=='reserve-thread-response'||!value.source||![value.source.threadId,value.source.projectId,value.source.environmentId].every(id=>typeof id==='string'&&id.length>0&&id.length<=200&&!hasControlCharacters(id))||!isT3MessageId(value.messageId))throw Error('Invalid response stream reservation.');
   if(!Array.isArray(value.responses)||!value.responses.length||value.responses.length>32||value.responses.some(response=>!response||!safeNotePath(response.path)||!uuid(response.bindingId))||new Set(value.responses.map(response=>response.path)).size!==value.responses.length)throw Error('Reserve 1–32 unique response destinations and binding IDs.');
   return value;
 }
@@ -27,7 +24,7 @@ export function reserveThreadResponse(reservations:ThreadResponseReservation[],c
   if(prior.responses.length+command.responses.filter(response=>!prior.responses.some(item=>item.path===response.path)).length>32)throw Error('A reply can reserve at most 32 destination notes.');
   for(const response of command.responses)if(!prior.responses.some(item=>item.path===response.path))prior.responses.push({...response});
 }
-export function reservedResponseBindings(reservations:ThreadResponseReservation[],target:EventTarget){
+export function reservedResponseBindings(reservations:ThreadResponseReservation[],target:ThreadTarget){
   return reservations.filter(reservation=>reservation.environmentId===target.environmentId&&reservation.projectId===target.projectId&&reservation.threadId===target.threadId).flatMap(reservation=>reservation.responses.map(response=>({id:response.bindingId,path:response.path,messageIds:[reservation.messageId],turnIds:[] as string[]})));
 }
 export function renameResponseReservations(reservations:ThreadResponseReservation[],before:string,after:string){
@@ -35,26 +32,25 @@ export function renameResponseReservations(reservations:ThreadResponseReservatio
 }
 
 export const STREAM_COMMANDS=['stream-thread','thread-streams','pause-thread-stream','resume-thread-stream','cancel-thread-stream','remove-stream-destination'] as const;
-export interface ThreadDisplayCommand {version:1;id:string;kind:typeof STREAM_COMMANDS[number];source?:EventTarget;destinationSection?:string;destinations?:string[];subscriptionId?:string;destination?:string;scope?:'thread';start?:'future'|'history'|'after';afterMessageId?:string}
-export interface DisplayDestination {id:string;path:string;section?:string;removed?:boolean}
-export interface DisplayBinding {messageId:string;turnId?:string;destinationId:string;request?:ResponseRequest;bindingId?:string;status:'planned'|'attached'|'skipped';error?:string}
-export interface ThreadDisplay extends EventTarget {id:string;scope:'thread';enabled:boolean;cancelled?:boolean;createdAt:string;boundary:string[];destinations:DisplayDestination[];bindings:DisplayBinding[];error?:string}
+export interface ThreadDisplayCommand {version:1;id:string;kind:typeof STREAM_COMMANDS[number];source?:ThreadTarget;destinationSection?:string;destinations?:string[];subscriptionId?:string;destination?:string;scope?:'thread';start?:'future'|'history'|'after';afterMessageId?:string}
+interface DisplayDestination {id:string;path:string;section?:string;removed?:boolean}
+interface DisplayBinding {messageId:string;turnId?:string;destinationId:string;request?:ResponseRequest;bindingId?:string;status:'planned'|'attached'|'skipped';error?:string}
+export interface ThreadDisplay extends ThreadTarget {id:string;scope:'thread';enabled:boolean;cancelled?:boolean;createdAt:string;boundary:string[];destinations:DisplayDestination[];bindings:DisplayBinding[];error?:string}
 export interface DisplayHost {
-  validateRelation?(target:EventTarget,paths:string[]):Promise<void>;
-  confirmRelation?(target:EventTarget,paths:string[]):Promise<void>;
-  readThread(target:EventTarget):Promise<InlineThreadState>;
+  validateRelation?(target:ThreadTarget,paths:string[]):Promise<void>;
+  confirmRelation?(target:ThreadTarget,paths:string[]):Promise<void>;
+  readThread(target:ThreadTarget):Promise<InlineThreadState>;
   validateDestination(path:string):Promise<void>;
   /** Existing bindings include completed records, steering and continuations. */
-  responseBindings(target:EventTarget):Promise<Array<{id:string;path:string;messageIds:string[];turnIds:string[]}>>;
+  responseBindings(target:ThreadTarget):Promise<Array<{id:string;path:string;messageIds:string[];turnIds:string[]}>>;
   prepareDisplay(display:ThreadDisplay,destination:DisplayDestination,message:InlineMessage):Promise<ResponseRequest>;
   attachDisplay(request:ResponseRequest,path:string):Promise<void>;
   save():Promise<void>;
 }
 export function validateDisplayCommand(input:unknown):ThreadDisplayCommand {
   if(!isRecord(input))throw Error('Invalid command object.');
-  // Retain every command-specific validation below before exposing the domain value.
   const value=input as unknown as ThreadDisplayCommand;
-  if(!STREAM_COMMANDS.includes(value?.kind)||value.version!==1||!/^[0-9a-f-]{36}$/i.test(value.id??''))throw Error('Invalid thread streaming command.');
+  if(!STREAM_COMMANDS.includes(value.kind)||value.version!==1||!/^[0-9a-f-]{36}$/i.test(value.id??''))throw Error('Invalid thread streaming command.');
   validateDestinationSection(value.destinationSection);
   if(value.kind==='stream-thread'){
     if(value.scope!=='thread'||!value.source||![value.source.threadId,value.source.projectId,value.source.environmentId].every(v=>typeof v==='string'&&v.length>0&&v.length<=200))throw Error('Thread streaming requires an explicit thread scope and source thread, project, and environment.');
@@ -104,9 +100,7 @@ export async function tickDisplay(display:ThreadDisplay,host:DisplayHost){
   await host.validateRelation?.(display,display.destinations.filter(destination=>!destination.removed).map(destination=>destination.path));
   const state=await host.readThread(display);
   if(!state.historyComplete)throw Error('Waiting for canonical thread history.');
-  // Completed attachments and future-start boundaries need no private lease
-  // discovery. Read fresh bindings only when an eligible destination needs
-  // attachment or retry, and share that read within this pass.
+  // Read the bindings only when a destination needs them, once in each pass.
   let existing:Awaited<ReturnType<DisplayHost['responseBindings']>>|undefined;
   const roots=new Map<string,string>();
   // First prompt owns a provider turn; subsequent same-turn prompts are steering.
@@ -120,12 +114,10 @@ export async function tickDisplay(display:ThreadDisplay,host:DisplayHost){
       let binding=display.bindings.find(b=>b.messageId===message.id&&b.destinationId===destination.id);
       if(binding&&binding.status!=='planned')continue;
       if(binding){
-        // A deleted destination cannot accept this retained plan. Check its
-        // availability before walking every historical lease again. Keep the
-        // same request ready for when the note returns; other destinations
-        // still progress independently.
+        // A deleted destination cannot accept this retained plan. Keep the same
+        // request ready for when the note returns; other destinations progress.
         try{await host.validateDestination(destination.path);}
-        catch(error){const detail=error instanceof Error?error.message:String(error);if(binding.error!==detail){binding.error=detail;await host.save();}continue;}
+        catch(error){const detail=errorText(error);if(binding.error!==detail){binding.error=detail;await host.save();}continue;}
       }
       existing??=await host.responseBindings(display);
       const attached=existing.find(b=>b.path===destination.path&&(b.messageIds.includes(message.id)||b.turnIds.includes(turnId)));
@@ -136,7 +128,7 @@ export async function tickDisplay(display:ThreadDisplay,host:DisplayHost){
       }
       if(!binding){binding={messageId:message.id,turnId,destinationId:destination.id,status:'planned',request:await host.prepareDisplay(display,destination,message)};display.bindings.push(binding);await host.save();}
       try{await host.attachDisplay(binding.request!,destination.path);binding.bindingId=binding.request!.id;binding.status='attached';delete binding.error;await host.save();}
-      catch(error){const detail=error instanceof Error?error.message:String(error);if(binding.error!==detail){binding.error=detail;await host.save();}}
+      catch(error){const detail=errorText(error);if(binding.error!==detail){binding.error=detail;await host.save();}}
     }
   }
 }

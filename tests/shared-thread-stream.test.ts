@@ -36,10 +36,10 @@ test('visible-note recovery precedes queued closed notes within the startup boun
 test('compatible immutable reads coalesce but dispatches and socket tickets do not',async()=>{
   const h=fixture();let calls=0,release!:(value:unknown)=>void;
   const original={origin:'https://synthetic.invalid',api:async()=>{calls++;return new Promise(resolve=>{release=resolve;});}} as ThreadAccess;
-  const a=await h.pool.access(async()=>original),b=await h.pool.access(async()=>original);
+  const a=await h.pool.access(async()=>original,'same'),b=await h.pool.access(async()=>original,'same');
   const first=a.api('/api/orchestration/turn-item',{threadId:'thread',itemId:'item',revision:'one'}),second=b.api('/api/orchestration/turn-item',{threadId:'thread',itemId:'item',revision:'one'});
   await drain();assert.equal(calls,1);release({id:'item'});assert.deepEqual(await first,await second);
-  const unsafe={origin:original.origin,api:async()=>{calls++;return {};}} as ThreadAccess,access=await h.pool.access(async()=>unsafe);
+  const unsafe={origin:original.origin,api:async()=>{calls++;return {};}} as ThreadAccess,access=await h.pool.access(async()=>unsafe,'same');
   await Promise.all([access.api('/api/auth/websocket-ticket',{}),access.api('/api/auth/websocket-ticket',{}),access.api('/api/orchestration/dispatch',{}),access.api('/api/orchestration/dispatch',{})]);
   assert.equal(calls,5);h.pool.dispose();
 });
@@ -171,7 +171,7 @@ test('recovery bounds concurrent reads and cancels queued and late work on dispo
 
 test('independent history cancellation predicates are not shared across readers',async()=>{
  const h=fixture(),observed:unknown[]=[];
- const access=await h.pool.access(async()=>({origin:'https://synthetic.invalid',api:async(_path,_payload,options)=>{observed.push(options?.continueHistory?.());return {};}}));
+ const access=await h.pool.access(async()=>({origin:'https://synthetic.invalid',api:async(_path,_payload,options)=>{observed.push(options?.continueHistory?.());return {};}}),'same');
  await Promise.all([access.api('/api/orchestration/threads/thread',undefined,{continueHistory:()=>true}),access.api('/api/orchestration/threads/thread',undefined,{continueHistory:()=>false})]);
  assert.deepEqual(observed,[true,false]);h.pool.dispose();
 });

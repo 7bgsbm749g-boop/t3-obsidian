@@ -1,9 +1,10 @@
-import {Component,Notice,setIcon,type App} from 'obsidian';
+import {Component,Notice,setIcon} from 'obsidian';
 import type {OutgoingAttachment,OutgoingContext} from '../connection/send-contracts';
-import {composerModelLabel,type ComposerModel,type ComposerSettings} from './composer-models';
+import {composerModel,composerModelLabel,type ComposerModel,type ComposerSettings} from './composer-models';
 import {ComposerModelPicker} from './composer-model-picker';
 import {clockForDocument,type TimerHandle} from '../shared/clock';
 import {renderProviderIcon} from './provider-icons';
+import {errorText} from '../shared/values';
 
 interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>}
 interface SpeechResult {results:ArrayLike<ArrayLike<{transcript:string}>>}
@@ -13,7 +14,7 @@ export class ChatComposer extends Component {
  private picker?:ComposerModelPicker;private opening=false;private catalog:ComposerModel[]=[];private settings:ComposerSettings={};private running=false;private busy=false;private available=false;private recognition?:Speech;private timer?:TimerHandle;private dead=false;private readers=new Set<FileReader>();private locked=false;private search=0;private references=new Map<string,Record<string,unknown>>();private candidates:string[]=[];private selection=0;private token?:RegExpMatchArray;
  attachments:OutgoingAttachment[]=[];
  private resizer?:ResizeObserver;
- constructor(private app:App,readonly el:HTMLElement,private host:ComposerHost,draft:string){
+ constructor(readonly el:HTMLElement,private host:ComposerHost,draft:string){
   super();el.addClass('t3-chat-composer');this.chips=el.createDiv({cls:'t3-composer-attachments'});this.suggestions=el.createDiv({cls:'t3-composer-suggestions',attr:{role:'listbox','aria-label':'Prompt suggestions'}});this.suggestions.hidden=true;
   this.input=el.createEl('textarea',{cls:'t3-composer-input',attr:{'aria-label':'Message T3',placeholder:'Ask anything. @ files, $ skills, / commands',rows:'2'}});this.input.value=draft;
   const controls=el.createDiv({cls:'t3-composer-controls'});this.attach=this.icon(controls,'paperclip','Attach images',()=>this.fileInput.click());
@@ -37,8 +38,8 @@ export class ChatComposer extends Component {
  }
  private resizeInput(){this.input.setCssProps({'--t3-composer-height':'auto'});this.input.setCssProps({'--t3-composer-height':this.input.scrollHeight+'px'});}
  private icon(parent:HTMLElement,icon:string,label:string,action:()=>void){const button=parent.createEl('button',{cls:'clickable-icon t3-chat-icon',attr:{type:'button','aria-label':label,title:label}});setIcon(button,icon);button.addEventListener('click',action);return button;}
- private failure(error:unknown){if(this.dead)return;new Notice(error instanceof Error?error.message:String(error),8000);}
- update(available:boolean,running:boolean,busy:boolean,settings?:ComposerSettings,locked=false){this.locked=locked;this.available=available;this.running=running;this.busy=busy;if(settings)this.settings={...settings};if(locked||busy||!available)this.closePicker();else this.picker?.update(this.settings);this.controls();}
+ private failure(error:unknown){if(this.dead)return;new Notice(errorText(error),8000);}
+ update(available:boolean,running:boolean,busy:boolean,settings:ComposerSettings,locked:boolean){this.locked=locked;this.available=available;this.running=running;this.busy=busy;this.settings={...settings};if(locked||busy||!available)this.closePicker();else this.picker?.update(this.settings);this.controls();}
  async refreshModels(refresh=false){this.catalog=await this.host.models(refresh);if(!this.dead)this.controls();}
  private closePicker(){this.picker?.close();this.picker=undefined;}
  private async openSettings(){
@@ -76,7 +77,7 @@ export class ChatComposer extends Component {
   }catch(error){this.failure(error);}
  }
  private drawAttachments(){this.chips.empty();for(const item of this.attachments){const chip=this.chips.createSpan({cls:'t3-composer-attachment',text:item.name});if(item.dataUrl)chip.createEl('img',{cls:'t3-composer-thumbnail',attr:{src:item.dataUrl,alt:item.name??'Attached image'}});this.icon(chip,'x','Remove '+item.name,()=>{if(this.busy||this.locked)return;this.attachments=this.attachments.filter(value=>value.id!==item.id);this.host.changed(this.input.value);this.drawAttachments();this.controls();});}}
- options(){const records=[...this.references.values()].filter(record=>this.input.value.includes(String(record.kind==='mention'?'@'+String(record.path):'$'+String(record.name)))||this.input.value.includes('/'+String(record.name)));for(const item of this.attachments)records.push({version:1,contextId:item.id,label:(item.name??'Image').slice(0,200),kind:'image',attachmentId:item.id,name:item.name,mimeType:item.mimeType,sizeBytes:item.sizeBytes});return {...this.settings,attachments:this.attachments.map(item=>({...item})),...(records.length?{context:{version:1,records}}:{})};}
+ options(){const records=[...this.references.values()].filter(record=>this.input.value.includes(record.kind==='mention'?'@'+String(record.path):'$'+String(record.name))||this.input.value.includes('/'+String(record.name)));for(const item of this.attachments)records.push({version:1,contextId:item.id,label:(item.name??'Image').slice(0,200),kind:'image',attachmentId:item.id,name:item.name,mimeType:item.mimeType,sizeBytes:item.sizeBytes});return {...this.settings,attachments:this.attachments.map(item=>({...item})),...(records.length?{context:{version:1,records}}:{})};}
  restoreContext(context?:OutgoingContext){for(const record of context?.records??[])if((record.kind==='mention'||record.kind==='skill')&&typeof record.contextId==='string')this.references.set(record.contextId,{...record});}
  restoreAttachments(attachments:OutgoingAttachment[]){this.attachments=attachments.map(item=>({...item}));this.drawAttachments();this.controls();}
  clear(){this.input.value='';this.attachments=[];this.references.clear();this.host.changed('');this.resizeInput();this.drawAttachments();this.hideSuggestions();this.controls();}
@@ -85,7 +86,7 @@ export class ChatComposer extends Component {
   const token=this.input.value.slice(0,this.input.selectionStart??this.input.value.length).match(/(?:^|\s)([@$/])([^\s]*)$/);this.token=token??undefined;if(!token){this.hideSuggestions();return;}
   const clock=clockForDocument(this.el.ownerDocument);clock.clearTimeout(this.timer);const search=++this.search;
   this.timer=clock.setTimeout(()=>{void (async()=>{
-   if(!this.catalog.length)await this.refreshModels();let values:string[]=[];const query=token[2].toLowerCase(),model=this.catalog.find(model=>model.selection.instanceId===this.settings.modelSelection?.instanceId&&model.selection.model===this.settings.modelSelection.model);
+   if(!this.catalog.length)await this.refreshModels();let values:string[];const query=token[2].toLowerCase(),model=composerModel(this.catalog,this.settings.modelSelection);
    if(token[1]==='@')values=await this.host.files(query);else if(token[1]==='$')values=model?.skills.map(skill=>skill.name)??[];else values=[...(model?.commands.map(command=>command.name)??[]),...(model?.skills.map(skill=>skill.name)??[])];
    if(search!==this.search)return;this.candidates=[...new Set(values.filter(value=>value.toLowerCase().includes(query)))].slice(0,8);this.selection=0;this.drawSuggestions();
   })().catch(error=>{this.hideSuggestions();this.failure(error);});},180);

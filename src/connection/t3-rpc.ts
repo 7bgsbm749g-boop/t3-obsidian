@@ -1,6 +1,6 @@
 import {isRecord,parseJson,toError,records} from '../shared/values';
 import {scheduleTimeout as setTimeout,cancelTimeout as clearTimeout} from '../shared/clock';
-import {T3_PROTOCOL_VERSION} from './orchestration-v2';
+import {socketUrl} from './orchestration-v2';
 import type {RouteConnection} from './route-status';
 import {abortableRead,requestAborted} from './t3-api';
 
@@ -24,9 +24,7 @@ export async function connectT3Rpc(api:T3Api,origin:string,makeSocket:SocketFact
   const issued=await abortableRead(ticket,signal);
   requestAborted(signal);
   if(!isRecord(issued)||typeof issued.ticket!=='string'||!issued.ticket)throw Error('T3 did not issue a connection ticket.');
-  const url=new URL('/ws',origin);url.protocol=url.protocol==='https:'?'wss:':'ws:';
-  url.searchParams.set('wsTicket',issued.ticket);url.searchParams.set('orchestrationProtocol',String(T3_PROTOCOL_VERSION));
-  const socket=makeSocket(url.href);let closed=false,failure:Error|undefined,nextId=0;
+  const socket=makeSocket(socketUrl(origin,issued.ticket));let closed=false,failure:Error|undefined,nextId=0;
   const pending=new Map<string,{resolve:(value:unknown)=>void;reject:(error:Error)=>void;method:string;disabledProviderFailure?:string}>();
   const fail=(error:Error)=>{
     if(closed)return;closed=true;failure=error;signal?.removeEventListener('abort',cancel);rejectOpen(error);

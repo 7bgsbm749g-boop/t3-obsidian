@@ -1,12 +1,12 @@
 import {readThreadStreamItem} from '../connection/thread-events';
 import {isRecord} from '../shared/values';
-import type {WireRuntimeRequest,WireTurnItem} from '../connection/wire-types';
+import type {ThreadSnapshot,WireRuntimeRequest,WireTurnItem} from '../connection/wire-types';
 import {escapeReplyHtml,markdownCodeRanges} from '../responses/reply-html';
 import {contentHash} from '../responses/completion';
 import {pendingQuestions,renderQuestion} from '../interaction/questions';
 import {interactiveApproval,pendingApprovals,renderApproval} from '../interaction/approvals';
-import {intermediateMode,runTimer,type IntermediateMode,type RunTiming,type FinalAnswerFormat} from '../responses/response-presentation';
-import {steeringSegments,type InlineSteering} from './inline-steering';
+import {runTimer,type IntermediateMode,type RunTiming,type FinalAnswerFormat} from '../responses/response-presentation';
+import {completeBlocksEnd,selectionRange,steeringSegments,type InlineSteering} from './inline-steering';
 import {responseActivityLabel,responseActivityRow} from '../responses/response-activity';
 import {visibleInlineInput} from '../responses/input-presentation';
 import {responseWork} from '../responses/response-work';
@@ -16,7 +16,7 @@ import {renderSubmittedAnswer,type SubmittedAnswer} from '../responses/response-
 import {resultActivitySuperseded} from '../responses/image-results';
 import {responseHtmlResults,renderHtmlResult} from '../responses/html-results';
 import {containerStart,responseFrame,responseIds,responseBoundaries} from '../responses/response-container';
-import {delegatedWork} from './inline-delegation';
+import {delegatedWork,turnsFor} from './inline-delegation';
 import {mergeWorktreeHandoffs,resolveWorktreeHandoffs,type InlineWorktreeHandoff} from './inline-worktree';
 import {readWorktreeSetup,type WorktreeSetup} from '../projects/worktree-setup';
 import type {FailedContinuation} from '../responses/failed-continuation';
@@ -27,9 +27,9 @@ export interface InlineActivity {id:string;kind:string;summary:string;turnId:str
 export interface InlineTurn {turnId:string;state:string;messageId?:string;requestedAt?:string;startedAt?:string|null;completedAt?:string|null;assistantMessageId?:string|null;ordinal?:number;delegatedParentRunId?:string;delegatedCompletion?:{disposition:string;delivery?:{messageId:string;generation:number;taskIds:string[]}|null}}
 export interface InlineSubagent {childThreadId?:string|null;remoteChild?:unknown;id:string;runId:string;title?:string;status:string;origin?:string;completionWake?:string;completionDelivery?:{state:string;observedByRunId?:string};createdAt?:string;startedAt?:string|null;completedAt?:string|null;updatedAt?:string;driver?:string;providerInstanceId?:string;model?:string|null;modelSelection?:unknown;effort?:string;displayDetail?:string;result?:string|null;progress?:string}
 export interface InlineStartRequest {messageId:string;requestedAt:string;sequence:number;activeTurnId?:string;turnId?:string;failed?:boolean}
-export interface InlineBinding {turnId:string;kind:'explicit'|'timestamp'|'start'|'steer';sequence?:number}
+interface InlineBinding {turnId:string;kind:'explicit'|'timestamp'|'start'|'steer';sequence?:number}
 export interface InlineBindingCheckpoint {failedContinuations?:Record<string,FailedContinuation>;worktreeSetup?:WorktreeSetup;protocolVersion?:2;bindings?:Record<string,InlineBinding>;starts?:Record<string,InlineStartRequest>;turns?:Record<string,InlineTurn>;subagents?:Record<string,InlineSubagent>;worktreeHandoffs?:Record<string,InlineWorktreeHandoff>;sequence?:number;inputBoundaries?:Record<string,InlineMessage[]>;inputTurns?:Record<string,string>;session?:{status:string;activeTurnId:string|null;lastError?:string|null};latestTurn?:InlineTurn;htmlResults?:InlineActivity[];imageResults?:InlineActivity[]}
-export interface InlineThreadState extends InlineBindingCheckpoint {modelSelection?:import('./model-defaults').ModelSelection;runtimeMode?:string;interactionMode?:'default'|'plan';title?:string;messages:InlineMessage[];activities:InlineActivity[];session?:{status:string;activeTurnId:string|null;lastError?:string|null};latestTurn?:InlineTurn;turns?:Record<string,InlineTurn>;historyComplete?:boolean;legacyMessageIds?:string[];v2Requests?:Record<string,WireRuntimeRequest>;v2Controls?:Record<string,WireTurnItem>;checkpoints?:Array<{turnId:string;status:string;checkpointRef:string;assistantMessageId?:string|null;completedAt?:string}>}
+export interface InlineThreadState extends InlineBindingCheckpoint {modelSelection?:import('./model-defaults').ModelSelection;runtimeMode?:string;interactionMode?:'default'|'plan';title?:string;messages:InlineMessage[];activities:InlineActivity[];historyComplete?:boolean;legacyMessageIds?:string[];v2Requests?:Record<string,WireRuntimeRequest>;v2Controls?:Record<string,WireTurnItem>}
 
 export function selectionAnchor(document:string,text:string,start:number,end:number):SelectionAnchor {
   if(!text.trim()||document.slice(start,end)!==text)throw Error('The selected text changed. Select it again before asking T3.');
@@ -37,14 +37,9 @@ export function selectionAnchor(document:string,text:string,start:number,end:num
 }
 
 export function insertionOffset(document:string,anchor:SelectionAnchor):number {
-  let end=anchor.end;
-  const matchesAt=(start:number)=>document.slice(start,start+anchor.text.length)===anchor.text&&document.slice(Math.max(0,start-anchor.before.length),start).endsWith(anchor.before)&&document.slice(start+anchor.text.length).startsWith(anchor.after);
-  if(!matchesAt(anchor.start)){
-    const first=document.indexOf(anchor.text);
-    if(first<0||document.indexOf(anchor.text,first+1)>=0||!matchesAt(first))throw Error('The selected text moved or changed. Select it again before asking T3.');
-    end=first+anchor.text.length;
-  }
-  const lineEnd=document.indexOf('\n',end);
+  const range=selectionRange(document,anchor);
+  if(!range)throw Error('The selected text moved or changed. Select it again before asking T3.');
+  const lineEnd=document.indexOf('\n',range.to);
   return safeInsertionOffset(document,lineEnd<0?document.length:lineEnd+1);
 }
 
@@ -53,17 +48,8 @@ export function endInsertionOffset(document:string):number {
   return safeInsertionOffset(document,document.length);
 }
 
-function safeInsertionOffset(document:string,initialOffset:number):number {
-  let offset=initialOffset;
-  const lines=document.slice(0,offset).split('\n');
-  let fence:{character:string;length:number}|undefined;
-  for(const line of lines){
-    const match=/^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if(!match)continue;
-    const character=match[1][0];
-    if(!fence)fence={character,length:match[1].length};
-    else if(fence.character===character&&match[1].length>=fence.length&&line.slice(match[0].length).trim()==='')fence=undefined;
-  }
+function safeInsertionOffset(document:string,offset:number):number {
+  const fence=openFence(document.slice(0,offset));
   if(fence){
     const remaining=document.slice(offset);
     const linesAfter=remaining.split('\n');
@@ -90,16 +76,18 @@ export function failedInlineIds(document:string):string[]{
 export interface InitialInlineInput {messageId:string;text:string;label?:string;answer?:SubmittedAnswer}
 function renderInitialInput(input:InitialInlineInput,createdAt?:string){return input.answer?renderSubmittedAnswer(input.answer,input.text,createdAt):renderInlineInput(input.text,input.label);}
 
+const quoteLines=(lines:string[])=>lines.map(line=>line?`> ${line}`:'>').join('\n');
+
 /** The same neutral user quote is used for initial questions and steering. */
 export function renderInlineInput(text:string,label='You'):string {
   const heading=label.replace(/[\r\n\t]+/g,' ').replace(/[\\`*_{}[\]()#+.!>|]/g,'\\$&').slice(0,200);
-  return `> [!t3-steering] ${heading}\n${closeOpenFence(visibleInlineInput(text)).split('\n').map(line=>line?`> ${line}`:'>').join('\n')}`;
+  return `> [!t3-steering] ${heading}\n${quoteLines(closeOpenFence(visibleInlineInput(text)).split('\n'))}`;
 }
 
 export function initialRegion(id:string,initialInput?:InitialInlineInput,threadTitle?:string,mode:IntermediateMode='remove',timing?:RunTiming,phase:'running'|'sending'|'importing'='running'):{text:string;bodyHash:string} {
   const status=`${mode==='collapse'?'> [!t3-progress]+ ':''}**${inlineThreadLabel(threadTitle)} · Working for**${timing?' '+runTimer(timing):''} <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>`;
   const contents=[...(initialInput?[renderInitialInput(initialInput,timing?.startedAt)]:[]),responseActivityRow()].join('\n\n');
-  const body=phase!=='running'?renderInlineTurn({messages:[],activities:[]},'',id,phase,mode,undefined,undefined,initialInput,threadTitle,timing).trimEnd():status+(mode==='collapse'?'\n>\n'+contents.split('\n').map(line=>line?`> ${line}`:'>').join('\n'):'\n\n'+contents);
+  const body=phase!=='running'?renderInlineTurn({messages:[],activities:[]},'',id,phase,mode,undefined,undefined,initialInput,threadTitle,timing).trimEnd():status+(mode==='collapse'?'\n>\n'+quoteLines(contents.split('\n')):'\n\n'+contents);
   // The final blank line also closes the quote in Obsidian Live Preview when
   // this response is the last block in the note.
   return {text:`\n${startMarker(id)}\n${body}\n${endMarker(id)}\n\n`,bodyHash:contentHash(body)};
@@ -114,12 +102,6 @@ export function regionBody(document:string,id:string):{from:number;to:number;bod
   if(document.includes(containerStart(id))){try{const frame=responseFrame(document,id);return frame?{from:frame.bodyFrom,to:frame.bodyTo,body:frame.body}:null;}catch{return null;}}
   return trackedRegion(document,id,'t3-inline');
 }
-/** Full replacement range, independent of the saved boundary syntax. */
-export function inlineResponseRange(document:string,id:string):{from:number;to:number}|undefined{
-  if(document.includes(containerStart(id))){try{const frame=responseFrame(document,id);return frame?{from:frame.from,to:frame.to}:undefined;}catch{return;}}
-  const region=regionBody(document,id);return region?{from:region.from-startMarker(id).length-1,to:region.to+endMarker(id).length+1}:undefined;
-}
-
 function markerLines(document:string,prefix:'t3-inline'|'t3-response') {
   const matches=[...document.matchAll(new RegExp(`<!-- ${prefix}:(start|end):([a-z0-9-]+) -->`,'g'))];
   if(!matches.length)return [];
@@ -162,7 +144,7 @@ export function finalizeRegion(document:string,id:string,expectedHash:string,fin
 export function inlineBindingCheckpoint(state:InlineThreadState):InlineBindingCheckpoint {
   const imageResults=state.activities.filter(activity=>activity.kind==='response.image'&&Array.isArray(activity.payload?.imageSources)&&activity.payload.imageSources.length);
   const htmlResults=state.activities.filter(activity=>activity.kind==='response.html');
-  return {failedContinuations:state.failedContinuations,worktreeSetup:state.worktreeSetup,protocolVersion:state.protocolVersion,bindings:state.bindings,starts:state.starts,turns:{...state.turns,...(state.latestTurn?{[state.latestTurn.turnId]:state.latestTurn}:{})},subagents:state.subagents,worktreeHandoffs:state.worktreeHandoffs,sequence:state.sequence,inputBoundaries:state.inputBoundaries,inputTurns:state.inputTurns,session:state.session?{status:state.session.status,activeTurnId:state.session.activeTurnId}:undefined,latestTurn:state.latestTurn,...(htmlResults.length?{htmlResults}:{}),...(imageResults.length?{imageResults}:{})};
+  return {failedContinuations:state.failedContinuations,worktreeSetup:state.worktreeSetup,protocolVersion:state.protocolVersion,bindings:state.bindings,starts:state.starts,turns:turnsFor(state),subagents:state.subagents,worktreeHandoffs:state.worktreeHandoffs,sequence:state.sequence,inputBoundaries:state.inputBoundaries,inputTurns:state.inputTurns,session:state.session?{status:state.session.status,activeTurnId:state.session.activeTurnId}:undefined,latestTurn:state.latestTurn,...(htmlResults.length?{htmlResults}:{}),...(imageResults.length?{imageResults}:{})};
 }
 function retiredV1Turn(turn:InlineTurn):InlineTurn {
   return ['preparing','starting','running','waiting','queued'].includes(turn.state)?{...turn,state:'interrupted'}:turn;
@@ -179,7 +161,7 @@ export function restoreInlineBindings(state:InlineThreadState,saved?:InlineBindi
   if(state.protocolVersion===2&&saved&&saved.protocolVersion!==2)saved={...saved,sequence:undefined,starts:undefined,session:undefined,latestTurn:undefined};
   if(saved?.sequence!==undefined&&state.sequence!==undefined&&saved.sequence>state.sequence)return {...saved,messages:[],activities:[...saved.htmlResults??[],...saved.imageResults??[]].filter(activity=>validActivity(activity)&&['response.html','response.image'].includes(activity.kind)),historyComplete:false};
   const turns={...saved?.turns};
-  for(const [id,turn] of Object.entries({...state.turns,...(state.latestTurn?{[state.latestTurn.turnId]:state.latestTurn}:{})}))turns[id]={...turns[id],...turn,...(turns[id]?.messageId?{messageId:turns[id].messageId,requestedAt:turns[id].requestedAt}:{})};
+  for(const [id,turn] of Object.entries(turnsFor(state)))turns[id]={...turns[id],...turn,...(turns[id]?.messageId?{messageId:turns[id].messageId,requestedAt:turns[id].requestedAt}:{})};
   for(const [messageId,binding] of Object.entries(saved?.bindings??{}))if(state.legacyMessageIds?.includes(messageId)&&!state.turns?.[binding.turnId]&&turns[binding.turnId])turns[binding.turnId]=retiredV1Turn(turns[binding.turnId]);
   const latestTurn=state.latestTurn??saved?.latestTurn;
   const bindings={...saved?.bindings,...state.bindings};
@@ -230,16 +212,15 @@ function establishBindings(state:InlineThreadState):InlineThreadState {
 
 export function applyThreadItem(previous:InlineThreadState,input:unknown):{state:InlineThreadState;sequence?:number} {
   const item=readThreadStreamItem(input);
-  if(item?.kind==='snapshot'&&item.snapshot?.thread?.protocolVersion===2&&previous.protocolVersion!==2)previous={...previous,sequence:undefined};
-  const sequence=item?.kind==='snapshot'?item.snapshot?.snapshotSequence:item?.kind==='event'?item.event?.sequence:undefined;
+  if(item.kind==='snapshot'&&item.snapshot.thread.protocolVersion===2&&previous.protocolVersion!==2)previous={...previous,sequence:undefined};
+  const sequence=item.kind==='snapshot'?item.snapshot.snapshotSequence:item.kind==='event'?item.event.sequence:undefined;
   if(sequence!==undefined&&(!Number.isSafeInteger(sequence)||sequence<0))return {state:previous};
   if(previous.sequence!==undefined&&sequence!==undefined&&(sequence<previous.sequence||item.kind==='event'&&sequence===previous.sequence))return {state:previous};
   let state=sequence===undefined?previous:{...previous,sequence};
   const finish=(next:InlineThreadState)=>({state:establishBindings(next),sequence});
-  if(item?.kind==='snapshot'){
-    const thread=item.snapshot?.thread;
-    if(!thread||!Array.isArray(thread.messages))throw Error('T3 returned an invalid thread snapshot.');
-    const turns={...state.turns,...(state.latestTurn?{[state.latestTurn.turnId]:state.latestTurn}:{})};
+  if(item.kind==='snapshot'){
+    const thread=item.snapshot.thread;
+    const turns=turnsFor(state);
     for(const [id,turn] of Object.entries(thread.turns??{}))turns[id]={...turns[id],...turn};
     let latestTurn=thread.latestTurn??undefined;
     if(latestTurn){
@@ -255,9 +236,9 @@ export function applyThreadItem(previous:InlineThreadState,input:unknown):{state
     const messages=legacyMessages({...state,messages:thread.messages.filter(validMessage),legacyMessageIds:thread.legacyMessageIds},turns,state.bindings);
     const currentActivities:InlineActivity[]=Array.isArray(thread.activities)?thread.activities.filter(validActivity):[];
     const activities=item.snapshot.page?.hasMore?[...state.activities.filter(activity=>['response.html','response.image'].includes(activity.kind)&&!resultActivitySuperseded(activity,currentActivities)),...currentActivities]:currentActivities;
-    return finish({...state,protocolVersion:thread.protocolVersion,legacyMessageIds:thread.legacyMessageIds,title:typeof thread.title==='string'?thread.title:state.title,messages,activities,session:thread.session??undefined,latestTurn,turns,subagents:{...state.subagents,...thread.subagents},worktreeHandoffs:mergeWorktreeHandoffs(state.worktreeHandoffs,thread.worktreeHandoffs),v2Requests:thread.v2Requests,v2Controls:thread.v2Controls,historyComplete:!item.snapshot.page?.hasMore,checkpoints:Array.isArray(thread.checkpoints)?thread.checkpoints:[]});
+    return finish({...state,protocolVersion:thread.protocolVersion,legacyMessageIds:thread.legacyMessageIds,title:typeof thread.title==='string'?thread.title:state.title,messages,activities,session:thread.session??undefined,latestTurn,turns,subagents:{...state.subagents,...thread.subagents},worktreeHandoffs:mergeWorktreeHandoffs(state.worktreeHandoffs,thread.worktreeHandoffs),v2Requests:thread.v2Requests,v2Controls:thread.v2Controls,historyComplete:!item.snapshot.page?.hasMore});
   }
-  if(item?.kind!=='event')return {state:previous};
+  if(item.kind!=='event')return {state:previous};
   const event=item.event;
   const {type,payload:p}=event;
   if(type==='thread.worktree-setup'){
@@ -265,7 +246,7 @@ export function applyThreadItem(previous:InlineThreadState,input:unknown):{state
     if(!setup||state.worktreeSetup&&setup.sequence<=state.worktreeSetup.sequence)return {state:previous};
     return finish({...state,worktreeSetup:setup});
   }
-  if(type==='thread.run-updated'&&typeof p?.id==='string'){
+  if(type==='thread.run-updated'&&typeof p.id==='string'){
     const turn={...state.turns?.[p.id],...responseRun(p,state.messages)},turns:Record<string,InlineTurn>={...state.turns,[p.id]:turn};
     const queued=p.status==='queued',newest=!queued&&(!state.latestTurn||p.ordinal>=(state.latestTurn.ordinal??0));
     const latestTurn=newest?turn:state.latestTurn;
@@ -275,21 +256,15 @@ export function applyThreadItem(previous:InlineThreadState,input:unknown):{state
     return finish({...state,turns,latestTurn,session});
   }
   if(type==='v2.turn-item.updated'||type==='v2.runtime-request.updated'||type==='v2.subagent.updated')return finish(applyV2ControlEvent(state,event));
-  if(type==='thread.metadata-updated'&&typeof p?.title==='string')return finish({...state,title:p.title});
-  if(type==='thread.turn-start-requested'&&typeof p?.messageId==='string'&&typeof p.createdAt==='string'){
-    const existing=state.starts?.[p.messageId];
-    if(existing)return finish(state);
-    const activeTurnId=state.session?.status==='running'?state.session.activeTurnId??undefined:undefined;
-    return finish({...state,starts:{...state.starts,[p.messageId]:{messageId:p.messageId,requestedAt:p.createdAt,sequence:event.sequence,activeTurnId}}});
-  }
-  if(type==='thread.message-sent'&&p&&typeof p.messageId==='string'&&typeof p.text==='string'&&typeof p.role==='string'){
+  if(type==='thread.metadata-updated'&&typeof p.title==='string')return finish({...state,title:p.title});
+  if(type==='thread.message-sent'&&typeof p.messageId==='string'&&typeof p.text==='string'&&typeof p.role==='string'){
     const old=state.messages.find(m=>m.id===p.messageId);
     const senderThreadId=p.senderThreadId!==undefined?p.senderThreadId:old?.senderThreadId;
     const senderThreadTitle=senderThreadId?state.messages.find(m=>m.senderThreadId===senderThreadId&&m.senderThreadTitle)?.senderThreadTitle:undefined;
     const message:InlineMessage={id:p.messageId,role:p.role,turnId:p.turnId??null,streaming:p.streaming===true,text:old&&!p.replace?(p.streaming?old.text+p.text:p.text||old.text):p.text,itemId:p.itemId??old?.itemId,updatedAt:p.updatedAt??old?.updatedAt,createdAt:old?.createdAt??p.createdAt,context:p.context??old?.context,createdBy:p.createdBy??old?.createdBy,creationSource:p.creationSource??old?.creationSource,senderThreadId,senderThreadTitle,delegatedCompletion:p.delegatedCompletion??old?.delegatedCompletion};
     const latestTurn=p.role==='assistant'&&p.turnId&&state.latestTurn&&state.latestTurn.turnId===p.turnId?{...state.latestTurn,assistantMessageId:p.messageId}:state.latestTurn;
     const starts={...state.starts};
-    // T3's detail stream omits turn-start-requested. A message-mode question
+    // T3's detail stream omits start requests. A message-mode question
     // resolution and its exact async-answer message carry the same accepted
     // start identity; retain it for the subsequent provider lifecycle. Native
     // answers, bare appended messages and mismatched timestamps prove no start.
@@ -308,46 +283,9 @@ export function applyThreadItem(previous:InlineThreadState,input:unknown):{state
     const inputTurns=p.role==='user'&&!old&&state.session?.status==='running'&&state.session.activeTurnId?{...state.inputTurns,[message.id]:state.session.activeTurnId}:state.inputTurns;
     return finish({...state,inputTurns,inputBoundaries,starts,latestTurn,messages:old?state.messages.map(m=>m.id===message.id?message:m):[...state.messages,message]});
   }
-  if(type==='thread.activity-appended'&&validActivity(p?.activity)){
-    const activity=p.activity,activities=state.activities.some(a=>a.id===activity.id)?state.activities:[...state.activities,activity];
-    const starts={...state.starts},bindings={...state.bindings};
-    const failedId=activity.kind==='provider.turn.start.failed'?activity.payload?.requestId:undefined;
-    if(typeof failedId==='string'&&starts[failedId]){starts[failedId]={...starts[failedId],failed:true};delete bindings[failedId];}
-    return finish({...state,activities,starts,bindings});
-  }
-  if(type==='thread.session-set'&&p?.session&&typeof p.session.status==='string'){
-    const session=p.session,starts={...state.starts},turns={...state.turns};
-    let latestTurn=state.latestTurn;
-    if(session.status==='running'&&typeof session.activeTurnId==='string'){
-      const id=session.activeTurnId,saved=turns[id]??(latestTurn?.turnId===id?latestTurn:undefined);
-      latestTurn={...saved,turnId:id,state:'running',completedAt:null};
-      const pending=Object.values(starts).filter(r=>!r.failed&&!r.turnId&&r.sequence<event.sequence);
-      // Multiple outstanding starts are ambiguous. An old active run cannot
-      // accept a new primary request just because a status event arrived late.
-      if(pending.length===1){
-        const request=pending[0],same=request.activeTurnId===id;
-        const newPrimary=!saved&&!request.activeTurnId;
-        const racedPrimary=!saved&&request.activeTurnId!==id&&state.session?.activeTurnId!==id;
-        if((same||newPrimary||racedPrimary)&&Date.parse(session.updatedAt??event.occurredAt??'')>=Date.parse(request.requestedAt)){
-          starts[request.messageId]={...request,turnId:id};
-          if(!same)latestTurn={...latestTurn,messageId:request.messageId,requestedAt:request.requestedAt};
-        }
-      }
-    }else if(latestTurn?.state==='running'&&['ready','stopped','interrupted','error'].includes(session.status)){
-      latestTurn={...latestTurn,state:session.status==='error'?'error':session.status==='interrupted'||session.status==='stopped'?'interrupted':'completed',completedAt:session.updatedAt??event.occurredAt};
-      // A start that never acquired a provider turn remains unavailable. Do
-      // not let a later unrelated session resurrect that interrupted request.
-      for(const [id,r] of Object.entries(starts))if(!r.turnId&&!r.activeTurnId)starts[id]={...r,failed:true};
-    }else if(['stopped','interrupted','error'].includes(session.status)){
-      for(const [id,r] of Object.entries(starts))if(!r.turnId)starts[id]={...r,failed:true};
-    }
-    if(state.latestTurn)turns[state.latestTurn.turnId]=state.latestTurn;
-    if(latestTurn)turns[latestTurn.turnId]=latestTurn;
-    return finish({...state,session,latestTurn,turns,starts});
-  }
-  if(type==='thread.turn-diff-completed'&&typeof p?.turnId==='string')return finish({...state,checkpoints:[...(state.checkpoints??[]).filter(c=>c.turnId!==p.turnId),p]});
   return finish(state);
 }
+export function snapshotState(snapshot:ThreadSnapshot):InlineThreadState{return applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;}
 function validMessage(value:unknown):value is InlineMessage{return isRecord(value)&&typeof value.id==='string'&&typeof value.role==='string'&&typeof value.text==='string'&&typeof value.streaming==='boolean';}
 function validActivity(value:unknown):value is InlineActivity{return isRecord(value)&&typeof value.id==='string'&&typeof value.kind==='string'&&typeof value.summary==='string';}
 
@@ -359,13 +297,13 @@ export function turnForMessage(state:InlineThreadState,messageId:string):string|
   if(message?.turnId)return message.turnId;
   if(state.bindings?.[messageId])return state.bindings[messageId].turnId;
   if(!message)return;
-  const turns={...state.turns,...(state.latestTurn?{[state.latestTurn.turnId]:state.latestTurn}:{})};
+  const turns=turnsFor(state);
   const matches=Object.values(turns).filter(t=>t.messageId===messageId||!t.messageId&&message.createdAt&&t.requestedAt===message.createdAt&&state.messages.filter(m=>m.role==='user'&&m.createdAt===message.createdAt).length===1);
   return matches.length===1?matches[0].turnId:undefined;
 }
 
 function safeStatus(value:string){return value.replace(/[\r\n\t]+/g,' ').replace(/[\\`*_{}[\]()#+.!>|]/g,'\\$&').slice(0,180);}
-function closeOpenFence(text:string):string {
+function openFence(text:string){
   let fence:{character:string;length:number}|undefined;
   for(const line of text.split('\n')){
     const match=/^ {0,3}(`{3,}|~{3,})/.exec(line);
@@ -373,6 +311,10 @@ function closeOpenFence(text:string):string {
     if(!fence)fence={character:match[1][0],length:match[1].length};
     else if(match[1][0]===fence.character&&match[1].length>=fence.length&&line.slice(match[0].length).trim()==='')fence=undefined;
   }
+  return fence;
+}
+function closeOpenFence(text:string):string {
+  const fence=openFence(text);
   return fence?`${text}\n${fence.character.repeat(fence.length)}`:text;
 }
 
@@ -448,11 +390,11 @@ export function quoteResponse(text:string):string {
     if(last?.mode===modes[index])last.lines.push(lines[index]);
     else segments.push({mode:modes[index],lines:[lines[index]]});
   }
-  if(segments.length===1&&segments[0].mode==='quote')return lines.map(line=>line?`> ${line}`:'>').join('\n');
+  if(segments.length===1&&segments[0].mode==='quote')return quoteLines(lines);
   return segments.map(segment=>{
     while(segment.lines[0]==='')segment.lines.shift();
     while(segment.lines.at(-1)==='')segment.lines.pop();
-    return segment.mode==='quote'?segment.lines.map(line=>line?`> ${line}`:'>').join('\n'):segment.lines.join('\n');
+    return segment.mode==='quote'?quoteLines(segment.lines):segment.lines.join('\n');
   }).filter(Boolean).join('\n\n');
 }
 
@@ -460,13 +402,7 @@ export function quoteResponse(text:string):string {
  * a blank-line boundary outside a fence, so incomplete syntax cannot repeatedly
  * turn an existing paragraph into a table, heading, or code widget. */
 function quoteStreamingResponse(text:string):string {
-  let boundary=0,offset=0,fence:string|undefined;
-  for(const line of text.split('\n')){
-    const match=/^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if(match){if(!fence)fence=match[1];else if(match[1][0]===fence[0]&&match[1].length>=fence.length&&line.slice(match[0].length).trim()==='')fence=undefined;}
-    if(!fence&&!line.trim()&&offset<text.length)boundary=offset+line.length+1;
-    offset+=line.length+1;
-  }
+  const boundary=completeBlocksEnd(text);
   const prefix=text.slice(0,boundary).trimEnd(),tail=text.slice(boundary);
   const escaped=tail.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/\n/g,'&#10;');
   return (prefix?quoteResponse(prefix)+(tail?'\n>\n':''):'')+(tail?`> <span class="send-to-t3-stream-tail">${escaped}</span>`:'');
@@ -475,13 +411,13 @@ function quoteStreamingResponse(text:string):string {
 /** Select the completed turn's prose consistently for rendering and assets. */
 export function inlineTurnMessages(state:InlineThreadState,turnId:string,keepIntermediate=false):InlineMessage[] {
   const messages=state.messages.filter(m=>m.turnId===turnId&&m.role==='assistant');
-  const finalId=state.latestTurn?.turnId===turnId?state.latestTurn.assistantMessageId:state.checkpoints?.find(c=>c.turnId===turnId&&c.checkpointRef?.startsWith('refs/t3/checkpoints/'))?.assistantMessageId??state.turns?.[turnId]?.assistantMessageId;
+  const finalId=state.latestTurn?.turnId===turnId?state.latestTurn.assistantMessageId:state.turns?.[turnId]?.assistantMessageId;
   let final=messages.find(m=>m.id===finalId)??messages.at(-1);
   // Some providers seal a checkpoint against the last commentary paragraph
   // just before delivering final prose. Arrival order cannot repair that ID:
   // use only finalized messages created strictly later and before completion.
   const turn=state.latestTurn?.turnId===turnId?state.latestTurn:state.turns?.[turnId];
-  const completed=Date.parse(turn?.completedAt??state.checkpoints?.find(c=>c.turnId===turnId&&c.status==='ready')?.completedAt??'');
+  const completed=Date.parse(turn?.completedAt??'');
   let latest=Date.parse(final?.createdAt??'');
   if(Number.isFinite(completed)&&Number.isFinite(latest))for(const message of messages){
     const created=Date.parse(message.createdAt??'');
@@ -505,10 +441,10 @@ export function rememberInlineTurns(state:InlineThreadState,turnIds:string[],sav
   return result;
 }
 
-export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:string,phase:'sending'|'importing'|'running'|'reconnecting'|'complete'|'interrupted'|'error'|'cancelled'='running',keepIntermediate:boolean|IntermediateMode=false,environmentId?:string,conversation?:{messages:InlineMessage[];steering:InlineSteering[];preserveHistory?:boolean},initialInput?:InitialInlineInput,threadTitle?:string,timing?:RunTiming,format:FinalAnswerFormat='formatted'):string {
+export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:string,phase:'sending'|'importing'|'running'|'reconnecting'|'complete'|'interrupted'|'error'|'cancelled'='running',mode:IntermediateMode='remove',environmentId?:string,conversation?:{messages:InlineMessage[];steering:InlineSteering[];preserveHistory?:boolean},initialInput?:InitialInlineInput,threadTitle?:string,timing?:RunTiming,format:FinalAnswerFormat='formatted'):string {
   // Transport retries keep the normal live display and its last known activity.
   if(phase==='reconnecting')phase='running';
-  const mode=intermediateMode(keepIntermediate),retain=mode!=='remove';
+  const retain=mode!=='remove';
   const pending=environmentId?pendingQuestions(state.activities).filter(request=>request.turnId===turnId||request.turnId===null||conversation?.messages.some(m=>m.turnId===request.turnId)):[];
   // Completion and final-message delivery can arrive separately. Keep terminal
   // controls terminal, but close history only after the final text is present.
@@ -620,7 +556,7 @@ export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:
     // Inputs from every source share one response fold and its total timer.
     // Steering and automatic continuations must not replace its live identity.
     // Completion alone changes the key so the finished history defaults closed.
-    const fold=`> [!t3-progress]${finalReady?'-':'+'} ${title}${timer}${spinner} <span class="send-to-t3-fold-key" data-t3-fold="${encodeURIComponent(`${threadId}:${timing?.startedAt??turnId}:0`)+(finalReady?':complete':':active')}"></span>`+(history.length?'\n>\n'+history.join('\n\n').split('\n').map(line=>line?`> ${line}`:'>').join('\n'):'');
+    const fold=`> [!t3-progress]${finalReady?'-':'+'} ${title}${timer}${spinner} <span class="send-to-t3-fold-key" data-t3-fold="${encodeURIComponent(`${threadId}:${timing?.startedAt??turnId}:0`)+(finalReady?':complete':':active')}"></span>`+(history.length?'\n>\n'+quoteLines(history.join('\n\n').split('\n')):'');
     const status=handoffError||errorStatus||approvals;
     return fold+(htmlBodies.length?'\n\n'+htmlBodies.map(value=>value.body).join('\n\n'):'')+(final?'\n\n'+final:'')+(status?'\n\n'+status:'')+(questions?'\n\n'+questions:'')+'\n';
   }
@@ -636,19 +572,9 @@ export function turnPhase(state:InlineThreadState,turnId:string):'running'|'comp
   if(state.latestTurn?.turnId===turnId&&['completed','interrupted','error'].includes(state.latestTurn.state))return state.latestTurn.state==='completed'?'complete':state.latestTurn.state as 'interrupted'|'error';
   if(state.session?.activeTurnId===turnId)return 'running';
   const messages=state.messages.filter(m=>m.turnId===turnId&&m.role==='assistant');
-  // Real completion checkpoints survive later turns; provider-diff placeholders
-  // can be emitted mid-turn and are deliberately excluded. Checkpoints also
-  // preserve the final message ID when later messages arrived out of order.
-  const checkpoint=state.checkpoints?.find(c=>c.turnId===turnId&&c.checkpointRef?.startsWith('refs/t3/checkpoints/'));
-  if(checkpoint&&state.latestTurn?.turnId!==turnId){
-    if(checkpoint.status==='error')return 'error';
-    if(checkpoint.status==='missing')return 'interrupted';
-    if(checkpoint.status==='ready')return messages.length&&messages.every(m=>!m.streaming)&&messages.some(m=>m.id===checkpoint.assistantMessageId)?'complete':'running';
-  }
   const known=state.turns?.[turnId];
   if(known&&['completed','interrupted','error'].includes(known.state))return known.state==='completed'?'complete':known.state as 'interrupted'|'error';
-  // Projects outside Git have no completion checkpoints. In a complete
-  // canonical transcript, a newer user-anchored primary turn establishes a
+  // In a complete canonical transcript, a newer user-anchored primary turn establishes a
   // boundary: finalized prose entirely before it is no longer streaming.
   // Require timestamps and the actual newer prompt; partial windows, fan-out
   // turns, pending blocking questions and late/streaming messages cannot seal it.
@@ -657,10 +583,7 @@ export function turnPhase(state:InlineThreadState,turnId:string):'running'|'comp
     state.messages.some(m=>m.role==='user'&&m.createdAt===boundary)&&messages.length&&
     messages.every(m=>!m.streaming&&m.createdAt&&Date.parse(m.createdAt)<newer)&&
     !pendingQuestions(state.activities).some(q=>q.turnId===turnId&&q.responseMode!=='message')){
-    const lastMessage=Math.max(...messages.map(m=>Date.parse(m.createdAt!)));
-    const errors=state.activities.filter(a=>a.turnId===turnId&&a.kind==='runtime.error');
-    if(errors.some(a=>!a.createdAt))return 'running';
-    return errors.some(a=>Date.parse(a.createdAt!)>=lastMessage)?'error':'complete';
+    return 'complete';
   }
   // A newer session's error/ready status says nothing about this older turn.
   if(state.latestTurn&&state.latestTurn.turnId!==turnId)return 'running';
@@ -693,16 +616,8 @@ export function inlineSteeringTarget(document:string,offset:number,responseId?:s
 export function completionProof(id:string,body:string){return `<!-- t3-response:start:${id} -->\n${body}\n<!-- t3-response:end:${id} -->`;}
 export function hasCompletionProof(document:string,id:string,body:string){return trackedRegion(document,id,'t3-response')?.body===body;}
 export function hasResponseMarkers(document:string,id:string){return responseBoundaries(document).some(boundary=>boundary.id===id);}
-/** Remove only our completed boundary lines, preserving even edited prose. */
-export function removeCompletionProof(document:string,id:string):string|null {
-  const region=trackedRegion(document,id,'t3-response');
-  if(!region||markerLines(region.body,'t3-inline').length||markerLines(region.body,'t3-response').length)return null;
-  const start=`<!-- t3-response:start:${id} -->`,end=`<!-- t3-response:end:${id} -->`;
-  return document.slice(0,region.from-start.length-1)+region.body.replace(/\n+$/,'')+document.slice(region.to+1+end.length);
-}
-
 /** Thread titles are plain display text, never executable Markdown or HTML. */
-export function inlineThreadLabel(title?:string){
+function inlineThreadLabel(title?:string){
   const text=(title??'').replace(/[\r\n\t]+/g,' ').trim().slice(0,160);
   return text?text.replace(/[\\`*_{}[\]()#!|]/g,'\\$&').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'):'T3';
 }

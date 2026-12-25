@@ -11,7 +11,7 @@ export function lateQuestionAnswer(state:InlineThreadState,sourceTurnId:string|n
   if(!sourceTurnId)return;
   const bound=turnForMessage(state,reply.id);if(bound)return bound!==sourceTurnId;
   const turn=state.latestTurn?.turnId===sourceTurnId?state.latestTurn:state.turns?.[sourceTurnId];
-  const end=Date.parse(turn?.completedAt??state.checkpoints?.find(item=>item.turnId===sourceTurnId)?.completedAt??''),at=Date.parse(reply.createdAt??'');
+  const end=Date.parse(turn?.completedAt??''),at=Date.parse(reply.createdAt??'');
   if(Number.isFinite(end)&&Number.isFinite(at))return at>=end;
   if(turnPhase(state,sourceTurnId)==='running'&&state.session?.activeTurnId===sourceTurnId)return false;
 }
@@ -66,8 +66,7 @@ export function followInlineQuestions(state:InlineThreadState,turnIds:string[],s
 function completedQuestionSteeringTurn(state:InlineThreadState,item:InlineQuestionFollow,reply:InlineMessage):string|undefined {
   if(!item.turnId||item.responseMode!=='message'||turnPhase(state,item.turnId)!=='complete')return;
   const turn=state.latestTurn?.turnId===item.turnId?state.latestTurn:state.turns?.[item.turnId];
-  const checkpoint=state.checkpoints?.find(c=>c.turnId===item.turnId&&c.status==='ready'&&c.checkpointRef?.startsWith('refs/t3/checkpoints/'));
-  const answeredAt=Date.parse(reply.createdAt??''),completedAt=Date.parse(turn?.completedAt??checkpoint?.completedAt??'');
+  const answeredAt=Date.parse(reply.createdAt??''),completedAt=Date.parse(turn?.completedAt??'');
   if(!Number.isFinite(answeredAt)||!Number.isFinite(completedAt)||completedAt<=answeredAt)return;
   const requestedAt=Date.parse(turn?.requestedAt??'');
   if(Number.isFinite(requestedAt))return requestedAt<answeredAt?item.turnId:undefined;

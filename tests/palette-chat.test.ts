@@ -23,7 +23,6 @@ test('query row survives unmatched text, preserves exact query, and does no work
   const { app, modal } = fixture();
   const sent: string[] = [];
   const hook = installPaletteChat(app, query => { sent.push(query); });
-  assert.equal(hook.status, 'active');
   assert.equal(suggest(modal, 'missing').length, 1);
   const query = '  Write <b>safe</b> text “yes” 🦉\n' + 'full text '.repeat(500);
   const row = suggest(modal, query)[0];
@@ -39,16 +38,16 @@ test('the first palette row follows selection and typed input in all four states
   const {app,modal}=fixture();
   let selection='';
   const sent:{query:string;selection:string}[]=[];
-  const hook=installPaletteChat(app,(query,selectedText)=>{sent.push({query,selection:selectedText});},{getSelection:()=>selection});
+  const hook=installPaletteChat(app,(query,selectedText)=>{sent.push({query,selection:selectedText});},{captureSource:()=>({selection,context:undefined})});
   modal.onOpen();
   assert.equal(suggest(modal,'')[0].item.name,'T3 Code');
-  selection='Selected paragraph';
+  selection='Selected paragraph';modal.onOpen();
   assert.equal(suggest(modal,'')[0].item.name,'Ask T3 Code');
   assert.equal(suggest(modal,'Why?')[0].item.name,'Ask T3 Code: “Why?”');
   const selectedRow=suggest(modal,'Why?')[0];
   modal.selectSuggestion(selectedRow,{});
   assert.deepEqual(sent,[{query:'Why?',selection:'Selected paragraph'}]);
-  modal.onOpen();selection='';
+  selection='';modal.onOpen();
   assert.equal(suggest(modal,'Why?')[0].item.name,'T3 Code: “Why?”');
   hook.dispose();
 });
@@ -158,26 +157,27 @@ test('dispose restores inherited methods and reconciliation handles replacement/
   assert.equal(Object.hasOwn(modal, 'getSuggestions'), false);
   assert.equal(suggest(replacement, 'missing').length, 1);
   plugin.enabled = false;
-  assert.equal(hook.reconcile(), 'unavailable');
+  hook.reconcile();
   assert.equal(suggest(replacement, 'missing').length, 0);
   plugin.enabled = true;
-  assert.equal(hook.reconcile(), 'active');
+  hook.reconcile();
+  assert.equal(suggest(replacement, 'missing').length, 1);
   hook.dispose();
-  assert.equal(hook.reconcile(), 'disposed');
+  hook.reconcile();
   assert.equal(suggest(replacement, 'missing').length, 0);
 });
 
 test('incompatible or frozen internals are harmless and async contract changes stay untouched', () => {
-  assert.equal(installPaletteChat({}, () => {}).status, 'unavailable');
+  assert.doesNotThrow(() => installPaletteChat({}, () => {}));
   const { app, modal } = fixture();
   Object.freeze(modal);
-  assert.equal(installPaletteChat(app, () => {}).status, 'incompatible');
+  installPaletteChat(app, () => {});
+  assert.equal(suggest(modal, 'missing').length, 0);
   const other = fixture();
   const promise = Promise.resolve([]);
   (other.modal as any).getSuggestions = () => promise;
   const hook = installPaletteChat(other.app, () => {});
   assert.equal(suggest(other.modal, 'query'), promise);
-  assert.equal(hook.status, 'incompatible');
   hook.dispose();
 });
 

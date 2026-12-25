@@ -15,6 +15,7 @@ export function toError(value:unknown):Error{
   return error;
 }
 
+export function errorText(error:unknown):string{return error instanceof Error?error.message:String(error);}
 export function parseJson(text:string):unknown{return JSON.parse(text) as unknown;}
 
 /** Reject ASCII controls without embedding control codes in a regular expression. */

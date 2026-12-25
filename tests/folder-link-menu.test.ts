@@ -1110,7 +1110,7 @@ test('a note changed without an editor event refuses late historical provenance'
  let current=captured,release:()=>void=()=>{};
  p.app.vault.getFileByPath=()=>({path});p.app.vault.read=async()=>current;
  p.settings.noteThreads=[{notePath:path,threadId:thread,projectId:'project',environmentId:'env',connectionId:'c',workspaceRoot:'/writing',selectedAt:new Date().toISOString()}];
- p.inlineThreadAccess=async()=>({origin:'https://fixture',api:async()=>{await new Promise<void>(resolve=>{release=resolve;});return {snapshotSequence:1,thread:{id:thread,projectId:'project',messages:[{id:'answer',role:'assistant',text:'Synthetic reply',streaming:false}]}};},close:()=>{}});
+ p.inlineThreadAccess=async()=>({origin:'https://fixture',api:async()=>{await new Promise<void>(resolve=>{release=resolve;});return {snapshotSequence:1,thread:{id:thread,projectId:'project',messages:[{id:'answer',role:'assistant',text:'Synthetic reply',streaming:false}]}};}});
  const work=p.recoverSmartReplies(path,captured,true);for(let n=0;n<12;n++)await Promise.resolve();
  current='New user draft';release();await assert.rejects(work,/note changed/);
  assert.equal(Object.keys(p.smartData().responses).length,0);assert.equal(Object.keys(p.smartData().recoveries??{}).length,0);
@@ -1123,7 +1123,7 @@ test('historical recovery discards changed ownership and source membership durin
   let release:()=>void=()=>{};
   p.app.vault.getFileByPath=()=>({path});p.app.vault.read=async()=>document;
   p.settings.noteThreads=[{notePath:path,threadId:thread,projectId:'project',environmentId:'env',connectionId:'c',workspaceRoot:'/writing',selectedAt:new Date().toISOString()}];
-  p.inlineThreadAccess=async()=>({origin:'https://fixture',api:async()=>{await new Promise<void>(resolve=>{release=resolve;});return {snapshotSequence:1,thread:{id:thread,projectId:'project',messages:[{id:'answer',role:'assistant',text:'Synthetic reply',streaming:false}]}};},close:()=>{}});
+  p.inlineThreadAccess=async()=>({origin:'https://fixture',api:async()=>{await new Promise<void>(resolve=>{release=resolve;});return {snapshotSequence:1,thread:{id:thread,projectId:'project',messages:[{id:'answer',role:'assistant',text:'Synthetic reply',streaming:false}]}};}});
   const work=p.recoverSmartReplies(path,document,true);for(let n=0;n<12;n++)await Promise.resolve();
   if(change==='account')p.nativeAccount={userId:'other',sessionId:'new'};
   if(change==='vault')p.settings.vaultId='other';

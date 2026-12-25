@@ -7,9 +7,9 @@ import type {ThreadAccess} from '../src/conversations/thread-stream';
 const job:ThreadSettlementJob={requestId:'request',messageId:'message',threadId:'thread',projectId:'project',connection:{executable:'',host:'direct',transport:'direct',environmentId:'environment'},inlineJobId:'binding'};
 const drain=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
 function harness(check:(job:ThreadSettlementJob)=>Promise<void>=async()=>{}){
-  const streams:Array<{changed:(threadId?:string)=>void;stopped:boolean}>=[],checks:string[]=[],errors:Error[]=[];let blocked=false;
-  const events=new ThreadSettlementEvents(async()=>({origin:'https://fixture',api:async()=>({ticket:'fixture'})}),async job=>{checks.push(job.requestId);await check(job);},()=>blocked,error=>errors.push(error),(_access,changed)=>{const stream={changed,stopped:false};streams.push(stream);return {stop(){stream.stopped=true;}};});
-  return {events,streams,checks,errors,block:(value:boolean)=>{blocked=value;}};
+  const streams:Array<{changed:(threadId?:string)=>void;stopped:boolean}>=[],checks:string[]=[];let blocked=false;
+  const events=new ThreadSettlementEvents(async()=>({origin:'https://fixture',api:async()=>({ticket:'fixture'})}),async job=>{checks.push(job.requestId);await check(job);},()=>blocked,(_access,changed)=>{const stream={changed,stopped:false};streams.push(stream);return {stop(){stream.stopped=true;}};});
+  return {events,streams,checks,block:(value:boolean)=>{blocked=value;}};
 }
 
 test('settlement jobs share metadata subscriptions, check on startup and final save, and ignore other threads',async()=>{

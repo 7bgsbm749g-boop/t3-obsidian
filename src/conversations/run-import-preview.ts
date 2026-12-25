@@ -16,8 +16,7 @@ export async function renderRunImportPreview(app:App,run:ImportRun,element:HTMLE
   element.addEventListener('keydown',event=>event.preventDefault());
   if(preview.body){const prose=element.createDiv({cls:'markdown-rendered'});await MarkdownRenderer.render(app,preview.body,prose,'',child);if(signal.aborted)return;prose.inert=true;}
   for(const reference of preview.html){
-    if(signal.aborted)return;
-    const slot=element.createDiv({cls:'send-to-t3-run-html-slot'});
+    const slot=element.createDiv();
     // The preview is clipped, not scrollable. Cards below that crop cannot be
     // seen and must not download or start five full app runtimes on hover.
     const top=slot.getBoundingClientRect().top-element.getBoundingClientRect().top;

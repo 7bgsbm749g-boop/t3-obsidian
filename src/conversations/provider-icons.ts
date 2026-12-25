@@ -22,7 +22,7 @@
  * SOFTWARE.
  */
 interface ProviderGlyph {viewBox:string;paths:{d:string;fillRule?:string;muted?:boolean}[];image?:string}
-const glyphs:Record<string,ProviderGlyph>={
+export const glyphs:Record<string,ProviderGlyph>={
  "codex": {
   "viewBox": "100 100 411 411",
   "paths": [

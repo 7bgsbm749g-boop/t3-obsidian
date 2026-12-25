@@ -29,7 +29,7 @@ function threadFingerprint(state:ReturnType<typeof replayState>){
 
 type Watch=typeof watchThread;
 type Reader={callbacks:ThreadStreamCallbacks;targets?:()=>InlineHistoryTargets;replay?:Parameters<Watch>[5];completed:boolean;priority:()=>number};
-type Source={acknowledgement?:string;key:string;threadId:string;access:Parameters<Watch>[1];readers:Set<Reader>;watch?:ReturnType<Watch>;snapshot?:ThreadStreamItem;events:ThreadStreamItem[];characters:number;comparison?:string;comparisonDirty?:boolean;slot?:()=>void;refresh?:Promise<void>;started:boolean;retry?:ReturnType<typeof scheduleTimeout>;attempt?:number;refreshAgain?:boolean;controller?:AbortController;freshAt:number;sequence:number;retryAt:number;readAt?:number;expire?:()=>void;refreshWanted?:boolean;recovery?:boolean};
+type Source={acknowledgement?:string;threadId:string;access:Parameters<Watch>[1];readers:Set<Reader>;watch?:ReturnType<Watch>;snapshot?:ThreadStreamItem;events:ThreadStreamItem[];characters:number;comparison?:string;comparisonDirty?:boolean;slot?:()=>void;refresh?:Promise<void>;started:boolean;retry?:ReturnType<typeof scheduleTimeout>;attempt?:number;refreshAgain?:boolean;controller?:AbortController;freshAt:number;sequence:number;retryAt:number;readAt?:number;refreshWanted?:boolean;recovery?:boolean};
 
 /** One source connection per authenticated environment/project/thread. Each
  * consumer still owns its exact run binding, projection and final save. */
@@ -39,21 +39,20 @@ export class SharedThreadStreams {
   private opening=0;
   private refreshing=0;
   private stopped=false;
-  private reads=new WeakMap<ThreadAccess['api'],Map<string,Promise<unknown>>>();
   private scopedReads=new Map<string,Map<string,Promise<unknown>>>();
   constructor(private watch:Watch=watchThread,private maxOpening=2,private now=()=>Date.now()){}
 
-  access=async(factory:()=>Promise<ThreadAccess>,scope?:string):Promise<ThreadAccess>=>{
-    const access=await factory(),api=access.api,scopeKey=scope?JSON.stringify([scope,access.origin,access.diagnosticRoute?.routeId]):undefined;
+  access=async(factory:()=>Promise<ThreadAccess>,scope:string):Promise<ThreadAccess>=>{
+    const access=await factory(),api=access.api,scopeKey=JSON.stringify([scope,access.origin,access.diagnosticRoute?.routeId]);
     const routed:ThreadAccess['api']=(path,payload,options)=>{
       // Signals remain owned by their caller. Never combine cancellable reads,
       // dispatches, decisions, tickets or credential mutations.
       if(options?.signal||options?.continueHistory||!(payload===undefined&&path.startsWith('/api/orchestration/threads/')||path==='/api/orchestration/turn-item'))return api(path,payload,options);
-      let pending=scopeKey?this.scopedReads.get(scopeKey):this.reads.get(api);
-      if(!pending){pending=new Map();if(scopeKey)this.scopedReads.set(scopeKey,pending);else this.reads.set(api,pending);}
+      let pending=this.scopedReads.get(scopeKey);
+      if(!pending){pending=new Map();this.scopedReads.set(scopeKey,pending);}
       const key=JSON.stringify([path,payload]),old=pending.get(key);if(old)return old;
       const work=Promise.resolve().then(()=>api(path,payload,options)),current=pending;current.set(key,work);
-      void work.finally(()=>{if(current.get(key)===work)current.delete(key);if(scopeKey&&!current.size&&this.scopedReads.get(scopeKey)===current)this.scopedReads.delete(scopeKey);}).catch(()=>{});
+      void work.finally(()=>{if(current.get(key)===work)current.delete(key);if(!current.size&&this.scopedReads.get(scopeKey)===current)this.scopedReads.delete(scopeKey);}).catch(()=>{});
       return work;
     };
     routed.trackConnection=api.trackConnection;
@@ -64,7 +63,7 @@ export class SharedThreadStreams {
     return (threadId,access,callbacks,_socket,targets,replay)=>{
       if(this.stopped)return {stop(){}};
       let source=this.sources.get(key);
-      if(!source){source={key,threadId,access,readers:new Set(),events:[],characters:0,started:false,freshAt:this.now(),sequence:0,retryAt:0};this.sources.set(key,source);}
+      if(!source){source={threadId,access,readers:new Set(),events:[],characters:0,started:false,freshAt:this.now(),sequence:0,retryAt:0};this.sources.set(key,source);}
       const current=source,reader:Reader={callbacks,targets,replay,completed,priority};current.readers.add(reader);this.memory('start',current);
       logEvent('response.source.readers',{threadId,sourceKey:key,readers:current.readers.size,sources:this.sources.size});
       if(current.started&&!current.watch&&!completed){current.slot?.();if(current.retry)cancelTimeout(current.retry);current.retry=undefined;current.started=false;}
@@ -88,13 +87,13 @@ export class SharedThreadStreams {
       },stop:()=>{
         if(!current.readers.delete(reader)||current.readers.size)return;
         this.sources.delete(key);this.pending=this.pending.filter(value=>value!==current);
-        current.watch?.stop();current.slot?.();current.controller?.abort();current.expire?.();if(current.retry)cancelTimeout(current.retry);
+        current.watch?.stop();current.slot?.();current.controller?.abort();if(current.retry)cancelTimeout(current.retry);
         current.events=[];current.snapshot=undefined;current.characters=0;this.memory('end',current);
       }};
     };
   }
 
-  private memory(checkpoint:'sample'|'start'|'end'|'dispose',source?:Source){
+  private memory(checkpoint:'start'|'end'|'dispose',source?:Source){
     streamMemory.sample(checkpoint,()=>{
       const status=this.status();return {threadId:source?.threadId,sourceCount:status.sources,readerCount:status.readers,openingCount:status.opening,queuedCount:status.queued,canonicalReadCount:status.canonicalReads,retryTimerCount:status.retryTimers,cacheCharacters:status.cacheCharacters,replayEventCount:source?.events.length};
     });
@@ -111,7 +110,7 @@ export class SharedThreadStreams {
     // events; new readers use a canonical read if this window is exceeded.
     const size=JSON.stringify(item).length;
     if(item.kind==='snapshot'){
-      const sequence=item.snapshot?.snapshotSequence??0,previous=source.snapshot?.kind==='snapshot'?source.snapshot.snapshot.snapshotSequence??0:0;
+      const sequence=item.snapshot.snapshotSequence??0,previous=source.snapshot?.kind==='snapshot'?source.snapshot.snapshot.snapshotSequence??0:0;
       if(sequence>=previous){
         source.snapshot=item;source.comparison=undefined;source.comparisonDirty=false;
         source.events=source.events.filter(event=>event.kind==='event'&&(event.event.sequence??0)>sequence);
@@ -136,7 +135,7 @@ export class SharedThreadStreams {
   tick(foreground=false){
     if(this.stopped)return;
     for(const source of this.sources.values()){
-      if(source.readAt!==undefined&&this.now()-source.readAt>=30_000)source.expire?.();
+      if(source.readAt!==undefined&&this.now()-source.readAt>=30_000)source.controller?.abort();
       if(!source.watch||source.retryAt>this.now())continue;
       // Enqueue the entire eligible set before assigning the limited slots so
       // a later visible source can precede earlier background sources.
@@ -176,10 +175,9 @@ export class SharedThreadStreams {
     source.refreshWanted=false;this.refreshing++;source.readAt=this.now();
     const recovery=source.recovery;source.recovery=false;
     const controller=source.controller=new AbortController();
-    source.expire=()=>controller.abort();
     const read=source.access().then(async access=>{
       if(controller.signal.aborted)throw Error('T3 response recovery read was cancelled.');
-      return await readInlineSnapshot({...access,api:(path,payload,options)=>access.api(path,payload,{...options,signal:controller.signal})},source.threadId,undefined,()=>this.targets(source));
+      return readInlineSnapshot({...access,api:(path,payload,options)=>access.api(path,payload,{...options,signal:controller.signal})},source.threadId,undefined,()=>this.targets(source));
     });
     const work=read.then(snapshot=>{
       if(controller.signal.aborted)throw Error('T3 response recovery read was cancelled.');
@@ -187,7 +185,7 @@ export class SharedThreadStreams {
       const behind=recovery&&this.missedThreadUpdate(source,snapshot);
       source.attempt=0;source.retryAt=0;source.freshAt=this.now();
       this.deliver(source,{kind:'snapshot',snapshot});
-      if(recovery&&behind&&source.watch&&source.readers.size){
+      if(behind&&source.watch&&source.readers.size){
         source.watch.stop();source.watch=undefined;source.started=false;source.slot?.();
         if(!this.pending.includes(source))this.pending.push(source);this.drain();
       }
@@ -201,9 +199,8 @@ export class SharedThreadStreams {
         source.retry=scheduleTimeout(()=>{source.retry=undefined;if(!source.readers.size||this.stopped||source.watch)return;source.retryAt=0;source.started=false;this.pending.push(source);this.drain();},delay);
       }
     }).finally(()=>{
-      this.refreshing--;source.readAt=undefined;source.expire=undefined;
-      if(source.controller===controller)source.controller=undefined;
-      if(source.refresh===work)source.refresh=undefined;
+      this.refreshing--;source.readAt=undefined;
+      source.controller=undefined;source.refresh=undefined;
       if(source.refreshAgain){source.refreshAgain=false;source.retryAt=0;if(!source.retry)this.refresh(source);}
       this.drainRefresh();
     });
@@ -231,5 +228,5 @@ export class SharedThreadStreams {
     }
   }
   status(){return {sources:this.sources.size,readers:[...this.sources.values()].reduce((count,source)=>count+source.readers.size,0),opening:this.opening,queued:this.pending.length,canonicalReads:[...this.sources.values()].filter(source=>!!source.refresh).length,retryTimers:[...this.sources.values()].filter(source=>!!source.retry).length,cacheCharacters:[...this.sources.values()].reduce((sum,source)=>sum+source.characters,0)};}
-  dispose(){this.stopped=true;for(const source of this.sources.values()){source.readers.clear();source.watch?.stop();source.slot?.();source.controller?.abort();source.expire?.();if(source.retry)cancelTimeout(source.retry);}this.sources.clear();this.scopedReads.clear();this.pending=[];this.memory('dispose');}
+  dispose(){this.stopped=true;for(const source of this.sources.values()){source.readers.clear();source.watch?.stop();source.slot?.();source.controller?.abort();if(source.retry)cancelTimeout(source.retry);}this.sources.clear();this.scopedReads.clear();this.pending=[];this.memory('dispose');}
 }

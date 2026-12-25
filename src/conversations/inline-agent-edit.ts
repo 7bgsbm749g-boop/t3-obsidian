@@ -1,9 +1,11 @@
 import {pendingApprovals} from '../interaction/approvals';
 import {pendingQuestions} from '../interaction/questions';
 import type {Editor} from 'obsidian';
+import {errorText} from '../shared/values';
 import {responseIds} from '../responses/response-container';
 import {applyThreadItem,turnForMessage,turnPhase,type InlineThreadState} from './inline-thread';
-import type {ThreadStreamItem,ThreadWatch} from './thread-stream';
+import type {ThreadStreamItem} from '../connection/thread-events';
+import type {ThreadWatch} from './thread-stream';
 
 export interface ComposerActivity {status:string;lines:string[];running:boolean;requestKey?:string}
 
@@ -104,6 +106,6 @@ export class InlineAgentEdit {
       }
       if(phase!=='running')this.finish(phase==='complete'?(this.closedBlock?'Edit complete':this.source?'The edit ended before its closing marker':'Finished without an inline edit'):phase==='error'?'Run failed':'Stopped');
       else this.changed();
-    }catch(error){this.finish(error instanceof Error?error.message:String(error));}
+    }catch(error){this.finish(errorText(error));}
   }
 }

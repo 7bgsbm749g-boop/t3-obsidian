@@ -24,7 +24,7 @@ import {connectAgentFiles,connectCommandFiles,connectDiagnosticFiles} from '../n
 import {CheckedNoteEdits,isNoteEditCommand,checkedStageDraft,checkMoveSource,type EditSnapshot} from '../notes/checked-note-edits';
 import {acquireT3UnaryRpc,connectT3Rpc,T3RpcError,T3UnaryRpcOwner,type T3Api} from '../connection/t3-rpc';
 import {ThreadDisplays,isThreadCommand,type ThreadDisplayResult} from '../conversations/thread-displays';
-import type {ThreadTarget as EventTarget} from '../conversations/thread-display';
+import type {ThreadTarget} from '../conversations/thread-display';
 import {readPrivateStorageRoute} from '../storage/private-storage';
 import * as cmState from '@codemirror/state';
 import {loadQuestionRecords} from '../interaction/question-controller';
@@ -33,7 +33,7 @@ import {readThreadList} from '../connection/wire-readers';
 import {nativeHost} from '../shared/native-host';
 import {readThreadSnapshot,type NormalizedThread} from '../connection/wire-types';
 import {workspaceDocument,watchWorkspaceDocuments} from '../ui/workspace-documents';
-import {isRecord,jsonClone,parseJson} from '../shared/values';
+import {errorText as message,isRecord,jsonClone,parseJson} from '../shared/values';
 import {scheduleTimeout as setTimeout,cancelTimeout as clearTimeout} from '../shared/clock';
 import {SendPreviews} from '../responses/send-preview';
 import {savedToDisplay} from '../responses/native-response-projection';
@@ -73,13 +73,13 @@ import {installSubagentLinks} from '../responses/response-subagents';
 import {isT3MessageId} from '../connection/t3-message-id';
 import {ProjectDiscovery,type ProjectSource,type ProjectSnapshot} from '../projects/project-discovery';
 import {composerFeedback} from '../conversations/composer-feedback';
-import {readComposerSettings,composerModels} from '../conversations/composer-models';
+import {readComposerSettings,composerModels,searchWorkspaceFiles} from '../conversations/composer-models';
 import {resolveNewThreadModel} from '../conversations/model-defaults';
 import {resolveJobOptions,type ResolvedJobOptions} from '../conversations/job-options';
 import {intermediateMode,installResponsePresentation,finalAnswerFormat,type FinalAnswerFormat,type IntermediateMode} from '../responses/response-presentation';
 import {installActivityShine} from '../ui/activity-shine';
 import {activityLeafPath,decorateActivityTabs,decorateMobileActivityTabs,type ActivityLeaf} from '../ui/activity-titles';
-import {applyThreadItem,quoteResponse} from '../conversations/inline-thread';
+import {snapshotState,quoteResponse} from '../conversations/inline-thread';
 import {readInlineSnapshot,watchThread,type ThreadAccess} from '../conversations/thread-stream';
 import {isRecoveryCommand} from '../responses/recovery-command';
 import {abortableRead,requestAborted} from '../connection/t3-api';
@@ -88,7 +88,7 @@ import {attachAllImportRuns,importRuns,importBindingId,importFollowId,runImportR
 import {renderRunImportPreview} from '../conversations/run-import-preview';
 import {findRunImport,runImportReceipt} from '../conversations/run-import-receipt';
 import {openRunImport,ImportStreamsModal,openResponseCatchUp} from '../conversations/run-import-ui';
-import {noteCatchUpThreads,catchUpRuns,catchUpThreadKey,type CatchUpThread} from '../conversations/response-catch-up';
+import {noteCatchUpThreads,catchUpRuns,catchUpThreadKey,requestMessageIds,type CatchUpThread} from '../conversations/response-catch-up';
 import {type InlineThreadState} from '../conversations/inline-thread';
 import {nativeResponses} from '../responses/native-response-manager';
 import {editorStream} from '../responses/editor-stream';
@@ -827,7 +827,7 @@ export default class SendToT3 extends Plugin {
     this.app.workspace.onLayoutReady(()=>{
       if(this.stopped)return;
       this.refreshProjectsInBackground(true);
-      this.settlementEvents=new ThreadSettlementEvents(async job=>this.inlineThreadAccess(job.connection.environmentId??await this.localInlineEnvironment()),job=>this.monitorSettlement(job),()=>this.stopped||this.busy,error=>logFailure('thread.settlement.failed',error));
+      this.settlementEvents=new ThreadSettlementEvents(async job=>this.inlineThreadAccess(job.connection.environmentId??await this.localInlineEnvironment()),job=>this.monitorSettlement(job),()=>this.stopped||this.busy);
       this.syncSettlementEvents();void this.syncThreadVisibility(true);
       const recover=()=>{if(!this.stopped){this.commandRetries.clear();this.prepareConnectionRenewal();this.settlementEvents?.reconnect();void this.syncThreadVisibility(true);}};
       if(typeof document.addEventListener==='function')this.registerDomEvent(document,'visibilitychange',()=>{if(!document.hidden)recover();});
@@ -1065,10 +1065,10 @@ export default class SendToT3 extends Plugin {
     }catch{/* Notes, authentication, and Sync are retried on the next refresh. */}finally{this.refreshingQuestions=false;}
   }
 
-  private async eventThread(target:EventTarget){
+  private async eventThread(target:ThreadTarget){
     return (await this.eventThreadSnapshot(target)).thread;
   }
-  private async eventThreadSnapshot(target:EventTarget){
+  private async eventThreadSnapshot(target:ThreadTarget){
     const access=await this.inlineThreadAccess(target.environmentId);
     const snapshot=await readInlineSnapshot(access,target.threadId,target.projectId,undefined,true),thread=snapshot.thread;
     if(!thread||thread.id!==target.threadId||thread.projectId!==target.projectId||thread.deletedAt||thread.archivedAt)throw Error('The subscribing thread is unavailable in its original project.');
@@ -1076,9 +1076,9 @@ export default class SendToT3 extends Plugin {
   }
 
 
-  private async displayResponseBindings(target:EventTarget){
+  private async displayResponseBindings(target:ThreadTarget){
     return responseBindingRequests(this.settings.responseBindings??{}).filter(request=>request.threadId===target.threadId&&request.projectId===target.projectId&&request.threadEnvironmentId===target.environmentId).map(request=>({
-      id:request.id,path:request.notePath,messageIds:[request.messageId,...(request.localMessageId?[request.localMessageId]:[]),...request.localSteering?.map(input=>input.messageId)??[]],
+      id:request.id,path:request.notePath,messageIds:requestMessageIds(request),
       turnIds:[...(request.importTurn?[request.importTurn.turnId]:[]),...this.deviceInline?.cachedResponse(request.id)?.record.state?.turnIds??[]]
     }));
   }
@@ -1198,7 +1198,6 @@ export default class SendToT3 extends Plugin {
     const folder=this.app.vault.getAbstractFileByPath(gesture.path);
     return folder instanceof TFolder?folder:file;
   }
-  paletteChatStatus(){return this.paletteChat?.status??'unavailable';}
   private inboxNotes(){
     const responses=this.deviceInline?.explorerResponses()??[],known=new Set(responses.map(response=>response.id));
     return inboxNotes(responseBindingRequests(this.settings.responseBindings??{}),[...responses,...(this.inlineChat?.explorerResponses()??[]).filter(response=>!known.has(response.id))],this.inboxIndicators,this.settings.noteInbox??{},this.settings.vaultId,path=>this.app.vault.getAbstractFileByPath(path) instanceof TFile);
@@ -1318,11 +1317,6 @@ export default class SendToT3 extends Plugin {
     if(!environmentId)return;
     return {kind:'thread',title:file.basename,threadId:source.threadId,projectId:source.projectId,environmentId};
   }
-  private chatNote():{path:string;absolutePath?:string}|undefined {
-    const file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file??this.app.workspace.getActiveFile();
-    if(!file||file.extension.toLowerCase()!=='md')return;
-    return this.noteContext(file);
-  }
   private localVaultPath(path=''){
     const adapter=this.app.vault.adapter;if(Platform.isMobile||!(adapter instanceof FileSystemAdapter))return;
     const root=adapter.getBasePath(),separator=root.includes('\\')&&!root.includes('/')?'\\':'/';
@@ -1348,9 +1342,9 @@ export default class SendToT3 extends Plugin {
   private async assertNoteMode(notePath:string|undefined,target:ModeThread,destinations:string[]=[]){
     if(threadNoteMode(this.settings.threadNoteMode)!=='one-to-one')return;
     if(!target.environmentId&&!target.connectionId)target={...target,environmentId:await this.localInlineEnvironment()};
-    assertThreadNoteMode('one-to-one',this.modeRelations(!target.connectionId?target.environmentId:undefined),notePath,target,destinations);
+    assertThreadNoteMode(this.modeRelations(!target.connectionId?target.environmentId:undefined),notePath,target,destinations);
   }
-  private async confirmModeRelation(target:EventTarget,paths:string[]){
+  private async confirmModeRelation(target:ThreadTarget,paths:string[]){
     if(threadNoteMode(this.settings.threadNoteMode)!=='one-to-one'||!paths.length)return;
     await this.assertNoteMode(undefined,target,paths);
     if(paths.every(path=>this.noteThread(path)))return;
@@ -1373,7 +1367,7 @@ export default class SendToT3 extends Plugin {
     if(threadNoteMode(this.settings.threadNoteMode)!=='one-to-one')return threads;
     const connection=this.connection(project);
     if(!connection.environmentId&&!connection.connectionId)connection.environmentId=await this.localInlineEnvironment();
-    return threads.filter(thread=>{try{assertThreadNoteMode('one-to-one',this.modeRelations(),path,{...connection,projectId:project.id,threadId:thread.id});return true;}catch{return false;}});
+    return threads.filter(thread=>{try{assertThreadNoteMode(this.modeRelations(),path,{...connection,projectId:project.id,threadId:thread.id});return true;}catch{return false;}});
   }
   /** Retain provenance before native note IO. Publish it with the completion
    * receipt, or on the existing settings tick if that final write is refused. */
@@ -1455,7 +1449,7 @@ export default class SendToT3 extends Plugin {
         const staged=loadSmartSend({version:1,notes:this.smartData().notes});
         await readImportAccess(()=>this.inlineThreadAccess(source.environment),async access=>{
           const snapshot=await readInlineSnapshot(access,source.thread,source.project,undefined,true,false,undefined,signal);
-          const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
+          const state=snapshotState(snapshot);
           for(const message of state.messages){
             requestAborted(signal);
             if(message.role!=='assistant'||message.streaming||!message.text.trim())continue;
@@ -1537,7 +1531,7 @@ export default class SendToT3 extends Plugin {
         await transport.send(running.target,text,randomId(),randomId(),{context:options?.context,delivery:{intent:'steer',mode:{type:'steer_active',targetRunId:running.edit.turnId}}});return;
       }
       const route={threadId:destination?.threadId,responseId:destination?.responseId,expectedProjectKey:destination?.projectKey,projectOverrideKey:key,newThread,jobOptions:options};
-      if(options?.providerCommand)return newThread?base.sendToNew(text,key,()=>options):base.sendChat(text,key,()=>options,undefined,destination);
+      if(options?.providerCommand)return newThread?base.sendToNew(text,key,()=>options):base.sendChat(text,key,()=>options,destination);
       if(options?.inline.enabled!==false){
         const selected=context?.canonicalAnchor?.text??selection;
         return this.sendResolvedChat(selected?'Selected text:\n'+selected+'\n\n'+text:text,this.noteContext(file),context?{...context,initialQuestion:text}:undefined,true,route);
@@ -1565,7 +1559,7 @@ export default class SendToT3 extends Plugin {
       composerActivity:()=>this.agentEdits.get(file)?.edit.activity,
       acceptedDestination:()=>{const run=this.agentEdits.get(file)?.target,previous=run&&this.previousNoteThread(file.path,run.threadId);return run&&previous?{threadId:run.threadId,projectKey:projectKey(this.projectForNoteThread(previous)),label:run.title}:undefined;},
 
-      sendChat:(text,key,resolve,_back,destination)=>send(text,key,resolve?.(),destination),
+      sendChat:(text,key,resolve,destination)=>send(text,key,resolve?.(),destination),
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
     });
     this.composerPanel=new SendComposer(this.app,host,this.localDraft());this.composerPanel.open();
@@ -1656,7 +1650,7 @@ export default class SendToT3 extends Plugin {
       draftChanged:text=>this.app.saveLocalStorage(this.chatDraftKey,text),
       beginSend:options=>this.previewSend(file.path,captured,insertion,options.inline.enabled),
       hasNewContent:destination=>selection.trim()?Promise.resolve(true):this.hasSmartContent(file,destination,captured),
-      sendChat:(text,key,resolve,_back,destination)=>send(text,key,resolve?.(),destination),
+      sendChat:(text,key,resolve,destination)=>send(text,key,resolve?.(),destination),
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
     });
   }
@@ -1698,7 +1692,7 @@ export default class SendToT3 extends Plugin {
       },
       preview:async(project,thread,run,el,child,signal)=>{
         if(!run.preview&&run.turnId)run.preview=await read(project,(access,environmentId)=>readImportPreview(access,thread.id,project.id,run,environmentId,signal),signal);
-        if(!signal.aborted)await renderRunImportPreview(this.app,run,el,child,signal,this.htmlResults);
+        await renderRunImportPreview(this.app,run,el,child,signal,this.htmlResults);
       },
       attach:(project,thread,run,follow)=>this.importRun(file.path,project,thread.id,run.messageId,follow,insertion,catalogs.get(run)),
       attachAll:async(project,thread,runs,follow)=>{
@@ -1796,7 +1790,7 @@ export default class SendToT3 extends Plugin {
     const turn=snapshot.thread.turns?.[selected.turnId]??(snapshot.thread.latestTurn?.turnId===selected.turnId?snapshot.thread.latestTurn:undefined);
     if(typeof turn?.messageId==='string'?turn.messageId!==messageId:!snapshot.thread.messages.some(message=>message.id===messageId&&message.role==='user'&&message.turnId===selected.turnId))throw Error('The selected run no longer belongs to this source prompt.');
     if(snapshot.thread.deletedAt||snapshot.thread.archivedAt)throw Error('This source thread is no longer available.');
-    const selectedState=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
+    const selectedState=snapshotState(snapshot);
     return {source,snapshot,...importHistoryState(index,selectedState,messageId),title:String(snapshot.thread.title??'T3 response').slice(0,200)};
   }
   /** Attach without sending input, then use the imported thread for later sends. */
@@ -1820,7 +1814,7 @@ export default class SendToT3 extends Plugin {
       const id=previous?.bindingId??importBindingId(history.source,messageId,notePath),host=await this.localResponseTarget({project,connection:this.connection(project)} as Request);
       const policy=resolveJobOptions(this.settings.inlineStreaming).inline;
       const prompt=history.state.messages.find(message=>message.id===messageId)!;
-      const request:ResponseRequest={version:4,id,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath,threadId,messageId,projectId:project.id,threadEnvironmentId:history.source.environmentId,createdAt:run.createdAt,threadTitle:history.title,independent:true,importTurn:run.turn,initialInput:isT3MessageId(messageId)?{messageId,text:prompt.text,label:incomingLabel(prompt)}:undefined,initialHash:initialRegion(id).bodyHash,keepIntermediate:policy.intermediateMode!=='remove',intermediateMode:policy.intermediateMode,finalAnswerFormat:policy.finalAnswerFormat};
+      const request:ResponseRequest={version:4,id,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath,threadId,messageId,projectId:project.id,threadEnvironmentId:history.source.environmentId,createdAt:run.createdAt,threadTitle:history.title,independent:true,importTurn:run.turn,initialInput:isT3MessageId(messageId)?{messageId,text:prompt.text,label:incomingLabel(prompt)}:undefined,initialHash:initialRegion(id).bodyHash,keepIntermediate:true,intermediateMode:policy.intermediateMode,finalAnswerFormat:policy.finalAnswerFormat};
       const io=deviceNoteIO(this.app),receipt=runImportReceipt({version:1,bindingId:id,...history.source,messageId,runId:run.turnId});
       const inserted=await editorStream(request,notePath,{...io,updateNote:(path,change,allowed)=>io.updateNote(path,current=>{const next=change(current);return findRunImport(next,history.source,messageId)?next:next+(next.endsWith('\n')?'':'\n')+receipt+'\n';},allowed)},()=>!this.stopped,id,insertion??undefined);
       await this.deviceInline.register(inserted,history.snapshot);
@@ -1856,11 +1850,6 @@ export default class SendToT3 extends Plugin {
       await this.send(file,project,{threadId,newThread,projectOverrideKey:overrideKey,folderPicker:Boolean(expectedProjectKey),folderLink:link,jobOptions,throwOnError:true,insertion,preparation});
     }finally{finishPreview?.();finishPreparing();}
   }
-  openChat(prompt?:string,showSelector=false){
-    const view=this.app.workspace.getActiveViewOfType(MarkdownView);
-    if(view?.file&&view.editor){if(prompt===undefined)return this.openAsk(view.file,view.editor.getSelection(),{view,editor:view.editor},showSelector);return this.openManualAction(view.file,prompt,view.editor.getSelection(),{view,editor:view.editor},showSelector);}
-    return this.openChatWithNote(this.chatNote(),prompt,view?.file&&view.editor?{view,editor:view.editor}:undefined,false,showSelector);
-  }
   private capturePaletteSource(){
     const file=this.app.workspace.getActiveFile();
     if(!file||file.extension.toLowerCase()!=='md')return;
@@ -1881,7 +1870,7 @@ export default class SendToT3 extends Plugin {
   private async openManualAction(file:TFile,prompt:string,selection:string,captured?:EditorChatContext,showSelector=false,route?:{key?:string;options?:ResolvedJobOptions;destination?:ChatDestination;newThread:boolean}){
     if(!route&&showSelector){new NoteSendDestination(this.app,this.noteComposerHost(file,selection,captured),prompt).open();return;}
     if(!prompt.trim()&&!selection.trim()){
-      return this.openNoteSend(file,showSelector,captured?.insertion);
+      return this.openNoteSend(file,false,captured?.insertion);
     }
     const active=this.app.workspace.getActiveViewOfType(MarkdownView);
     const view=captured?.view??(active?.file?.path===file.path?active:undefined);
@@ -1915,7 +1904,7 @@ export default class SendToT3 extends Plugin {
     }else if(!context&&selected)throw Error('Open the source note before sending its selection.');
     const question=selected&&prompt.trim()?`Selected text:\n${canonicalSelected}\n\n**USER ASKS:**\n${prompt}`:selected?canonicalSelected:prompt;
     if(route)return this.sendResolvedChat(route.options?.providerCommand?prompt:question,this.noteContext(file),context,true,{threadId:route.destination?.threadId,responseId:route.destination?.responseId,expectedProjectKey:route.destination?.projectKey,projectOverrideKey:route.key,newThread:route.newThread,jobOptions:route.options});
-    return await this.openChatWithNote(this.noteContext(file),question,context,true,showSelector);
+    return await this.openChatWithNote(this.noteContext(file),question,context);
   }
   private openEditorChat(selection:string,file:TFile,context:EditorChatContext,showSelector=false){
     return this.openAsk(file,selection,context,showSelector);
@@ -2049,10 +2038,7 @@ export default class SendToT3 extends Plugin {
         const target=await this.existingTarget(note?.path,destination?.projectKey??key);
         if(!target)throw Error('Choose a project to search workspace files.');
         const connection=this.connection(target.project),access=await this.inlineThreadAccess(connection.environmentId??await this.localInlineEnvironment());
-        const rpc=await acquireT3UnaryRpc(access.api,access.origin);try{
-          const result=await rpc.call('projects.searchEntries',{cwd:target.project.workspaceRoot,query:query.slice(0,256),limit:100,kind:'file'});
-          return isRecord(result)&&Array.isArray(result.entries)?result.entries.flatMap(row=>isRecord(row)&&typeof row.path==='string'?[row.path]:[]):[];
-        }finally{rpc.close();}
+        return searchWorkspaceFiles(access,target.project.workspaceRoot,query);
       },
       getModels:async(key,destination)=>{
         const folderDraft=isNewProjectKey(key),machine=newProjectMachine(key);
@@ -2082,7 +2068,7 @@ export default class SendToT3 extends Plugin {
         return [{key:NEW_FOLDER_PROJECT,label:'New project…'},{key:noProject,label:this.noProjectLabel(noProject)},...this.vaultMachines().filter(item=>item.environmentId!==machine).map(item=>({key:noProjectKey(item.id),label:`No project · ${item.name}`})),...this.projects().filter(project=>!this.isNoProject(project)).map(project=>({key:projectKey(project),label:this.projectChoiceLabel(project)}))];
       },
       getDefaultThread:key=>!key||canonicalKey(key)===rememberedKey?remembered?.threadId:undefined,
-      getAlternativeProjectKey:key=>key??(responseId?rememberedKey??this.responseProjectKey(responseId):selectedKey),
+      getAlternativeProjectKey:()=>responseId?rememberedKey??this.responseProjectKey(responseId):selectedKey,
       getDefaultDestination:async(key,signal)=>{
         try{
           const hosted=responseId?await this.steeringDestination(responseId,signal):undefined;
@@ -2111,19 +2097,19 @@ export default class SendToT3 extends Plugin {
       },
     };
   }
-  private async openChatWithNote(note:{path:string;absolutePath?:string}|undefined,prompt?:string,inline?:EditorChatContext,answerOnly=false,showSelector=false){
+  private async openChatWithNote(note:{path:string;absolutePath?:string}|undefined,prompt:string,inline?:EditorChatContext){
     // Generated text is captured context, never a source to move. Classify it
     // before the chooser/network waits: streaming may replace its surroundings.
     if(inline?.anchor)inline=this.canonicalChatContext(inline);
-    const send=(text:string,options:{preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions})=>this.sendResolvedChat(text,note,inline,answerOnly,options);
+    const send=(text:string,options:{preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions})=>this.sendResolvedChat(text,note,inline,true,options);
     if(note&&!scopedSend(inline,prompt))this.preUploadNote(note.path,inline?.view);
     const host:ChatHost=this.withSendAvailability({...this.destinationContext(note,inline),
       beginSend:options=>this.previewSend(note?.path,inline,undefined,options.inline.enabled),
       hasNewContent:note?(destination)=>this.hasSmartContent(this.app.vault.getFileByPath(note.path)!,destination,inline):undefined,
-      sendChat:(text,key,resolve,_back,destination)=>send(text,{preparation:destination?.preparation,threadId:destination?.threadId,responseId:destination?.responseId,expectedProjectKey:destination?.projectKey,projectOverrideKey:key,jobOptions:resolve?.()}),
+      sendChat:(text,key,resolve,destination)=>send(text,{preparation:destination?.preparation,threadId:destination?.threadId,responseId:destination?.responseId,expectedProjectKey:destination?.projectKey,projectOverrideKey:key,jobOptions:resolve?.()}),
       sendToNew:(text,key,resolve)=>send(text,{newThread:true,projectOverrideKey:key??NO_PROJECT,jobOptions:resolve?.()}),
     });
-    return openChatFlow(this.app,host,prompt,showSelector);
+    return openChatFlow(host,prompt);
   }
   private commandSendSelector(view:MarkdownView|MarkdownFileInfo){
     const app=this.app as App&{hotkeyManager?:{customKeys?:Record<string,import('obsidian').Hotkey[]>;getHotkeys?:(id:string)=>import('obsidian').Hotkey[]}};
@@ -2211,7 +2197,7 @@ export default class SendToT3 extends Plugin {
 
     }
     const policy=hosted?.record.request??job!;
-    const jobOptions=resolveJobOptions({enabled:true,intermediateMode:policy.intermediateMode,keepIntermediate:policy.keepIntermediate,finalAnswerFormat:policy.finalAnswerFormat},{modelSelection:options?.jobOptions?.modelSelection,interactionMode:options?.jobOptions?.interactionMode,context:options?.jobOptions?.context});
+    const jobOptions=resolveJobOptions({enabled:true,finalAnswerFormat:policy.finalAnswerFormat},{modelSelection:options?.jobOptions?.modelSelection,interactionMode:options?.jobOptions?.interactionMode,context:options?.jobOptions?.context});
     await this.sendChat(prompt,note,{preparation:this.titlePreparation(connection,current),threadId,responseId:id,projectOverrideKey:key,jobOptions,sourceContext:context,onPrepared:(request,input)=>{
       logEvent('steering.prepared',{jobId:id,requestId:request.id,messageId:commandId(request.id,'message'),threadId,projectId});
       if(request.inlineSteering?.jobId!==id)throw Error('This response no longer owns the active turn. Reopen the chooser before sending.');
@@ -2541,7 +2527,7 @@ export default class SendToT3 extends Plugin {
       validateRelation:(target,paths)=>this.assertNoteMode(undefined,target,paths),confirmRelation:(target,paths)=>this.confirmModeRelation(target,paths),
       validateDestination:async path=>{const text=await deviceNoteIO(this.app).readNote(path);if(text===undefined)throw Error('Destination note unavailable.');endInsertionOffset(text);},
       responseBindings:target=>this.displayResponseBindings(target),
-      readThread:async target=>{const snapshot=await this.eventThreadSnapshot(target);return applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;},
+      readThread:async target=>snapshotState(await this.eventThreadSnapshot(target)),
       prepareDisplay:async(display,destination,input)=>{const host=await this.inlineHostTarget(),id=commandId(display.id,`response:${input.id}:${destination.id}`);return {localOnly:true,nativeProjection:true,responseContainer:true,destinationSection:destination.section,version:4,finalAnswerFormat:finalAnswerFormat(this.settings.inlineStreaming.finalAnswerFormat),independent:true,id,initialInput:{messageId:input.id,text:input.text,label:incomingLabel(input)},initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath:destination.path,threadId:display.threadId,messageId:input.id,projectId:display.projectId,threadEnvironmentId:display.environmentId,initialHash:initialRegion(id,{messageId:input.id,text:input.text,label:incomingLabel(input)},undefined,'collapse',{startedAt:input.createdAt??display.createdAt}).bodyHash,createdAt:input.createdAt??display.createdAt,keepIntermediate:true,intermediateMode:'collapse'};},
       attachDisplay:async(request,path)=>{
         if(this.stopped||!this.deviceInline)throw Error('The reply client is unavailable.');
@@ -3459,7 +3445,7 @@ export default class SendToT3 extends Plugin {
     }
     const policy=target.hosted?.record.request??target.job!;
     // Keep execution choices; only display policy belongs to the running response.
-    request.jobOptions=resolveJobOptions({enabled:true,intermediateMode:policy.intermediateMode,keepIntermediate:policy.keepIntermediate,finalAnswerFormat:policy.finalAnswerFormat},{...request.jobOptions,inline:undefined});
+    request.jobOptions=resolveJobOptions({enabled:true,finalAnswerFormat:policy.finalAnswerFormat},{...request.jobOptions,inline:undefined});
     const destination={jobId:target.id,...(target.hosted?{host:target.hosted.host}:{}),notePath:path};
     const activeTurnId=thread.session?.activeTurnId??thread.latestTurn?.turnId;
     if(!activeTurnId)throw Error('The active response has no exact turn binding. Wait before sending again.');
@@ -3476,7 +3462,7 @@ export default class SendToT3 extends Plugin {
     const policy=request.jobOptions?.inline??resolveJobOptions(this.settings.inlineStreaming).inline;
     const io=deviceNoteIO(this.app),host=await this.localResponseTarget(request);
     for(const path of destinations){const document=await io.readNote(path);if(document===undefined)throw Error(`Destination note unavailable: ${path}`);if(insertion&&path===sourcePath&&!destinationSection)resolveCursorInsertion(document,insertion);else endInsertionOffset(document);}
-    const source:ResponseRequest={destinationSection,localOnly:true,nativeProjection:true,responseContainer:true,version:4,finalAnswerFormat:policy.finalAnswerFormat,independent:true,threadTitle:request.title,id:request.id,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath:destinations[0],threadId:request.threadId??commandId(request.id,'thread'),messageId:commandId(request.id,'message'),projectId:request.project.id,threadEnvironmentId:request.connection.environmentId??await this.localInlineEnvironment(),initialHash:initialRegion(request.id).bodyHash,createdAt:startedAt??new Date().toISOString(),keepIntermediate:policy.intermediateMode!=='remove',intermediateMode:policy.intermediateMode};
+    const source:ResponseRequest={destinationSection,localOnly:true,nativeProjection:true,responseContainer:true,version:4,finalAnswerFormat:policy.finalAnswerFormat,independent:true,threadTitle:request.title,id:request.id,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath:destinations[0],threadId:request.threadId??commandId(request.id,'thread'),messageId:commandId(request.id,'message'),projectId:request.project.id,threadEnvironmentId:request.connection.environmentId??await this.localInlineEnvironment(),initialHash:initialRegion(request.id).bodyHash,createdAt:startedAt??new Date().toISOString(),keepIntermediate:true,intermediateMode:policy.intermediateMode};
     request.inlineBindings=[];
     const fresh:string[]=[];
     for(const path of destinations)if(input===undefined||!await this.prepareNoteSteering(request,path,input,undefined,undefined,path===sourcePath?steeringSource:undefined))fresh.push(path);
@@ -3560,7 +3546,7 @@ export default class SendToT3 extends Plugin {
     const inlineJobId=request.inlineSteering?.jobId??request.inlineFollow?.jobId??(request.inlineHost||this.inlineChat?.find(request.id)?request.id:undefined);
     const inlineHost=request.inlineSteering?.host??request.inlineFollow?.host??request.inlineHost?.host;
     this.settings.settlementJobs.push({requestId:request.id,messageId:commandId(request.id,'message'),threadId,projectId:request.project.id,connection:{...request.connection},
-      ...(request.inlineHost?.localOnly?{inlineLocal:true as const,inlineNotePath:request.inlineHost.notePath}:{}),...(inlineJobId?{inlineJobId:request.inlineHost?.id??inlineJobId}:{}),...(request.inlineBindings?{inlineBindings:request.inlineBindings.map(binding=>({id:binding.id,host:binding.host,notePath:binding.notePath}))}:{}),...(inlineHost?{inlineHost,inlineVersion:(request.inlineHost?.version??2) as 1|2|3}:{})});
+      ...(request.inlineHost?.localOnly?{inlineLocal:true as const,inlineNotePath:request.inlineHost.notePath}:{}),...(inlineJobId?{inlineJobId:request.inlineHost?.id??inlineJobId}:{}),...(request.inlineBindings?{inlineBindings:request.inlineBindings.map(binding=>({id:binding.id,host:binding.host,notePath:binding.notePath}))}:{}),...(inlineHost?{inlineHost}:{})});
   }
   rememberStarted(request:Request,threadId:string) {
     if(request.smartSend)confirmSmartSend(this.smartData(),request.id,smartDestination(request.connection.environmentId??request.connection.connectionId??'local',request.project.id,threadId),request.smartSend);
@@ -3820,7 +3806,6 @@ function randomId():string {
   const bytes=crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;
   const hex=Buffer.from(bytes).toString('hex');return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
 }
-function message(e:unknown) {return e instanceof Error ? e.message : String(e);}
 function unsavedMessage(e:unknown){return message(e).replace(/\s*Retry the saved request(?: if sending| with its original ID)?\./g,'');}
 class ExistingThreadModal extends FuzzySuggestModal<ThreadChoice>{
   constructor(app:App,private threads:ThreadChoice[],private choose:(thread:ThreadChoice)=>Promise<void>,placeholder='Send note to an existing thread',empty='No existing threads in this linked project. Use Send to new thread.',private back?:()=>void){super(app);this.setPlaceholder(placeholder);this.emptyStateText=empty;}

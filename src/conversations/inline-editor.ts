@@ -1,5 +1,4 @@
-import * as cmView from '@codemirror/view';
-import type {EditorView} from '@codemirror/view';
+import {EditorView} from '@codemirror/view';
 import type {Editor} from 'obsidian';
 
 /** Obsidian's replaceRange forces the cursor into view. Background response
@@ -19,7 +18,6 @@ export function replaceInlineEditorText(editor:Editor,text:string,from:number,to
         if(coords&&coords.top>=bounds.top&&coords.bottom<=bounds.bottom){anchor=line.from;top=coords.top;break;}
       }
     }
-    const {EditorView}=cmView;
     const effects=anchor!==undefined&&top!==undefined&&cm.scrollDOM
       ?EditorView.scrollIntoView(anchor+text.length-(to-from),{y:'start',yMargin:top-cm.scrollDOM.getBoundingClientRect().top})
       :undefined;

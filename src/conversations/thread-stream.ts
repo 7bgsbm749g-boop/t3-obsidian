@@ -1,19 +1,17 @@
 import {abortableRead,requestAborted} from '../connection/t3-api';
 import type {ThreadStreamItem} from '../connection/thread-events';
-export type {ThreadStreamItem} from '../connection/thread-events';
 import {parseJson,isRecord} from '../shared/values';
 import {readThreadSnapshot,type ThreadSnapshot} from '../connection/wire-types';
 import {cancelTimeout as clearTimeout,scheduleTimeout as setTimeout} from '../shared/clock';
 import {logEvent,diagnosticEnabled} from '../app/diagnostics';
 import {contentHash} from '../responses/completion';
-import {applyThreadItem,turnForMessage,type InlineThreadState} from './inline-thread';
-import {T3_PROTOCOL_VERSION,normalizeV2StreamItem,normalizeV2Snapshot} from '../connection/orchestration-v2';
+import {snapshotState,turnForMessage,type InlineThreadState} from './inline-thread';
+import {socketUrl,normalizeV2StreamItem,normalizeV2Snapshot} from '../connection/orchestration-v2';
 import {readWorktreeSetup,workspacePreparation} from '../projects/worktree-setup';
 import type {T3Api} from '../connection/t3-rpc';
 import {T3HttpError} from './thread-access-cache';
 
 export interface ThreadAccess {origin:string;api:T3Api;expiresAt?:number;diagnosticRoute?:{routeId:string;environmentId:string;routeKind:'local'|'remote'}}
-export type ThreadAccessFactory=()=>Promise<ThreadAccess>;
 export interface ThreadStreamCallbacks {item:(item:ThreadStreamItem)=>void;reconnecting:(error:Error)=>void}
 export interface ThreadWatch {stop():void;refresh?(read?:boolean,acknowledgement?:string):void}
 /** Only a missing exact snapshot can be a pending creation, never a transport failure. */
@@ -21,10 +19,10 @@ export class PendingThreadError extends Error {
   constructor(readonly threadId:string){super('Waiting for the requested T3 thread.');}
 }
 export interface InlineHistoryTargets {messageIds:string[];turnIds:string[];recoveryVersion?:string}
-export interface StreamDiagnosticContext {role?:'response'|'host'|'shared-response';bindingId?:string;environmentId?:string;projectId?:string;messageId?:string;turnId?:string}
+interface StreamDiagnosticContext {role?:'response'|'host'|'shared-response';bindingId?:string;environmentId?:string;projectId?:string;messageId?:string;turnId?:string}
 let streamMonitors=0;
 
-export function needsInlineHistory(state:InlineThreadState,targets:InlineHistoryTargets):boolean {
+function needsInlineHistory(state:InlineThreadState,targets:InlineHistoryTargets):boolean {
   return state.historyComplete===false&&(targets.messageIds.some(id=>!turnForMessage(state,id))||targets.turnIds.some(id=>id!==state.latestTurn?.turnId));
 }
 
@@ -40,54 +38,19 @@ export async function readInlineSnapshot(access:ThreadAccess,threadId:string,pro
     const raw=await abortableRead(access.api(`/api/orchestration/threads/${encodeURIComponent(threadId)}?${all?'':'turnLimit=20'}${importOnly?'&importRuns=true':''}${importRunId?'&importRunId='+encodeURIComponent(importRunId):''}`,undefined,{signal,...(!full&&!importOnly&&!importRunId?{deferHistoricalDetails:currentTargets()??{messageIds:[],turnIds:[]}}:{}),...(all&&typeof targets==='function'?{continueHistory:current}:{})}),signal).catch((error:unknown)=>{if(error instanceof T3HttpError&&error.status===404)throw new PendingThreadError(threadId);throw error;});
     requestAborted(signal);
     const snapshot=readThreadSnapshot(normalizeV2Snapshot(raw));
-    if(snapshot?.thread?.id!==threadId||projectId&&snapshot.thread.projectId!==projectId)throw Error('Waiting for the requested T3 thread.');
+    if(snapshot.thread.id!==threadId||projectId&&snapshot.thread.projectId!==projectId)throw Error('Waiting for the requested T3 thread.');
     logEvent('response.source.snapshot',{threadId,fullHistory:all,snapshotSequence:snapshot.snapshotSequence,turns:Object.keys(snapshot.thread.turns??{}).length,messages:snapshot.thread.messages?.length,elapsedMs:Date.now()-started,targets:currentTargets()?.messageIds.length});
     return snapshot;
   };
   const snapshot=await read(full);
   const wanted=currentTargets();
-  if(!full&&current()&&wanted&&needsInlineHistory(applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state,wanted)){logEvent('response.source.history-required',{threadId,targets:wanted.messageIds.length});return read(true);}
+  if(!full&&current()&&wanted&&needsInlineHistory(snapshotState(snapshot),wanted)){logEvent('response.source.history-required',{threadId,targets:wanted.messageIds.length});return read(true);}
   return snapshot;
-}
-
-/** Bounded, one-shot protocol replay for exact start/turn evidence absent from
- * canonical latestTurn. The caller owns lifecycle cancellation; no elapsed
- * deadline, polling loop, or database is involved. */
-export async function readInlineEvents(access:ThreadAccess,threadId:string,afterSequence:number,signal:AbortSignal,makeSocket:(url:string)=>WebSocket=url=>new WebSocket(url)):Promise<ThreadStreamItem[]> {
-  const issued=await access.api('/api/auth/websocket-ticket',{});
-  if(signal.aborted)throw Error('T3 binding recovery canceled.');
-  if(!isRecord(issued)||typeof issued.ticket!=='string'||!issued.ticket)throw Error('T3 did not issue a stream ticket.');
-  const url=new URL('/ws',access.origin);url.protocol=url.protocol==='https:'?'wss:':'ws:';
-  url.searchParams.set('wsTicket',issued.ticket);url.searchParams.set('orchestrationProtocol',String(T3_PROTOCOL_VERSION));
-  return new Promise((resolve,reject)=>{
-    const socket=makeSocket(url.href),items:ThreadStreamItem[]=[];let finished=false;
-    const abort=()=>finish(Error('T3 binding recovery canceled.'));
-    const finish=(error?:Error)=>{if(finished)return;finished=true;signal.removeEventListener('abort',abort);try{socket.send(JSON.stringify({_tag:'Interrupt',requestId:'1'}));}catch{/* The closed socket needs no replay interruption. */}socket.close();error?reject(error):resolve(items);};
-    signal.addEventListener('abort',abort,{once:true});
-    socket.onopen=()=>{if(signal.aborted){abort();return;}access.api.trackConnection?.({get closed(){return finished;}});socket.send(JSON.stringify({_tag:'Request',id:'1',tag:'orchestration.subscribeThread',payload:{threadId,afterSequence,requestCompletionMarker:true,acceptBoundedSnapshot:true,acceptCompactTurnItems:true},headers:[]}));};
-    socket.onmessage=message=>{try{
-      if(typeof message.data!=='string')throw Error('T3 returned an incompatible stream frame.');
-      const decoded=parseJson(message.data);
-      for(const frame of Array.isArray(decoded)?decoded:[decoded]){
-        if(!isRecord(frame))throw Error('Invalid T3 stream frame.');
-        if(frame._tag==='Ping'){socket.send(JSON.stringify({_tag:'Pong'}));continue;}
-        if(frame._tag==='Defect')throw Error('T3 binding replay failed.');
-        if(String(frame.requestId)!=='1')continue;
-        if(frame._tag==='Chunk'){
-          if(!Array.isArray(frame.values))throw Error('Invalid T3 binding replay.');
-          for(const item of frame.values as unknown[]){if(isRecord(item)&&item.kind==='synchronized'){finish();return;}if(items.length>=1001)throw Error('T3 binding replay exceeded its event limit.');items.push(normalizeV2StreamItem(item));}
-          socket.send(JSON.stringify({_tag:'Ack',requestId:'1'}));
-        }else if(frame._tag==='Exit')throw Error('T3 binding replay ended before synchronization.');
-      }
-    }catch(error){finish(error instanceof Error?error:Error(String(error)));}};
-    socket.onerror=()=>finish(Error('T3 binding replay connection failed.'));
-    socket.onclose=()=>{if(!finished)finish(Error('T3 binding replay closed before synchronization.'));};
-  });
 }
 
 /** The Effect RPC stream stays open until stopped. Every reconnect asks for a
  * fresh snapshot, so lost deltas cannot duplicate text or leave a gap. */
-export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,callbacks:ThreadStreamCallbacks,makeSocket:(url:string)=>WebSocket=url=>new WebSocket(url),historyTargets?:()=>InlineHistoryTargets,replay?:{afterSequence:()=>number|undefined;pollSnapshots?:boolean|(()=>boolean);pollImmediately?:boolean;jitter?:boolean;diagnostics?:()=>StreamDiagnosticContext}):ThreadWatch {
+export function watchThread(threadId:string,accessFactory:()=>Promise<ThreadAccess>,callbacks:ThreadStreamCallbacks,makeSocket:(url:string)=>WebSocket=url=>new WebSocket(url),historyTargets?:()=>InlineHistoryTargets,replay?:{afterSequence:()=>number|undefined;pollSnapshots?:boolean|(()=>boolean);pollImmediately?:boolean;jitter?:boolean;diagnostics?:()=>StreamDiagnosticContext}):ThreadWatch {
   let stopped=false,socket:WebSocket|undefined,timer:ReturnType<typeof setTimeout>|undefined,pollTimer:ReturnType<typeof setTimeout>|undefined,attempt=0;
   let access:ThreadAccess|undefined;
   let lastFrameDiagnostic=0;
@@ -121,12 +84,12 @@ export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,ca
       const subscribeSetup=()=>{if(setupWanted&&!setupSubscribed&&socketOpen&&ws){setupSubscribed=true;ws.send(JSON.stringify({_tag:'Request',id:'2',tag:'subscribeWorktreeSetup',payload:{threadId},headers:[]}));}};
       const deliver=(item:ThreadStreamItem,source:'socket'|'snapshot'='socket')=>{
         callbacks.item(item);
-        const sequence=item.kind==='snapshot'?item.snapshot?.snapshotSequence:item.kind==='event'?item.event?.sequence:undefined;
+        const sequence=item.kind==='snapshot'?item.snapshot.snapshotSequence:item.kind==='event'?item.event.sequence:undefined;
         if(typeof sequence==='number'&&Number.isSafeInteger(sequence))state.lastReceivedSequence=Math.max(state.lastReceivedSequence??0,sequence);
         if(item.kind==='event'&&item.event.occurredAt)state.lastEventOccurredAt=item.event.occurredAt;
         state.lastDataAt=Date.now();
         if(source==='socket'&&!state.socketData){state.socketData=true;report(state,'stream.recovered',{cause:state.recoveryAt===undefined?'initial-data':'first-data',recoveryMs:state.recoveryAt===undefined?undefined:Math.max(0,Date.now()-state.recoveryAt),connectMs:Date.now()-state.startedAt});recoveringAt=undefined;}
-        const preparation=item.kind==='snapshot'?item.snapshot?.thread?.activities?.some(a=>a.kind==='response.worktree-setup'):item.kind==='event'&&item.event?.type==='v2.turn-item.updated'&&workspacePreparation(item.event.payload);
+        const preparation=item.kind==='snapshot'?item.snapshot.thread.activities?.some(a=>a.kind==='response.worktree-setup'):item.kind==='event'&&item.event.type==='v2.turn-item.updated'&&workspacePreparation(item.event.payload);
         if(preparation){setupWanted=true;subscribeSetup();}
       };
       const fail=(error:Error,cause:string,fields:Record<string,unknown>={})=>{if(ended||stopped)return;ended=true;state.cause=cause;ws?.close();retry(error,state,cause,fields);};
@@ -144,7 +107,7 @@ export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,ca
         polling=true;const beforeActivity=activityVersion;
         try{
           const snapshot=await readInlineSnapshot(ready,threadId,undefined,historyTargets);
-          if(!stopped&&!ended&&access===ready&&snapshot?.thread){
+          if(!stopped&&!ended&&access===ready){
             // The global snapshot cursor can advance for unrelated threads.
             // Keep only a small digest; still deliver every canonical snapshot
             // so replay cursors and binding evidence continue to advance.
@@ -152,7 +115,7 @@ export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,ca
             pollDelay=beforeActivity===activityVersion&&hash===lastSnapshotHash?Math.min(5000,pollDelay*2):1200;
             lastSnapshotHash=hash;deliver({kind:'snapshot',snapshot},'snapshot');
             if(state.pollFailed){state.pollFailed=false;report(state,'stream.poll.recovered',{cause:'snapshot-read'});}
-          }else pollDelay=1200;
+          }
         }catch(error){pollDelay=1200;if(!stopped&&!ended&&access===ready){if(!state.pollFailed)report(state,'stream.poll.failed',{cause:'snapshot-read',error,socketOpen},'warning');state.pollFailed=true;callbacks.reconnecting(error instanceof Error?error:Error('Cannot read the T3 response.'));}}
         finally{polling=false;if(pollAgain){pollAgain=false;void poll(true);}else schedulePoll(pollDelay);}
       };
@@ -163,9 +126,7 @@ export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,ca
       stage='ticket';const issued=await ready.api('/api/auth/websocket-ticket',{});
       if(stopped||access!==ready)return;
       if(!isRecord(issued)||typeof issued.ticket!=='string'||!issued.ticket)throw Error('T3 did not issue a stream ticket.');
-      const url=new URL('/ws',ready.origin);url.protocol=url.protocol==='https:'?'wss:':'ws:';
-      url.searchParams.set('wsTicket',issued.ticket);url.searchParams.set('orchestrationProtocol',String(T3_PROTOCOL_VERSION));
-      stage='socket-create';const openedSocket=socket=ws=makeSocket(url.href);
+      stage='socket-create';const openedSocket=socket=ws=makeSocket(socketUrl(ready.origin,issued.ticket));
       openedSocket.onopen=()=>{
         if(stopped||ended){openedSocket.close();return;}
         ready.api.trackConnection?.({get closed(){return ended||stopped;}});

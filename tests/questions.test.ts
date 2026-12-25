@@ -12,8 +12,7 @@ const resolved=(requestId=target.requestId)=>({id:'resolved-'+requestId,kind:'us
 test('terminal request IDs cannot reappear after out-of-order events or reconnects',()=>{
   for(const activities of [[opened(),resolved()],[resolved(),opened()]])assert.deepEqual(pendingQuestions(activities),[]);
   const activities=[opened(),resolved('different')];assert.equal(pendingQuestions(activities).length,1);
-  let state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{thread:{messages:[],activities}}}).state;
-  state=applyThreadItem(state,{kind:'event',event:{sequence:3,type:'thread.activity-appended',payload:{activity:resolved()}}}).state;
+  const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{thread:{messages:[],activities:[...activities,resolved()]}}}).state;
   assert.deepEqual(pendingQuestions(state.activities),[]);
   const savedQuestions=state.activities[0].payload?.questions;assert.ok(Array.isArray(savedQuestions));assert.equal((savedQuestions[0] as {id:string}).id,' exact id ');
 });
@@ -34,7 +33,7 @@ test('synced targets round trip punctuation and final responses retain async que
   const request=pendingQuestions([opened(unusual.requestId,'message')])[0],section=renderQuestion(request,unusual);
   assert.deepEqual(questionTargets(section),[unusual]);assert.match(section,/Description/);
   const state={messages:[{id:'final',role:'assistant',turnId:'turn',text:'Done.',streaming:false}],activities:[opened(target.requestId,'message')],latestTurn:{turnId:'turn',state:'completed'}};
-  const final=renderInlineTurn(state,'turn',target.threadId,'complete',false,target.environmentId);
+  const final=renderInlineTurn(state,'turn',target.threadId,'complete','remove',target.environmentId);
   assert.match(final,/Question pending/);assert.match(final,/> Done\./);assert.deepEqual(questionTargets(final),[target]);
   const id='0bf96232-2e70-434a-ae55-5a987387b4b7',initial=initialRegion(id),change=finalizeRegion(initial.text,id,initial.bodyHash,final)!;
   const document=initial.text.slice(0,change.from)+change.text+initial.text.slice(change.to);

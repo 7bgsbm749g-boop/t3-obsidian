@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {watchThread,readInlineEvents,readInlineSnapshot} from '../src/conversations/thread-stream';
+import {watchThread,readInlineSnapshot} from '../src/conversations/thread-stream';
 import {completedSetup,preparationItem} from './fixtures/worktree-setup';
 import {RouteStatus} from '../src/connection/route-status';
 import {EventJournal,configureDiagnostics,connectionDiagnosticPolicy,diagnosticCategory} from '../src/app/diagnostics';
@@ -48,16 +48,6 @@ test('stream-only routes stay active until failure or stop, and reconnect with a
   t.mock.timers.tick(1200);await settle();sockets[1].onopen();assert.equal(status.active('stream-route'),true);
   watcher.stop();assert.equal(status.active('stream-route'),false);
  }finally{watcher.stop();t.mock.timers.reset();}
-});
-
-test('bounded replay connections stop contributing activity after synchronization',async()=>{
- const status=new RouteStatus();let socket:any;
- const api=Object.assign(async()=>({ticket:'synthetic'}),{trackConnection:(connection:any)=>status.track('replay-route',connection)});
- const work=readInlineEvents({origin:'https://fixture',api},'thread',0,new AbortController().signal,()=>(socket={send(){},close(){socket.onclose?.();}}) as unknown as WebSocket);
- for(let n=0;n<12;n++)await Promise.resolve();
- assert.equal(status.active('replay-route'),false);socket.onopen();assert.equal(status.active('replay-route'),true);
- socket.onmessage({data:JSON.stringify({_tag:'Chunk',requestId:'1',values:[{kind:'synchronized'}]})});
- assert.deepEqual(await work,[]);assert.equal(status.active('replay-route'),false);
 });
 
 test('setup uses the native optional subscription, its own cursor, bounded payloads and reconnect',async()=>{
@@ -150,22 +140,6 @@ test('a host with its own canonical poll keeps live/replay streaming without a s
     sockets[0].onclose?.();await new Promise(resolve=>setTimeout(resolve,1150));
     assert.equal(sockets.length,2);assert.deepEqual(paths,['/api/auth/websocket-ticket','/api/auth/websocket-ticket']);assert.equal(items.length,2);
   }finally{watcher.stop();}
-});
-
-test('one-shot binding replay stops at synchronization and cancels a stranded socket without renderer timers',async()=>{
-  for(const cancel of [false,true]){
-    const abort=new AbortController(),sent:any[]=[];let closed=0;
-    class Socket {
-      onopen?:()=>void;onmessage?:(event:any)=>void;onclose?:()=>void;onerror?:()=>void;
-      constructor(){queueMicrotask(()=>this.onopen?.());}
-      send(raw:string){const frame=JSON.parse(raw);sent.push(frame);if(frame.tag==='orchestration.subscribeThread')queueMicrotask(()=>cancel?abort.abort():this.onmessage?.({data:JSON.stringify({_tag:'Chunk',requestId:'1',values:[{kind:'event',event:{sequence:9,type:'v2.unknown',payload:{}}},{kind:'synchronized'}]})}));}
-      close(){closed++;this.onclose?.();}
-    }
-    const work=readInlineEvents({origin:'https://t3.example',api:async()=>({ticket:'test'})},'thread',8,abort.signal,()=>new Socket() as any);
-    if(cancel)await assert.rejects(work,/canceled/);else assert.deepEqual(await work,[{kind:'event',event:{sequence:9,type:'v2.unknown',payload:{}}}]);
-    assert.equal(sent[0].payload.afterSequence,8);assert.equal(sent[0].payload.requestCompletionMarker,true);assert.equal(closed,1);
-    assert.equal(sent.at(-1)._tag,'Interrupt');
-  }
 });
 
 test('quiet canonical polling backs off despite unrelated cursors and recovers missed completion',async t=>{

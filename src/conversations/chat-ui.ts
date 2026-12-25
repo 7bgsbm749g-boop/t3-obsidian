@@ -1,9 +1,8 @@
 import type {ComposerActivity} from './inline-agent-edit';
 import type {ThreadSummary} from './thread-target';
 import {resolveJobOptions,type JobOverrides,type ResolvedJobOptions,type InlineDefaults} from './job-options';
-import {logEvent,logFailure} from '../app/diagnostics';
 import {App, FuzzySuggestModal, Menu, Notice, setIcon} from 'obsidian';
-import {composerModelLabel,type ComposerModel} from './composer-models';
+import {composerModel,composerModelLabel,type ComposerModel} from './composer-models';
 import {ComposerModelPicker} from './composer-model-picker';
 import {ComposerSuggestions} from './composer-suggestions';
 import {setComposerProviderIcon} from './composer-provider';
@@ -12,7 +11,7 @@ import {NoteTabPanel} from '../notes/note-tab-panel';
 import {RequestDeliveryError} from '../app/bridge';
 import {ProjectCreationCancelled} from '../projects/project-create-ui';
 import {abortableRead,cancelledRequest} from '../connection/t3-api';
-
+import {errorText} from '../shared/values';
 
 /** Display/preparation evidence only. Dispatch always reads authoritative control. */
 export interface SendPreparation {connectionId?:string;environmentId?:string;thread:Pick<ThreadSummary,'id'|'projectId'|'title'|'archivedAt'|'deletedAt'>}
@@ -23,7 +22,6 @@ export interface ChatDestination {
   projectKey?:string;
   label:string;
   unavailable?:boolean;
-  empty?:boolean;
   detail?:string;
   status?:string;
 }
@@ -56,9 +54,9 @@ export interface ChatHost {
   getDefaultDestination?(projectKey?:string,signal?:AbortSignal):Promise<ChatDestination>;
   hasNewContent?(destination:ChatDestination,prompt:string):Promise<boolean>;
   /** Captured routing metadata, not an active-turn authorization. */
-  getAlternativeProjectKey?(projectKey?:string):string|undefined;
-  sendChat(prompt:string,projectKey?:string,resolve?:()=>ResolvedJobOptions,returnToDraft?:()=>void,destination?:ChatDestination):Promise<void>;
-  sendToNew(prompt:string,projectKey?:string,resolve?:()=>ResolvedJobOptions,returnToDraft?:()=>void):Promise<void>;
+  getAlternativeProjectKey?():string|undefined;
+  sendChat(prompt:string,projectKey?:string,resolve?:()=>ResolvedJobOptions,destination?:ChatDestination):Promise<void>;
+  sendToNew(prompt:string,projectKey?:string,resolve?:()=>ResolvedJobOptions):Promise<void>;
 }
 
 class ChatProjectModal extends FuzzySuggestModal<{key:string;label:string}> {
@@ -103,7 +101,7 @@ export class NoteSendDestination extends NoteTabPanel {
       if(this.controller.signal.aborted)return;
       if(destination?.unavailable)throw Error(destination.detail??'Thread unavailable.');
       const options=()=>resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false});
-      if(destination)await this.host.sendChat(this.prompt,this.key,options,undefined,destination);
+      if(destination)await this.host.sendChat(this.prompt,this.key,options,destination);
       else await this.host.sendToNew(this.prompt,this.key,options);
       this.close();
     }catch(error){if(error instanceof RequestDeliveryError&&(error.terminal||error.deliveryUnconfirmed))this.close();throw error;}finally{this.sending=false;}
@@ -146,7 +144,7 @@ export class SendComposer extends NoteTabPanel {
   private cancelCheck(){this.check?.controller.abort(cancelledRequest('Conversation check cancelled.'));this.check=undefined;}
   private checkDestination(){
     const key=this.projectKey;
-    if(this.check&&this.check.key===key&&!this.check.controller.signal.aborted)return this.check.work;
+    if(this.check&&this.check.key===key)return this.check.work;
     this.cancelCheck();const controller=new AbortController();
     const work=abortableRead(Promise.resolve().then(()=>{if(controller.signal.aborted)throw controller.signal.reason;return this.host.getDefaultDestination!(key,controller.signal);}),controller.signal)
       .catch((error):ChatDestination=>({label:'Thread unavailable',unavailable:true,detail:error instanceof Error?error.message:'Cannot check this conversation. Choose another thread.'}));
@@ -155,7 +153,7 @@ export class SendComposer extends NoteTabPanel {
   private button(parent:HTMLElement,label:string,icon:string,run:()=>void,cls=''){
     const button=parent.createEl('button',{cls:`clickable-icon t3-send-control ${cls}`,attr:{type:'button','aria-label':label,title:label}});setIcon(button,icon);button.addEventListener('click',run);return button;
   }
-  private selectedModel(){const selection=this.overrides.modelSelection??this.defaultSelection;return this.models.find(model=>model.selection.instanceId===selection?.instanceId&&model.selection.model===selection?.model);}
+  private selectedModel(){return composerModel(this.models,this.overrides.modelSelection??this.defaultSelection);}
   private resolvedOptions(){
     const command=this.prompt.trimStart().match(/^\/(\S+)/)?.[1]?.toLowerCase();
     return resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},{...this.overrides,modelSelection:this.overrides.modelSelection??this.defaultSelection,...(command&&this.selectedModel()?.commands.some(item=>item.name.replace(/^\//,'').toLowerCase()===command)?{providerCommand:command}:{})});
@@ -171,13 +169,12 @@ export class SendComposer extends NoteTabPanel {
       this.projectKey=selected;this.target='new';this.destination=undefined;
       this.overrides.modelSelection=undefined;this.overrides.interactionMode=undefined;this.overrides.context=undefined;
       this.models=[];this.defaultSelection=undefined;this.modelLoadKey=undefined;this.cancelCheck();
-    }catch(error){if(!(error instanceof ProjectCreationCancelled))new Notice(error instanceof Error?error.message:String(error));}
+    }catch(error){if(!(error instanceof ProjectCreationCancelled))new Notice(errorText(error));}
     finally{this.choosing=false;if(this.opened)this.onOpen();}
   }
   onOpen(){
     this.modelPicker?.close(false);
     this.capture();this.suggestions?.dispose();this.suggestions=undefined;this.opened=true;const revision=++this.revision;
-    logEvent('ui.destination.opened',{notePath:this.host.getNotePath(),steering:this.host.steering,projectKey:this.projectKey});
     this.titleEl.setText('Send composer');this.titleEl.hidden=true;this.modalEl.classList.add('t3-send-panel');this.contentEl.empty();
     this.titleEl.id||=`t3-send-title-${crypto.randomUUID()}`;this.modalEl.setAttribute('aria-labelledby',this.titleEl.id);this.modalEl.removeAttribute('aria-label');
     const composer=this.contentEl.createDiv({cls:'t3-send-composer'});
@@ -189,7 +186,7 @@ export class SendComposer extends NoteTabPanel {
     project.createSpan({text:this.host.getProjectName(this.projectKey)});setIcon(project.createSpan(),'chevron-down');project.title=this.host.getTargetDescription(this.projectKey);
     const promptName=composer.createSpan({text:'Ask about this note or selection',attr:{id:`t3-send-prompt-${crypto.randomUUID()}`,hidden:''}});
     this.field=composer.createEl('textarea',{cls:'t3-send-input',attr:{'aria-labelledby':promptName.id,placeholder:'Ask anything. @ files, $ skills, / commands',rows:'2'}});this.field.value=this.prompt;
-    this.suggestions=new ComposerSuggestions(this.field,composer,{action:name=>{if(name==='model')void this.chooseModel(model);else{this.overrides.interactionMode=name==='plan'?'plan':'default';this.refreshAvailability?.();new Notice(name==='plan'?'Plan mode enabled':'Normal mode enabled');}},catalog:async()=>{await this.modelReady;return {model:this.selectedModel()};},files:query=>this.host.searchFiles?.(query,this.projectKey,this.target==='new'?undefined:this.destination)??Promise.resolve([]),changed:()=>{this.overrides.context=this.suggestions?.context();this.capture();this.refreshAvailability?.();}},this.overrides.context);
+    this.suggestions=new ComposerSuggestions(this.field,composer,{action:name=>{if(name==='model')void this.chooseModel(model);else{this.overrides.interactionMode=name==='plan'?'plan':'default';this.refreshAvailability?.();new Notice(name==='plan'?'Plan mode enabled':'Normal mode enabled');}},model:async()=>{await this.modelReady;return this.selectedModel();},files:query=>this.host.searchFiles?.(query,this.projectKey,this.target==='new'?undefined:this.destination)??Promise.resolve([]),changed:()=>{this.overrides.context=this.suggestions?.context();this.capture();this.refreshAvailability?.();}},this.overrides.context);
     this.field.addEventListener('input',()=>{this.capture();this.refreshAvailability?.();});
     this.field.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();void this.choose();}});
     const activity=this.host.composerActivity?composer.createDiv({cls:'t3-composer-activity'}):undefined;
@@ -237,7 +234,7 @@ export class SendComposer extends NoteTabPanel {
       if(requests&&requestKey!==(run?.requestKey??'')){this.disposeRequests?.();requests.empty();this.disposeRequests=this.host.renderInlineRequests?.(requests);requestKey=run?.requestKey??'';}
       const selection=this.overrides.modelSelection??this.defaultSelection;
       modelLabel.setText(selection?composerModelLabel(selection,this.models):this.modelError?'Model unavailable':'Loading model…');
-      setComposerProviderIcon(providerIcon,this.models.find(item=>item.selection.instanceId===selection?.instanceId&&item.selection.model===selection?.model)?.driver);
+      setComposerProviderIcon(providerIcon,this.selectedModel()?.driver);
       model.title=this.modelError??[modelLabel.textContent,this.overrides.interactionMode==='plan'?'Plan mode':undefined].filter(Boolean).join(' · ');model.setAttribute('aria-description',model.title);
       if(disabled)this.modelPicker?.close(false);
       project.disabled=thread.disabled=disabled||Boolean(run?.running)||Boolean(this.host.getThreadChoiceRestriction?.());model.disabled=disabled||Boolean(run?.running)||!this.host.getModels;
@@ -246,7 +243,7 @@ export class SendComposer extends NoteTabPanel {
       if(format.dataset.format!==inline.finalAnswerFormat){format.dataset.format=inline.finalAnswerFormat;format.empty();setIcon(format,inline.finalAnswerFormat==='formatted'?'quote':'code');format.createSpan();}
       format.querySelector('span')!.setText(formatLabel);formatName.setText(`Final answer format: ${formatLabel}`);
       threadLabel.setText(this.target==='new'?'New thread':this.destination?.label??'Previous thread');
-      const status=this.destination?.status??this.destination?.detail?.match(/ · (Idle|Active|Running|Waiting)\b/)?.[1];thread.dataset.state=this.target==='new'?'new':this.destination?.unavailable?'unavailable':status?.toLowerCase()??'idle';setIcon(threadIcon,status&&['Active','Running'].includes(status)?'loader-circle':'message-circle');
+      const status=this.destination?.status;thread.dataset.state=this.target==='new'?'new':this.destination?.unavailable?'unavailable':status?.toLowerCase()??'idle';setIcon(threadIcon,status&&['Active','Running'].includes(status)?'loader-circle':'message-circle');
       thread.title=this.target==='new'?'Send to a new thread':this.destination?.unavailable?this.destination.detail??'Thread unavailable':[threadLabel.textContent,status].filter(Boolean).join(' · ');thread.setAttribute('aria-description',status??'');
       send.disabled=disabled||Boolean(this.host.composerActivity&&!this.prompt.trim())||!run?.running&&this.target!=='new'&&Boolean(this.destination?.unavailable);
       const label=run?.running?'Steer run':this.host.composerActivity?'Send message':this.prompt.trim()?'Send ask':'Send context';send.setAttribute('aria-label',label);send.title=label;
@@ -270,7 +267,7 @@ export class SendComposer extends NoteTabPanel {
         if(!this.opened||this.modelLoadKey!==key)return;
         this.models=result.models;this.defaultSelection=result.selection;
         if(!this.defaultSelection&&!this.overrides.modelSelection)this.modelError='T3 did not return the selected model.';
-      }).catch(error=>{if(this.opened&&this.modelLoadKey===key){this.modelError=error instanceof Error?error.message:String(error);this.modelLoadKey=undefined;}});
+      }).catch(error=>{if(this.opened&&this.modelLoadKey===key){this.modelError=errorText(error);this.modelLoadKey=undefined;}});
     }
     await this.modelTask;if(this.opened&&revision===this.revision)this.refreshAvailability?.();
   }
@@ -290,7 +287,7 @@ export class SendComposer extends NoteTabPanel {
       this.modelPicker.open();
     }catch(error){
       this.modelPicker?.close(false);
-      new Notice(`T3 Code: ${error instanceof Error?error.message:String(error)}`);
+      new Notice(`T3 Code: ${errorText(error)}`);
     }finally{if(this.modelOpening===anchor)this.modelOpening=undefined;}
   }
   private async pickExisting(){
@@ -298,10 +295,10 @@ export class SendComposer extends NoteTabPanel {
     this.capture();if(this.projectKey===undefined&&this.host.steering)this.projectKey=this.host.getAlternativeProjectKey?.();
     const revision=this.revision;this.picker?.abort();const controller=this.picker=new AbortController();this.choosing=true;this.refreshAvailability?.();
     try{await this.host.chooseExisting(this.projectKey,destination=>{if(this.opened&&revision===this.revision){this.choosing=false;this.select('existing',destination);}},()=>this.field?.focus(),controller.signal);}
-    catch(error){new Notice(`T3 Code: ${error instanceof Error?error.message:String(error)}`);}
+    catch(error){new Notice(`T3 Code: ${errorText(error)}`);}
     finally{this.choosing=false;this.refreshAvailability?.();}
   }
-  onClose(){this.disposeRequests?.();this.disposeRequests=undefined;this.modelPicker?.close(false);this.picker?.abort();this.capture();this.suggestions?.dispose();this.suggestions=undefined;this.opened=false;this.unwatchBusy?.();this.unwatchBusy=undefined;this.cancelCheck();logEvent('ui.destination.closed',{notePath:this.host.getNotePath(),submitted:this.choosing});}
+  onClose(){this.disposeRequests?.();this.disposeRequests=undefined;this.modelPicker?.close(false);this.picker?.abort();this.capture();this.suggestions?.dispose();this.suggestions=undefined;this.opened=false;this.unwatchBusy?.();this.unwatchBusy=undefined;this.cancelCheck();}
   private clearMessage(){this.prompt='';if(this.field)this.field.value='';this.host.draftChanged?.('');}
   private async choose(){
     if(this.choosing||this.host.busy||!this.opened)return;
@@ -326,27 +323,27 @@ export class SendComposer extends NoteTabPanel {
       const keepOpen=Boolean(this.host.composerActivity&&!resolve().inline.enabled);
       if(!keepOpen)this.close();
       if(target==='new')await this.host.sendToNew(this.prompt,this.projectKey,resolve);
-      else await this.host.sendChat(this.prompt,this.projectKey,resolve,undefined,{...destination!,preparation:undefined});
+      else await this.host.sendChat(this.prompt,this.projectKey,resolve,{...destination!,preparation:undefined});
       if(keepOpen){
         this.clearMessage();const accepted=this.host.acceptedDestination?.();
         if(accepted){this.target=this.host.getThreadChoiceRestriction?.()?'default':'existing';this.projectKey=accepted.projectKey;this.destination=accepted;this.ready=Promise.resolve(accepted);}
       }
     }catch(error){
-      if(!(error instanceof ProjectCreationCancelled)){logFailure('ui.destination.failed',error,{notePath:this.host.getNotePath(),target});new Notice(`T3 Code: ${error instanceof Error?error.message:String(error)}`,10000);}
+      if(!(error instanceof ProjectCreationCancelled))new Notice(`T3 Code: ${errorText(error)}`,10000);
       if(!this.opened&&!(error instanceof RequestDeliveryError&&error.terminal))this.open();
     }finally{finishPreview?.();finishPreparing?.();this.choosing=false;this.refreshAvailability?.();}
   }
 }
 
 /** Resolve the same default as the selector, without creating a panel. */
-async function sendDefault(app:App,host:ChatHost,prompt:string):Promise<void>{
+async function sendDefault(host:ChatHost,prompt:string):Promise<void>{
   const send=async()=>{
     const key=host.getDefaultProjectKey?.();
     const finishPreparing=host.beginPreparing?.();
     let finishPreview:(()=>void)|undefined;
     try{
-      finishPreview=host.getDefaultThread(key)||host.steering?host.beginSend?.(resolveJobOptions(host.getInlineDefaults?.()??{enabled:false})):undefined;
       const options=resolveJobOptions(host.getInlineDefaults?.()??{enabled:false});
+      finishPreview=host.getDefaultThread(key)||host.steering?host.beginSend?.(options):undefined;
       const resolve=()=>options;
       if(!host.getDefaultThread(key)&&!host.steering){
         if(host.hasNewContent&&!await host.hasNewContent({label:'New thread',projectKey:key},prompt)){new Notice('Nothing new to send.');return;}
@@ -354,12 +351,11 @@ async function sendDefault(app:App,host:ChatHost,prompt:string):Promise<void>{
       }
       let destination:ChatDestination|undefined;
       if(host.getDefaultDestination){
-        const controller=new AbortController();
-        destination=await abortableRead(host.getDefaultDestination(key,controller.signal),controller.signal);
+        destination=await host.getDefaultDestination(key);
         if(destination.unavailable)throw new RequestDeliveryError(destination.detail??'This conversation is unavailable. Hold Control and send again to choose another thread.');
         if(host.hasNewContent&&!await host.hasNewContent(destination,prompt)){new Notice('Nothing new to send.');return;}
       }
-      await host.sendChat(prompt,key,resolve,undefined,destination);
+      await host.sendChat(prompt,key,resolve,destination);
     }finally{finishPreview?.();finishPreparing?.();}
   };
   try{
@@ -367,19 +363,15 @@ async function sendDefault(app:App,host:ChatHost,prompt:string):Promise<void>{
     if(host.runDefaultSend)await host.runDefaultSend(send);else await send();
   }catch(error){
     if(error instanceof ProjectCreationCancelled)return;
-    logFailure('ui.default-send.failed',error,{notePath:host.getNotePath()});
-    new Notice(`T3 Code: ${error instanceof Error?error.message:String(error)}`,10000);
+    new Notice(`T3 Code: ${errorText(error)}`,10000);
   }
 }
 
 /** Both entry points preserve the note captured when the action was activated. */
-export async function openChatFlow(app:App,host:ChatHost,prompt?:string,showSelector=false):Promise<void>{
-  if(prompt!==undefined&&!prompt.trim())return;
-  if(prompt!==undefined&&!showSelector)return sendDefault(app,host,prompt);
-  if(showSelector){new NoteSendDestination(app,host,prompt??'').open();return;}
-  const modal=new SendComposer(app,host,prompt);modal.open();await modal.ready;
+export async function openChatFlow(host:ChatHost,prompt:string):Promise<void>{
+  if(prompt.trim())await sendDefault(host,prompt);
 }
 export async function openNoteSendFlow(app:App,host:ChatHost,showSelector=false):Promise<void>{
   if(showSelector){new NoteSendDestination(app,host,'').open();return;}
-  await sendDefault(app,host,'');
+  await sendDefault(host,'');
 }

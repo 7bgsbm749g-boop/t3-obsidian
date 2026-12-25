@@ -1,5 +1,6 @@
 import type {ResponseBindingData} from '../responses/response-binding-data';
 import type {ImportSource} from '../responses/response-command';
+import type {ResponseRequest} from '../responses/response-model';
 import {runImportReceipts} from './run-import-receipt';
 import type {ImportRun} from './run-import';
 
@@ -9,6 +10,8 @@ export interface CatchUpThread extends ImportSource {
   turnIds:string[];
 }
 export const catchUpThreadKey=(source:ImportSource)=>JSON.stringify([source.environmentId,source.projectId,source.threadId]);
+
+export const requestMessageIds=(request:ResponseRequest)=>[request.messageId,...(request.localMessageId?[request.localMessageId]:[]),...request.localSteering?.map(input=>input.messageId)??[]];
 
 /** A previous send without a response binding is not evidence of a stream.
  * Finished bindings remain in synced settings after their note markers go. */
@@ -25,7 +28,7 @@ export function noteCatchUpThreads(notePath:string,vaultId:string,bindings:Respo
   for(const {request,completion} of Object.values(bindings)){
     if(request.vaultId!==vaultId||request.notePath!==notePath||!request.localOnly)continue;
     add({environmentId:request.threadEnvironmentId,projectId:request.projectId,threadId:request.threadId},
-      [request.messageId,...(request.localMessageId?[request.localMessageId]:[]),...request.localSteering?.map(input=>input.messageId)??[]],
+      requestMessageIds(request),
       [...[completion?.turnId,request.importTurn?.turnId].filter((id):id is string=>!!id),...liveTurns?.(request.id)??[]],request.threadTitle);
   }
   for(const {receipt} of runImportReceipts(document))add({environmentId:receipt.environmentId,projectId:receipt.projectId,threadId:receipt.threadId},[receipt.messageId],[receipt.runId]);
