@@ -42,9 +42,9 @@ function compatible(value: unknown): value is PaletteModal {
   const modal = value as PaletteModal;
   return methodNames.every(name => typeof modal[name] === 'function') &&
     typeof modal.inputEl?.value === 'string' &&
-    typeof modal.inputEl?.addEventListener === 'function' &&
-    typeof modal.inputEl?.removeEventListener === 'function' &&
-    typeof modal.inputEl?.dispatchEvent === 'function';
+    typeof modal.inputEl.addEventListener === 'function' &&
+    typeof modal.inputEl.removeEventListener === 'function' &&
+    typeof modal.inputEl.dispatchEvent === 'function';
 }
 
 export function installPaletteChat<Context = unknown>(

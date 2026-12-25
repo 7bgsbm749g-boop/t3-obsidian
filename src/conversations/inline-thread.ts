@@ -259,7 +259,7 @@ export function applyThreadItem(previous:InlineThreadState,input:unknown):{state
     // answers, bare appended messages and mismatched timestamps prove no start.
     if(p.role==='user'&&p.messageId.startsWith('async-answer:')&&typeof p.createdAt==='string'&&Number.isFinite(Date.parse(p.createdAt))&&!starts[p.messageId]){
       const requestId=p.messageId.slice('async-answer:'.length);
-      const resolved=state.activities.find(activity=>activity.kind==='user-input.resolved'&&activity.payload?.requestId===requestId&&activity.payload?.responseMode==='message'&&activity.payload?.answers&&activity.createdAt===p.createdAt);
+      const resolved=state.activities.find(activity=>activity.kind==='user-input.resolved'&&activity.payload?.requestId===requestId&&activity.payload.responseMode==='message'&&activity.payload.answers&&activity.createdAt===p.createdAt);
       if(resolved)starts[p.messageId]={messageId:p.messageId,requestedAt:p.createdAt,sequence:event.sequence,activeTurnId:state.session?.status==='running'?state.session.activeTurnId??undefined:undefined};
     }
     // A projected prompt plus its start request while the same primary run is

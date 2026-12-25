@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {ResponseHeightGuard,responseHeightProperty} from '../src/responses/response-height';
 import {heightFixture} from './fixtures/response-height';
 import {EditorView} from '@codemirror/view';
@@ -135,4 +136,9 @@ test('a short document does not turn unused viewport space into a growing scroll
   guard.begin(display);assert.equal(h.style.getPropertyValue(responseHeightProperty),'600px');
   h.height(400);guard.begin(display);assert.equal(h.style.getPropertyValue(responseHeightProperty),'600px');
   h.height(700);guard.begin(display);assert.equal(h.style.getPropertyValue(responseHeightProperty),'808px');guard.clear();
+});
+
+test('the stylesheet gives the height spacer the height of the guard',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  assert.match(css,new RegExp(`\\.cm-scroller > \\.send-to-t3-response-height-spacer \\{[^}]*height: var\\(${responseHeightProperty}\\)`));
 });

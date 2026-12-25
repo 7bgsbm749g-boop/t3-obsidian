@@ -30,9 +30,12 @@ VAULT = '/storage/emulated/0/Android/data/md.obsidian/files/T3 Mobile Lab'
 PLUGIN = VAULT + '/.obsidian/plugins/t-three-code'
 RUNTIME = ['main.js', 'manifest.json', 'styles.css']
 # Host allowance for the whole session: KVM guest RAM (the page cache eventually
-# touches all of it) plus QEMU, graphics buffers and emulator libraries.
+# touches all of it) plus QEMU, graphics buffers and emulator libraries. Measured:
+# 2036 MiB after boot and 2276 MiB after 30 s of Obsidian. 2300M plus 256M swap ran
+# out of memory after 17m40s.
 SESSION_MEMORY = '3584M'
 # Long runs restart the emulator before host-side growth can reach that allowance.
+# With 2300M, 7-minute sessions survived and 17-minute ones did not.
 RESTART_MINUTES = 10
 PACKAGES = [
     ('emulator', 'https://dl.google.com/android/repository/emulator-linux_x64-16740729.zip', 349658551, 'sha1', 'f41f9e31eb5ca64926603c03265c50bbc0ff4172', SDK),

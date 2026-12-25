@@ -228,13 +228,13 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
     if(/^\/api\/orchestration\/threads\/[^/?]+(?:\?|$)/.test(path)){
       const root=path.split('?')[0],query=new URLSearchParams(path.split('?')[1]),controlOnly=query.get('controlOnly')==='true',importOnly=query.get('importRuns')==='true',importRunId=query.get('importRunId');
       let rawSnapshot=readRawSnapshot(await raw(root+'/bounded?compactTurnItems=1'+(importOnly?'&deferWork=1&dedupeBodies=1':''),payload,{...options,...(importOnly?{compactImport:true}:{})}));
+      if(!('projection' in rawSnapshot)||!rawSnapshot.projection)return normalizeV2Snapshot(rawSnapshot);
       const relevant=(item:WireTurnItem)=>['user_message','assistant_message','error','approval_request','user_input_request','run_interrupt_request'].includes(item.type)||!!htmlRenderFromToolItem(item);
-      if(importOnly&&'projection' in rawSnapshot){
+      if(importOnly){
         const p=rawSnapshot.projection;
         rawSnapshot={...rawSnapshot,projection:{...p,turnItems:p.turnItems?.filter(relevant),visibleTurnItems:p.visibleTurnItems?.filter(row=>relevant(row.item))}};
       }
-      const snapshot='projection' in rawSnapshot?restoreCompactSnapshot(rawSnapshot):rawSnapshot;
-      if(!('projection' in snapshot))return normalizeV2Snapshot(snapshot);
+      const snapshot=restoreCompactSnapshot(rawSnapshot);
       requestAborted(options?.signal);
       if(controlOnly){
         const p=snapshot.projection,controls=[...new Map([...p.turnItems??[],...p.visibleTurnItems?.filter(row=>row.sourceThreadId===p.thread.id).map(row=>row.item)??[]].filter(item=>['approval_request','user_input_request'].includes(item.type)).map(item=>[item.id,item])).values()];

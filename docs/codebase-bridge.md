@@ -10,10 +10,11 @@ MarkdownView, the image viewer and the PDF viewer work on virtual `TFile` object
 `codebase-transport.ts` lists folders, searches, reads and writes text, and gets
 signed preview URLs through authenticated T3 RPCs. Each machine has one shared
 connection with bounded waits. `codebase-native.ts` owns the virtual files. It wraps
-file lookup, file read and write, resource lookup, link lookup and link opening. The
-physical root, the file map, the adapter listing and the vault enumeration stay
-unchanged, and no global create or modify event is sent. Sync and other plugins see
-only the physical vault files.
+file lookup, file read and write, resource lookup, link lookup and link opening. These
+hooks are internal to Obsidian: after an Obsidian update, check opening, autosave,
+images and PDFs in the native views. The physical root, the file map, the adapter
+listing and the vault enumeration stay unchanged, and no global create or modify event
+is sent. Sync and other plugins see only the physical vault files.
 
 A project or thread read checks the workspace against a catalog that is at most 15
 seconds old; a write checks a fresh one. A moved or missing workspace fails and

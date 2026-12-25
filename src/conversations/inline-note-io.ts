@@ -63,7 +63,7 @@ export function deviceNoteIO(app:App){
           for(const view of open){const adapter=nativeResponses(app).view(view);if(adapter)adapter.editSaved(next);else replaceChangedText(view.editor,current,next);}
           // Registration must reach disk before a local native projection can
           // interpret a missing anchor as an incoming deletion. Obsidian's
-          // pending autosave otherwise races the host's registration reply.
+          // pending autosave otherwise races the registration of the reply.
           const newNativeAnchor=responseIds(next).some(id=>{
             const region=responseRegion(next,id);return !responseRegion(current,id)&&!!region&&next.slice(region.from,region.to)===responseAnchor(id,next);
           });

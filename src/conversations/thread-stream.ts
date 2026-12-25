@@ -39,7 +39,7 @@ export async function readInlineSnapshot(access:ThreadAccess,threadId:string,pro
     requestAborted(signal);
     const snapshot=readThreadSnapshot(normalizeV2Snapshot(raw));
     if(snapshot.thread.id!==threadId||projectId&&snapshot.thread.projectId!==projectId)throw Error('Waiting for the requested T3 thread.');
-    logEvent('response.source.snapshot',{threadId,fullHistory:all,snapshotSequence:snapshot.snapshotSequence,turns:Object.keys(snapshot.thread.turns??{}).length,messages:snapshot.thread.messages?.length,elapsedMs:Date.now()-started,targets:currentTargets()?.messageIds.length});
+    logEvent('response.source.snapshot',{threadId,fullHistory:all,snapshotSequence:snapshot.snapshotSequence,turns:Object.keys(snapshot.thread.turns??{}).length,messages:snapshot.thread.messages.length,elapsedMs:Date.now()-started,targets:currentTargets()?.messageIds.length});
     return snapshot;
   };
   const snapshot=await read(full);

@@ -320,3 +320,9 @@ test('history recovery stops between pages on newer exact evidence and retains i
   assert.equal(result.snapshotSequence,10,'Partial recovery must not advance the live replay cursor');
  }
 });
+
+for(const query of ['','?controlOnly=true','?turnLimit=20','?importRuns=true'])test('a thread answer with an empty projection returns its metadata'+(query&&' for '+query),async()=>{
+  const body={snapshotSequence:7,projection:null,thread:{id:'thread',projectId:'project',messages:[],activities:[]}};
+  const api=t3Api(async()=>structuredClone(body),'https://t3.example');
+  assert.deepEqual(await api('/api/orchestration/threads/thread'+query),body);
+});

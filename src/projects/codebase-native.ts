@@ -239,7 +239,7 @@ export class CodebaseBridge {
     this.chrome.get(view)?.disconnect();this.chrome.delete(view);if(!header)return;
     if(!item){for(const el of Array.from(header.querySelectorAll('[data-t3-codebase-hidden]')))el.removeAttribute('data-t3-codebase-hidden');return;}
     const label=()=>{if(this.stopped||(view as View&{file?:TFile}).file?.path!==item.file.path)return;const crumbs=Array.from(header.querySelectorAll<HTMLElement>('.view-header-breadcrumb'));if(crumbs.length<5)return;for(const el of Array.from(header.querySelector('.view-header-title-parent')?.children??[]) as HTMLElement[])if(crumbs.indexOf(el)>=0&&crumbs.indexOf(el)<4||el.classList.contains('view-header-breadcrumb-separator')&&Array.from(el.parentElement!.children).indexOf(el)<8)el.setAttribute('data-t3-codebase-hidden','true');const project=crumbs[4];const title=this.scopeTitle(item.scope);if(project.textContent!==title)project.setText(title);project.setAttribute('aria-label',title);project.draggable=false;};
-    label();if(typeof MutationObserver!=='undefined'){const observer=new MutationObserver(label);observer.observe(header,{childList:true,subtree:true});this.chrome.set(view,observer);}
+    label();const observer=new MutationObserver(label);observer.observe(header,{childList:true,subtree:true});this.chrome.set(view,observer);
   }
   scopes(){return linkedCodebases(this.links());}
   scopeTitle(scope:CodebaseScope){return scope.threadId?scope.title:codebaseRootLabels(this.scopes()).get(scopeKey(scope))??scope.title;}

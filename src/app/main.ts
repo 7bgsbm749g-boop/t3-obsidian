@@ -601,8 +601,8 @@ export default class SendToT3 extends Plugin {
       retainLocalFinal:async update=>{await deviceState(`local-final:${this.deviceId}:${this.settings.vaultId}:${update.request.id}`,retainedLocalFinal(update));},
       loadLocalFinal:async request=>restoredLocalFinal(await deviceState(`local-final:${this.deviceId}:${this.settings.vaultId}:${request.id}`),request),
       localFinalDraft:async(document,request)=>{if(!request.localStage)return document;if(!request.localStage.transport)throw Error('Prepare this old staged edit again through T3 Connect.');return checkedStageDraft(document,request,await this.commandFiles(request.localStage.transport));},
-      openedNotes:()=>this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).filter(view=>view.file&&typeof view.getViewData==='function').map(view=>({path:view.file!.path,document:nativeResponses(this.app).view(view)?.recoveryDocument()??view.getViewData()})),
-      saveLocalNote:async path=>{for(const leaf of this.app.workspace.getLeavesOfType('markdown')){const view=leaf.view as MarkdownView;if(view.file?.path===path&&typeof view.save==='function')await view.save();}},
+      openedNotes:()=>this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).filter(view=>view.file).map(view=>({path:view.file!.path,document:nativeResponses(this.app).view(view)?.recoveryDocument()??view.getViewData()})),
+      saveLocalNote:async path=>{for(const leaf of this.app.workspace.getLeavesOfType('markdown')){const view=leaf.view as MarkdownView;if(view.file?.path===path)await view.save();}},
       localEditSaved:async request=>{await this.markEditSaved(request);},
       localCompleted:(id,path)=>{this.settlementEvents?.wake(id);nativeResponses(this.app).localCompleted(id,path);void deviceState(`local-final:${this.deviceId}:${this.settings.vaultId}:${id}`,null).catch(()=>{});this.inlineChat?.flushAvailable();},
       localConnection:(id,issue)=>nativeResponses(this.app).connection(id,issue),
@@ -624,7 +624,7 @@ export default class SendToT3 extends Plugin {
       refresh();void this.startThreadDisplays().catch(()=>{});this.registerInlineInterval(refresh,5000);this.registerInlineInterval(()=>{void this.tickCommandHosts();},1000);
     });
     this.addCommand({id:'send-note-to-multiple-notes',name:'Send note with streaming destinations…',checkCallback:checking=>{
-      const file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file;if(!file||this.busy||threadNoteMode(this.settings.threadNoteMode)==='one-to-one')return false;
+      const file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file;if(!file||this.busy||this.settings.threadNoteMode==='one-to-one')return false;
       if(!checking)new StreamDestinationsModal(this.app,file.path,command=>this.executeNoteCommand(command)).open();return true;
     }});
     this.addCommand({id:'import-t3-run',name:'Import T3 run into this note…',checkCallback:checking=>{
@@ -1263,14 +1263,14 @@ export default class SendToT3 extends Plugin {
     if(after!==undefined){for(const binding of responseBindingRequests(this.settings.responseBindings??{}))if(affected(binding.notePath))this.responseBindingReplica=updateResponseBindingData(this.responseBindingReplica,{...binding,notePath:after+binding.notePath.slice(before.length)},this.deviceId);this.settings.responseBindings=this.responseBindingReplica;}
     await this.save();
   }
-  private noteThread(path?:string){return path?lastUsedNoteThread(threadNoteMode(this.settings.threadNoteMode)==='one-to-one'?oneToOneNoteThreads(this.modeRelations()):this.noteThreadRelations(),path):undefined;}
+  private noteThread(path?:string){return path?lastUsedNoteThread(this.settings.threadNoteMode==='one-to-one'?oneToOneNoteThreads(this.modeRelations()):this.noteThreadRelations(),path):undefined;}
   private async assertNoteMode(notePath:string|undefined,target:ModeThread,destinations:string[]=[]){
-    if(threadNoteMode(this.settings.threadNoteMode)!=='one-to-one')return;
+    if(this.settings.threadNoteMode!=='one-to-one')return;
     if(!target.environmentId&&!target.connectionId)target={...target,environmentId:await this.localInlineEnvironment()};
     assertThreadNoteMode(this.modeRelations(!target.connectionId?target.environmentId:undefined),notePath,target,destinations);
   }
   private async confirmModeRelation(target:ThreadTarget,paths:string[]){
-    if(threadNoteMode(this.settings.threadNoteMode)!=='one-to-one'||!paths.length)return;
+    if(this.settings.threadNoteMode!=='one-to-one'||!paths.length)return;
     await this.assertNoteMode(undefined,target,paths);
     if(paths.every(path=>this.noteThread(path)))return;
     if(this.busy)throw Error('A send is in progress. Thread streaming will retry.');
@@ -1289,7 +1289,7 @@ export default class SendToT3 extends Plugin {
     await this.assertNoteMode(request.noteThread?.notePath,{...request.connection,projectId:request.project.id,threadId:request.threadId},destinations);
   }
   private async availableModeThreads(path:string|undefined,project:Project,threads:ThreadChoice[]){
-    if(threadNoteMode(this.settings.threadNoteMode)!=='one-to-one')return threads;
+    if(this.settings.threadNoteMode!=='one-to-one')return threads;
     const connection=this.connection(project);
     return threads.filter(thread=>{try{assertThreadNoteMode(this.modeRelations(),path,{...connection,projectId:project.id,threadId:thread.id});return true;}catch{return false;}});
   }
@@ -1961,7 +1961,7 @@ export default class SendToT3 extends Plugin {
           return {models:composerModels(config,folderDraft?undefined:project.workspaceRoot).filter(model=>!model.disabled),selection};
         }finally{rpc.close();}
       },
-      getThreadChoiceRestriction:()=>threadNoteMode(this.settings.threadNoteMode)==='one-to-one'&&this.noteThread(note.path)?'1:1 mode keeps this note in its linked thread. Switch to Free mode to choose another.':undefined,
+      getThreadChoiceRestriction:()=>this.settings.threadNoteMode==='one-to-one'&&this.noteThread(note.path)?'1:1 mode keeps this note in its linked thread. Switch to Free mode to choose another.':undefined,
       getInlineDefaults:()=>({...this.settings.inlineStreaming}),
       steering:!!responseId,
       getNotePath:()=>note.path,
@@ -3367,12 +3367,12 @@ export default class SendToT3 extends Plugin {
     const messageId=commandId(request.id,'message');
     if(!request.prompt)return;
     const noteId=request.smartSend?.noteId??request.noteThread?.noteId;
-    await this.ensureNoteIdentity(request.noteThread?.notePath??request.completion?.notePath,noteId);
+    await this.ensureNoteIdentity(request.noteThread?.notePath,noteId);
     if(request.noteThread&&noteId)request.noteThread.noteId=noteId;
     const threadId=request.threadId??commandId(request.id,'thread'),environmentId=request.connection.environmentId??await this.localInlineEnvironment();
     if(this.settings.noteContexts?.some(record=>record.messageId===messageId&&record.threadId===threadId&&record.environmentId===environmentId))return;
     const bindingIds=contextBindingIds(request);
-    this.settings.noteContexts=mergeNoteContexts(this.settings.noteContexts,[{messageId,threadId,projectId:request.project.id,environmentId,notePath:request.noteThread?.notePath??request.completion?.notePath,bindingIds,createdAt:new Date().toISOString()}]);
+    this.settings.noteContexts=mergeNoteContexts(this.settings.noteContexts,[{messageId,threadId,projectId:request.project.id,environmentId,notePath:request.noteThread?.notePath,bindingIds,createdAt:new Date().toISOString()}]);
     await this.save();
   }
   private async ensureNoteIdentity(path?:string,id?:string){
@@ -3384,7 +3384,7 @@ export default class SendToT3 extends Plugin {
     await this.save();
     const next=await io.updateNote(path,current=>withoutNoteIdentity(current),()=>!this.stopped);
     if(next===undefined)return;
-    for(const leaf of this.app.workspace.getLeavesOfType('markdown')){const view=leaf.view as MarkdownView;if(view.file?.path===path&&view.editor&&view.getMode?.()!=='preview')await view.save();}
+    for(const leaf of this.app.workspace.getLeavesOfType('markdown')){const view=leaf.view as MarkdownView;if(view.file?.path===path&&view.getMode()!=='preview')await view.save();}
   }
   private async noteNeedsRelink(path:string){
     if(this.noteThread(path))return false;
@@ -3396,8 +3396,8 @@ export default class SendToT3 extends Plugin {
     const reserve=(path:string|undefined,bindingId:string)=>{if(!path)throw Error('The reply stream has no destination note.');const prior=responses.get(path);if(prior&&prior!==bindingId)throw Error('Several reply streams target the same note.');responses.set(path,bindingId);};
     if(request.inlineAgentPath)reserve(request.inlineAgentPath,request.id);
     for(const binding of request.inlineBindings??(request.inlineHost?[request.inlineHost]:[]))reserve(binding.notePath,binding.id);
-    if(request.inlineSteering)for(const target of request.inlineSteering.targets??[{...request.inlineSteering,notePath:request.noteThread?.notePath??request.completion?.notePath}])reserve(target.notePath,target.jobId);
-    if(request.inlineFollow)reserve(request.inlineFollow.notePath??request.noteThread?.notePath??request.completion?.notePath,request.inlineFollow.jobId);
+    if(request.inlineSteering)for(const target of request.inlineSteering.targets??[{...request.inlineSteering,notePath:request.noteThread?.notePath}])reserve(target.notePath,target.jobId);
+    if(request.inlineFollow)reserve(request.inlineFollow.notePath??request.noteThread?.notePath,request.inlineFollow.jobId);
     // Without a vault connection machine there can be no future-run watcher.
     if(!responses.size||!this.vaultConnection())return;
     const result=await this.executeAgentCommand({version:1,id:commandId(request.id,'reserve-thread-response'),kind:'reserve-thread-response',source:{threadId:request.threadId??commandId(request.id,'thread'),projectId:request.project.id,environmentId:request.connection.environmentId??await this.localInlineEnvironment()},messageId:commandId(request.id,'message'),responses:[...responses].map(([path,bindingId])=>({path,bindingId}))});

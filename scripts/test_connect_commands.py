@@ -74,3 +74,7 @@ class ConnectCommandTests(unittest.TestCase):
             self.assertEqual(request.read_bytes(),original)
             with self.assertRaisesRegex(ValueError,'different input'):
                 transport.send_command('Synthetic',{**command,'kind':'reload-client'},root=root,timeout=.01)
+
+
+if __name__ == '__main__':
+    unittest.main()

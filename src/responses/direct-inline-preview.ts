@@ -187,7 +187,7 @@ export class DirectInlinePreview {
     this.follows=questions.follows;this.turnIds=questions.turnIds;turnId=questions.turnId??turnId;
     this.incoming=observeIncoming(this.state,this.turnIds,this.incoming,steering,[request.messageId,request.initialInput?.messageId??'',...Object.values(this.state.turns??{}).filter(turn=>this.turnIds.includes(turn.turnId)&&!recovery.messageIds.has(turn.messageId??'')).map(turn=>turn.messageId??''),...this.follows.flatMap(follow=>follow.input?[follow.input.messageId]:[])]);
     this.prose=mergeProse(this.prose,this.state.messages,this.turnIds);
-    const inputs=questionConversationInputs(this.state,this.incoming??[],this.follows,this.prose);
+    const inputs=questionConversationInputs(this.state,this.incoming,this.follows,this.prose);
     const conversation=this.turnIds.length>1||inputs.length?{messages:this.prose,steering:inputs,preserveHistory:questions.continued||recovery.continued}:undefined;
     let phase=inlineQuestionPhase(this.state,turnId,this.follows);
     const work=delegatedWork(this.state,this.turnIds);

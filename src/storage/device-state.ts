@@ -7,7 +7,7 @@ export function deviceState<T=unknown>(key:string):Promise<T|undefined>;
 export function deviceState(key:string,value:unknown):Promise<void>;
 export async function deviceState(key:string, value?:unknown):Promise<unknown> {
   const db=await sharedStateDatabase();
-  return await new Promise((resolve,reject)=>{
+  return new Promise((resolve,reject)=>{
     const transaction=db.transaction('devices',value===undefined?'readonly':'readwrite');
     const store=transaction.objectStore('devices');
     const request=value===undefined?store.get(key):store.put(value,key);

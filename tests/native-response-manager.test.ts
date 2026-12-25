@@ -26,7 +26,7 @@ function fixture(panes=1){
   let leaves=views.map(view=>({view}));
   const app:any={workspace:{getLeavesOfType:()=>leaves},vault:{getFileByPath:(path:string)=>path===file.path?file:null,read:async()=>{reads++;return read();}},loadLocalStorage:(key:string)=>local.get(key),saveLocalStorage:(key:string,data:any)=>{local.set(key,structuredClone(data));conflicts.push(data);}};
   const manager=new NativeResponseManager(app);
-  return {manager,views,frames,conflicts,file,local,visible:(pane=0)=>values[pane],edit:(text:string)=>{values[0]=text;},disk:(text:string)=>{disk=text;},readWith:(fn:()=>Promise<string>)=>{read=fn;},reads:()=>reads,open:(view:any)=>{leaves.push({view});},close:()=>{leaves=[];manager.refresh();}};
+  return {manager,views,frames,conflicts,file,local,visible:(pane=0)=>values[pane],edit:(text:string)=>{values[0]=text;},disk:(text:string)=>{disk=text;},readWith:(fn:()=>Promise<string>)=>{read=fn;},reads:()=>reads,savedDisk:()=>read(),open:(view:any)=>{leaves.push({view});},close:()=>{leaves=[];manager.refresh();}};
 }
 function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done;});return {promise,resolve};}
 async function start(h:ReturnType<typeof fixture>){await h.manager.receive(record());await h.manager.receive(record(other));for(const frames of h.frames)frames.length=0;}
@@ -70,6 +70,11 @@ test('a confirmed local steering update removes source with its quote while the 
  h.manager.stream({...update,sequence:9});assert.equal(h.visible().split(text).length-1,1);h.manager.dispose();
 });
 function neverBlank(h:ReturnType<typeof fixture>){for(const frames of h.frames)assert.ok(frames.every(frame=>frame.includes(body)),JSON.stringify(frames));}
+
+test('autosave cannot replace an arrived final file with the stale empty anchor of a pane',async()=>{
+  const h=fixture();await start(h);h.disk(final);await h.views[0].save();
+  assert.equal(await h.savedDisk(),final);assert.equal(h.views[0].getViewData(),final);assert.ok(h.visible().includes(body));neverBlank(h);h.manager.dispose();
+});
 
 test('a conflicting pane keeps current typing instead of replacing it with fresh disk text',async()=>{
   const h=fixture();await start(h);h.edit(h.visible().replace('Before','Local edit'));
@@ -229,7 +234,7 @@ test('a failed pane merge preserves its response while another pane independentl
   const blocked=h.manager.view(h.views[0] as any)!;assert.ok(blocked.conflictRecord());assert.equal(blocked.hasMaterialized(id),false);
   assert.equal(h.manager.view(h.views[1] as any)!.hasMaterialized(id),true);assert.ok(h.visible().includes('Local before'));neverBlank(h);
 });
-test('a verified rename retains the native reply through stale host leases, successive moves and final adoption',async()=>{
+test('a verified rename retains the native reply through stale reply records, successive moves and final adoption',async()=>{
   const h=fixture();await start(h);h.file.path='Folder/Renamed.md';h.manager.renamed('Note.md',h.file.path);
   assert.ok(h.visible().includes(body));assert.ok(h.visible().includes(otherBody));assert.equal(h.views[0].getViewData(),before);
   await h.manager.receive(record(id,2));assert.ok(h.visible().includes(body));
@@ -238,7 +243,7 @@ test('a verified rename retains the native reply through stale host leases, succ
   assert.ok(h.visible().includes(body));
   h.disk(final);h.views[0].setViewData(final);assert.equal(h.views[0].getViewData(),final);neverBlank(h);
 });
-test('renaming back follows the same file while stale leases cannot remove its projection',async()=>{
+test('renaming back follows the same file while stale reply records cannot remove its projection',async()=>{
   const h=fixture();await start(h);h.file.path='Other.md';h.manager.renamed('Note.md','Other.md');h.file.path='Note.md';h.manager.renamed('Other.md','Note.md');
   await h.manager.receive({...record(id,2),state:{...record(id,2).state!,notePath:'Other.md'}});assert.ok(h.visible().includes(body));assert.equal(h.views[0].getViewData(),before);neverBlank(h);
 });

@@ -232,3 +232,7 @@ class ValidationCacheTests(unittest.TestCase):
             log.write_bytes(b'changed evidence')
             with self.assertRaisesRegex(SystemExit, 'evidence changed'):
                 checks.verify_validation(proof, self.root)
+
+
+if __name__ == '__main__':
+    unittest.main()
