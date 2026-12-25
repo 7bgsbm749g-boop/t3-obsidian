@@ -147,7 +147,6 @@ test('direct pairing works in mobile bundle, keeps sessions local, and never rep
  resumeStaleUpload();await stale.failure;
  const forgotten=startUpload(/pairing was removed or changed before sending/);
  const resumeForgottenUpload=await forgotten.uploading;
- q.refreshProjectsInBackground=()=>{};
  await q.removeConnection('c');
  await forgotten.failure;resumeForgottenUpload();
  assert.equal(commands.length,4);

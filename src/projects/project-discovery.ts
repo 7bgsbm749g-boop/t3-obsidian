@@ -2,7 +2,7 @@ import {contentHash} from '../responses/completion';
 import type {Project} from '../app/bridge';
 
 export interface ProjectSource {
-  /** Includes the exact connection, environment and endpoint (or local config). */
+  /** Includes the exact connection, environment and endpoint. */
   key:string;
   read:()=>Promise<Project[]>;
 }
