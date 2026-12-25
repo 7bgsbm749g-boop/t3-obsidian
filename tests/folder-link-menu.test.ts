@@ -80,7 +80,7 @@ async function folderMenuHarness(initial?:any){
     manifest={id:'t-three-code'};
     app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},
       workspace:{getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[],onLayoutReady:()=>{},on:(name:string,callback:(...args:any[])=>void)=>{if(name==='file-menu')fileMenu=callback;}},
-      vault:{getName:()=> 'QLO2',read:async()=> '# Synthetic note',getAbstractFileByPath:(path:string)=>folders.get(path)},
+      vault:{getName:()=> 'QLO2',read:async()=> '# Synthetic note',getAbstractFileByPath:(path:string)=>folders.get(path),getFileByPath:(path:string)=>({path})},
     };
     async loadData(){return {...(shared.at(-1)??{}),paired:[{id:'c',name:'Laptop',url:'https://folder.example',environmentId:'env'}],directScanId:'c',directProjects:[project],directSelected:['c:project']};}
     async saveData(data:any){if(failSave)throw Error('Simulated settings storage failure');shared.push(data);}

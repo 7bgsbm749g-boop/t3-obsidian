@@ -32,7 +32,6 @@ export interface DeviceResponseIO {
   knownCompleted?(request:ResponseRequest):boolean;
   savedResponse?(request:ResponseRequest,document:string):Promise<boolean>;
   isVisible?(path:string):boolean;
-  localQuestions?(update:DirectInlineUpdate):void;
   completionFailed?(error:unknown,id:string):void;
   loadStops?():string[];
   saveStops?(ids:string[]):void;

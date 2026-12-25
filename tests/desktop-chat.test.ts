@@ -46,7 +46,7 @@ async function harness(existing:boolean){
   const folders=new Map<string,Folder>();
   const api={FileSystemAdapter:FileAdapter,Platform:{isMobile:false},TFolder:Folder,TFile:Base,MarkdownView:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base,
     Plugin:class {
-      app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},
+      app={loadLocalStorage:()=>local,saveLocalStorage:(key:string,value:any)=>{if(key==='send-to-t3-code-device-v1')local=value;},
         workspace:{getLeavesOfType:()=>[],onLayoutReady:()=>{},on:()=>{},getActiveViewOfType:()=>activeFile?{file:activeFile}:undefined},
         vault:{getFileByPath:()=>null,getAbstractFileByPath:(path:string)=>folders.get(path),getRoot:()=>root,getName:()=> 'Vault café with spaces',adapter:new FileAdapter(),
           read:()=>assert.fail('Chat must not read Markdown'),readBinary:()=>assert.fail('Chat must not read images')},

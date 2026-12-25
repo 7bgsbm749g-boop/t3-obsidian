@@ -89,7 +89,6 @@ export class LocalResponseManager {
       if(!same)runtime.update=update;this.io.receiveDirect?.(update);
       runtime.record.state={...runtime.record.state!,...update.resume,body:update.body,status:update.phase==='error'?'error':update.phase??'running',turnId:update.turnId,bindingCheckpoint:update.checkpoint};
       streamMemory.sample('sample',()=>{const status=this.sources.status();return {bindingId:request.id,threadId:request.threadId,turnId:update.turnId,bodyLength:update.body.length,sourceCount:status.sources,readerCount:status.readers,openingCount:status.opening,queuedCount:status.queued,canonicalReadCount:status.canonicalReads,cacheCharacters:status.cacheCharacters,attachmentCount:this.jobs.size,saveWorkerCount:this.finalWorkers.size,saveQueueCount:this.finalQueues.size};});
-      if(update.questionActivities)this.io.localQuestions?.(update);
       if(update.completionVerified&&['complete','interrupted'].includes(update.phase??'')){
         if(!same)runtime.retained=this.io.retainLocalFinal?.(update).catch(()=>{});
         if(!update.questionsPending)runtime.preview.suspend();

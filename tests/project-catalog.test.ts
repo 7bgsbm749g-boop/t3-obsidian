@@ -11,7 +11,7 @@ async function harness(){
  const initial:any={vaultId:deviceId,paired:['a','b'].map(id=>({id,name:id==='a'?'Laptop':'VPS',url:`https://${id}.example`,environmentId:id})),directSelected:[],directProjects:['a','b'].map(connectionId=>({id:'same',title:'Same name',workspaceRoot:'/repo',connectionId,connectionName:connectionId==='a'?'Laptop':'VPS'})),folderLinks:[{id:'route',folderPath:'Notes',projectId:'same',projectTitle:'Same name',workspaceRoot:'/repo',connectionId:'b',environmentId:'b',self:false}],noteThreads:[{notePath:'Notes/Note.md',threadId:'remembered',projectId:'same',workspaceRoot:'/repo',connectionId:'b',environmentId:'b',selectedAt:new Date().toISOString()}]};
  let disk=initial;class Base{};class Folder{path='Notes';name='Notes';}
  class Plugin{
-  app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>Object.assign(local,value),workspace:{getLeavesOfType:()=>[],onLayoutReady:(cb:Function)=>layouts.push(cb),on:(name:string,cb:Function)=>events.set(name,cb)},vault:{getName:()=> 'Catalog test'}};
+  app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>Object.assign(local,value),workspace:{getLeavesOfType:()=>[],onLayoutReady:(cb:Function)=>layouts.push(cb),on:(name:string,cb:Function)=>events.set(name,cb)},vault:{getName:()=> 'Catalog test',getFileByPath:(path:string)=>({path})}};
   async loadData(){return disk;}async saveData(value:any){disk=value;saves++;}addSettingTab(){}registerEvent(){}addCommand(){}registerInterval(){}register(_cleanup:()=>void){}
  }
  const api={Plugin,Platform:{isMobile:true},TFolder:Folder,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};const module={exports:{} as any};

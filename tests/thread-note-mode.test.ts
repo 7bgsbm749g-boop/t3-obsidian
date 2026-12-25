@@ -43,7 +43,7 @@ async function pluginFixture(){
   class Base{}
   const module={exports:{} as any},api={Plugin:Base,PluginSettingTab:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,Notice:Base,Platform:{isMobile:true}};
   runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},crypto:webcrypto,URL,TextEncoder,TextDecoder,console,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
-  const p=new module.exports.default();p.settings={threadNoteMode:'one-to-one',noteThreads:[pair()],paired:[{id:'connection',environmentId:'machine'}],inlineStreaming:{enabled:true},pending:[]};
+  const p=new module.exports.default();p.app={vault:{getFileByPath:(path:string)=>({path})},workspace:{getLeavesOfType:()=>[]}};p.settings={threadNoteMode:'one-to-one',noteThreads:[pair()],paired:[{id:'connection',environmentId:'machine'}],inlineStreaming:{enabled:true},pending:[]};
   const project={id:'project',workspaceRoot:'/project',connectionId:'connection'};
   p.connection=()=>({connectionId:'connection',environmentId:'machine'});p.projectForNoteThread=()=>project;
   p.chatTarget=async()=>({project,link:{}});p.projectReadinessError=()=>undefined;p.recordSendFailure=()=>{};
