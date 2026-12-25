@@ -1,10 +1,10 @@
 import {hasControlCharacters} from '../shared/values';
 
-export const AGENT_DRIVERS=['codex','claudeAgent','cursor','opencode'] as const;
+const AGENT_DRIVERS=['codex','claudeAgent','cursor','opencode'] as const;
 export type AgentDriver=typeof AGENT_DRIVERS[number];
 export function supportsAgent(driver:string):driver is AgentDriver{return AGENT_DRIVERS.some(value=>value===driver);}
 /** T3's argument tokenizer, never a command shell. */
-export function quoteAgentArgument(value:string){
+function quoteAgentArgument(value:string){
   if(hasControlCharacters(value))throw Error('Invalid agent launch argument.');
   return '"'+value.replaceAll('\\','\\\\').replaceAll('"','\\"')+'"';
 }
