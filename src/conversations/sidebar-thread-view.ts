@@ -4,7 +4,7 @@ import {ChatTranscript} from './chat-transcript';
 import {ChatComposer} from './chat-composer';
 import {readChatObservations,type ChatObservations} from './chat-observations';
 import {readComposerSettings,type ComposerSettings} from './composer-models';
-import {applyThreadItem,type InlineThreadState,type InlineSubagent} from './inline-thread';
+import {applyThreadItem,type InlineThreadState} from './inline-thread';
 import {turnsFor} from './inline-delegation';
 import {readInlineSnapshot,type ThreadStreamCallbacks,type ThreadAccess} from './thread-stream';
 import {SidebarThreadTransport,sidebarTarget,sidebarRunning,subagentTarget,type SidebarKind,type SidebarProject,type SidebarSendOptions,type SidebarTarget} from './sidebar-thread-model';

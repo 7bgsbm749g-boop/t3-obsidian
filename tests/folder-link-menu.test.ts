@@ -1080,11 +1080,11 @@ test('mobile note send preserves YAML task IDs and adds the shared vault identit
 
 test('historical recovery stages obsolete work, joins the send gate, and reuses only checked receipts after reload',async()=>{
  const h=await folderMenuHarness(),p=h.plugin,path='History.md',thread='history-thread';
- let document=`User request\n\n<!-- send-to-t3-fold-key ${thread} -->\n\n> Synthetic reply\n`,reads=0,closes=0,release:()=>void=()=>{};
+ let document=`User request\n\n<!-- send-to-t3-fold-key ${thread} -->\n\n> Synthetic reply\n`,reads=0,release:()=>void=()=>{};
  const snapshot={snapshotSequence:1,thread:{id:thread,projectId:'project',messages:[{id:'answer',role:'assistant',text:'Synthetic reply',streaming:false}]}};
  p.app.vault.getFileByPath=()=>({path});p.app.vault.read=async()=>document;
  p.settings.noteThreads=[{notePath:path,threadId:thread,projectId:'project',environmentId:'env',connectionId:'c',workspaceRoot:'/writing',selectedAt:new Date().toISOString()}];
- p.inlineThreadAccess=async()=>({origin:'https://fixture',api:async()=>{reads++;await new Promise<void>(resolve=>{release=resolve;});return snapshot;},close:()=>{closes++;}});
+ p.inlineThreadAccess=async()=>({origin:'https://fixture',api:async()=>{reads++;await new Promise<void>(resolve=>{release=resolve;});return snapshot;}});
  // The next save reads a canonical key order from disk. It must not look
  // like changed source membership after provenance is published.
  await p.save(true);
@@ -1092,7 +1092,7 @@ test('historical recovery stages obsolete work, joins the send gate, and reuses 
  const recovery=p.recoverSmartReplies(path,document,true);for(let n=0;n<12;n++)await Promise.resolve();
  const sendGate=p.recoverSmartReplies(path,document);let passed=false;void sendGate.then(()=>{passed=true;});
  await Promise.resolve();assert.equal(passed,false);assert.equal(reads,1);assert.equal(Object.keys(p.smartData().responses).length,0);
- release();await Promise.all([recovery,sendGate]);assert.equal(p.smartRecoveryFence(path),originalFence,'Settings key order is not a source change');assert.equal(closes,1);assert.equal(reads,1);assert.equal(Object.keys(p.smartData().responses).length,1);
+ release();await Promise.all([recovery,sendGate]);assert.equal(p.smartRecoveryFence(path),originalFence,'Settings key order is not a source change');assert.equal(reads,1);assert.equal(Object.keys(p.smartData().responses).length,1);
  assert.ok(h.notices.some(text=>text.includes('Checking saved replies')));
  const plan=await prepareSmartSend(p.smartData(),path,'target',document);assert.equal(plan.text.includes('Synthetic reply'),false);assert.ok(plan.text.includes('User request'));
  const saved=JSON.parse(JSON.stringify(p.smartData()));p.smartReplica=saved;p.settings.smartSend=saved;
@@ -1100,7 +1100,7 @@ test('historical recovery stages obsolete work, joins the send gate, and reuses 
  document+='\nNew instruction';const obsolete=p.recoverSmartReplies(path,document,true);for(let n=0;n<12;n++)await Promise.resolve();
  const before=JSON.stringify(p.smartData());p.smartRecovering.get(path).controller.abort();
  await assert.rejects(obsolete,{name:'AbortError'});release();await Promise.resolve();
- assert.equal(JSON.stringify(p.smartData()),before,'Canceled work must not publish provenance');assert.equal(closes,2);
+ assert.equal(JSON.stringify(p.smartData()),before,'Canceled work must not publish provenance');
 });
 
 
@@ -1110,7 +1110,7 @@ test('a note changed without an editor event refuses late historical provenance'
  let current=captured,release:()=>void=()=>{};
  p.app.vault.getFileByPath=()=>({path});p.app.vault.read=async()=>current;
  p.settings.noteThreads=[{notePath:path,threadId:thread,projectId:'project',environmentId:'env',connectionId:'c',workspaceRoot:'/writing',selectedAt:new Date().toISOString()}];
- p.inlineThreadAccess=async()=>({origin:'https://fixture',api:async()=>{await new Promise<void>(resolve=>{release=resolve;});return {snapshotSequence:1,thread:{id:thread,projectId:'project',messages:[{id:'answer',role:'assistant',text:'Synthetic reply',streaming:false}]}};},close:()=>{}});
+ p.inlineThreadAccess=async()=>({origin:'https://fixture',api:async()=>{await new Promise<void>(resolve=>{release=resolve;});return {snapshotSequence:1,thread:{id:thread,projectId:'project',messages:[{id:'answer',role:'assistant',text:'Synthetic reply',streaming:false}]}};}});
  const work=p.recoverSmartReplies(path,captured,true);for(let n=0;n<12;n++)await Promise.resolve();
  current='New user draft';release();await assert.rejects(work,/note changed/);
  assert.equal(Object.keys(p.smartData().responses).length,0);assert.equal(Object.keys(p.smartData().recoveries??{}).length,0);
@@ -1123,7 +1123,7 @@ test('historical recovery discards changed ownership and source membership durin
   let release:()=>void=()=>{};
   p.app.vault.getFileByPath=()=>({path});p.app.vault.read=async()=>document;
   p.settings.noteThreads=[{notePath:path,threadId:thread,projectId:'project',environmentId:'env',connectionId:'c',workspaceRoot:'/writing',selectedAt:new Date().toISOString()}];
-  p.inlineThreadAccess=async()=>({origin:'https://fixture',api:async()=>{await new Promise<void>(resolve=>{release=resolve;});return {snapshotSequence:1,thread:{id:thread,projectId:'project',messages:[{id:'answer',role:'assistant',text:'Synthetic reply',streaming:false}]}};},close:()=>{}});
+  p.inlineThreadAccess=async()=>({origin:'https://fixture',api:async()=>{await new Promise<void>(resolve=>{release=resolve;});return {snapshotSequence:1,thread:{id:thread,projectId:'project',messages:[{id:'answer',role:'assistant',text:'Synthetic reply',streaming:false}]}};}});
   const work=p.recoverSmartReplies(path,document,true);for(let n=0;n<12;n++)await Promise.resolve();
   if(change==='account')p.nativeAccount={userId:'other',sessionId:'new'};
   if(change==='vault')p.settings.vaultId='other';
@@ -1137,13 +1137,13 @@ test('historical recovery discards changed ownership and source membership durin
  }
 });
 
-test('Stop unload cancels historical access setup and closes its late result without publishing provenance',async()=>{
+test('Stop unload cancels historical access setup without publishing provenance',async()=>{
  const h=await folderMenuHarness(),p=h.plugin,path='Stopped history.md',thread='history-thread';
- const document=`<!-- send-to-t3-fold-key ${thread} -->\n\n> Synthetic reply\n`;let release:(value:any)=>void=()=>{},closes=0,reads=0;
+ const document=`<!-- send-to-t3-fold-key ${thread} -->\n\n> Synthetic reply\n`;let release:(value:any)=>void=()=>{},reads=0;
  p.settings.noteThreads=[{notePath:path,threadId:thread,projectId:'project',environmentId:'env',connectionId:'c',workspaceRoot:'/writing',selectedAt:new Date().toISOString()}];
  p.inlineThreadAccess=()=>new Promise(resolve=>{release=resolve;});
  const work=p.recoverSmartReplies(path,document,true);for(let n=0;n<12;n++)await Promise.resolve();
  p.onunload();await assert.rejects(work,{name:'AbortError'});
- release({origin:'https://fixture',api:async()=>{reads++;},close:()=>{closes++;}});for(let n=0;n<12;n++)await Promise.resolve();
- assert.equal(closes,1);assert.equal(reads,0);assert.equal(Object.keys(p.smartData().responses).length,0);
+ release({origin:'https://fixture',api:async()=>{reads++;}});for(let n=0;n<12;n++)await Promise.resolve();
+ assert.equal(reads,0);assert.equal(Object.keys(p.smartData().responses).length,0);
 });

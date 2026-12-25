@@ -12,7 +12,7 @@ const response=(changes:Partial<ExplorerResponse>={}):ExplorerResponse=>({id:'bi
 const unread=(glow:CompletionGlow)=>[...glow.project(new Map(),()=>true).keys()];
 const drain=async()=>{for(let n=0;n<12;n++)await new Promise(resolve=>setImmediate(resolve));};
 function fixture(saved?:unknown){
-  let now=0,reads=0,issued=0,closed=0,changed=0,writes=0,persisted:unknown=saved;
+  let now=0,reads=0,issued=0,changed=0,writes=0,persisted:unknown=saved;
   const thread:any={id:'thread',projectId:'project',status:'completed',latestRunId:'run',latestRunCompletedAt:completed,lastVisitedAt:before};
   const threads=new Map([['machine',[thread]]]);
   const visits:Array<{environmentId:string;command:any}>=[],receipts=new Set<string>();
@@ -31,9 +31,9 @@ function fixture(saved?:unknown){
       if(path===RECENT_THREAD_LIST){reads++;return read(environmentId);}
       assert.equal(path,'/api/orchestration/dispatch');assert.equal(expectRecord(command).type,'thread.visit');
       visits.push({environmentId,command:structuredClone(command)});await visit(environmentId,command);
-    },{acquireUnaryRpc}),close:()=>{closed++;}};
+    },{acquireUnaryRpc})};
   }},()=>now);
-  return {glow,thread,threads,visits,families,family:(fn:typeof family)=>{family=fn;},read:(fn:typeof read)=>{read=fn;},visit:(fn:typeof visit)=>{visit=fn;},reads:()=>reads,issued:()=>issued,closed:()=>closed,changed:()=>changed,writes:()=>writes,saved:()=>persisted,advance:(ms=COMPLETION_READ_INTERVAL_MS)=>{now+=ms;},view:(path='App/Nested/Note.md')=>{glow.view(path,now);glow.view(path,now+800);}};
+  return {glow,thread,threads,visits,families,family:(fn:typeof family)=>{family=fn;},read:(fn:typeof read)=>{read=fn;},visit:(fn:typeof visit)=>{visit=fn;},reads:()=>reads,issued:()=>issued,changed:()=>changed,writes:()=>writes,saved:()=>persisted,advance:(ms=COMPLETION_READ_INTERVAL_MS)=>{now+=ms;},view:(path='App/Nested/Note.md')=>{glow.view(path,now);glow.view(path,now+800);}};
 }
 
 test('T3 owns read state across clients, reloads and retired response projections',async()=>{
@@ -46,7 +46,7 @@ test('T3 owns read state across clients, reloads and retired response projection
   const next=fixture(h.saved());await next.glow.refresh();
   assert.deepEqual(unread(next.glow),['App/Nested/Note.md'],'Only note/run identity persists after reload');
   assert.equal(JSON.stringify(h.saved()).includes('viewed'),false);
-  h.glow.dispose();next.glow.dispose();await drain();assert.equal(h.closed(),1);
+  h.glow.dispose();next.glow.dispose();
 });
 
 test('focused viewing acknowledges the exact completion after 750 ms and confirms the server watermark',async()=>{

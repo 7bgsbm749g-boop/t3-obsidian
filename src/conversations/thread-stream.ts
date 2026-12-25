@@ -12,8 +12,7 @@ import {readWorktreeSetup,workspacePreparation} from '../projects/worktree-setup
 import type {T3Api} from '../connection/t3-rpc';
 import {T3HttpError} from './thread-access-cache';
 
-export type ThreadAccessCloseReason='cache-expired'|'auth-rejected'|'host-disposed'|'stop-complete'|'stop-timeout'|'stream-reconnect'|'stream-stopped'|'late-access'|'caller-closed';
-export interface ThreadAccess {origin:string;api:T3Api;expiresAt?:number;diagnosticRoute?:{routeId:string;environmentId:string;routeKind:'local'|'remote'};close?:(reason?:ThreadAccessCloseReason)=>Promise<void>|void}
+export interface ThreadAccess {origin:string;api:T3Api;expiresAt?:number;diagnosticRoute?:{routeId:string;environmentId:string;routeKind:'local'|'remote'}}
 export interface ThreadStreamCallbacks {item:(item:ThreadStreamItem)=>void;reconnecting:(error:Error)=>void;failure?:(error:Error)=>void}
 export interface ThreadWatch {stop():void;refresh?(read?:boolean,acknowledgement?:string):void}
 /** Only a missing exact snapshot can be a pending creation, never a transport failure. */

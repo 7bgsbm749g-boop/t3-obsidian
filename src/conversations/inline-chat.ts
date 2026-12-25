@@ -266,13 +266,12 @@ export class InlineChatManager {
       if(runtime.refreshing)return;
       runtime.refreshing=true;
       void (async()=>{
-        let access:ThreadAccess|undefined;
         try{
-          access=await this.access(job.connection!);
+          const access=await this.access(job.connection!);
           const snapshot=await readInlineSnapshot(access,job.threadId!,undefined,{messageIds:job.messageId?[job.messageId]:[],turnIds:job.turnIds??(job.turnId?[job.turnId]:[])});
           this.receive(job,{kind:'snapshot',snapshot});
         }catch(error){logFailure('response.final-snapshot.failed',error,{jobId:job.id,threadId:job.threadId});this.schedule(job);}
-        finally{runtime.refreshing=false;await access?.close?.();}
+        finally{runtime.refreshing=false;}
       })();
       return;
     }

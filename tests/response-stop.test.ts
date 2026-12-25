@@ -71,16 +71,16 @@ test('stop refuses nested or incomplete boundaries',()=>{
 
 test('late Stop access and acknowledgement remain valid after the former deadlines',async context=>{
  context.mock.timers.enable({apis:['setTimeout']});
- let grant!:(value:any)=>void,ack!:()=>void,calls=0,closed=0;
+ let grant!:(value:any)=>void,ack!:()=>void,calls=0,settled=false;
  const access=new Promise<any>(resolve=>{grant=resolve;});
- const work=interruptStoppedResponse(()=>access,randomUUID(),'thread','turn',5);
+ const work=interruptStoppedResponse(()=>access,randomUUID(),'thread','turn',5).then(()=>{settled=true;});
  context.mock.timers.tick(80_000);
  grant({origin:'https://test',api:async(_path:string,payload:any)=>{
   calls++;if(payload)return new Promise<void>(resolve=>{ack=resolve;});
   return {thread:{id:'thread',projectId:'project',messages:[],activities:[],latestTurn:{turnId:'turn',state:'running'},session:{status:'running',activeTurnId:'turn'}}};
- },close:()=>{closed++;}});
- for(let i=0;i<20;i++)await Promise.resolve();assert.equal(calls,2);assert.equal(closed,0);
- context.mock.timers.tick(80_000);assert.equal(closed,0);ack();await work;assert.equal(closed,1);
+ }});
+ for(let i=0;i<20;i++)await Promise.resolve();assert.equal(calls,2);
+ context.mock.timers.tick(80_000);await Promise.resolve();assert.equal(settled,false);ack();await work;
 });
 
 test('stopping removes pending question controls while preserving the prompt and code examples',async()=>{

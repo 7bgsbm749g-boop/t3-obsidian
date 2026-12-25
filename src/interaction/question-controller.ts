@@ -92,13 +92,12 @@ export class QuestionController {
     }));
   }
   private async read(targetMap:Map<string,QuestionTarget>){
-    let access:ThreadAccess|undefined;
     const controller=new AbortController();
     this.readControllers.add(controller);
     try{
       if(this.stopped)return;const first=targetMap.values().next().value!;
-      const currentAccess=await abortableRead<ThreadAccess>(this.access(first.environmentId).then(async ready=>{if(controller.signal.aborted){try{await ready.close?.('late-access');}catch(error){logFailure('question.read.close',error);}throw controller.signal.reason;}return ready;}),controller.signal);access=currentAccess;
-      const snapshot=readControlsSnapshot(await abortableRead(currentAccess.api(`/api/orchestration/threads/${encodeURIComponent(first.threadId)}?controlOnly=true`,undefined,{signal:controller.signal}),controller.signal));
+      const access=await abortableRead(this.access(first.environmentId),controller.signal);
+      const snapshot=readControlsSnapshot(await abortableRead(access.api(`/api/orchestration/threads/${encodeURIComponent(first.threadId)}?controlOnly=true`,undefined,{signal:controller.signal}),controller.signal));
       if(snapshot?.thread?.id!==first.threadId||!Array.isArray(snapshot.thread.activities))throw Error('T3 returned an invalid question snapshot.');
       if(this.stopped)return;
       const sequenceKey=JSON.stringify([first.environmentId,first.threadId]);
@@ -109,7 +108,7 @@ export class QuestionController {
       this.apply([...targetMap.values()],snapshot.thread.activities,snapshot.thread.v2Requests);
       this.checkedAt.set(sequenceKey,Date.now());
     }catch(error){if(!this.stopped)for(const target of targetMap.values()){const old=this.view(target);if(old.status==='resolved')continue;this.views.set(questionKey(target),{...old,status:'error',fresh:false,detail:error instanceof Error?error.message:'Cannot refresh T3 questions.'});}}
-    finally{this.readControllers.delete(controller);try{await access?.close?.();}catch(error){logFailure('question.read.close',error);}this.notify();}
+    finally{this.readControllers.delete(controller);this.notify();}
   }
   /** Consume the existing direct response feed; never open a second tool stream. */
   observe(environmentId:string,threadId:string,activities:InlineActivity[],sequence?:number){
@@ -186,10 +185,9 @@ export class QuestionController {
     }
     if(this.stopped)return;
     this.views.set(questionKey(target),{...view,status:'submitting',detail:undefined});this.notify();
-    let access:ThreadAccess|undefined;
     const command=record.command;
     try{
-      access=await this.access(target.environmentId);
+      const access=await this.access(target.environmentId);
       if(this.stopped||record.resolved||record.command!==command)return;
       await access.api('/api/orchestration/dispatch',command);logEvent('question.submit.acknowledged',{...target,commandId:command?.commandId});
     }
@@ -197,7 +195,6 @@ export class QuestionController {
       if(record.resolved)return;
       logFailure('question.submit.failed',error,{...target,commandId:command?.commandId});record.uncertain=true;try{this.persist();}catch{/* Keep the original write-ahead command. */}this.views.set(questionKey(target),{...view,status:'error',accepted:false,detail:`${error instanceof Error?error.message:'Submission failed.'} Your answer is saved; retry safely.`});this.notify();throw error;
     }
-    finally{try{await access?.close?.();}catch(error){logFailure('question.send.close',error);}}
     if(this.stopped)return;
     if(record.answerFollow)record.answerFollow.accepted=true;
     delete record.uncertain;

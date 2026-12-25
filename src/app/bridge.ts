@@ -40,14 +40,12 @@ export async function runBridge(connection:Connection,args:string[],options:Dire
   requestAborted(options.signal);
   if(connection.transport!=='direct')throw Error('Reconnect this saved request through T3 Connect. Check its existing thread before sending again.');
   const access=connection.environmentId&&runtime?.access?await abortableRead(runtime.access(connection.environmentId),options.signal):undefined;
-  try{return await readDirect(connection,args,access?undefined:await abortableRead(Promise.resolve(runtime?.pairedSession?.(connection.connectionId??'')),options.signal),undefined,{...options,access});}finally{await access?.close?.();}
+  return readDirect(connection,args,access?undefined:await abortableRead(Promise.resolve(runtime?.pairedSession?.(connection.connectionId??'')),options.signal),undefined,{...options,access});
 }
 export function prepareSend(connection:Connection,project:Project,threadId:string|undefined,parallelHead:boolean){
   const open=runtime?.access;
   if(threadId||connection.transport!=='direct'||!connection.environmentId||!open)return;
-  const work=open(connection.environmentId).then(async access=>{
-    try{return await prepareNewThreadSend(project,access.api,access.origin,parallelHead);}finally{await access.close?.();}
-  });
+  const work=open(connection.environmentId).then(access=>prepareNewThreadSend(project,access.api,access.origin,parallelHead));
   // Preparation can outlive a locally rejected or empty send.
   void work.catch(()=>{});
   return work;
@@ -56,7 +54,7 @@ export async function sendRequest(request: Request,preparing?:ReturnType<typeof 
   if(request.connection.transport==='direct'){
     if(!runtime?.saveRequest)throw Error('Direct request storage is unavailable.');
     const access=request.connection.environmentId&&runtime.access?await abortableRead(runtime.access(request.connection.environmentId),signal):undefined;
-    try{return await sendDirect(request,access?undefined:await runtime.pairedSession?.(request.connection.connectionId??''),()=>runtime!.saveRequest!(request),undefined,access,request.hideObsidianThread?()=>runtime!.beforeThreadCreate?.(request):undefined,preparing,{sendTransmission,signal});}finally{await access?.close?.();}
+    return sendDirect(request,access?undefined:await runtime.pairedSession?.(request.connection.connectionId??''),()=>runtime!.saveRequest!(request),undefined,access,request.hideObsidianThread?()=>runtime!.beforeThreadCreate?.(request):undefined,preparing,{sendTransmission,signal});
   }
   throw Error('Reconnect this request through T3 Connect before sending.');
 }

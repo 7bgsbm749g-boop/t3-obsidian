@@ -22,19 +22,17 @@ export function inboxThreadTargets(note:InboxNote,bindings:readonly ResponseRequ
  * T3 owns actual settlement, permissions, worktree cleanup and reopened state. */
 export async function changeInboxThreads(targets:InboxThreadTarget[],settled:boolean,access:(environmentId:string)=>Promise<ThreadAccess>,check:()=>void,uuid:()=>string){
   const connections=new Map<string,ThreadAccess>(),commands:InboxThreadTarget[]=[];
-  try{
-    for(const target of targets){
-      check();let connection=connections.get(target.environmentId);
-      if(!connection){connection=await access(target.environmentId);connections.set(target.environmentId,connection);}
-      const {thread}=await readInlineSnapshot(connection,target.threadId,target.projectId);
-      check();
-      if(thread.deletedAt||thread.archivedAt)continue;
-      if(settled&&(thread.session?.activeTurnId||thread.latestTurn?.state==='running'||thread.hasPendingApprovals||thread.hasPendingUserInput||thread.backgroundLiveness))throw Error('Wait for the attached T3 threads to finish before settling this note.');
-      if(!settled||thread.settledOverride!=='settled')commands.push(target);
-    }
-    for(const target of commands){
-      check();await connections.get(target.environmentId)!.api('/api/orchestration/dispatch',{type:settled?'thread.settle':'thread.unsettle',commandId:uuid(),threadId:target.threadId,...(!settled?{reason:'user'}:{})});
-    }
+  for(const target of targets){
+    check();let connection=connections.get(target.environmentId);
+    if(!connection){connection=await access(target.environmentId);connections.set(target.environmentId,connection);}
+    const {thread}=await readInlineSnapshot(connection,target.threadId,target.projectId);
     check();
-  }finally{await Promise.allSettled([...connections.values()].map(async connection=>{await connection.close?.();}));}
+    if(thread.deletedAt||thread.archivedAt)continue;
+    if(settled&&(thread.session?.activeTurnId||thread.latestTurn?.state==='running'||thread.hasPendingApprovals||thread.hasPendingUserInput||thread.backgroundLiveness))throw Error('Wait for the attached T3 threads to finish before settling this note.');
+    if(!settled||thread.settledOverride!=='settled')commands.push(target);
+  }
+  for(const target of commands){
+    check();await connections.get(target.environmentId)!.api('/api/orchestration/dispatch',{type:settled?'thread.settle':'thread.unsettle',commandId:uuid(),threadId:target.threadId,...(!settled?{reason:'user'}:{})});
+  }
+  check();
 }

@@ -2,7 +2,7 @@ import {RECENT_THREAD_LIST,omitsThreads,readThreadRows} from '../connection/thre
 import {isRecord,records,parseJson,optionalString} from '../shared/values';
 import type {CompletionSource,ExplorerResponse,NoteIndicator} from './explorer-responses';
 import type {ResponseRequest} from './response-model';
-import type {ThreadAccess,ThreadAccessCloseReason} from '../conversations/thread-stream';
+import type {ThreadAccess} from '../conversations/thread-stream';
 import {ThreadAccessCache} from '../conversations/thread-access-cache';
 
 export interface CompletionReceipt {id:string;completionId:string;notePath:string;completion?:CompletionSource;deleted?:boolean}
@@ -10,7 +10,7 @@ interface ThreadReadState {id:string;projectId:string;lastVisitedAt?:string;late
 interface EnvironmentRead {threads:Map<string,ThreadReadState>;nextRead:number;checked:Map<string,number>;work?:Promise<void>}
 interface Viewing {path:string;since:number;acknowledged:Set<string>;commands:Map<string,{type:'thread.visit';commandId:string;threadId:string;visitedAt:string}>}
 export interface CompletionGlowIO {
-  access(environmentId:string,reason?:ThreadAccessCloseReason):Promise<ThreadAccess>;
+  access(environmentId:string):Promise<ThreadAccess>;
   changed():void;
 }
 export const COMPLETION_READ_INTERVAL_MS=15_000;
@@ -203,7 +203,7 @@ export class CompletionGlow {
     }
     if(changed)this.persist();
   }
-  dispose(){this.stopped=true;this.viewing=undefined;this.environments.clear();void this.access.dispose();}
+  dispose(){this.stopped=true;this.viewing=undefined;this.environments.clear();this.access.dispose();}
 }
 
 export function unreadCompletionFolders(notes:Map<string,NoteIndicator>):Set<string> {

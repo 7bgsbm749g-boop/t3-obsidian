@@ -15,7 +15,7 @@ for(const phase of ['completed','running'])test(`mobile ${phase} import follows 
   const host={vaultId:randomUUID(),environmentId:'host',workspaceRoot:'/vault',directory:'.obsidian/t3-code/events/v1'};
   const source={threadId:randomUUID(),projectId:'project',environmentId:'machine'},messageId=randomUUID(),file={path:'Import.md'};
   const store=new Map<string,string>(),commands:any[]=[],registered:any[]=[],displays:any[]=[];
-  let pending:{result:string;body:string}|undefined,pauses=0,closed=0,document='Synthetic note.\n';
+  let pending:{result:string;body:string}|undefined,pauses=0,document='Synthetic note.\n';
   const module={exports:{} as any};
   runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(id:string)=>{assert.equal(id,'obsidian','mobile import must not load desktop modules');return api;},indexedDB,crypto:webcrypto,URL,TextEncoder,TextDecoder,console,clearTimeout,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},
     setTimeout:(callback:()=>void,milliseconds:number)=>{
@@ -44,12 +44,12 @@ for(const phase of ['completed','running'])test(`mobile ${phase} import follows 
   };
 
   assert.deepEqual(JSON.parse(JSON.stringify(await plugin.importRun(file.path,{id:source.projectId},source.threadId,messageId,true))),{duplicate:false,following:true,saveState:phase==='completed'?'saved':'streaming'});
-  assert.equal(registered.length,1);assert.equal(pauses,0);assert.equal(closed,0);assert.equal(plugin.busy,false);
+  assert.equal(registered.length,1);assert.equal(pauses,0);assert.equal(plugin.busy,false);
   assert.equal(plugin.noteThread(file.path).threadId,source.threadId);assert.equal(plugin.noteThread(file.path).environmentId,source.environmentId);
   assert.deepEqual(commands.map(command=>command.kind),['thread-streams','stream-thread']);
   assert.equal(commands[1].start,'after');assert.equal(commands[1].afterMessageId,messageId);assert.deepEqual(commands[1].destinations,[file.path]);assert.deepEqual(commands[1].source,source);
   const receipt=findRunImport(document,source,messageId);assert.equal(receipt?.bindingId,registered[0].id);assert.ok(document.includes(responseAnchor(registered[0].id)));
   const once=document;
   assert.equal((await plugin.importRun(file.path,{id:source.projectId},source.threadId,messageId,true)).duplicate,true);
-  assert.equal(document,once);assert.equal(registered.length,2);assert.equal(registered[0].id,registered[1].id);assert.equal(finalSaveWaits,phase==='completed'?2:0);assert.equal(displays.length,1);assert.equal(pauses,0);assert.equal(closed,0);
+  assert.equal(document,once);assert.equal(registered.length,2);assert.equal(registered[0].id,registered[1].id);assert.equal(finalSaveWaits,phase==='completed'?2:0);assert.equal(displays.length,1);assert.equal(pauses,0);
 });
