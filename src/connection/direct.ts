@@ -210,8 +210,8 @@ export async function sendDirect(r:Request,s:PairedSession|undefined,save:()=>Pr
   await environment('/api/orchestration/launch',{commandId,threadId,projectId,title,generateTitle:plan.generateTitle??true,modelSelection,runtimeMode,interactionMode,creationSource:'web',workspaceStrategy:plan.workspaceStrategy??{type:'root'},initialMessage:{messageId,text,attachments,...(context?{context}:{})}},requestOptions);
   plan.phase='started';await save();
  }
- if(plan.phase==='prepared'){await api('dispatch',{...plan.create});plan.phase='created';await save();}
+ if(plan.phase==='prepared'){await api('dispatch',plan.create);plan.phase='created';await save();}
  if(plan.phase==='created'&&!plan.create&&r.jobOptions?.interactionMode&&plan.turn.interactionMode)await api('dispatch',{type:'thread.interaction-mode.set',commandId:commandId(r.id,'interaction-mode'),threadId:plan.turn.threadId,interactionMode:plan.turn.interactionMode});
- if(plan.phase==='created'){const acknowledged=await api('dispatch',{...plan.turn});if(isRecord(acknowledged)&&typeof acknowledged.sequence==='number'&&Number.isSafeInteger(acknowledged.sequence)&&acknowledged.sequence>=0)plan.delivery={messageId:plan.turn.message.messageId,requestedAt:plan.turn.createdAt,sequence:acknowledged.sequence,activeTurnId:plan.observedActiveTurnId};plan.phase='started';await save();}
+ if(plan.phase==='created'){const acknowledged=await api('dispatch',plan.turn);if(isRecord(acknowledged)&&typeof acknowledged.sequence==='number'&&Number.isSafeInteger(acknowledged.sequence)&&acknowledged.sequence>=0)plan.delivery={messageId:plan.turn.message.messageId,requestedAt:plan.turn.createdAt,sequence:acknowledged.sequence,activeTurnId:plan.observedActiveTurnId};plan.phase='started';await save();}
  return {threadId:plan.turn.threadId,phase:'started' as const};
 }

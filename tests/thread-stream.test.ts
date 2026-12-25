@@ -239,11 +239,11 @@ test('a failed canonical poll returns to the fast fallback and stop ignores a la
   }finally{watcher.stop();t.mock.timers.reset();}
 });
 
-test('reconnect resets a quiet deadline and releases the old access',async t=>{
+test('reconnect resets a quiet deadline',async t=>{
   t.mock.timers.enable({apis:['setTimeout','Date']});
-  const sockets:Socket[]=[],reads:number[]=[],closed:string[]=[],errors:string[]=[];let tickets=0;
+  const sockets:Socket[]=[],reads:number[]=[],errors:string[]=[];let tickets=0;
   class Socket {onopen?:()=>void;onclose?:()=>void;onmessage?:(event:{data:string})=>void;onerror?:()=>void;send(_raw:string){}close(){this.onclose?.();}}
-  const watcher=watchThread('reconnect',async()=>({origin:'https://t3.example',close:reason=>{closed.push(reason!);},api:async path=>{
+  const watcher=watchThread('reconnect',async()=>({origin:'https://t3.example',api:async path=>{
     if(path==='/api/auth/websocket-ticket')return {ticket:`ticket-${++tickets}`};
     reads.push(Date.now());return {thread:{id:'reconnect',projectId:'project',messages:[]}};
   }}),{item:()=>{},reconnecting:e=>errors.push(e.message)},()=>{const s=new Socket();sockets.push(s);return s as any;});
@@ -254,8 +254,7 @@ test('reconnect resets a quiet deadline and releases the old access',async t=>{
     assert.equal(reads.length,4);sockets[0].onclose?.();assert.equal(errors.length,1);
     await advance(1000);assert.equal(tickets,2);sockets[1].onopen?.();
     await advance(1199);assert.equal(reads.length,4);await advance(1);
-    assert.equal(reads.at(-1),11800);assert.deepEqual(closed,['stream-reconnect']);
-    watcher.stop();assert.deepEqual(closed,['stream-reconnect','stream-stopped']);
+    assert.equal(reads.at(-1),11800);
   }finally{watcher.stop();t.mock.timers.reset();}
 });
 

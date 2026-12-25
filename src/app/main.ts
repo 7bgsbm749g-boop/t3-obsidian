@@ -32,7 +32,7 @@ import {loadQuestionRecords} from '../interaction/question-controller';
 import {loadApprovalRecords} from '../interaction/approval-controller';
 import {readThreadList} from '../connection/wire-readers';
 import {nativeHost} from '../shared/native-host';
-import {readThreadSnapshot,type ThreadSnapshot,type NormalizedThread} from '../connection/wire-types';
+import {readThreadSnapshot,type NormalizedThread} from '../connection/wire-types';
 import {workspaceDocument,watchWorkspaceDocuments} from '../ui/workspace-documents';
 import {isRecord,jsonClone,parseJson} from '../shared/values';
 import {scheduleTimeout as setTimeout,cancelTimeout as clearTimeout} from '../shared/clock';
@@ -522,7 +522,7 @@ export default class SendToT3 extends Plugin {
     this.settings.responseBindings=this.responseBindingReplica;
     const completionKey=`t3-completion-glow:${this.settings.vaultId}`;
     this.completionGlow=new CompletionGlow(this.app.loadLocalStorage(completionKey),receipts=>this.app.saveLocalStorage(completionKey,receipts),{
-      access:(environmentId,reason)=>this.inlineThreadAccess(environmentId,reason==='auth-rejected'),
+      access:environmentId=>this.inlineThreadAccess(environmentId),
       changed:()=>this.folderIndicators?.refresh(),
     });
     this.smartReplica=mergeSmartSend(data?.smartSend,await deviceState(`smart-send:${this.deviceId}:${this.settings.vaultId}`));this.settings.smartSend=this.smartReplica;
@@ -599,7 +599,7 @@ export default class SendToT3 extends Plugin {
     nativeResponses(this.app).configurePreviewCache(this.settings.vaultId,savedPreviews,async snapshot=>{await deviceState(previewKey,snapshot);});
     try{await nativeResponses(this.app).configureStoppedStore(nativeStoppedStore(this.deviceId,this.settings.vaultId));}catch(error){logFailure('note.stop.cache-restore',error);new Notice('T3 Code: Frozen response recovery is waiting for device storage. Saved recovery text is retained.',10000);}
     if(typeof this.registerView==='function'){
-    this.codebase=new CodebaseBridge(this.app,this,codebaseTransport((environmentId,reason)=>this.inlineThreadAccess(environmentId,reason==='auth-rejected')),()=>this.settings.folderLinks.map(link=>({...link,environmentId:link.environmentId??this.settings.paired.find(c=>c.id===link.connectionId)?.environmentId??this.eventLocalEnvironmentId})),this.settings.vaultId,{...{environments:()=>[...new Set([...this.settings.paired.map(c=>c.environmentId),...(this.eventLocalEnvironmentId?[this.eventLocalEnvironmentId]:[])])]},load:()=>this.settings.codebase,save:async state=>{this.settings.codebase=state;await this.save();},projectChanged:async(scope,change)=>{await this.updateCodebaseProjectLinks(scope,change);}});
+    this.codebase=new CodebaseBridge(this.app,this,codebaseTransport((environmentId,rejected)=>this.inlineThreadAccess(environmentId,rejected)),()=>this.settings.folderLinks.map(link=>({...link,environmentId:link.environmentId??this.settings.paired.find(c=>c.id===link.connectionId)?.environmentId??this.eventLocalEnvironmentId})),this.settings.vaultId,{...{environments:()=>[...new Set([...this.settings.paired.map(c=>c.environmentId),...(this.eventLocalEnvironmentId?[this.eventLocalEnvironmentId]:[])])]},load:()=>this.settings.codebase,save:async state=>{this.settings.codebase=state;await this.save();},projectChanged:async(scope,change)=>{await this.updateCodebaseProjectLinks(scope,change);}});
     await this.codebase.install();
     this.sidebarThreads=new SidebarThreads(this.app,this,{
       access:environmentId=>this.inlineThreadAccess(environmentId),uuid:randomId,
@@ -656,7 +656,7 @@ export default class SendToT3 extends Plugin {
       receiveDirect:update=>{this.inlineChat?.observeLocal(update);this.codebase?.observeSource(update.request);if(update.questionActivities)this.questions?.observe(update.request.threadEnvironmentId,update.request.threadId,update.questionActivities,update.sequence);return nativeResponses(this.app).stream(update);},
       receiveThreadTitle:(id,title)=>nativeResponses(this.app).title(id,title),
       readSaved:async path=>{const file=this.app.vault.getFileByPath(path);return file?this.app.vault.read(file):undefined;},
-      access:(environmentId,reason)=>this.inlineThreadAccess(environmentId,reason==='auth-rejected'),
+      access:environmentId=>this.inlineThreadAccess(environmentId),
       resolveReplyReference:(reference,request,access)=>resolveReplyReference(this.app,reference,request,access)
     });
     this.addCommand({id:'stop-all-responses',name:'Stop all T3 responses in current note',editorCheckCallback:(checking,editor,view)=>{
@@ -1078,11 +1078,9 @@ export default class SendToT3 extends Plugin {
   }
   private async eventThreadSnapshot(target:EventTarget){
     const access=await this.inlineThreadAccess(target.environmentId);
-    try{
-      const snapshot=await readInlineSnapshot(access,target.threadId,target.projectId,undefined,true),thread=snapshot.thread;
-      if(!thread||thread.id!==target.threadId||thread.projectId!==target.projectId||thread.deletedAt||thread.archivedAt)throw Error('The subscribing thread is unavailable in its original project.');
-      return snapshot;
-    }finally{await access.close?.();}
+    const snapshot=await readInlineSnapshot(access,target.threadId,target.projectId,undefined,true),thread=snapshot.thread;
+    if(!thread||thread.id!==target.threadId||thread.projectId!==target.projectId||thread.deletedAt||thread.archivedAt)throw Error('The subscribing thread is unavailable in its original project.');
+    return snapshot;
   }
 
 
@@ -1652,11 +1650,11 @@ export default class SendToT3 extends Plugin {
         const target=await this.existingTarget(file.path,destination.projectKey??key);if(!target)throw Error('Choose an existing project for feedback.');
         const connection=this.connection(target.project);await this.readChatThread(connection,target.project,destination.threadId);
         const access=await this.inlineThreadAccess(connection.environmentId??await this.localInlineEnvironment());
-        try{const rpc=await acquireT3UnaryRpc(access.api,access.origin);try{
+        const rpc=await acquireT3UnaryRpc(access.api,access.origin);try{
           if(this.stopped)throw Error('The plugin was disabled before uploading feedback.');
           const feedback=await composerFeedback((method,input)=>rpc.call(method,input),options.modelSelection?.instanceId??'',destination.threadId,text);
           if(feedback){new Notice('Feedback sent to OpenAI');return;}
-        }finally{rpc.close();}}finally{await access.close?.();}
+        }finally{rpc.close();}
       }
       if(!text.trim()&&!selection.trim())return this.sendNote(file,destination?.threadId,destination?.projectKey,newThread,key,options,insertion,destination?.preparation);
       return this.openManualAction(file,text,selection,captured,false,{key,options,destination,newThread});
@@ -1681,7 +1679,7 @@ export default class SendToT3 extends Plugin {
     const environments=[...new Set(this.settings.paired.map(connection=>connection.environmentId))].slice(0,4);
     const controller=new AbortController();this.importPreparation.add(controller);
     void forEachBounded(environments,2,async environmentId=>{
-      try{const access=await this.inlineThreadAccess(environmentId);try{await access.api.prepareImportCatalog?.(controller.signal);}finally{await access.close?.();}}catch{/* Selection reports a current route failure. */}
+      try{const access=await this.inlineThreadAccess(environmentId);await access.api.prepareImportCatalog?.(controller.signal);}catch{/* Selection reports a current route failure. */}
     }).finally(()=>{this.importPreparation.delete(controller);});
   }
   openRunImport(file:TFile){
@@ -1745,8 +1743,7 @@ export default class SendToT3 extends Plugin {
           const thread=this.noteCatchUpThreads(path,document).find(thread=>catchUpThreadKey(thread)===catchUpThreadKey(chosen));
           if(!thread)throw Error('This note no longer has a stream from this thread.');
           const project=await this.recoveryProject(thread.projectId,thread.environmentId),access=await this.inlineThreadAccess(thread.environmentId);
-          let catalog:ImportRun[];
-          try{catalog=await readImportRuns(access,thread.threadId,thread.projectId);}finally{await access.close?.();}
+          const catalog=await readImportRuns(access,thread.threadId,thread.projectId);
           for(const run of catchUpRuns(thread,catalog)){
             if(this.stopped||file.path!==path)throw Error('The note moved or the plugin was disabled. Try again.');
             // A future-stream subscription may have attached this run while
@@ -1798,18 +1795,14 @@ export default class SendToT3 extends Plugin {
     if(this.stopped)throw Error('The plugin is disabled.');
     const connection=this.connection(project),environmentId=connection.environmentId??await this.localInlineEnvironment();
     const source={threadId,projectId:project.id,environmentId},access=await this.inlineThreadAccess(environmentId);
-    let snapshot:ThreadSnapshot;
-    let index:Awaited<ReturnType<typeof readImportRuns>>;
-    try{
-      index=catalog??await readImportRuns(access,threadId,project.id);
-      const selected=index.find(run=>run.messageId===messageId);
-      if(!selected?.turnId)throw Error('This response is no longer in the T3 run index.');
-      // Register the exact root and complete answer once. The response feed
-      // reuses this snapshot while retrieving the selected history separately.
-      snapshot=(await readImportRun(access,threadId,project.id,selected.turnId,{firstPageOnly:true,selected})).snapshot;
-      const turn=snapshot.thread.turns?.[selected.turnId]??(snapshot.thread.latestTurn?.turnId===selected.turnId?snapshot.thread.latestTurn:undefined);
-      if(typeof turn?.messageId==='string'?turn.messageId!==messageId:!snapshot.thread.messages.some(message=>message.id===messageId&&message.role==='user'&&message.turnId===selected.turnId))throw Error('The selected run no longer belongs to this source prompt.');
-    }finally{await access.close?.();}
+    const index=catalog??await readImportRuns(access,threadId,project.id);
+    const selected=index.find(run=>run.messageId===messageId);
+    if(!selected?.turnId)throw Error('This response is no longer in the T3 run index.');
+    // Register the exact root and complete answer once. The response feed
+    // reuses this snapshot while retrieving the selected history separately.
+    const {snapshot}=await readImportRun(access,threadId,project.id,selected.turnId,{firstPageOnly:true,selected});
+    const turn=snapshot.thread.turns?.[selected.turnId]??(snapshot.thread.latestTurn?.turnId===selected.turnId?snapshot.thread.latestTurn:undefined);
+    if(typeof turn?.messageId==='string'?turn.messageId!==messageId:!snapshot.thread.messages.some(message=>message.id===messageId&&message.role==='user'&&message.turnId===selected.turnId))throw Error('The selected run no longer belongs to this source prompt.');
     if(snapshot.thread.deletedAt||snapshot.thread.archivedAt)throw Error('This source thread is no longer available.');
     const selectedState=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
     return {source,snapshot,...importHistoryState(index,selectedState,messageId),title:String(snapshot.thread.title??'T3 response').slice(0,200)};
@@ -1972,10 +1965,8 @@ export default class SendToT3 extends Plugin {
       const attachment=environmentId?await this.noteAttachment(path,source):undefined;
       if(!environmentId||!attachment||this.stopped)return;
       const access=await this.inlineThreadAccess(environmentId);
-      try{
-        await uploadNoteFile(input=>access.api('/api/attachments/create-upload-url',input),access.origin,attachment);
-        return {environmentId,origin:access.origin,file:attachment};
-      }finally{await access.close?.();}
+      await uploadNoteFile(input=>access.api('/api/attachments/create-upload-url',input),access.origin,attachment);
+      return {environmentId,origin:access.origin,file:attachment};
     })().catch(error=>{logFailure('send.note-attachment.prepare',error,{notePath:path});return undefined;});
     // A composer reopened after an edit replaces the earlier copy.
     const prior=this.earlyNoteUploads.get(path);
@@ -1995,8 +1986,7 @@ export default class SendToT3 extends Plugin {
       const use=await kept;
       if(use?.file&&use.environmentId===upload.environmentId&&use.file.id===upload.file.id)return;
       const access=await this.inlineThreadAccess(upload.environmentId);
-      try{await discardNoteUpload(upload.origin,upload.file,attachmentId=>access.api('/api/attachments/delete',{attachmentId}));}
-      finally{await access.close?.();}
+      await discardNoteUpload(upload.origin,upload.file,attachmentId=>access.api('/api/attachments/delete',{attachmentId}));
     })().catch(error=>logFailure('send.note-attachment.discard',error,{notePath:path}));
   }
   /** The note file a dispatched message carried: T3 receives no note file for
@@ -2067,10 +2057,10 @@ export default class SendToT3 extends Plugin {
         const target=await this.existingTarget(note?.path,destination?.projectKey??key);
         if(!target)throw Error('Choose a project to search workspace files.');
         const connection=this.connection(target.project),access=await this.inlineThreadAccess(connection.environmentId??await this.localInlineEnvironment());
-        try{const rpc=await acquireT3UnaryRpc(access.api,access.origin);try{
+        const rpc=await acquireT3UnaryRpc(access.api,access.origin);try{
           const result=await rpc.call('projects.searchEntries',{cwd:target.project.workspaceRoot,query:query.slice(0,256),limit:100,kind:'file'});
           return isRecord(result)&&Array.isArray(result.entries)?result.entries.flatMap(row=>isRecord(row)&&typeof row.path==='string'?[row.path]:[]):[];
-        }finally{rpc.close();}}finally{await access.close?.();}
+        }finally{rpc.close();}
       },
       getModels:async(key,destination)=>{
         const folderDraft=isNewProjectKey(key),machine=newProjectMachine(key);
@@ -2080,14 +2070,12 @@ export default class SendToT3 extends Plugin {
         const connection=target?this.connection(target.project):undefined;
         if(!connection)throw Error('Choose an existing project or No project to select a model.');
         const environmentId=connection.environmentId??await this.localInlineEnvironment(),access=await this.inlineThreadAccess(environmentId);
+        const rpc=await acquireT3UnaryRpc(access.api,access.origin);
         try{
-          const rpc=await acquireT3UnaryRpc(access.api,access.origin);
-          try{
-            const config=await rpc.call('server.getConfig',{}),project=target?.project;
-            const selection=destination?.threadId&&project?readComposerSettings(await this.readChatThread(connection,project,destination.threadId)).modelSelection:resolveNewThreadModel(config,folderDraft?{id:''}:project??{id:''});
-            return {models:composerModels(config,folderDraft?undefined:project?.workspaceRoot).filter(model=>!model.disabled),selection};
-          }finally{rpc.close();}
-        }finally{await access.close?.();}
+          const config=await rpc.call('server.getConfig',{}),project=target?.project;
+          const selection=destination?.threadId&&project?readComposerSettings(await this.readChatThread(connection,project,destination.threadId)).modelSelection:resolveNewThreadModel(config,folderDraft?{id:''}:project??{id:''});
+          return {models:composerModels(config,folderDraft?undefined:project?.workspaceRoot).filter(model=>!model.disabled),selection};
+        }finally{rpc.close();}
       },
       getThreadChoiceRestriction:()=>threadNoteMode(this.settings.threadNoteMode)==='one-to-one'&&this.noteThread(note?.path)?'1:1 mode keeps this note in its linked thread. Switch to Free mode to choose another.':undefined,
       getInlineDefaults:()=>({...this.settings.inlineStreaming}),
@@ -2290,7 +2278,7 @@ export default class SendToT3 extends Plugin {
     await this.checkRecoveryBlock(id,path);
     const threadId=hosted?.record.request.threadId??job!.threadId!,projectId=hosted?.record.request.projectId??job!.projectId!;
     let thread:NormalizedThread;
-    if(hosted){const access=await this.inlineThreadAccess(hosted.record.request.threadEnvironmentId);try{thread=(await readInlineSnapshot(access,threadId,projectId)).thread;}finally{await access.close?.();}}
+    if(hosted){const access=await this.inlineThreadAccess(hosted.record.request.threadEnvironmentId);thread=(await readInlineSnapshot(access,threadId,projectId)).thread;}
     else thread=readThreadSnapshot({thread:await runBridge(job!.connection!,['read',threadId])}).thread;
     const oldTurnId=hosted?.record.state?.turnId??job?.turnId;
     const latest=thread?.latestTurn;
@@ -2456,7 +2444,7 @@ export default class SendToT3 extends Plugin {
   }
   private async commandProject(environmentId:string){
     const cached=this.commandProjects.get(environmentId);if(cached)return cached;
-    const access=await this.inlineThreadAccess(environmentId);try{const project=await ensureNoProject(access.api);this.commandProjects.set(environmentId,project);this.knowNoProject(environmentId,project.id);return project;}finally{await access.close?.();}
+    const access=await this.inlineThreadAccess(environmentId);const project=await ensureNoProject(access.api);this.commandProjects.set(environmentId,project);this.knowNoProject(environmentId,project.id);return project;
   }
   agentToolMachines(){return [...new Map(this.settings.paired.map(connection=>[connection.environmentId,{id:connection.environmentId,name:connection.name}])).values()];}
   private async withAgentTools<T>(environmentId:string,action:(setup:AgentSetup)=>Promise<T>,configure=false):Promise<T>{
@@ -2474,7 +2462,7 @@ export default class SendToT3 extends Plugin {
     try{
       const project=await this.commandProject(environmentId);rpc=await connectT3Rpc(access.api,access.origin);
       return await action(new AgentSetup(rpc,connectAgentFiles(rpc,project.workspaceRoot),environmentId,project.workspaceRoot,{files:agentAssets,hash:agentBundleHash}));
-    }finally{rpc?.close();await access.close?.();}
+    }finally{rpc?.close();}
   }
   agentToolsPrepare(environmentId:string,runtime:string){return this.withAgentTools(environmentId,setup=>setup.prepare(runtime));}
   agentToolsInspect(environmentId:string){return this.withAgentTools(environmentId,setup=>setup.inspect());}
@@ -2553,7 +2541,7 @@ export default class SendToT3 extends Plugin {
       const raw=await read(route?.storageRoot??root.workspaceRoot,`${configDir}/t3-code/events/v1/state.json`);if(!raw)return;
       const prior=parseJson(raw);if(!isRecord(prior)||!isRecord(prior.host)||prior.host.vaultId!==this.settings.vaultId||prior.host.environmentId!==environmentId||prior.host.workspaceRoot!==root.workspaceRoot||!isRecord(prior.state))throw Error('The prior reply registrations belong to another vault or machine.');
       return {version:1,displays:prior.state.displays,responseReservations:prior.state.responseReservations};
-    }finally{rpc.close();await access.close?.();}
+    }finally{rpc.close();}
   }
   private async openThreadDisplays(){
     const key=`reply-displays:${this.settings.vaultId}:${this.deviceId}`;
@@ -3807,7 +3795,7 @@ export default class SendToT3 extends Plugin {
             }
           }});
           phase='apply';
-          try{await this.threadVisibility!.apply(access,environmentId,enabled,credentialKey,force);}finally{await access.close?.();}
+          await this.threadVisibility!.apply(access,environmentId,enabled,credentialKey,force);
         }catch(error){
           failures.push({environmentId,message:message(error)});
           logEvent('thread.visibility.failed',{environmentId,phase,outcome:error instanceof ConnectionSetupTimeout?'timeout':'error'},'warning');
@@ -3850,10 +3838,9 @@ export default class SendToT3 extends Plugin {
         if(inline==='wait'||!current())return;
         if(inline==='ready'){
           const access=job.connection.transport==='direct'
-            ?{api:await environmentApi(job.connection,await this.sessionFor(job.connection.connectionId??'')),close:()=>{}}
+            ?{api:await environmentApi(job.connection,await this.sessionFor(job.connection.connectionId??''))}
             :await this.inlineThreadAccess(job.connection.environmentId??'');
-          try{if(!current())return;await access.api('/api/orchestration/dispatch',{type:'thread.settle',commandId:commandId(job.requestId,'settle'),threadId:job.threadId});}
-          finally{await access.close?.();}
+          if(!current())return;await access.api('/api/orchestration/dispatch',{type:'thread.settle',commandId:commandId(job.requestId,'settle'),threadId:job.threadId});
         }
       }
       this.settings.settlementJobs=this.settings.settlementJobs.filter(item=>item!==job);

@@ -3,7 +3,7 @@ import type {ResponseRequest,ResponseStorageTarget} from './response-model';
 import type {ResponseRecord} from './response-record';
 import type {DirectInlineUpdate} from './direct-inline-preview';
 import type {ThreadSnapshot} from '../connection/wire-types';
-import type {ThreadAccess,ThreadAccessCloseReason} from '../conversations/thread-stream';
+import type {ThreadAccess} from '../conversations/thread-stream';
 import type {InlineStartRequest} from '../conversations/inline-thread';
 import type {SteeringInput} from '../conversations/inline-steering';
 import type {ReplyReference} from './reply-assets';
@@ -42,7 +42,7 @@ export interface DeviceResponseIO {
   receiveDirect?(update:DirectInlineUpdate):void;
   receiveThreadTitle?(id:string,title:string):void;
   readSaved?(path:string):Promise<string|undefined>;
-  access(environmentId:string,reason?:ThreadAccessCloseReason):Promise<ThreadAccess>;
+  access(environmentId:string):Promise<ThreadAccess>;
   readNote(path:string):Promise<string|undefined>;
   locateNote?(id:string,path:string):Promise<string|undefined>;
   noteChanged?(path:string):void;

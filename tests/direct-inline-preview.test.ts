@@ -278,16 +278,16 @@ test('a v2 item verification arriving after suspension cannot finish the respons
  let release!:(value:any)=>void;const h=fixture(false,()=>new Promise(resolve=>{release=resolve;}));h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};h.preview.tick(true);h.item(completeV2(h));await settle();const count=h.updates.length;h.preview.tick(false);release(finalItem());await settle();assert.equal(h.updates.length,count);h.preview.dispose();
 });
 
-test('final verification retains slow work and releases access on completion or suspension',async()=>{
+test('final verification waits for slow work and starts no read after suspension',async()=>{
  for(const outcome of ['success','failure','slow','suspend','late']){
-  const h=fixture(false);h.record.request.localOnly=true;let closes=0,reads=0,finish!:(value:any)=>void,resolveAccess!:(access:any)=>void;
-  const access={origin:'https://fixture',api:async()=>{reads++;if(outcome==='failure')throw Error('Synthetic verification failure');if(['slow','suspend'].includes(outcome))return new Promise(resolve=>{finish=resolve;});return finalItem();},close:()=>{closes++;}};
+  const h=fixture(false);h.record.request.localOnly=true;let reads=0,finish!:(value:any)=>void,resolveAccess!:(access:any)=>void;
+  const access={origin:'https://fixture',api:async()=>{reads++;if(outcome==='failure')throw Error('Synthetic verification failure');if(['slow','suspend'].includes(outcome))return new Promise(resolve=>{finish=resolve;});return finalItem();}};
   (h.preview as any).access=()=>outcome==='late'?new Promise(resolve=>{resolveAccess=resolve;}):Promise.resolve(access);
   h.preview.tick(true);h.item(completeV2(h));await settle();
-  if(outcome==='slow'){h.clock.advance(80_000);await settle();assert.equal(closes,0);finish(finalItem());await settle();}
+  if(outcome==='slow'){h.clock.advance(80_000);await settle();finish(finalItem());await settle();}
   if(outcome==='suspend'||outcome==='late')h.preview.tick(false);
-  if(outcome==='late'){resolveAccess(access);await settle();assert.equal(reads,0,'disposed access must not start another read');}
-  assert.equal(closes,1,outcome);h.preview.dispose();await settle();assert.equal(closes,1,'cleanup must be idempotent');
+  if(outcome==='late'){resolveAccess(access);await settle();assert.equal(reads,0,'suspended verification must not start another read');}
+  h.preview.dispose();
  }
 });
 

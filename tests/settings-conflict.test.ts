@@ -495,7 +495,7 @@ test('inbox settlement updates every attached T3 thread before saving local stat
  const note:any={path,ids:['one','duplicate','two'],activity:'activity',section:'regular',pinned:false,indicator:{active:0,input:0,total:3,complete:3}};
  p.inboxNotes=()=>[note];p.settings.noteInbox={};
  p.settings.responseBindings=Object.fromEntries(note.ids.map((id:string)=>[id,{request:{id,threadEnvironmentId:id==='two'?'remote':'local',threadId:id==='two'?'second':'first',projectId:'project'}}]));
- p.inlineThreadAccess=async(env:string)=>({origin:'http://synthetic',close:()=>{},api:async(_path:string,body:any)=>{if(body){actions.push({env,...body});if(fail)throw Error('offline');return {};}return {thread:{id:env==='remote'?'second':'first',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}}};}});
+ p.inlineThreadAccess=async(env:string)=>({origin:'http://synthetic',api:async(_path:string,body:any)=>{if(body){actions.push({env,...body});if(fail)throw Error('offline');return {};}return {thread:{id:env==='remote'?'second':'first',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}}};}});
  p.save=async()=>{actions.push({local:true});};
  await p.changeInboxNote(note,{kind:'settled'});assert.deepEqual(actions.map(action=>action.type??'local'),['thread.settle','thread.settle','local']);assert.equal(p.settings.noteInbox.one.shelf.value.kind,'settled');
  note.section='settled';actions.length=0;await p.changeInboxNote(note,{kind:'regular'});assert.deepEqual(actions.map(action=>action.type??'local'),['thread.unsettle','thread.unsettle','local']);assert.equal(actions[0].reason,'user');

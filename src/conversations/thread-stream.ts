@@ -12,8 +12,7 @@ import {readWorktreeSetup,workspacePreparation} from '../projects/worktree-setup
 import type {T3Api} from '../connection/t3-rpc';
 import {T3HttpError} from './thread-access-cache';
 
-export type ThreadAccessCloseReason='cache-expired'|'auth-rejected'|'host-disposed'|'stop-complete'|'stop-timeout'|'stream-reconnect'|'stream-stopped'|'late-access'|'caller-closed';
-export interface ThreadAccess {origin:string;api:T3Api;expiresAt?:number;diagnosticRoute?:{routeId:string;environmentId:string;routeKind:'local'|'remote'};close?:(reason?:ThreadAccessCloseReason)=>Promise<void>|void}
+export interface ThreadAccess {origin:string;api:T3Api;expiresAt?:number;diagnosticRoute?:{routeId:string;environmentId:string;routeKind:'local'|'remote'}}
 export type ThreadAccessFactory=()=>Promise<ThreadAccess>;
 export interface ThreadStreamCallbacks {item:(item:ThreadStreamItem)=>void;reconnecting:(error:Error)=>void}
 export interface ThreadWatch {stop():void;refresh?(read?:boolean,acknowledgement?:string):void}
@@ -99,12 +98,12 @@ export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,ca
     try{const now=Date.now();logEvent(event,{threadId,monitorId,streamId:state?.id,role:'response',...replay?.diagnostics?.(),...state?.route,afterSequence:replay?.afterSequence(),lastReceivedSequence:state?.lastReceivedSequence,lastEventOccurredAt:state?.lastEventOccurredAt,authExpiresInMs:state?.expiresAt===undefined?undefined:state.expiresAt-now,openedMs:state?.openedAt===undefined?undefined:Math.max(0,now-state.openedAt),lastFrameAgeMs:state?.lastFrameAt===undefined?undefined:Math.max(0,now-state.lastFrameAt),lastDataAgeMs:state?.lastDataAt===undefined?undefined:Math.max(0,now-state.lastDataAt),...fields},level);}catch{/* Diagnostics cannot alter stream delivery. */}
   };
   const pollEnabled=()=>typeof replay?.pollSnapshots==='function'?replay.pollSnapshots():replay?.pollSnapshots!==false;
-  const closeAccess=(reason:ThreadAccessCloseReason)=>{if(pollTimer)clearTimeout(pollTimer);pollTimer=undefined;readNow=undefined;const old=access;access=undefined;if(old?.close)void Promise.resolve(old.close(reason)).catch(()=>{});};
+  const stopReads=()=>{if(pollTimer)clearTimeout(pollTimer);pollTimer=undefined;readNow=undefined;access=undefined;};
   const retry=(error:Error,state:Attempt,cause:string,fields:Record<string,unknown>={})=>{
     if(stopped)return;
     const base=Math.min(30_000,1000*2**Math.min(attempt++,5)),delay=base+(replay?.jitter?Math.floor(Math.random()*Math.min(1000,base/4)):0);state.cause=cause;recoveringAt??=Date.now();
     report(state,'stream.reconnecting',{cause,error,attempt,retryDelayMs:delay,...fields},'warning');
-    callbacks.reconnecting(error);closeAccess('stream-reconnect');
+    callbacks.reconnecting(error);stopReads();
     timer=setTimeout(()=>{timer=undefined;void connect();},delay);
   };
   const connect=async()=>{
@@ -114,7 +113,7 @@ export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,ca
     let ready:ThreadAccess;
     try{
       ready=await accessFactory();
-      if(stopped){await ready.close?.('late-access');return;}
+      if(stopped)return;
       access=ready;
       state.route=ready.diagnosticRoute;state.expiresAt=ready.expiresAt;
       let ws:WebSocket|undefined,ended=false,polling=false,pollAgain=false,pollDue=0,pollDelay=1200,activityVersion=0,lastSnapshotHash:string|undefined;
@@ -229,5 +228,5 @@ export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,ca
     if(stopped)return;
     if(timer){clearTimeout(timer);timer=undefined;attempt=0;void connect();}
     else if(read)readNow?.(true);
-  },stop(){if(stopped)return;report(current,'stream.stopped',{cause:'caller-stopped'});stopped=true;if(timer)clearTimeout(timer);if(socket){try{socket.send(JSON.stringify({_tag:'Interrupt',requestId:'1'}));}catch{/* Connection is already gone. */}socket.close();}closeAccess('stream-stopped');}};
+  },stop(){if(stopped)return;report(current,'stream.stopped',{cause:'caller-stopped'});stopped=true;if(timer)clearTimeout(timer);if(socket){try{socket.send(JSON.stringify({_tag:'Interrupt',requestId:'1'}));}catch{/* Connection is already gone. */}socket.close();}stopReads();}};
 }

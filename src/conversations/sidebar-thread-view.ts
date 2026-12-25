@@ -5,7 +5,7 @@ import {ChatComposer} from './chat-composer';
 import {readChatObservations,type ChatObservations} from './chat-observations';
 import {readComposerSettings,type ComposerModel,type ComposerSettings} from './composer-models';
 import type {SidebarSendOptions,SidebarProject} from './sidebar-thread-model';
-import {applyThreadItem,type InlineThreadState,type InlineSubagent} from './inline-thread';
+import {applyThreadItem,type InlineThreadState} from './inline-thread';
 import {readInlineSnapshot,watchThread,type ThreadStreamCallbacks,type ThreadAccess} from './thread-stream';
 import {SidebarThreadTransport,sidebarTarget,sidebarRunning,subagentTarget,type SidebarKind,type SidebarTarget} from './sidebar-thread-model';
 import type {SubagentReference} from '../responses/response-subagents';
@@ -66,24 +66,19 @@ export class SidebarThreads {
   }
   async openSubagent(reference:SubagentReference){
     const access=await this.host.access(reference.environmentId);
-    let child:InlineSubagent|undefined,parent:SidebarTarget;
-    try{
-      const {thread}=await readInlineSnapshot(access,reference.threadId,undefined,{messageIds:[],turnIds:[reference.runId]});
-      if(thread.deletedAt)throw Error('The parent thread is no longer available.');
-      child=thread.subagents?.[reference.subagentId];
-      if(!child||child.runId!==reference.runId)throw Error('This subagent is no longer available in the parent thread.');
-      parent={kind:'thread',threadId:reference.threadId,environmentId:reference.environmentId,projectId:thread.projectId,title:thread.title??'Parent'};
-    }finally{await access.close?.();}
+    const {thread}=await readInlineSnapshot(access,reference.threadId,undefined,{messageIds:[],turnIds:[reference.runId]});
+    if(thread.deletedAt)throw Error('The parent thread is no longer available.');
+    const child=thread.subagents?.[reference.subagentId];
+    if(!child||child.runId!==reference.runId)throw Error('This subagent is no longer available in the parent thread.');
+    const parent:SidebarTarget={kind:'thread',threadId:reference.threadId,environmentId:reference.environmentId,projectId:thread.projectId,title:thread.title??'Parent'};
     const remote=isRecord(child.remoteChild)?child.remoteChild:undefined;
     const environmentId=child.childThreadId?reference.environmentId:typeof remote?.environmentId==='string'?remote.environmentId:reference.environmentId;
     const threadId=child.childThreadId??(typeof remote?.threadId==='string'?remote.threadId:undefined);
     if(!threadId)throw Error('This subagent has no thread to open.');
     const childAccess=await this.host.access(environmentId);
-    try{
-      const snapshot=await readInlineSnapshot(childAccess,threadId);
-      if(snapshot.thread.deletedAt)throw Error('This subagent thread is no longer available.');
-      await this.open({kind:'subagent',environmentId,threadId,projectId:snapshot.thread.projectId,title:child.title||snapshot.thread.title||'Subagent',parent});
-    }finally{await childAccess.close?.();}
+    const snapshot=await readInlineSnapshot(childAccess,threadId);
+    if(snapshot.thread.deletedAt)throw Error('This subagent thread is no longer available.');
+    await this.open({kind:'subagent',environmentId,threadId,projectId:snapshot.thread.projectId,title:child.title||snapshot.thread.title||'Subagent',parent});
   }
   chooseThread(){new Choice(this.app,this.host.projects(),project=>project.label,project=>{void this.chooseProjectThread(project).catch(error=>this.report(error));},'Choose a T3 project').open();}
   private async chooseProjectThread(project:ProjectChoice){

@@ -178,10 +178,8 @@ export class SharedThreadStreams {
     const controller=source.controller=new AbortController();
     source.expire=()=>controller.abort();
     const read=source.access().then(async access=>{
-      try{
-        if(controller.signal.aborted)throw Error('T3 response recovery read was cancelled.');
-        return await readInlineSnapshot({...access,api:(path,payload,options)=>access.api(path,payload,{...options,signal:controller.signal})},source.threadId,undefined,()=>this.targets(source));
-      }finally{await access.close?.();}
+      if(controller.signal.aborted)throw Error('T3 response recovery read was cancelled.');
+      return await readInlineSnapshot({...access,api:(path,payload,options)=>access.api(path,payload,{...options,signal:controller.signal})},source.threadId,undefined,()=>this.targets(source));
     });
     const work=read.then(snapshot=>{
       if(controller.signal.aborted)throw Error('T3 response recovery read was cancelled.');
