@@ -13,7 +13,7 @@ async function fixture(modern=false){
  class Setting{constructor(_el:Element){}setName(){return this;}addButton(cb:any){const b=new Button();buttons.push(b);cb(b);return this;}addText(cb:any){const t=new Text();inputs.push(t);cb(t);return this;}}
  let renames=0,deletes=0,updates=0,failLinks=false;const local=new Map<string,any>(),links=[{folderPath:'Linked',projectId:'project',environmentId:'env',workspaceRoot:'/outside',projectTitle:'Project'}];
  const io={renameProject:async()=>{renames++;},deleteProject:async()=>{deletes++;}};
- const storage={load:()=>undefined,save:async()=>{},projectChanged:async(_scope:any,change:any)=>{updates++;if(failLinks)throw Error('Link save failed');if(change.deleted)links.length=0;else links[0].projectTitle=change.title;}};
+ const storage={environments:()=>['env'],load:()=>undefined,save:async()=>{},projectChanged:async(_scope:any,change:any)=>{updates++;if(failLinks)throw Error('Link save failed');if(change.deleted)links.length=0;else links[0].projectTitle=change.title;}};
  const app:any={loadLocalStorage:(key:string)=>local.get(key),saveLocalStorage:(key:string,value:any)=>local.set(key,value),vault:{configDir:'.obsidian'},workspace:{iterateAllLeaves:()=>{}}};
  const module={exports:{} as any};runInNewContext((await bundle).outputFiles[0].text,{module,exports:module.exports,require:()=>({requireApiVersion:()=>modern,EditorSuggest:Base,ItemView:Base,FuzzySuggestModal:Base,Modal,Setting}),document:{createElement:()=>({})},TextEncoder,URL,crypto,setTimeout,clearTimeout,performance});
  const bridge=new module.exports.CodebaseBridge(app,{},io,()=>links,'menu',storage);
@@ -30,7 +30,7 @@ test('delete confirmation names the project and threads; cancel keeps them; conf
  f.failLinks=false;await f.buttons[3].click();assert.equal(f.deletes,1);assert.equal(f.updates,2);assert.equal(f.links.length,0);assert.equal(deleting.closed,true);assert.equal(f.local.get('t3-codebase-browser:menu:project-changes').length,0);
 });
 test('reload reconciliation applies only a confirmed local link update and never redispatches the remote change',async()=>{
- const f=await fixture();f.local.set('t3-codebase-browser:menu:project-changes',[{scope,change:{title:'Confirmed rename'}}]);await f.bridge.reconcileProjectChanges();assert.equal(f.updates,1);assert.equal(f.renames,0);assert.equal(f.deletes,0);assert.equal(f.links[0].projectTitle,'Confirmed rename');
+ const f=await fixture();f.local.set('t3-codebase-browser:menu:project-changes',[{id:'first',scope,change:{title:'Confirmed rename'}}]);await f.bridge.reconcileProjectChanges();assert.equal(f.updates,1);assert.equal(f.renames,0);assert.equal(f.deletes,0);assert.equal(f.links[0].projectTitle,'Confirmed rename');
 });
 
 test('concurrent confirmed changes keep a later failed local update durable while the first drain waits',async()=>{

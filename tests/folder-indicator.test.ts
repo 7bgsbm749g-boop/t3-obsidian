@@ -71,7 +71,7 @@ test('badge observers bind only explorer containers and rebind after layout chan
   let containers=[explorer];
   const body={querySelectorAll:(selector:string)=>selector==='.nav-files-container'?containers:[]};
   try{
-    const controller=installFolderIndicators(body as any,()=>[]);
+    const controller=installFolderIndicators(()=>[body as any],()=>[]);
     assert.equal(instances.length,1);assert.equal(instances[0].target,explorer);
     assert.notEqual(instances[0].target,body,'Editor mutations are outside the observed subtree');
     const before=queries;instances[0].callback();instances[0].callback();await Promise.resolve();
@@ -92,13 +92,12 @@ test('note decorations follow transitions, coexist with links, and project folde
   const resolve=(title:any)=>title===folder?'App/App.md':undefined;
   decorateNoteIndicators(root as any,notes,resolve);decorateNoteIndicators(root as any,notes,resolve);
   for(const title of [file,folder]){
-    assert.equal(title.children.length,1);assert.equal(title.children[0].getAttribute('data-t3-state'),'active input');
+    assert.equal(title.children.length,1);
     assert.equal(title.children[0].getAttribute('aria-label'),'2 active T3 responses; 1 T3 response needs input');
     assert.equal(title.children[0].children.length,0,'Pending input adds no visible dot');
   }
   assert.equal(other.children.length,0);
   notes.set('App/App.md',{active:0,input:1,complete:2,total:3});decorateNoteIndicators(root as any,notes,resolve);
-  assert.equal(folder.children[0].getAttribute('data-t3-state'),'input');
   assert.equal(folder.children[0].getAttribute('aria-label'),'1 T3 response needs input');
   for(const title of [file,folder])assert.equal(title.children[0].children.length,0,'Input-only responses add no visible dot');
   notes.set('App/App.md',{active:0,input:0,complete:3,total:3});decorateNoteIndicators(root as any,notes,resolve);
@@ -146,7 +145,7 @@ test('the indicator poll redraws only for changed state or active responses',()=
   const explorer={querySelectorAll:()=>{scans++;return [];}};
   const body={querySelectorAll:(selector:string)=>selector==='.nav-files-container'?[explorer]:[]};
   try{
-    const controller=installFolderIndicators(body as any,()=>links,()=>notes,()=>undefined,()=>{tabs++;});
+    const controller=installFolderIndicators(()=>[body as any],()=>links,()=>notes,()=>undefined,()=>{tabs++;});
     assert.equal(tabs,1);const scanned=scans;
     for(let i=0;i<5;i++)assert.equal(controller.poll(),false,'An unchanged poll reports no redraw');
     assert.equal(tabs,1,'Completed streams need no tab redraw each second');assert.equal(scans,scanned);

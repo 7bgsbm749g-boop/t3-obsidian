@@ -2,7 +2,7 @@ import {App,Modal,Setting,setIcon} from 'obsidian';
 import type {Project} from '../app/bridge';
 import type {VaultMachine} from '../connection/vault-setup-ui';
 import {sameWorkspacePath} from './folder-link';
-import {filterWorkspaceFolders,workspaceChildPath,workspaceParentPath,type NewWorkspaceFolder} from './workspace-picker';
+import {workspaceChildPath,workspaceParentPath,type NewWorkspaceFolder} from './workspace-picker';
 
 export class ProjectCreationCancelled extends Error {constructor(){super('Project creation cancelled.');}}
 export const NEW_FOLDER_PROJECT='folder:new';
@@ -26,15 +26,14 @@ export interface ProjectLocation {
   create(path:string,title:string,newFolder?:NewWorkspaceFolder):Promise<Project>;
   close():void;
 }
-export interface ProjectCreateHost {
+interface ProjectCreateHost {
   folderPath?:string;
-  configure?(el:HTMLElement):void;
-  validateConfiguration?(folderPath?:string):void;
+  validateConfiguration(folderPath?:string):void;
   machines():VaultMachine[];
-  defaults?(machineId?:string):{machineId:string;parentPath:string};
+  defaults(machineId?:string):{machineId:string;parentPath:string};
   connect(machine:VaultMachine):Promise<ProjectLocation>;
   link(project:Project,folderPath?:string):Promise<void>;
-  closed?():void;
+  closed():void;
 }
 export class ProjectCreateModal extends Modal {
   private machineId='';private location?:ProjectLocation;
@@ -46,11 +45,11 @@ export class ProjectCreateModal extends Modal {
   private linkFolder:boolean;private folderPath?:string;
   constructor(app:App,private name:string,private host:ProjectCreateHost){super(app);this.folderName=name;this.folderPath=host.folderPath;this.linkFolder=!!host.folderPath;}
   onOpen(){
-    const defaults=this.host.defaults?.();
-    this.machineId=defaults?.machineId??this.host.machines()[0]?.id??'';this.folder=defaults?.parentPath??'~';
+    const defaults=this.host.defaults();
+    this.machineId=defaults.machineId;this.folder=defaults.parentPath;
     this.draw();if(this.machineId)void this.browse(this.folder);
   }
-  onClose(){this.ended=true;this.location?.close();this.contentEl.empty();this.host.closed?.();}
+  onClose(){this.ended=true;this.location?.close();this.contentEl.empty();this.host.closed();}
   private draw(){
     if(this.ended)return;
     this.modalEl.addClass('send-to-t3-project-create');this.titleEl.setText('Create T3 project');this.contentEl.empty();
@@ -64,7 +63,7 @@ export class ProjectCreateModal extends Modal {
       if(!machines.length)d.addOption('','No connected machines');
       for(const machine of machines)d.addOption(machine.id,machine.name+(machine.detail?` · ${machine.detail}`:''));
       d.setValue(this.machineId).setDisabled(this.working).onChange(id=>{
-        this.machineId=id;this.location?.close();this.location=undefined;this.folder=this.host.defaults?.(id)?.parentPath??'~';this.entries=[];this.query='';this.status='';this.draw();void this.browse(this.folder);
+        this.machineId=id;this.location?.close();this.location=undefined;this.folder=this.host.defaults(id).parentPath;this.entries=[];this.query='';this.status='';this.draw();void this.browse(this.folder);
       });
     });
     new Setting(fields).setName('Project name').addText(t=>t.setValue(this.name).setDisabled(this.working).onChange(value=>{
@@ -94,7 +93,7 @@ export class ProjectCreateModal extends Modal {
     hidden.disabled=this.working;hidden.onclick=()=>{this.showHidden=!this.showHidden;hidden.setText(this.showHidden?'Hide hidden':'Show hidden');hidden.setAttribute('aria-pressed',String(this.showHidden));this.drawFolders(list);};
     list=workspace.createDiv({cls:'send-to-t3-workspace-folders',attr:{'aria-label':'Folders'}});this.drawFolders(list);
     this.preview=body.createDiv({cls:'send-to-t3-workspace-preview',attr:{'aria-live':'polite'}});this.updatePreview();
-    this.host.configure?.(body);
+    body.createEl('p',{text:'Project files remain in the T3 workspace. Linked projects appear in Codebase view.'});
     const status=body.createEl('p',{cls:'send-to-t3-project-status',text:this.status,attr:{role:'status'}});
     status.hidden=!this.status;
     new Setting(this.contentEl).setClass('send-to-t3-project-actions')
@@ -116,8 +115,8 @@ export class ProjectCreateModal extends Modal {
   }
   private drawFolders(list:HTMLElement){
     list.empty();
-    const visible=this.entries.filter(entry=>this.showHidden||!entry.name.startsWith('.'));
-    const entries=filterWorkspaceFolders(visible,this.query).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:'base'}));
+    const needle=this.query.toLowerCase();
+    const entries=this.entries.filter(entry=>(this.showHidden||!entry.name.startsWith('.'))&&entry.name.toLowerCase().includes(needle)).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:'base'}));
     for(const entry of entries){
       const row=list.createEl('button',{cls:'send-to-t3-workspace-folder',attr:{'aria-label':`Open ${entry.name}`}});row.disabled=this.working;
       setIcon(row.createSpan({cls:'send-to-t3-workspace-folder-icon'}),'folder');row.createSpan({text:entry.name});setIcon(row.createSpan({cls:'send-to-t3-workspace-folder-arrow'}),'chevron-right');
@@ -147,7 +146,7 @@ export class ProjectCreateModal extends Modal {
     await this.work(async()=>{
       const folderPath=this.linkFolder?this.folderPath:undefined;
       if(this.linkFolder&&!folderPath)throw Error('Choose an Obsidian folder or turn off folder linking.');
-      this.host.validateConfiguration?.(folderPath);
+      this.host.validateConfiguration(folderPath);
       if(!this.name.trim())throw Error('Enter a project name.');
       if(!this.folder.trim()||this.folder==='~')throw Error('Choose a workspace folder first.');
       const location=await this.connect();if(!location||this.ended)return;

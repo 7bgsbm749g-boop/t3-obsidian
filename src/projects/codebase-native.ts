@@ -1,37 +1,34 @@
 import {readListWithThread} from '../connection/thread-list';
 import {browserFetch} from '../connection/browser-fetch';
-import {toError} from '../shared/values';
 import {SharedRefresh} from '../shared/shared-refresh';
 import {nativeHost,type NativeSwitcher} from '../shared/native-host';
-import {isRecord,parseJson} from '../shared/values';
+import {isRecord,parseJson,toError} from '../shared/values';
 import {watchWorkspaceDocuments} from '../ui/workspace-documents';
 import {WikiGesture} from './wiki-gesture';
 import {scheduleTimeout as setTimeout,cancelTimeout as clearTimeout} from '../shared/clock';
 import {App,type View,type OpenViewState,type DataWriteOptions,type HeadingCache,type ButtonComponent,Keymap,MarkdownView,Menu,Modal,Setting,Notice,TFile,TFolder,FuzzySuggestModal,WorkspaceLeaf,type Plugin,editorInfoField,editorLivePreviewField} from 'obsidian';
 import {CODEBASE_PREFIX,CodebaseDocument,codebaseRootLabels,contextualCandidates,linkedCodebases,relativeCodebasePath,scopeKey,virtualPath,catalogCodebases,type CodebaseScope,type CodebaseIO,type CodebaseProjectChange} from './codebase-core';
 import {filesystemReference,relativeFilesystemReference,projectLink,projectMarkdownLink,projectPathRoutes} from './codebase-links';
-import {registerProjectReferences} from './project-reference';
-import type {FolderLink} from './folder-link';
+import {folderLinkForPath,type FolderLink} from './folder-link';
 import type {ReplyReference} from '../responses/reply-assets';
 import type {ResponseRequest} from '../responses/response-model';
 import type {ThreadAccess} from '../conversations/thread-stream';
 import {CodebaseBrowseCache,type BrowseState} from './codebase-cache';
 import {CODEBASE_VIEW as VIEW,CodebaseView} from './codebase-view';
-import {timingSummaries} from './codebase-performance';
 import {NativeLanguageViews} from './language-views';
 import {nativeMediaSource,originalMediaSource,codebaseMediaExtension} from './codebase-media';
 import {installCodebaseAdapter} from './codebase-adapter';
 import {nativeDocumentState} from '../responses/native-document-state';
-export {CodebaseView} from './codebase-view';
 export interface CodebaseState {version:1;references:Record<string,SavedReference>;choices:Record<string,string>;automaticChoices?:Record<string,string[]>;vaultAliases?:Record<string,string>}
-export interface CodebaseStorage {environments?():string[];load():CodebaseState|undefined;save(state:CodebaseState):Promise<void>;projectChanged?(scope:CodebaseScope,change:{title?:string;deleted?:boolean}):Promise<void>}
+interface CodebaseStorage {environments():string[];load():CodebaseState|undefined;save(state:CodebaseState):Promise<void>;projectChanged(scope:CodebaseScope,change:CodebaseProjectChange):Promise<void>}
 const MEDIA=/\.(?:png|jpe?g|gif|webp|svg|bmp|avif|pdf|mp[34]|wav|m4a|3gp|flac|ogg|oga|opus|webm|ogv|mov|mkv)$/i;
-export interface RegisteredFile {scope:CodebaseScope;path:string;file:TFile;document:CodebaseDocument;resource?:{url:string;expiresAt:number};preparing?:Promise<void>;text?:string}
-export interface SavedReference {scope:CodebaseScope;path:string;note:string;name:string}
+interface RegisteredFile {scope:CodebaseScope;path:string;file:TFile;document:CodebaseDocument;resource?:{url:string;expiresAt:number};preparing?:Promise<void>;text?:string}
+interface SavedReference {scope:CodebaseScope;path:string;note:string;name:string}
+interface PendingProjectChange {id:string;scope:CodebaseScope;change:CodebaseProjectChange}
 interface FileRoute {owned:boolean;items:RegisteredFile[];discover?:boolean}
 class FileChoice extends FuzzySuggestModal<RegisteredFile>{
   private settled=false;
-  constructor(app:App,private items:RegisteredFile[],private finish:(file:RegisteredFile|undefined)=>void,private title:(scope:CodebaseScope)=>string=scope=>scope.title){super(app);this.setPlaceholder('Choose the project file');}
+  constructor(app:App,private items:RegisteredFile[],private finish:(file:RegisteredFile|undefined)=>void,private title:(scope:CodebaseScope)=>string){super(app);this.setPlaceholder('Choose the project file');}
   getItems(){return this.items;}
   getItemText(item:RegisteredFile){const machine=item.scope.filesystem&&this.items.some(other=>other.scope.environmentId!==item.scope.environmentId)?` (${item.scope.environmentId})`:'';return `${this.title(item.scope)} / ${item.path}${item.scope.threadId?' (thread workspace)':''}${machine}`;}
   onChooseItem(item:RegisteredFile){if(!this.settled){this.settled=true;this.finish(item);}}
@@ -49,7 +46,6 @@ export class CodebaseBridge {
   private stopped=false;
   private views=new Set<CodebaseView>();
   private draftsKey:string;
-  private metadataPath:string;
   private drafts:Record<string,string>;
   readonly browse:CodebaseBrowseCache;
   readonly languageViews:NativeLanguageViews;
@@ -72,9 +68,9 @@ export class CodebaseBridge {
   private knownScopes=new Map<string,CodebaseScope>();
   private workspaceScopes=new Map<string,{at:number;value:CodebaseScope[];error?:boolean;pending?:Promise<void>}>();
   private openingFiles=new Map<string,{notice:Notice;users:number}>();
-  constructor(readonly app:App,private plugin:Plugin,readonly io:CodebaseIO,readonly links:()=>FolderLink[],vaultId:string,private storage?:CodebaseStorage){
+  constructor(readonly app:App,private plugin:Plugin,readonly io:CodebaseIO,readonly links:()=>FolderLink[],vaultId:string,private storage:CodebaseStorage){
     this.languageViews=new NativeLanguageViews(app,plugin);
-    this.draftsKey=`t3-codebase-drafts:${vaultId}`;this.metadataPath=`${app.vault.configDir}/t3-code/codebase-v1.json`;
+    this.draftsKey=`t3-codebase-drafts:${vaultId}`;
     this.drafts=stringMap(app.loadLocalStorage(this.draftsKey));
     this.localKey=`t3-codebase-browser:${vaultId}:`;
     this.draftAliases=stringMap(app.loadLocalStorage(this.localKey+'draft-aliases'));
@@ -83,11 +79,10 @@ export class CodebaseBridge {
     this.browse.adopt(this.local<BrowseState>('cache'));
   }
   local<T=unknown>(name:string,value?:unknown):T|undefined{if(value===undefined){const stored:unknown=this.app.loadLocalStorage(this.localKey+name);return stored as T|undefined;}this.app.saveLocalStorage(this.localKey+name,value);}
-  private renderViews(key?:string){if(this.stopped)return;for(const view of this.views)view.invalidate(key);if(this.rendering)return;this.rendering=true;setTimeout(()=>{this.rendering=false;if(!this.stopped)for(const view of this.views)view.render();},16);}
+  renderViews(key?:string){if(this.stopped)return;for(const view of this.views)view.invalidate(key);if(this.rendering)return;this.rendering=true;setTimeout(()=>{this.rendering=false;if(!this.stopped)for(const view of this.views)view.render();},16);}
   async install(){
     await this.languageViews.install();
-    this.undo.push(registerProjectReferences(this.app,(reference,request,access)=>this.reply(reference,request,access)));
-    try{const saved=this.storage?.load()??parseJson(await this.app.vault.adapter.read(this.metadataPath)) as CodebaseState|undefined;this.adopt(saved);}catch{/* First use or unavailable metadata. */}
+    try{this.adopt(this.storage.load());}catch{/* Invalid saved metadata must not stop the bridge. */}
     const vault=this.app.vault,cache=this.app.metadataCache,workspace=this.app.workspace;
     this.physicalFileLookup=vault.getFileByPath?.bind(vault);
     await this.reconcileProjectChanges().catch(error=>new Notice(`T3 project changed; folder link update pending: ${toError(error).message}`,10000));
@@ -104,7 +99,7 @@ export class CodebaseBridge {
     this.patch(vault,'getFileByPath',original=>(path:string)=>this.files.get(path)?.file??this.files.get(this.legacyPaths[path])?.file??original(path)??this.vaultAlias(path)?.file??null);
     this.patch(vault,'getAbstractFileByPath',original=>(path:string)=>this.files.get(path)?.file??this.files.get(this.legacyPaths[path])?.file??this.folders.get(path)??original(path)??this.vaultAlias(path)?.file??null);
     for(const method of ['read','cachedRead'] as const)this.patch(vault,method,original=>async(file:TFile)=>{
-      const item=this.files.get(file.path);if(item){this.captureBases(item);await this.prepare(item);const before=item.document.base;item.text=await item.document.read();this.synchronizePeers(item,before,item.text);return item.text;}
+      const item=this.files.get(file.path);if(item){this.captureBases(item);await this.prepare(item);item.text=await item.document.read();this.synchronizePeers(item,item.text);return item.text;}
       return original(file);
     });
     this.patch(vault,'modify',original=>async(file:TFile,text:string,options?:DataWriteOptions)=>{
@@ -123,15 +118,14 @@ export class CodebaseBridge {
         }
         await item.document.save(text);
         for(const {view,basis} of origins)if(view.file?.path===file.path&&this.viewBase(view,item)===basis)this.setViewBase(view,item,text);
-      }catch(error){new Notice(`${error instanceof Error?toError(error).message:String(error)} Use Review unsaved project edit to compare versions.`,10000);throw error;}
-      item.text=text;this.synchronizePeers(item,before,text);file.stat.mtime=Date.now();file.stat.size=new TextEncoder().encode(text).length;
+      }catch(error){new Notice(`${error instanceof Error?error.message:String(error)} Use Review unsaved project edit to compare versions.`,10000);throw error;}
+      item.text=text;this.synchronizePeers(item,text);file.stat.mtime=Date.now();file.stat.size=new TextEncoder().encode(text).length;
     });
     this.patch(vault,'process',original=>async(file:TFile,change:(text:string)=>string,options?:DataWriteOptions)=>{const item=this.files.get(file.path);if(!item)return original(file,change,options);const text=change(await vault.read(file));await vault.modify(file,text);return text;});
     this.patch(vault,'append',original=>async(file:TFile,text:string,options?:DataWriteOptions)=>{const item=this.files.get(file.path);if(!item)return original(file,text,options);await vault.process(file,old=>old+text);});
     this.patch(vault,'readBinary',original=>async(file:TFile)=>{const item=this.files.get(file.path);if(!item)return original(file);await this.prepare(item,true);const response=await browserFetch(item.resource!.url,{credentials:'omit'});if(!response.ok)throw Error('The project file is unavailable.');return response.arrayBuffer();});
     this.patch(vault,'getResourcePath',original=>(file:TFile)=>{const item=this.files.get(file.path);return item?this.resource(item):original(file);});
-    // Native viewers sometimes read the adapter directly. No list, getRoot,
-    // getFiles, getAllLoadedFiles, fileMap, or global vault event is changed.
+    // Native viewers sometimes read the adapter directly.
     this.undo.push(installCodebaseAdapter(vault.adapter,(method,path,args)=>{
       if(this.stopped)throw Error('The T3 project file bridge is stopped. Project bytes cannot be written to the vault.');
       const item=this.files.get(path);
@@ -160,10 +154,10 @@ export class CodebaseBridge {
       const tracked=route.owned||!physicalLink(link.split('#')[0],source)&&(this.absoluteReference(link)||this.files.has(source)||!!this.resolve(link,source)||this.candidates(link,source).length>0);
       const open=async()=>{
         if(route.discover||!route.owned&&this.absoluteReference(link)){const discovered=await this.discoverWorkspaces();route=this.pathRoute(link,source,true);if(!route.owned&&!discovered){new Notice('File locations are unavailable. No vault note was created.');return;}}
-        if(route.owned){const item=route.items.length===1?route.items[0]:route.items.length?await this.choose(route.items,link,source):undefined;if(!item){new Notice('The project file is unavailable or its location is ambiguous.');return;}try{this.choices[JSON.stringify([source,link.split('#')[0]])]=item.file.path;this.pin(item,source);const parsed=projectLink(link)!;return await this.open(item,workspace.getLeaf(newLeaf),{...state,eState:{...state?.eState,...(parsed.line===undefined?{}:{line:parsed.line,startLoc:{line:parsed.line,col:parsed.column??0},endLoc:{line:parsed.line,col:parsed.column??0},cursor:{from:{line:parsed.line,ch:parsed.column??0},to:{line:parsed.line,ch:parsed.column??0}}})}},parsed.subpath);}catch(error){new Notice(`The project file is unavailable: ${error instanceof Error?toError(error).message:String(error)}`,10000);return;}}
+        if(route.owned){const item=route.items.length===1?route.items[0]:route.items.length?await this.choose(route.items,link,source):undefined;if(!item){new Notice('The project file is unavailable or its location is ambiguous.');return;}try{this.choices[JSON.stringify([source,link.split('#')[0]])]=item.file.path;this.pin(item,source);const parsed=projectLink(link)!;return await this.open(item,workspace.getLeaf(newLeaf),{...state,eState:{...state?.eState,...(parsed.line===undefined?{}:linePosition(parsed.line,parsed.column))}},parsed.subpath);}catch(error){new Notice(`The project file is unavailable: ${error instanceof Error?error.message:String(error)}`,10000);return;}}
         if(physicalLink(link.split('#')[0],source))return original(link,source,newLeaf,state);
         if(this.absoluteReference(link)&&(this.environmentIds().length||this.sourceOrigins.has(source))){new Notice('This file is unavailable on its connected machine.');return;}
-        const sourceItem=this.files.get(source);if(sourceItem&&link.split('#')[0].includes('/')&&!this.resolve(link,source)){const parts=sourceItem.path.split('/').slice(0,-1);for(const part of link.split('#')[0].split('/')){if(part==='.')continue;if(part==='..'){if(!parts.length)throw Error('The link leaves the project workspace.');parts.pop();}else parts.push(part);}this.register(sourceItem.scope,parts.join('/'));}
+        const sourceItem=this.files.get(source);if(sourceItem&&link.split('#')[0].includes('/')&&!this.resolve(link,source)){const path=relativeTarget(sourceItem.path,link);if(path===undefined)throw Error('The link leaves the project workspace.');this.register(sourceItem.scope,path);}
         let candidates=this.candidates(link,source);
         // Unclaimed vault links belong to Obsidian, including newly typed wiki
         // links that have not reached the metadata cache yet. No network lookup
@@ -172,7 +166,7 @@ export class CodebaseBridge {
         if(!candidates.length&&!this.resolve(link,source)&&this.scopes().length){await this.search(link.split('#')[0],source);candidates=this.candidates(link,source);}
         const resolved=this.resolve(link,source);
         const item=resolved??(candidates.length===1?candidates[0]:candidates.length?await this.choose(candidates,link,source):undefined);
-        if(item){this.choices[JSON.stringify([source,link.split('#')[0]])]=item.file.path;this.pin(item,source);await this.prepare(item);if(MEDIA.test(item.path))return original(link,source,newLeaf,state);const leaf=workspace.getLeaf(newLeaf);const parsed=projectLink(link);return this.open(item,leaf,parsed?.line===undefined?state:{...state,eState:{...state?.eState,line:parsed.line,startLoc:{line:parsed.line,col:parsed.column??0},endLoc:{line:parsed.line,col:parsed.column??0},cursor:{from:{line:parsed.line,ch:parsed.column??0},to:{line:parsed.line,ch:parsed.column??0}}}},parsed?.subpath);}
+        if(item){this.choices[JSON.stringify([source,link.split('#')[0]])]=item.file.path;this.pin(item,source);await this.prepare(item);if(MEDIA.test(item.path))return original(link,source,newLeaf,state);const leaf=workspace.getLeaf(newLeaf);const parsed=projectLink(link);return this.open(item,leaf,parsed?.line===undefined?state:{...state,eState:{...state?.eState,...linePosition(parsed.line,parsed.column)}},parsed?.subpath);}
         if(candidates.length||link.startsWith(CODEBASE_PREFIX))return;
         return original(link,source,newLeaf,state);
       };
@@ -195,7 +189,7 @@ export class CodebaseBridge {
       const legacy=CODEBASE_PREFIX+scopeKey(record.scope)+'/'+record.path;this.legacyPaths[legacy]??=key;
       if(oldKey!==key&&this.drafts[oldKey]!==undefined){this.draftAliases[oldKey]=key;if(this.drafts[key]===undefined)this.retain(key,this.drafts[oldKey]);}
       this.knownScopes.set(virtualPath(record.scope,'identity'),record.scope);this.records.set(key,record);
-      if(this.allowed(record.scope)||this.drafts[key]!==undefined){const item=this.register(record.scope,record.path);this.records.set(key,record);if(oldKey!==key&&this.drafts[oldKey]!==undefined)item.document.uncertain=true;}
+      if(this.allowed(record.scope)||this.drafts[key]!==undefined){const item=this.register(record.scope,record.path);if(oldKey!==key&&this.drafts[oldKey]!==undefined)item.document.uncertain=true;}
     }catch{/* Invalid identities cannot enter the registry. */}
     this.local('draft-aliases',this.draftAliases);
     this.local('legacy-paths',this.legacyPaths);
@@ -204,11 +198,9 @@ export class CodebaseBridge {
   }
 
   private patch<T extends object,K extends keyof T>(target:T,key:K,wrap:(original:T[K])=>T[K]){const original=target[key];if(typeof original!=='function')return;const bound=original.bind(target) as unknown as T[K],replacement=wrap(bound);target[key]=replacement;this.undo.push(()=>{if(target[key]===replacement)target[key]=original;});}
-  private environmentIds(){return [...new Set(this.storage?.environments?.()??this.scopes().map(scope=>scope.environmentId))];}
-  private allowed(scope:CodebaseScope,linked=this.scopes()){
-    if(scope.filesystem)return !!this.storage?.environments&&this.environmentIds().includes(scope.environmentId);
-    if(this.storage?.environments)return this.environmentIds().includes(scope.environmentId)&&!this.links().some(link=>link.self&&link.environmentId===scope.environmentId&&link.projectId===scope.projectId);
-    return linked.some(s=>s.environmentId===scope.environmentId&&s.projectId===scope.projectId&&(!!scope.threadId||s.root===scope.root));
+  private environmentIds(){return this.storage.environments();}
+  private allowed(scope:CodebaseScope,links=this.links()){
+    return this.environmentIds().includes(scope.environmentId)&&(!!scope.filesystem||!links.some(link=>link.self&&link.environmentId===scope.environmentId&&link.projectId===scope.projectId));
   }
   private editorLeaves(){return [...new Set(['markdown',...this.languageViews.types()].flatMap(type=>this.app.workspace.getLeavesOfType(type)))];}
   private canRead(path:string){return !this.editorLeaves().some(leaf=>{const view=leaf.view as MarkdownView&{saving?:unknown};return view.file?.path===path&&!!view.saving;});}
@@ -237,10 +229,10 @@ export class CodebaseBridge {
     if(value!==text)view.setViewData(text,false);
     // Mirror the saved buffer only for this confirmed, unchanged native file.
     // Keep in-flight saves and unexpected/dirty native state under core control.
-    if(canSync&&view.file?.path===item.file.path&&this.viewText(view)===text&&(typeof view.getViewData!=='function'||view.getViewData()===text)&&!native.saving&&(native.lastSavedData===before||native.lastSavedData===text)){native.data=text;native.lastSavedData=text;}
+    if(canSync&&view.file?.path===item.file.path&&this.viewText(view)===text&&view.getViewData()===text&&!native.saving&&(native.lastSavedData===before||native.lastSavedData===text)){native.data=text;native.lastSavedData=text;}
     return view.file?.path===item.file.path&&this.viewText(view)===text&&view.getViewData()===text;
   }
-  private synchronizePeers(item:RegisteredFile,_before:string|undefined,text:string){if(this.stopped)return;for(const leaf of this.editorLeaves()){const view=leaf.view as MarkdownView,basis=this.viewBase(view,item);if(view.file?.path!==item.file.path||!basis)continue;const value=this.viewText(view);if(value===basis.text||value===text){try{if(this.savedViewText(view,item,basis.text,text))this.setViewBase(view,item,text);}catch{/* A native editor that did not adopt the text keeps its old basis for retry. */}}}}
+  private synchronizePeers(item:RegisteredFile,text:string){if(this.stopped)return;for(const leaf of this.editorLeaves()){const view=leaf.view as MarkdownView,basis=this.viewBase(view,item);if(view.file?.path!==item.file.path||!basis)continue;const value=this.viewText(view);if(value===basis.text||value===text){try{if(this.savedViewText(view,item,basis.text,text))this.setViewBase(view,item,text);}catch{/* A native editor that did not adopt the text keeps its old basis for retry. */}}}}
   private nativeChrome(view:View){
     const file=(view as View&{file?:TFile}).file,item=file?this.files.get(file.path):undefined,header=view.containerEl?.querySelector('.view-header-title-container');
     this.chrome.get(view)?.disconnect();this.chrome.delete(view);if(!header)return;
@@ -250,10 +242,6 @@ export class CodebaseBridge {
   }
   scopes(){return linkedCodebases(this.links());}
   scopeTitle(scope:CodebaseScope){return scope.threadId?scope.title:codebaseRootLabels(this.scopes()).get(scopeKey(scope))??scope.title;}
-  /** On demand, durations/counts only. No journal, content, identities or paths. */
-  performanceReport(){
-    return {version:1,release:this.plugin.manifest.version,scopeCount:this.scopes().length,views:[...this.views].map(view=>({rowCount:view.rowCount,synchronousCpu:timingSummaries(view.timings,['render','reveal'])})),transport:timingSummaries(this.io.timings??[],['connect','catalog','projects.listEntries','projects.searchEntries','projects.readFile','projects.writeFile','assets.createUrl'],200)};
-  }
   /** Decorate native recent-file rows at render time, preserving their targets. */
   private nativeSwitcher(){
     const prototype=(nativeHost(this.app)).internalPlugins?.getPluginById?.('switcher')?.instance?.QuickSwitcherModal?.prototype;
@@ -283,27 +271,25 @@ export class CodebaseBridge {
     try{Object.defineProperty(prototype,'openFile',{configurable:true,writable:true,value:replacement});}catch{return;}
     this.undo.push(()=>{if(prototype.openFile!==replacement)return;if(own)Object.defineProperty(prototype,'openFile',own);else Reflect.deleteProperty(prototype,'openFile');});
   }
-  reconcileLinks(){this.renderViews();}
   private retain(path:string,draft:string|undefined){if(draft===undefined)delete this.drafts[path];else this.drafts[path]=draft;this.app.saveLocalStorage(this.draftsKey,this.drafts);}
+  private newDocument(scope:CodebaseScope,path:string,key:string){return new CodebaseDocument(scope,path,this.io,draft=>this.retain(key,draft),()=>this.canRead(key));}
   register(scope:CodebaseScope,path:string):RegisteredFile {
-    relativeCodebasePath(path);this.knownScopes.set(virtualPath(scope,'identity'),scope);const key=virtualPath(scope,path),existing=this.files.get(key);if(existing)return existing;
+    const key=virtualPath(scope,path),existing=this.files.get(key);this.knownScopes.set(virtualPath(scope,'identity'),scope);if(existing)return existing;
     const file:TFile=new (TFile as unknown as new(vault:App['vault'],path:string)=>TFile)(this.app.vault,key);file.vault=this.app.vault;file.path=key;file.name=path.split('/').at(-1)!;const dot=file.name.lastIndexOf('.');file.basename=dot<0?file.name:file.name.slice(0,dot);file.extension=dot<0?'':file.name.slice(dot+1);file.stat={ctime:0,mtime:0,size:0};
     const parent=key.slice(0,key.lastIndexOf('/'));let folder=this.folders.get(parent);if(!folder){folder=new (TFolder as unknown as new(vault:App['vault'],path:string)=>TFolder)(this.app.vault,parent);folder.vault=this.app.vault;folder.path=parent;folder.name=path.split('/').slice(0,-1).at(-1)??scope.title;folder.parent=null;folder.children=[];this.folders.set(parent,folder);}file.parent=folder;folder.children.push(file);
-    const document=new CodebaseDocument(scope,path,this.io,draft=>this.retain(key,draft),()=>this.canRead(key));if(this.drafts[key]!==undefined)document.uncertain=true;const item={scope,path,file,document};this.files.set(key,item);return item;
+    const document=this.newDocument(scope,path,key);if(this.drafts[key]!==undefined)document.uncertain=true;const item={scope,path,file,document};this.files.set(key,item);return item;
   }
   private pin(item:RegisteredFile,source=''){this.records.set(item.file.path,{scope:item.scope,path:item.path,note:source||this.records.get(item.file.path)?.note||'',name:item.file.name});clearTimeout(this.persistTimer);this.persistTimer=setTimeout(()=>{this.persistTimer=undefined;void this.persist().catch(()=>{});},250);}
   remember(file:TFile,source:string){this.automaticChoices.delete(JSON.stringify([source,file.name]));const item=this.files.get(file.path);if(item){this.choices[JSON.stringify([source,file.name])]=file.path;this.pin(item,source);}}
-  label(file:TFile){const item=this.files.get(file.path);return item?`${this.scopeTitle(item.scope)} / ${item.path}`:file.path;}
-  candidates(name:string,source:string){const links=this.links(),scopes=linkedCodebases(links),collision=(this.automaticChoices.get(JSON.stringify([source,projectLink(name)?.path??name]))?.size??0)>1;return contextualCandidates([...this.files.values()].filter(item=>this.allowed(item.scope,scopes)),name,source,collision?[]:links);}
+  candidates(name:string,source:string){const links=this.links(),collision=(this.automaticChoices.get(JSON.stringify([source,projectLink(name)?.path??name]))?.size??0)>1;return contextualCandidates([...this.files.values()].filter(item=>this.allowed(item.scope,links)),name,source,collision?[]:links);}
   menu(item:RegisteredFile,event:MouseEvent){
     const menu=new Menu(),link=projectMarkdownLink(item.scope,item.path,item.file.name);
     menu.addItem(entry=>entry.setTitle('Open in new tab').setIcon('file').onClick(()=>{void this.open(item,this.app.workspace.getLeaf('tab')).catch(error=>new Notice(toError(error).message));}));
     menu.addItem(entry=>entry.setTitle('Insert link').setIcon('link').onClick(()=>{const view=this.app.workspace.getActiveViewOfType(MarkdownView);if(view?.file){view.editor.replaceSelection(link);this.remember(item.file,view.file.path);}}));menu.showAtMouseEvent(event);
   }
-  async suggestions(query:string,source:string){if(query.length>2)try{await this.search(query,source);}catch{/* Unavailable search keeps the existing cached suggestions. */}const links=this.links(),scopes=linkedCodebases(links),linked=links.filter(l=>source.startsWith(l.folderPath+'/')).sort((a,b)=>b.folderPath.length-a.folderPath.length)[0],lower=query.toLowerCase();return [...this.files.values()].filter(f=>this.allowed(f.scope,scopes)&&(!linked||f.scope.projectId===linked.projectId&&f.scope.environmentId===linked.environmentId)&&f.file.name.toLowerCase().includes(lower)).slice(0,100);}
-  private resolve(name:string,source:string){const route=this.pathRoute(name,source);if(route.owned)return route.items.length===1?route.items[0]:undefined;if(this.absoluteReference(name))return undefined;const sourceItem=this.files.get(source);if(sourceItem){const clean=name.split('#')[0];if(!clean)return sourceItem;if(clean.includes('/')){const parts=sourceItem.path.split('/').slice(0,-1);for(const part of clean.split('/')){if(part==='.')continue;if(part==='..'){if(!parts.length)return undefined;parts.pop();}else parts.push(part);}const relative=this.files.get(virtualPath(sourceItem.scope,parts.join('/')));if(relative)return relative;}}const own=this.files.get(name.split('#')[0]);if(own&&this.allowed(own.scope))return own;const remembered=this.choices[JSON.stringify([source,projectLink(name)?.path??name]) ]??this.choices[JSON.stringify([source,name.split('#')[0]])];if(remembered&&this.files.has(remembered)&&this.allowed(this.files.get(remembered)!.scope))return this.files.get(remembered);const sourceFile=this.files.get(source);const candidates=this.candidates(name,source);if(sourceFile){const same=candidates.filter(f=>scopeKey(f.scope)===scopeKey(sourceFile.scope));if(same.length===1)return same[0];}return candidates.length===1?candidates[0]:undefined;}
+  private resolve(name:string,source:string){const route=this.pathRoute(name,source);if(route.owned)return route.items.length===1?route.items[0]:undefined;if(this.absoluteReference(name))return undefined;const sourceItem=this.files.get(source);if(sourceItem){const clean=name.split('#')[0];if(!clean)return sourceItem;if(clean.includes('/')){const path=relativeTarget(sourceItem.path,clean);if(path===undefined)return undefined;const relative=this.files.get(virtualPath(sourceItem.scope,path));if(relative)return relative;}}const own=this.files.get(name.split('#')[0]);if(own&&this.allowed(own.scope))return own;const remembered=this.choices[JSON.stringify([source,projectLink(name)?.path??name]) ]??this.choices[JSON.stringify([source,name.split('#')[0]])];const chosen=remembered?this.files.get(remembered):undefined;if(chosen&&this.allowed(chosen.scope))return chosen;const candidates=this.candidates(name,source);if(sourceItem){const same=candidates.filter(f=>scopeKey(f.scope)===scopeKey(sourceItem.scope));if(same.length===1)return same[0];}return candidates.length===1?candidates[0]:undefined;}
   private choose(items:RegisteredFile[],name:string,source:string){return new Promise<RegisteredFile|undefined>(resolve=>{new FileChoice(this.app,items,item=>{if(item){const key=JSON.stringify([source,projectLink(name)?.path??name]);this.automaticChoices.delete(key);this.choices[key]=item.file.path;void this.persist();}resolve(item);},scope=>this.scopeTitle(scope)).open();});}
-  private persist(){this.persistence=this.persistence.catch(()=>{}).then(async()=>{const state:CodebaseState={version:1,references:Object.fromEntries(this.records),choices:this.choices,automaticChoices:Object.fromEntries([...this.automaticChoices].map(([key,paths])=>[key,[...paths]])),...(Object.keys(this.vaultAliases).length?{vaultAliases:this.vaultAliases}:{})};if(this.storage){if(JSON.stringify(state)!==JSON.stringify(this.storage.load()))await this.storage.save(state);return;}const adapter=this.app.vault.adapter,dir=this.metadataPath.slice(0,this.metadataPath.lastIndexOf('/'));if(!await adapter.exists(dir))await adapter.mkdir(dir);await adapter.write(this.metadataPath,JSON.stringify(state));});return this.persistence;}
+  private persist(){this.persistence=this.persistence.catch(()=>{}).then(async()=>{const state:CodebaseState={version:1,references:Object.fromEntries(this.records),choices:this.choices,automaticChoices:Object.fromEntries([...this.automaticChoices].map(([key,paths])=>[key,[...paths]])),...(Object.keys(this.vaultAliases).length?{vaultAliases:this.vaultAliases}:{})};if(JSON.stringify(state)!==JSON.stringify(this.storage.load()))await this.storage.save(state);});return this.persistence;}
   private vaultAlias(path:string){const item=this.files.get(this.vaultAliases[path]);return item&&this.allowed(item.scope)?item:undefined;}
 
 
@@ -313,7 +299,7 @@ export class CodebaseBridge {
     const task=this.searchUncached(name,source);this.searches.set(key,task);try{await task;this.searchAt.set(key,Date.now());}finally{this.searches.delete(key);}
   }
   private async searchUncached(name:string,source:string){
-    const link=this.links().filter(l=>source.startsWith(l.folderPath+'/')).sort((a,b)=>b.folderPath.length-a.folderPath.length)[0];
+    const link=folderLinkForPath(this.links(),source);
     const scopes=this.scopes(),ordered=link?[...scopes.filter(s=>s.projectId===link.projectId&&s.environmentId===link.environmentId),...scopes.filter(s=>s.projectId!==link.projectId||s.environmentId!==link.environmentId)]:scopes;
     let failure:unknown;
     for(const scope of ordered){
@@ -323,7 +309,6 @@ export class CodebaseBridge {
     if(failure&&!this.candidates(name,source).length)throw toError(failure);
   }
 
-  async list(scope:CodebaseScope,directory:string){await this.browse.load(scope,directory);const result=this.browse.get(scope,directory);if(!result)throw Error(this.browse.errors.get(JSON.stringify([scopeKey(scope),scope.root,directory]))??'The project folder is unavailable.');return result.entries;}
   private resource(item:RegisteredFile){if(this.stopped||!this.allowed(item.scope))return '';if(!item.resource||item.resource.expiresAt<Date.now()+5000){void this.prepare(item,true).catch(()=>{});return '';}return item.resource.url;}
   private async withFileOpeningNotice<T>(link:string,source:string,open:()=>Promise<T>):Promise<T>{
     const path=projectLink(link)?.path??link,key=JSON.stringify([source,path]);
@@ -338,19 +323,18 @@ export class CodebaseBridge {
     try{return await open();}
     finally{if(--progress.users===0&&this.openingFiles.get(key)===progress){this.openingFiles.delete(key);progress.notice.hide();}}
   }
-  async prepare(item:RegisteredFile,binary=false){if(this.stopped)throw Error('The project file bridge is stopped.');if(!this.allowed(item.scope))throw Error(this.storage?.environments?'The project environment is disconnected or unavailable.':'This project is no longer linked to the vault.');if((binary||MEDIA.test(item.path))&&(!item.resource||item.resource.expiresAt<Date.now()+60000)){if(!item.preparing){item.preparing=this.io.resource(item.scope,item.path).then(resource=>{if(this.stopped||!this.allowed(item.scope))throw Error('The project file is no longer available.');item.resource=resource;});void item.preparing.finally(()=>{item.preparing=undefined;}).catch(()=>{});}await item.preparing;}}
+  async prepare(item:RegisteredFile,binary=false){if(this.stopped)throw Error('The project file bridge is stopped.');if(!this.allowed(item.scope))throw Error('The project environment is disconnected or unavailable.');if((binary||MEDIA.test(item.path))&&(!item.resource||item.resource.expiresAt<Date.now()+60000)){if(!item.preparing){item.preparing=this.io.resource(item.scope,item.path).then(resource=>{if(this.stopped||!this.allowed(item.scope))throw Error('The project file is no longer available.');item.resource=resource;});void item.preparing.finally(()=>{item.preparing=undefined;}).catch(()=>{});}await item.preparing;}}
   /** Only rendered media needs discovery or a signed resource. Vault reads
    * remain free of Markdown parsing and background project searches. */
   private async prepareRenderedEmbed(link:string,source:string){
     if(this.stopped||!MEDIA.test(link.split('#')[0].split('?')[0]))return;
     let item=this.resolve(link,source);
-    if(!item&&(this.absoluteReference(link)||this.storage?.environments&&projectLink(link)?.path.includes('/')&&!this.app.metadataCache.getFirstLinkpathDest(link,source))){await this.discoverWorkspaces();const route=this.pathRoute(link,source,true);item=route.items.length===1?route.items[0]:this.resolve(link,source);}
+    if(!item&&(this.absoluteReference(link)||projectLink(link)?.path.includes('/')&&!this.app.metadataCache.getFirstLinkpathDest(link,source))){await this.discoverWorkspaces();const route=this.pathRoute(link,source,true);item=route.items.length===1?route.items[0]:this.resolve(link,source);}
     if(!item&&!this.app.metadataCache.getFirstLinkpathDest(link,source)){
       const sourceItem=this.files.get(source);
       if(sourceItem){
-        const parts=sourceItem.path.split('/').slice(0,-1);
-        for(const part of link.split('#')[0].split('/')){if(part==='.')continue;if(part==='..'){if(!parts.length)return;parts.pop();}else parts.push(part);}
-        item=this.register(sourceItem.scope,parts.join('/'));
+        const path=relativeTarget(sourceItem.path,link);if(path===undefined)return;
+        item=this.register(sourceItem.scope,path);
       }else if(!/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(link)){await this.search(link,source);item=this.resolve(link,source);}
     }
     if(item){await this.prepare(item);return item;}
@@ -370,8 +354,9 @@ export class CodebaseBridge {
     if(state?.eState&&Object.keys(state.eState).length)leaf.view.setEphemeralState(state.eState);
   }
   async reply(reference:ReplyReference,request:ResponseRequest,access:ThreadAccess){
+    if(this.stopped)return;
     this.observeSource(request);
-    const parsed=projectLink(reference.source);if(!parsed)return undefined;
+    const parsed=projectLink(reference.source);if(!parsed)return;
     let shell:unknown;
     try{shell=await readListWithThread(access,request.threadId);}catch{/* Absolute file access does not require a project catalog. */}
     const scopes=catalogCodebases(request.threadEnvironmentId,shell).filter(scope=>scope.projectId===request.projectId&&(!scope.threadId||scope.threadId===request.threadId));
@@ -381,9 +366,7 @@ export class CodebaseBridge {
       if(/^(?:\/|[a-z]:\/)/i.test(parsed.path))match=filesystemReference(reference.source,request.threadEnvironmentId);
       else if(scopes.length)try{relativeCodebasePath(parsed.path);match={scope:scopes.at(-1)!,path:parsed.path};}catch{/* An invalid relative path does not create a project-file match. */}
     }
-    if(match&&this.allowed(match.scope)){const item=this.register(match.scope,match.path);this.automaticChoice(request.notePath,parsed.path,item.file.path);this.automaticChoice(request.notePath,item.file.name,item.file.path);this.pin(item,request.notePath);if(MEDIA.test(item.path)&&typeof this.io.resource==='function')await this.prepare(item);}
-    // References retain their original spelling. Resolution is a plugin concern.
-    return undefined;
+    if(match&&this.allowed(match.scope)){const item=this.register(match.scope,match.path);this.automaticChoice(request.notePath,parsed.path,item.file.path);this.automaticChoice(request.notePath,item.file.name,item.file.path);this.pin(item,request.notePath);if(MEDIA.test(item.path))await this.prepare(item);}
   }
   private automaticChoice(source:string,name:string,path:string){const key=JSON.stringify([source,name]);let paths=this.automaticChoices.get(key);if(!paths&&this.choices[key])return;if(!paths){paths=new Set();this.automaticChoices.set(key,paths);}paths.add(path);if(paths.size===1)this.choices[key]=path;else delete this.choices[key];}
   /** Constant work per response update; no Markdown parse, file IO or network. */
@@ -402,7 +385,7 @@ export class CodebaseBridge {
       if(replay.delete(anchor))return;
       const link=anchor.getAttribute('data-href')??anchor.getAttribute('href');if(!link)return;
       const source=sourceFor(anchor),route=this.pathRoute(link,source),absolute=this.absoluteReference(link);
-      if(!route.owned&&(!absolute||!this.io.workspaces&&!this.io.catalog||!this.environmentIds().length))return;
+      if(!route.owned&&(!absolute||!this.environmentIds().length))return;
       event.preventDefault();event.stopImmediatePropagation();
       const open=async()=>{const discovered=route.owned&&!route.discover||await this.discoverWorkspaces();if(this.stopped)return;if(this.pathRoute(link,source,true).owned)await this.app.workspace.openLinkText(link,source,event.ctrlKey||event.metaKey);else if(!discovered||this.sourceOrigins.has(source)||this.files.has(source)){new Notice('File locations are unavailable.');}else{replay.add(anchor);anchor.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:event.ctrlKey,metaKey:event.metaKey,shiftKey:event.shiftKey,altKey:event.altKey}));}};
       void this.withFileOpeningNotice(link,source,open).catch(error=>new Notice(String(error),10000));
@@ -457,11 +440,11 @@ export class CodebaseBridge {
     const cache=this.app.metadataCache.getCache?.(source);
     return [...cache?.links??[],...cache?.embeds??[]].some(link=>(link.original.startsWith('[[')||link.original.startsWith('![['))&&link.link.split('#')[0]===path);
   }
-  private routeScopes(linked=this.scopes()){const scopes=[...linked,...this.knownScopes.values(),...linked.flatMap(scope=>this.browse.workspaces(scope)),...[...this.workspaceScopes.values()].flatMap(r=>r.value)];return [...new Map(scopes.map(s=>[virtualPath(s,'identity'),s])).values()];}
+  private routeScopes(linked:CodebaseScope[]){const scopes=[...linked,...this.knownScopes.values(),...linked.flatMap(scope=>this.browse.workspaces(scope)),...[...this.workspaceScopes.values()].flatMap(r=>r.value)];return [...new Map(scopes.map(s=>[virtualPath(s,'identity'),s])).values()];}
   private pathRoute(name:string,source:string,filesystem=false):FileRoute{
     if(name.startsWith('T3 Code Attachments/')||name.startsWith('T3%20Code%20Attachments/')){
       const alias=projectLink(name)?.path??name.split('#')[0];
-      if(this.vaultAliases[alias]&&!this.physicalFileLookup?.(alias)){const item=this.vaultAlias(alias);return {owned:true,items:item?[item]:[] as RegisteredFile[]};}
+      if(this.vaultAliases[alias]&&!this.physicalFileLookup?.(alias)){const item=this.vaultAlias(alias);return {owned:true,items:item?[item]:[]};}
     }
     const sourceItem=this.files.get(source)??this.records.get(source),relative=projectLink(name);
     if(sourceItem?.scope.filesystem&&relative?.path&&!/^(?:\/|[a-z]:\/)/i.test(relative.path)&&!name.startsWith(CODEBASE_PREFIX)){
@@ -476,17 +459,17 @@ export class CodebaseBridge {
         if(matches.length)return {owned:true,items:siblings.length?siblings:matches};
       }
       const reference=relativeFilesystemReference(name,sourceItem.scope,sourceItem.path);
-      return {owned:true,items:reference&&this.allowed(reference.scope)?[this.register(reference.scope,reference.path)]:[] as RegisteredFile[]};
+      return {owned:true,items:reference&&this.allowed(reference.scope)?[this.register(reference.scope,reference.path)]:[]};
     }
-    if(!/[\\/]/.test(name)||/^(?!file:|sandbox:)[a-z][a-z0-9+.-]*:/i.test(name)&&! /^[a-z]:[\\/]/i.test(name))return {owned:false,items:[] as RegisteredFile[]};
+    if(!/[\\/]/.test(name)||/^(?!file:|sandbox:)[a-z][a-z0-9+.-]*:/i.test(name)&&! /^[a-z]:[\\/]/i.test(name))return {owned:false,items:[]};
     const linked=this.scopes(),scopes=this.routeScopes(linked),parsed=projectLink(name);
-    if(parsed&&!/^(?:\/|[a-z]:\/)/i.test(parsed.path)&&!scopes.some(scope=>scope.root.startsWith('/')&&parsed.path.startsWith(scope.root.split('/')[1]+'/')))return {owned:false,items:[] as RegisteredFile[]};
-    const allowed=(scope:CodebaseScope)=>this.allowed(scope,linked),active=scopes.filter(allowed);
+    if(parsed&&!/^(?:\/|[a-z]:\/)/i.test(parsed.path)&&!scopes.some(scope=>scope.root.startsWith('/')&&parsed.path.startsWith(scope.root.split('/')[1]+'/')))return {owned:false,items:[]};
+    const links=this.links(),allowed=(scope:CodebaseScope)=>this.allowed(scope,links),active=scopes.filter(allowed);
     const remembered=this.choices[JSON.stringify([source,parsed?.path??name]) ]??this.choices[JSON.stringify([source,name.split('#')[0]])],chosen=remembered?this.files.get(remembered)??this.records.get(remembered):undefined;
-    if(remembered&&!chosen)return {owned:true,items:[] as RegisteredFile[]};
-    if(chosen&&!allowed(chosen.scope)&&projectPathRoutes(name,[chosen.scope]).owned)return {owned:true,items:[] as RegisteredFile[]};
+    if(remembered&&!chosen)return {owned:true,items:[]};
+    if(chosen&&!allowed(chosen.scope)&&projectPathRoutes(name,[chosen.scope]).owned)return {owned:true,items:[]};
     const origins=[...this.sourceOrigins.get(source)?.values()??[]],originKeys=new Set(origins.map(origin=>JSON.stringify(origin))),origin=originKeys.size===1?origins[0]:undefined;
-    const sourceScope=sourceItem?.scope,link=this.links().filter(l=>source===l.folderPath||source.startsWith(l.folderPath+'/')).sort((a,b)=>b.folderPath.length-a.folderPath.length)[0],collision=(this.automaticChoices.get(JSON.stringify([source,parsed?.path??name]))?.size??0)>1,context=sourceScope??(collision?undefined:origin??(originKeys.size>1?undefined:link));
+    const sourceScope=sourceItem?.scope,link=folderLinkForPath(links,source),collision=(this.automaticChoices.get(JSON.stringify([source,parsed?.path??name]))?.size??0)>1,context=sourceScope??(collision?undefined:origin??(originKeys.size>1?undefined:link));
     if(collision&&!chosen&&!sourceScope){
       // Recorded response targets have equal priority across machines, even
       // when only one target belongs to a registered project. Missing targets
@@ -494,20 +477,20 @@ export class CodebaseBridge {
       const items:RegisteredFile[]=[];
       for(const path of this.automaticChoices.get(JSON.stringify([source,parsed?.path??name]))!){
         const reference=this.files.get(path)??this.records.get(path);
-        if(!reference||!allowed(reference.scope))return {owned:true,items:[] as RegisteredFile[]};
+        if(!reference||!allowed(reference.scope))return {owned:true,items:[]};
         const match=projectPathRoutes(name,[reference.scope]).matches[0];
-        if(!match)return {owned:true,items:[] as RegisteredFile[]};
+        if(!match)return {owned:true,items:[]};
         items.push(this.register(match.scope,match.path));
       }
       return {owned:true,items};
     }
-    if(!chosen&&!context&&this.storage?.environments&&parsed&&/^(?:\/|[a-z]:\/)/i.test(parsed.path)){
+    if(!chosen&&!context&&parsed&&/^(?:\/|[a-z]:\/)/i.test(parsed.path)){
       // Discover all eligible machines before a project can claim an
       // unscoped absolute path. Each machine contributes its project match
       // or a filesystem target, so a project cannot hide another machine.
       if(!filesystem)return {owned:true,items:[],discover:true};
       const connected=this.environmentIds(),environments=origins.length?[...new Set(origins.map(value=>value.environmentId))]:connected;
-      if(environments.some(environmentId=>!connected.includes(environmentId)))return {owned:true,items:[] as RegisteredFile[]};
+      if(environments.some(environmentId=>!connected.includes(environmentId)))return {owned:true,items:[]};
       const items=environments.flatMap(environmentId=>{
         const route=projectPathRoutes(name,active.filter(scope=>scope.environmentId===environmentId&&!scope.filesystem));
         if(route.owned)return route.matches.map(match=>this.register(match.scope,match.path));
@@ -520,7 +503,7 @@ export class CodebaseBridge {
     for(const candidates of preferred){const route=projectPathRoutes(name,candidates);if(route.owned)return {owned:true,items:route.matches.map(r=>this.register(r.scope,r.path))};}
     const ownershipScopes=context?scopes.filter(scope=>scope.environmentId===context.environmentId):origins.length?scopes.filter(scope=>origins.some(origin=>origin.environmentId===scope.environmentId)):scopes;
     const owned=projectPathRoutes(name,ownershipScopes.filter(scope=>context||!scope.filesystem)).owned;
-    if(!owned&&this.storage?.environments&&parsed&&/^(?:\/|[a-z]:\/)/i.test(parsed.path)){
+    if(!owned&&parsed&&/^(?:\/|[a-z]:\/)/i.test(parsed.path)){
       if(!filesystem)return {owned:true,items:[],discover:true};
       // The sending machine owns response paths. Never try another machine
       // when that source is offline; an unscoped link keeps the native chooser.
@@ -528,46 +511,34 @@ export class CodebaseBridge {
       const items=environments.flatMap(environmentId=>{const reference=filesystemReference(name,environmentId);return reference&&this.allowed(reference.scope)?[this.register(reference.scope,reference.path)]:[];});
       return {owned:true,items};
     }
-    return {owned,items:[] as RegisteredFile[]};
+    return {owned,items:[]};
   }
   private async discoverWorkspaces(){
-    if(this.io.catalog&&this.storage?.environments){
-      let complete=true;
-      // Keep cross-machine discovery bounded; each transport shares its catalog request.
-      for(const environmentId of this.environmentIds()){
-        const key='environment:'+environmentId;let record=this.workspaceScopes.get(key);
-        if(record?.pending){await record.pending;complete&&=!record.error;continue;}
-        if(record&&Date.now()-record.at<15000){complete&&=!record.error;continue;}
-        if(!record){record={at:0,value:[]};this.workspaceScopes.set(key,record);}const current=record;
-        current.pending=this.io.catalog(environmentId).then(value=>{if(this.stopped)return;current.value=value;current.error=false;current.at=Date.now();}).catch(()=>{current.error=true;current.at=Date.now();}).finally(()=>{current.pending=undefined;});
-        await current.pending;complete&&=!current.error;
-      }
-      return complete;
-    }
-    if(!this.io.workspaces)return false;
-    const records=await Promise.all(this.scopes().map(async scope=>{
-      const key=virtualPath(scope,'identity');let record=this.workspaceScopes.get(key);
-      if(record?.pending){await record.pending;return record;}
-      if(record&&Date.now()-record.at<15000)return record;
+    let complete=true;
+    // Keep cross-machine discovery bounded; each transport shares its catalog request.
+    for(const environmentId of this.environmentIds()){
+      const key='environment:'+environmentId;let record=this.workspaceScopes.get(key);
+      if(record?.pending){await record.pending;complete&&=!record.error;continue;}
+      if(record&&Date.now()-record.at<15000){complete&&=!record.error;continue;}
       if(!record){record={at:0,value:[]};this.workspaceScopes.set(key,record);}const current=record;
-      current.pending=this.io.workspaces!(scope).then(value=>{current.value=value;current.error=false;current.at=Date.now();}).catch(()=>{current.error=true;current.at=Date.now();}).finally(()=>{current.pending=undefined;});
-      await current.pending;return current;
-    }));return records.every(record=>!record.error);
+      current.pending=this.io.catalog!(environmentId).then(value=>{if(this.stopped)return;current.value=value;current.error=false;current.at=Date.now();}).catch(()=>{current.error=true;current.at=Date.now();}).finally(()=>{current.pending=undefined;});
+      await current.pending;complete&&=!current.error;
+    }
+    return complete;
   }
   private async review(item:RegisteredFile){
     const previous=Object.entries(this.draftAliases).filter(([old,key])=>key===item.file.path&&this.drafts[old]!==undefined).map(([old])=>({key:old,text:this.drafts[old]}));
     const draft=this.drafts[item.file.path]??previous[0]?.text;if(draft===undefined)return;
     let remote:string|undefined,error='The project is no longer linked.';if(this.allowed(item.scope))try{remote=await this.io.read(item.scope,item.path);}catch(failure){error=String(failure);}
     const modal=new Modal(this.app);modal.titleEl.setText('Review unsaved project edit');modal.contentEl.createEl('h3',{text:remote===undefined?'Project file unavailable':'Current project file'});modal.contentEl.createEl('pre',{text:remote??error});modal.contentEl.createEl('h3',{text:'Your local edit'});modal.contentEl.createEl('pre',{text:draft});
-    if(remote!==undefined)new Setting(modal.contentEl).addButton(button=>button.setButtonText('Keep project version').onClick(()=>{item.document=new CodebaseDocument(item.scope,item.path,this.io,text=>this.retain(item.file.path,text),()=>this.canRead(item.file.path));this.retain(item.file.path,undefined);for(const old of previous)this.retain(old.key,undefined);modal.close();void this.open(item);})).addButton(button=>button.setButtonText('Save local edit').onClick(async()=>{button.setDisabled(true);try{if(!this.allowed(item.scope)||await this.io.read(item.scope,item.path)!==remote)throw Error('The project changed again. Close this window and compare again.');item.document=new CodebaseDocument(item.scope,item.path,this.io,text=>this.retain(item.file.path,text),()=>this.canRead(item.file.path));await item.document.read();await item.document.save(draft);item.text=draft;this.synchronizePeers(item,remote,draft);for(const old of previous)if(old.text===draft)this.retain(old.key,undefined);modal.close();}catch(failure){new Notice(String(failure),10000);button.setDisabled(false);}}));
+    if(remote!==undefined)new Setting(modal.contentEl).addButton(button=>button.setButtonText('Keep project version').onClick(()=>{item.document=this.newDocument(item.scope,item.path,item.file.path);this.retain(item.file.path,undefined);for(const old of previous)this.retain(old.key,undefined);modal.close();void this.open(item);})).addButton(button=>button.setButtonText('Save local edit').onClick(async()=>{button.setDisabled(true);try{if(!this.allowed(item.scope)||await this.io.read(item.scope,item.path)!==remote)throw Error('The project changed again. Close this window and compare again.');item.document=this.newDocument(item.scope,item.path,item.file.path);await item.document.read();await item.document.save(draft);item.text=draft;this.synchronizePeers(item,draft);for(const old of previous)if(old.text===draft)this.retain(old.key,undefined);modal.close();}catch(failure){new Notice(String(failure),10000);button.setDisabled(false);}}));
     modal.open();return modal;
   }
 
   projectMenu(scope:CodebaseScope,event:MouseEvent){
-    if(scope.threadId||scope.filesystem)return;
     const menu=new Menu();
-    menu.addItem(item=>item.setTitle('Rename project…').setIcon('pencil').setDisabled(!this.io.renameProject||!this.storage?.projectChanged).onClick(()=>this.projectModal(scope,false)));
-    menu.addItem(item=>item.setTitle('Delete project…').setIcon('trash').setDisabled(!this.io.deleteProject||!this.storage?.projectChanged).onClick(()=>this.projectModal(scope,true)));
+    menu.addItem(item=>item.setTitle('Rename project…').setIcon('pencil').onClick(()=>this.projectModal(scope,false)));
+    menu.addItem(item=>item.setTitle('Delete project…').setIcon('trash').onClick(()=>this.projectModal(scope,true)));
     menu.showAtMouseEvent(event);
   }
   private projectModal(scope:CodebaseScope,deleting:boolean){
@@ -584,23 +555,21 @@ export class CodebaseBridge {
         if(!applied){
           if(deleting)await this.io.deleteProject!(scope);else await this.io.renameProject!(scope,title.trim());
           const change=deleting?{deleted:true}:{title:title.trim()};
-          const pending=this.local<Array<{id?:string;scope:CodebaseScope;change:CodebaseProjectChange}>>('project-changes')??[];pending.push({id:crypto.randomUUID(),scope,change});this.local('project-changes',pending);applied=true;
+          const pending=this.local<PendingProjectChange[]>('project-changes')??[];pending.push({id:crypto.randomUUID(),scope,change});this.local('project-changes',pending);applied=true;
         }
         await this.reconcileProjectChanges();modal.close();this.renderViews();this.app.workspace.iterateAllLeaves?.(leaf=>this.nativeChrome(leaf.view));
       }catch(failure){error.setText(failure instanceof Error?failure.message:String(failure));if(applied)button.setButtonText('Retry folder link update');button.setDisabled(false);}});
     });modal.open();return modal;
   }
   private async reconcileProjectChanges(){
-    if(!this.storage?.projectChanged)return;
     if(this.projectReconciliation)return this.projectReconciliation;
     const work=(async()=>{
       while(!this.stopped){
-        const pending=this.local<Array<{id?:string;scope:CodebaseScope;change:CodebaseProjectChange}>>('project-changes')??[],first=pending[0];if(!first)return;
-        if(!first.id){first.id=crypto.randomUUID();this.local('project-changes',pending);}
-        await this.storage!.projectChanged!(first.scope,first.change);
+        const first=this.local<PendingProjectChange[]>('project-changes')?.[0];if(!first)return;
+        await this.storage.projectChanged(first.scope,first.change);
         // Another confirmed action may have appended while persistence waited.
         // Remove this exact record from the current queue, never an old snapshot.
-        this.local('project-changes',(this.local<Array<{id?:string;scope:CodebaseScope;change:CodebaseProjectChange}>>('project-changes')??[]).filter(entry=>entry.id!==first.id));
+        this.local('project-changes',(this.local<PendingProjectChange[]>('project-changes')??[]).filter(entry=>entry.id!==first.id));
       }
     })();this.projectReconciliation=work;
     try{await work;}finally{if(this.projectReconciliation===work)this.projectReconciliation=undefined;}
@@ -609,7 +578,6 @@ export class CodebaseBridge {
   async show(active=true){let leaf=this.app.workspace.getLeavesOfType(VIEW)[0];if(!leaf){leaf=this.app.workspace.getLeftLeaf(false)!;await leaf.setViewState({type:VIEW,active});}if(active)await this.app.workspace.revealLeaf(leaf);}
   attach(view:CodebaseView){this.views.add(view);}detach(view:CodebaseView){this.views.delete(view);}
   refresh(force=true):Promise<void>{
-    if(this.stopped)return Promise.resolve();
     return this.refreshes.run(force,async()=>{
       if(this.stopped)return;
       await Promise.all([...this.views].filter(view=>force||view.visible()).map(view=>view.refresh(force)));
@@ -620,7 +588,7 @@ export class CodebaseBridge {
         const clean=()=>views.every((view,index)=>view.file?.path===item.file.path&&!(view as MarkdownView&{saving?:unknown}).saving&&bases[index]&&this.viewBase(view,item)===bases[index]&&this.viewText(view)===bases[index].text);
         if(base===undefined||this.drafts[item.file.path]!==undefined||!clean())return;
         try{const text=await this.io.read(item.scope,item.path);if(this.stopped||this.drafts[item.file.path]!==undefined||item.document.base!==base||!clean())return;
-          item.document.base=text;item.text=text;this.synchronizePeers(item,base,text);
+          item.document.base=text;item.text=text;this.synchronizePeers(item,text);
         }catch{/* Keep both the native editors and cached tree when offline. */}
       }));
     });
@@ -628,7 +596,13 @@ export class CodebaseBridge {
   dispose(){this.stopped=true;for(const progress of this.openingFiles.values())progress.notice.hide();this.openingFiles.clear();this.languageViews.dispose();for(const observer of this.chrome.values())observer.disconnect();this.chrome.clear();clearTimeout(this.browseTimer);if(this.persistTimer){clearTimeout(this.persistTimer);void this.persist().catch(()=>{});}this.browse.flush();this.browse.dispose();void this.io.dispose?.();this.app.workspace.iterateAllLeaves?.(leaf=>{const view=leaf.view as MarkdownView,item=view.file?this.files.get(view.file.path):undefined;if(item){const text=this.viewText(view);if(text!==undefined&&text!==item.document.base&&text!==this.viewBase(view,item)?.text)this.retain(item.file.path,text);leaf.detach();}});for(const undo of this.undo.reverse())undo();}
 }
 
-
+/** The path of a relative link inside the workspace, or undefined when it leaves the workspace. */
+function relativeTarget(from:string,link:string){
+  const parts=from.split('/').slice(0,-1);
+  for(const part of link.split('#')[0].split('/')){if(part==='.')continue;if(part==='..'){if(!parts.length)return undefined;parts.pop();}else parts.push(part);}
+  return parts.join('/');
+}
+function linePosition(line:number,column=0){return {line,startLoc:{line,col:column},endLoc:{line,col:column},cursor:{from:{line,ch:column},to:{line,ch:column}}};}
 function stringMap(value:unknown):Record<string,string>{
   return isRecord(value)?Object.fromEntries(Object.entries(value).filter((entry):entry is [string,string]=>typeof entry[1]==='string')):{};
 }

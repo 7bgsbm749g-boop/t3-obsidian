@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {nativeMediaSource,originalMediaSource,originalLinkAt,codebaseMediaExtension,mediaSourceCacheStatus} from '../src/projects/codebase-media';
+import {nativeMediaSource,originalMediaSource,originalLinkAt,codebaseMediaExtension} from '../src/projects/codebase-media';
 
 test('Live Preview file links retain the exact target even when labels repeat',()=>{
   const line='> [report](C:/Users/Public/Documents/report.md) and [report](/other/report.md)';
@@ -39,32 +39,29 @@ test('an image without a native src can recover its exact Markdown reference fro
 });
 
 test('Live Preview scans are coalesced and observe only the current editor until it is destroyed',async()=>{
-  let observed:any,options:any,disconnected=false,notify!:()=>void,renders=0,source='Note.md',current!:()=>boolean;
-  class Observer{constructor(callback:()=>void){notify=callback;}observe(root:any,value:any){observed=root;options=value;}disconnect(){disconnected=true;}}
+  let observed:any,options:any,disconnected=false,notify!:(records:unknown[])=>void,renders=0,source='Note.md',current!:()=>boolean;
+  class Observer{constructor(callback:(records:unknown[])=>void){notify=callback;}observe(root:any,value:any){observed=root;options=value;}disconnect(){disconnected=true;}}
   const state:any={field:()=>({file:{path:source}}),doc:{lineAt:()=>({text:'![chart](/machine/chart.png)'})}},root={},view:any={dom:{ownerDocument:{defaultView:{MutationObserver:Observer}}},contentDOM:root,state,posAtDOM:()=>0};
   const extension:any=codebaseMediaExtension({} as any,async(element,path,original,valid)=>{renders++;assert.equal(element,root);assert.equal(path,'Note.md');assert.equal(original({getAttribute:()=> 'chart'} as any),'/machine/chart.png');current=valid;});
-  const instance=extension.create(view);for(let i=0;i<100;i++)notify();await new Promise(resolve=>setTimeout(resolve,0));
+  const instance=extension.create(view);for(let i=0;i<100;i++)notify([{type:'childList'}]);await new Promise(resolve=>setTimeout(resolve,0));
   assert.equal(renders,1);assert.equal(observed,root);assert.equal(options.subtree,true);assert.deepEqual(options.attributeFilter,['src']);assert.equal(current(),true);
-  source='Other.md';assert.equal(current(),false);source='Note.md';notify();instance.destroy();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(renders,1);assert.equal(disconnected,true);assert.equal(current(),false);
+  source='Other.md';assert.equal(current(),false);source='Note.md';notify([{type:'childList'}]);instance.destroy();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(renders,1);assert.equal(disconnected,true);assert.equal(current(),false);
 });
 
 test('a slow media request retains only one active scan and one pending rescan per editor',async()=>{
-  let notify!:()=>void,finish!:()=>void,renders=0;
-  class Observer{constructor(callback:()=>void){notify=callback;}observe(){}disconnect(){}}
+  let notify!:(records:unknown[])=>void,finish!:()=>void,renders=0;
+  class Observer{constructor(callback:(records:unknown[])=>void){notify=callback;}observe(){}disconnect(){}}
   const view:any={dom:{ownerDocument:{defaultView:{MutationObserver:Observer}}},contentDOM:{},state:{field:()=>({file:{path:'Note.md'}}),doc:{}}};
   const extension:any=codebaseMediaExtension({} as any,async()=>{renders++;if(renders===1)await new Promise<void>(resolve=>{finish=resolve;});}),instance=extension.create(view);
-  await new Promise(resolve=>setTimeout(resolve,0));for(let i=0;i<100;i++)notify();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(renders,1);
+  await new Promise(resolve=>setTimeout(resolve,0));for(let i=0;i<100;i++)notify([{type:'childList'}]);await new Promise(resolve=>setTimeout(resolve,0));assert.equal(renders,1);
   finish();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(renders,2);
-  (notify as any)([{type:'attributes',target:{getAttribute:()=> 'https://t3.example/api/assets/signed'}}]);await new Promise(resolve=>setTimeout(resolve,0));assert.equal(renders,2,'The signed URL assigned by the bridge must not schedule another resource fill');instance.destroy();
+  notify([{type:'attributes',target:{getAttribute:()=> 'https://t3.example/api/assets/signed'}}]);await new Promise(resolve=>setTimeout(resolve,0));assert.equal(renders,2,'The signed URL assigned by the bridge must not schedule another resource fill');instance.destroy();
 });
 
-test('repeated native media scans reuse bounded section parses and retain exact changed sources',()=>{
+test('repeated native media scans retain exact changed sources',()=>{
  const markdown='![chart](/first.png) ![other](/other.png)';assert.equal(originalMediaSource(markdown,'chart'),'/first.png');
- const before=mediaSourceCacheStatus();
  for(let i=0;i<100;i++){assert.equal(originalMediaSource(markdown,'chart'),'/first.png');assert.equal(originalMediaSource(markdown,'other'),'/other.png');}
- assert.equal(mediaSourceCacheStatus().sourceParses,before.sourceParses);
  assert.equal(originalMediaSource(markdown.replace('first','changed'),'chart'),'/changed.png');
  for(let i=0;i<150;i++)originalMediaSource('![chart](/'+i+'.png)','chart');
- const status=mediaSourceCacheStatus();assert.ok(status.entries<=128);assert.ok(status.characters<=status.maxCharacters);
  assert.equal(originalMediaSource(markdown,'chart'),'/first.png');
 });

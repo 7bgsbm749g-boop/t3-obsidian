@@ -1,12 +1,10 @@
-import * as cmView from '@codemirror/view';
+import {ViewPlugin,type EditorView,type ViewUpdate} from '@codemirror/view';
 import type {Extension,StateField} from '@codemirror/state';
-import type {EditorView,ViewUpdate} from '@codemirror/view';
 import type {MarkdownFileInfo} from 'obsidian';
 import {replyReferences} from '../responses/reply-assets';
 const sourceCache=new Map<string,ReturnType<typeof replyReferences>>();
-let cachedCharacters=0,sourceParses=0;
+let cachedCharacters=0;
 const maxSourceCharacters=1_048_576;
-export function mediaSourceCacheStatus(){return {entries:sourceCache.size,characters:cachedCharacters,sourceParses,maxCharacters:maxSourceCharacters};}
 
 export function originalMediaSource(markdown:string,alt:string|null,section?:{lineStart:number;lineEnd:number}){
   if(section){let start=0,end=0;for(let line=0;line<=section.lineEnd;line++){if(line===section.lineStart)start=end;const next=markdown.indexOf('\n',end);end=next<0?markdown.length:next+1;if(next<0)break;}markdown=markdown.slice(start,end);}
@@ -14,7 +12,7 @@ export function originalMediaSource(markdown:string,alt:string|null,section?:{li
   let references=sourceCache.get(markdown);
   if(references){sourceCache.delete(markdown);sourceCache.set(markdown,references);}
   else{
-    sourceParses++;references=replyReferences(markdown).filter(reference=>reference.image);sourceCache.set(markdown,references);cachedCharacters+=markdown.length;
+    references=replyReferences(markdown).filter(reference=>reference.image);sourceCache.set(markdown,references);cachedCharacters+=markdown.length;
     while(sourceCache.size>128||cachedCharacters>maxSourceCharacters){const first=sourceCache.keys().next().value!;sourceCache.delete(first);cachedCharacters-=first.length;}
   }
   const matching=references.filter(reference=>reference.label===alt);
@@ -47,7 +45,6 @@ export function originalLinkAt(line:string,offset:number){
 }
 /** Observe only this editor's rendered viewport; never the vault or document body. */
 export function codebaseMediaExtension(info:StateField<MarkdownFileInfo>,render:MediaRender,fileLink?:FileLink,livePreview?:StateField<boolean>):Extension {
-  const {ViewPlugin}=cmView;
   return ViewPlugin.fromClass(class {
     private stopped=false;
     private queued=false;
@@ -68,7 +65,7 @@ export function codebaseMediaExtension(info:StateField<MarkdownFileInfo>,render:
     constructor(private view:EditorView){
       if(fileLink){view.dom.addEventListener('mousedown',this.linkEvent,true);view.dom.addEventListener('click',this.linkEvent,true);}
       const Observer=view.dom.ownerDocument.defaultView!.MutationObserver;
-      this.observer=new Observer((records=[])=>{if(!records.length||records.some(record=>record.type!=='attributes'||nativeMediaSource((record.target as Element).getAttribute('src')??'')))this.schedule();});
+      this.observer=new Observer(records=>{if(records.some(record=>record.type!=='attributes'||nativeMediaSource((record.target as Element).getAttribute('src')??'')))this.schedule();});
       this.observer.observe(view.contentDOM,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});
       this.schedule();
     }

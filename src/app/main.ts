@@ -52,7 +52,7 @@ import {interruptStoppedResponse} from '../responses/response-stop';
 import {localResponseBindings,localResponseRange} from '../responses/local-response-binding';
 import {loadResponseBindingData,mergeResponseBindingData,updateResponseBindingData,completeResponseBinding,responseBindingRequests,type ResponseBindingData} from '../responses/response-binding-data';
 import {localSyncEvidence} from '../storage/local-sync-state';
-import {rewriteReplyReferences} from '../responses/reply-assets';
+import {replyReferences} from '../responses/reply-assets';
 import {isClientCommand} from './client-command';
 import {markdownCodeCacheStatus,escapeReplyHtml} from '../responses/reply-html';
 import pluginManifest from '../../manifest.json';
@@ -145,7 +145,6 @@ import {VaultSetupModal,VaultSetupCancelled,type VaultMachine} from '../connecti
 import {threadIsActive,responseOwnsActiveTurn} from '../conversations/thread-target';
 import {DeviceResponseManager} from '../responses/device-local-responses';
 import {deviceNoteIO,deviceFinalNoteIO} from '../conversations/inline-note-io';
-import {projectReplyReference as resolveReplyReference} from '../projects/project-reference';
 import {type CodebaseState,CodebaseBridge} from '../projects/codebase-native';
 import {codebaseTransport} from '../projects/codebase-transport';
 import {changeCodebaseProjectLinks} from '../projects/codebase-core';
@@ -647,7 +646,7 @@ export default class SendToT3 extends Plugin {
       localCompleted:(id,path)=>{this.settlementEvents?.wake(id);nativeResponses(this.app).localCompleted(id,path);void deviceState(`local-final:${this.deviceId}:${this.settings.vaultId}:${id}`,null).catch(error=>logFailure('response.local.final-cache-cleanup',error));this.inlineChat?.flushAvailable();},
       localConnection:(id,issue)=>nativeResponses(this.app).connection(id,issue),
       localQuestions:update=>{if(update.questionActivities)this.questions?.observe(update.request.threadEnvironmentId,update.request.threadId,update.questionActivities,update.sequence);},
-      localFinalBody:async update=>rewriteReplyReferences(update.body,async reference=>{try{return await resolveReplyReference(this.app,reference,update.request,await this.inlineThreadAccess(update.request.threadEnvironmentId));}catch{return undefined;}}),
+      localFinalBody:async update=>{for(const reference of replyReferences(update.body))try{await this.codebase?.reply(reference,update.request,await this.inlineThreadAccess(update.request.threadEnvironmentId));}catch{/* An unavailable reference keeps its original link. */}return update.body;},
       connectionTimeout:(_target,error)=>this.recordSendFailure(undefined,error,'connection-timeout',Date.now()-error.elapsedMs),
       completionActor:this.deviceId,
       completionFailed:error=>new Notice(`T3 Code: ${message(error)}`,10000),
@@ -657,8 +656,7 @@ export default class SendToT3 extends Plugin {
       receiveDirect:update=>{this.inlineChat?.observeLocal(update);this.codebase?.observeSource(update.request);if(update.questionActivities)this.questions?.observe(update.request.threadEnvironmentId,update.request.threadId,update.questionActivities,update.sequence);return nativeResponses(this.app).stream(update);},
       receiveThreadTitle:(id,title)=>nativeResponses(this.app).title(id,title),
       readSaved:async path=>{const file=this.app.vault.getFileByPath(path);return file?this.app.vault.read(file):undefined;},
-      access:(environmentId,reason)=>this.inlineThreadAccess(environmentId,reason==='auth-rejected'),
-      resolveReplyReference:(reference,request,access)=>resolveReplyReference(this.app,reference,request,access)
+      access:(environmentId,reason)=>this.inlineThreadAccess(environmentId,reason==='auth-rejected')
     });
     this.addCommand({id:'stop-all-responses',name:'Stop all T3 responses in current note',editorCheckCallback:(checking,editor,view)=>{
       const file=view.file;if(this.stopped||!file||file.extension.toLowerCase()!=='md')return false;
@@ -1240,7 +1238,7 @@ export default class SendToT3 extends Plugin {
     await deviceState(`note-inbox:${this.deviceId}:${this.settings.vaultId}`,this.settings.noteInbox);
     await this.save();
   }
-  refreshFolderIndicators(){this.folderIndicators?.refresh();this.noteInboxView?.refresh();this.codebase?.reconcileLinks();}
+  refreshFolderIndicators(){this.folderIndicators?.refresh();this.noteInboxView?.refresh();this.codebase?.renderViews();}
   private async checkExternalSettings(){
     if(this.stopped||this.checkingExternalSettings)return;
     this.checkingExternalSettings=true;
@@ -2724,16 +2722,9 @@ export default class SendToT3 extends Plugin {
       connect:async machine=>{if(machine.id.startsWith('environment:')){const cloud=this.cloudMachines.find(m=>'environment:'+m.environmentId===machine.id);if(cloud)await this.connectAccountMachine(cloud);}const c=selected(machine);return connectVaultRemote({transport:'direct',host:'direct',executable:'',url:c.url,environmentId:c.environmentId,connectionId:c.id},await this.sessionFor(c.id));},
       roots:machine=>{const c=selected(machine),host=this.vaultConnection();return [...this.settings.vaultLocations.filter(l=>l.environmentId===c.environmentId).map(l=>l.workspaceRoot),...(host&&(host.connectionId===c.id||host.environmentId===c.environmentId)?[host.workspaceRoot]:[])];},
       link:async(machine,root)=>{
-        let host:VaultHost;
-        if(machine.local){
-          const workspaceRoot=(this.app.vault.adapter as {getFullPath?:(path:string)=>string}).getFullPath?.('');
-          if(!workspaceRoot)throw Error('This vault does not expose a local filesystem path.');
-          host={connectionId:'',environmentId:await this.localInlineEnvironment(),workspaceRoot};
-        }else{
-          const c=selected(machine);
-          if(!root)throw Error('Choose a synced vault folder.');
-          host={connectionId:c.id,environmentId:c.environmentId,workspaceRoot:root};
-        }
+        const c=selected(machine);
+        if(!root)throw Error('Choose a synced vault folder.');
+        const host:VaultHost={connectionId:c.id,environmentId:c.environmentId,workspaceRoot:root};
         if(this.stopped||modal.isClosed)throw new VaultSetupCancelled();
         if(this.settings.vaultId!==identity)throw Error('Vault settings changed during setup. Open Connect vault again.');
         const before={vaultHost:this.settings.vaultHost,vaultLocations:this.settings.vaultLocations};
@@ -3243,9 +3234,9 @@ export default class SendToT3 extends Plugin {
       const c=this.settings.paired.find(c=>c.id===link.connectionId);
       const change=this.settings.folderLinkChanges.find(change=>change.folderPath===link.folderPath&&change.link?.id===link.id);
       const environmentId=link.environmentId??c?.environmentId;
-      locations.push({connectionId:link.connectionId,environmentId,...(!link.connectionId&&(!environmentId||environmentId===this.eventLocalEnvironmentId)?{deviceId:this.deviceId}:{}),parentPath:workspaceParentPath(link.workspaceRoot),selectedAt:change?.at??'1970-01-01T00:00:00.000Z'});
+      locations.push({connectionId:link.connectionId,environmentId,parentPath:workspaceParentPath(link.workspaceRoot),selectedAt:change?.at??'1970-01-01T00:00:00.000Z'});
     }
-    return projectCreationDefaults(locations,this.vaultMachines(),this.deviceId,machineId);
+    return projectCreationDefaults(locations,this.vaultMachines(),machineId);
   }
   private pickFolderProject(folderPath:string|undefined,name:string,onChosen?:(project:Project,folderPath?:string)=>Promise<void>,machineId?:string):Promise<{project:Project;folderPath?:string}|undefined>{
     if(this.projectCreateModal)throw Error('Choose or cancel the open project workspace first.');
@@ -3260,7 +3251,6 @@ export default class SendToT3 extends Plugin {
       this.projectCreateModal=new ProjectCreateModal(this.app,name,{
         folderPath,validateConfiguration:validateFolder,
         machines:()=>this.vaultMachines().filter(machine=>!machineId||machine.id===machineId),defaults:selected=>this.projectWorkspaceDefaults(machineId??selected),connect:machine=>this.projectLocation(machine),
-        configure:el=>{el.createEl('p',{text:'Project files remain in the T3 workspace. Linked projects appear in Codebase view.'});},
         link:async(project,folderPath)=>{
           if(this.stopped)throw Error('The plugin was disabled before creating the project.');
           validateFolder(folderPath);
@@ -3296,9 +3286,9 @@ export default class SendToT3 extends Plugin {
   private checkProjectWorkspace(machine:VaultMachine,path:string){
     const c=this.settings.paired.find(c=>c.id===machine.id||'environment:'+c.environmentId===machine.id);
     const roots=this.settings.vaultLocations.filter(location=>location.environmentId===c?.environmentId).map(location=>location.workspaceRoot);
-    roots.push(...this.settings.folderLinks.filter(link=>link.folderPath==='/'&&(machine.local?!link.connectionId:link.connectionId===c?.id||!!c&&link.environmentId===c.environmentId)).map(link=>link.workspaceRoot));
-    const host=this.vaultConnection();if(host&&(machine.local?!host.connectionId:host.connectionId===c?.id||host.environmentId===c?.environmentId))roots.push(host.workspaceRoot);
-    if(machine.local||c&&localRoute(c)){const root=this.localVaultPath();if(root)roots.push(root);}
+    roots.push(...this.settings.folderLinks.filter(link=>link.folderPath==='/'&&(link.connectionId===c?.id||!!c&&link.environmentId===c.environmentId)).map(link=>link.workspaceRoot));
+    const host=this.vaultConnection();if(host&&(host.connectionId===c?.id||host.environmentId===c?.environmentId))roots.push(host.workspaceRoot);
+    if(c&&localRoute(c)){const root=this.localVaultPath();if(root)roots.push(root);}
     if(roots.some(root=>workspaceInsideVault(path,root)))throw Error('Choose a workspace outside the Obsidian vault.');
   }
   async projectLocation(machine:VaultMachine):Promise<ProjectLocation>{

@@ -440,19 +440,6 @@ function responseModes(lines:string[]):Array<'quote'|'raw'|'table'> {
   return modes;
 }
 
-/** The asset importer uses the same table decision as the streamed renderer,
- * so a wiki-link alias pipe can be escaped only inside a real table cell. */
-export function tableRowAt(text:string,offset:number):boolean {
-  const lines=text.split('\n'),modes=responseModes(lines);
-  let start=0;
-  for(let index=0;index<lines.length;index++){
-    const end=start+lines[index].length;
-    if(offset>=start&&offset<=end)return modes[index]==='table';
-    start=end+1;
-  }
-  return false;
-}
-
 export function quoteResponse(text:string):string {
   const lines=escapeReplyHtml(text).split('\n'),modes=responseModes(lines);
   const segments:Array<{mode:'quote'|'raw'|'table';lines:string[]}>=[];

@@ -1,10 +1,9 @@
-import {hasControlCharacters} from '../shared/values';
-import {isRecord} from '../shared/values';
+import {hasControlCharacters,isRecord} from '../shared/values';
 export interface NewWorkspaceFolder {parentPath:string;name:string}
 
 /** Keep the machine and path together: a Windows path must never follow a Linux selection. */
 export interface ProjectCreationLocation {connectionId:string;environmentId?:string;deviceId?:string;parentPath:string;selectedAt:string}
-export interface WorkspaceMachine {id:string;local?:boolean;environmentId?:string}
+interface WorkspaceMachine {id:string;environmentId?:string}
 
 export function workspaceParentPath(path:string):string {
   const clean=path.replace(/[\\/]+$/,'');
@@ -26,10 +25,10 @@ export function rememberProjectCreationLocation(locations:ProjectCreationLocatio
   const key=(v:ProjectCreationLocation)=>v.environmentId?'environment:'+v.environmentId:v.connectionId||'device:'+v.deviceId;
   return [...locations.filter(v=>key(v)!==key(location)),location].sort((a,b)=>Date.parse(b.selectedAt)-Date.parse(a.selectedAt)).slice(0,30);
 }
-export function projectCreationDefaults(locations:ProjectCreationLocation[],machines:WorkspaceMachine[],deviceId:string,machineId?:string):{machineId:string;parentPath:string} {
+export function projectCreationDefaults(locations:ProjectCreationLocation[],machines:WorkspaceMachine[],machineId?:string):{machineId:string;parentPath:string} {
   for(const location of [...locations].sort((a,b)=>Date.parse(b.selectedAt)-Date.parse(a.selectedAt))){
     const candidates=machines.filter(m=>!machineId||m.id===machineId);
-    const machine=candidates.find(m=>m.local?!location.connectionId&&location.deviceId===deviceId:m.id===location.connectionId&&(!location.environmentId||m.environmentId===location.environmentId))
+    const machine=candidates.find(m=>m.id===location.connectionId&&(!location.environmentId||m.environmentId===location.environmentId))
       ??candidates.find(m=>!!location.environmentId&&m.environmentId===location.environmentId);
     if(machine)return {machineId:machine.id,parentPath:location.parentPath};
   }
@@ -42,9 +41,4 @@ export function workspaceChildPath(parentPath:string,name:string):string {
   if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name))throw Error('Choose a folder name that is not reserved by Windows.');
   const separator=parentPath.includes('\\')&&!parentPath.includes('/')?'\\':'/';
   return parentPath.replace(/[\\/]+$/,'')+separator+name;
-}
-
-export function filterWorkspaceFolders<T extends {name:string}>(entries:T[],query:string):T[] {
-  const needle=query.toLowerCase();
-  return entries.filter(entry=>entry.name.toLowerCase().includes(needle));
 }
