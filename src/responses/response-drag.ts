@@ -94,7 +94,6 @@ export function installResponseDrag(app:App,root:Document,icon:(element:HTMLElem
   };
   const schedule=()=>{full=true;if(!queued&&!disposed){queued=true;queueMicrotask(refresh);}};
   const changed=(batch:DomBatch)=>{
-    if(batch.opaque){schedule();return;}
     if(!batch.childList)return;
     const before=pending.size;
     for(const fold of batch.within(isProgressFold))pending.add(fold as HTMLElement);

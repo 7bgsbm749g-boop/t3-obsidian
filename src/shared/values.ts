@@ -3,6 +3,9 @@ export function isRecord(value:unknown):value is Record<string,unknown>{
   return typeof value==='object'&&value!==null&&!Array.isArray(value);
 }
 
+export function isUuid(value:unknown):value is string{return typeof value==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);}
+export function escapeHtml(text:string):string{return text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\r\n?|\n/g,'&#10;');}
+
 /** Preserve typed errors and cancellation identities; contain arbitrary throws. */
 export function toError(value:unknown,fallback='Unknown error'):Error{
   if(value instanceof Error)return value;

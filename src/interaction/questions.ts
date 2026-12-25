@@ -1,27 +1,24 @@
-import {valueText} from '../shared/values';
-import {isRecord,records,parseJson} from '../shared/values';
+import {escapeHtml as html,isRecord,parseJson,records} from '../shared/values';
 import {insideResponse} from '../responses/response-container';
 import type {InlineActivity} from '../conversations/inline-thread';
 import {markdownCodeRanges} from '../responses/reply-html';
 
-export interface QuestionOption {label:string;description:string;value?:string}
+interface QuestionOption {label:string;description:string;value?:string}
 export interface Question {id:string;header:string;question:string;options:QuestionOption[];multiSelect:boolean;allowCustomAnswer?:boolean}
 export interface PendingQuestion {requestId:string;questions:Question[];turnId:string|null;responseMode?:'message';createdAt:string}
 export interface QuestionTarget {environmentId:string;threadId:string;requestId:string}
 export interface QuestionDraft {selected?:string[];text?:string;mode?:'custom'|'options'}
 export type QuestionDrafts=Record<string,QuestionDraft>;
-const staleDetails=['stale pending user-input request','unknown pending user-input request','unknown pending user input request','unknown pending codex user input request'];
-export function staleQuestionFailure(activity:InlineActivity){return activity.kind==='provider.user-input.respond.failed'&&staleDetails.some(fragment=>valueText(activity.payload?.detail??'').toLowerCase().includes(fragment));}
 
 /** Request IDs are unique. Resolution remains terminal regardless of activity order. */
 export function pendingQuestions(activities:InlineActivity[]):PendingQuestion[]{
   const pending=new Map<string,PendingQuestion>(),closed=new Set<string>();
   for(const activity of activities){
     const p=activity.payload;if(!p||typeof p.requestId!=='string'||!p.requestId.trim())continue;
-    if(activity.kind==='user-input.resolved'||staleQuestionFailure(activity)){closed.add(p.requestId);pending.delete(p.requestId);continue;}
+    if(activity.kind==='user-input.resolved'){closed.add(p.requestId);pending.delete(p.requestId);continue;}
     if(activity.kind!=='user-input.requested'||closed.has(p.requestId)||!Array.isArray(p.questions))continue;
     const questions:Question[]=records(p.questions).flatMap(q=>{
-      if(!q||typeof q.id!=='string'||typeof q.header!=='string'||typeof q.question!=='string'||!Array.isArray(q.options))return [];
+      if(typeof q.id!=='string'||typeof q.header!=='string'||typeof q.question!=='string'||!Array.isArray(q.options))return [];
       const options=records(q.options).filter((o):o is Record<string,unknown>&QuestionOption=>typeof o.label==='string'&&typeof o.description==='string'&&(o.value===undefined||typeof o.value==='string'));
       if(!options.length&&q.allowCustomAnswer===false)return [];
       return [{id:q.id,header:q.header,question:q.question,options,multiSelect:q.multiSelect===true,...(typeof q.allowCustomAnswer==='boolean'?{allowCustomAnswer:q.allowCustomAnswer}:{})}];
@@ -41,6 +38,11 @@ export function questionAnswers(request:PendingQuestion,drafts:QuestionDrafts):R
   return Object.fromEntries(entries);
 }
 export const questionKey=(target:QuestionTarget)=>JSON.stringify([target.environmentId,target.threadId,target.requestId]);
+export function targetsByThread(targets:QuestionTarget[]):Map<string,QuestionTarget[]>{
+  const groups=new Map<string,QuestionTarget[]>();
+  for(const target of targets){const key=JSON.stringify([target.environmentId,target.threadId]),group=groups.get(key)??[];if(!group.some(t=>t.requestId===target.requestId))group.push(target);groups.set(key,group);}
+  return groups;
+}
 export function questionToken(target:QuestionTarget){return encodeURIComponent(JSON.stringify(target)).replace(/[!'()*]/g,c=>`%${c.charCodeAt(0).toString(16).toUpperCase()}`);}
 export function parseQuestionToken(token:string):QuestionTarget|undefined {
   if(token.length>12000)return;
@@ -50,7 +52,6 @@ export const questionUrl=(target:QuestionTarget)=>`t3-question:${questionToken(t
 export function questionTargets(document:string):QuestionTarget[]{
   return [...document.matchAll(/^> \[Answer\]\(t3-question:([^\s)]+)\)$|<a href="t3-question:([^"\s]+)">Answer<\/a>/gm)].flatMap(match=>{const target=parseQuestionToken(match[1]??match[2]);return target?[target]:[];});
 }
-const html=(value:string)=>value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\r\n?|\n/g,'&#10;');
 export function renderQuestion(request:PendingQuestion,target:QuestionTarget):string {
   const token=questionToken(target);
   const body=request.questions.map(q=>`<p class="send-to-t3-question-prompt">${html(q.question)}</p>${q.options.length?`<ul>${q.options.map(o=>`<li>${html(o.label)}${o.description?`: ${html(o.description)}`:''}</li>`).join('')}</ul>`:''}`).join('');
@@ -73,17 +74,11 @@ export function questionSections(document:string):{from:number;to:number;target:
   return sections;
 }
 /** Saved cleanup stays outside live responses, whose hashes belong to a writer. */
-export function removeDismissedQuestions(document:string,dismissed:(target:QuestionTarget)=>boolean):string {
+export function removeQuestions(document:string,matches:(target:QuestionTarget)=>boolean):string {
   for(const section of questionSections(document).reverse()){
-    if(!dismissed(section.target))continue;
+    if(!matches(section.target))continue;
     if(insideResponse(document,section.from))continue;
     document=document.slice(0,section.from)+document.slice(section.to);
   }
   return document;
-}
-/** Only remove a resolved question outside a live response. Never invalidate a writer hash. */
-export function clearResolvedQuestion(document:string,target:QuestionTarget):string {
-  const section=questionSections(document).find(section=>questionKey(section.target)===questionKey(target));
-  if(!section||insideResponse(document,section.from))return document;
-  return document.slice(0,section.from)+document.slice(section.to);
 }

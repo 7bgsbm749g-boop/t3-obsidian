@@ -14,7 +14,7 @@ export function setActiveTitle(element:HTMLElement|null,active:boolean):void {
   if(active){if(element.getAttribute('data-t3-active-title')!=='true')element.setAttribute('data-t3-active-title','true');}
   else if(element.hasAttribute('data-t3-active-title'))element.removeAttribute('data-t3-active-title');
 }
-export interface ActivityTab {path?:string;title:HTMLElement|null}
+interface ActivityTab {path?:string;title:HTMLElement|null}
 export interface ActivityLeaf {view:{file?:{path:string}};getViewState?:()=>{type:string;state?:unknown}}
 /** Obsidian restores background Markdown tabs as deferred views after reload. */
 export function activityLeafPath(leaf:ActivityLeaf):string|undefined {

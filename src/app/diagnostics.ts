@@ -1,5 +1,4 @@
-import {isRecord} from '../shared/values';
-import {jsonClone} from '../shared/values';
+import {isRecord,jsonClone} from '../shared/values';
 type LogLevel='info'|'warning'|'error';
 export interface DiagnosticEvent {at:string;sequence:number;sessionId:string;deviceId:string;event:string;level:LogLevel;fields:Record<string,unknown>}
 export interface DiagnosticState {schema:1;events:DiagnosticEvent[]}
@@ -10,7 +9,7 @@ const connectionEvents=new Set(['stream.connecting','stream.connected','stream.r
 export function diagnosticCategory(event:string):DiagnosticCategory|undefined {return event==='memory.streaming'?'memory':connectionEvents.has(event)?'connection':event==='response.follow.changed'?'follow':/^(?:response\.(?:source|recovery|lifecycle|save|render|send)\.|note\.save\.)/.test(event)?'response':undefined;}
 interface DiagnosticPolicy {accept?:(event:string)=>boolean;retain?:(event:string)=>boolean;maxEvents:number;maxBytes:number;retentionMs:number}
 export const connectionDiagnosticPolicy={maxEvents:512,maxBytes:256_000,retentionMs:7*24*60*60_000};
-export interface DiagnosticExport extends DiagnosticState {exportedAt:string;context:unknown;storageError:string;enabled?:DiagnosticPreferences}
+export interface DiagnosticExport extends DiagnosticState {exportedAt:string;context:unknown;storageError:string}
 interface DiagnosticIO {retain?:(event:DiagnosticEvent)=>void;load():Promise<unknown>;save(state:DiagnosticState):Promise<void>;now?:()=>number;id:()=>string;context:Record<string,unknown>}
 const sensitive=/^(prompt|text|content|body|before|after|selection|attachments|context|credentials?|password|secret|token|authorization|cookie|session|ticket|code|url|connection|account|key|draft)$/i;
 export function redact(value:unknown,depth=0):unknown {
@@ -41,16 +40,17 @@ export class EventJournal {
   async load(){
     try{const value=await this.io.load() as DiagnosticState|undefined;
       if(value?.schema===1&&Array.isArray(value.events)&&value.events.every(validEvent)){
-        // Migrate the old timeline without restoring incidents, attempts or watchdogs.
+        // Stored events can predate the current retention and redaction rules.
         this.state={schema:1,events:value.events.slice(-this.policy.maxEvents).filter(event=>this.policy.retain?.(event.event)??true).map(event=>({...event,fields:redact(event.fields) as Record<string,unknown>,deviceId:event.deviceId??String(this.io.context.deviceId)}))};
         for(const event of this.state.events)this.io.retain?.(event);
         this.bytes=this.state.events.reduce((sum,event)=>sum+this.size(event),0);this.trim();this.dirty=true;
       }
     }catch(error){this.storageError=JSON.stringify(redact(error));}
   }
-  record(event:string,fields:Record<string,unknown>={},level:LogLevel='info'):DiagnosticEvent {
+  record(event:string,fields:Record<string,unknown>={},level:LogLevel='info'){
+    if(!this.accepts(event))return;
     const entry:DiagnosticEvent={at:new Date(this.now()).toISOString(),sequence:++this.sequence,sessionId:this.sessionId,deviceId:String(this.io.context.deviceId),event,level,fields:redact({pluginVersion:this.io.context.pluginVersion,monotonicMs:typeof performance==='undefined'?undefined:performance.now(),...fields}) as Record<string,unknown>};
-    if(this.accepts(event)){this.io.retain?.(entry);this.state.events.push(entry);this.bytes+=this.size(entry);this.dirty=true;this.trim();this.persistSequence=entry.sequence;this.persistRecords();}return entry;
+    this.io.retain?.(entry);this.state.events.push(entry);this.bytes+=this.size(entry);this.dirty=true;this.trim();this.persistSequence=entry.sequence;this.persistRecords();
   }
   private persistRecords(){
     if(this.urgent)return;
@@ -71,7 +71,7 @@ export class EventJournal {
       catch(error){this.dirty=true;this.storageError=JSON.stringify(redact(error));throw error;}
     });this.work=run;return run;
   }
-  snapshot(since?:string):DiagnosticExport {this.trim();return {exportedAt:new Date(this.now()).toISOString(),context:redact(this.io.context),schema:1,events:this.state.events.filter(event=>!since||Date.parse(event.at)>=Date.parse(since)).map(event=>({...event,fields:redact(event.fields) as Record<string,unknown>})),storageError:this.storageError};}
+  snapshot(since?:string):DiagnosticExport {this.trim();return {exportedAt:new Date(this.now()).toISOString(),context:redact(this.io.context),schema:1,events:this.state.events.filter(event=>!since||Date.parse(event.at)>=Date.parse(since)),storageError:this.storageError};}
   async close(){this.closed=true;await this.flush();}
 }
 export function validEvent(event:unknown):event is DiagnosticEvent{return Boolean(isRecord(event)&&typeof event.at==='string'&&Number.isFinite(Date.parse(event.at))&&typeof event.sessionId==='string'&&Number.isInteger(event.sequence)&&typeof event.event==='string'&&typeof event.level==='string'&&['info','warning','error'].includes(event.level)&&event.fields&&typeof event.fields==='object');}

@@ -231,7 +231,6 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
   };
   const schedule=()=>{full=true;if(!queued&&!disposed){queued=true;queueMicrotask(refresh);}};
   const changed=(batch:DomBatch)=>{
-    if(batch.opaque){schedule();return;}
     if(!batch.elements)return;
     const before=scopes.size;
     for(const element of batch.scopes())scopes.add(element);

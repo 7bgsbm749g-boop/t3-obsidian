@@ -128,10 +128,10 @@ test('the existing failure-log command exports both send failures and correlated
  const h=await harness(),at='2026-11-07T12:00:00.000Z';
  const journal=new EventJournal({load:async()=>undefined,save:async()=>{},id:()=> 'instance',now:()=>Date.parse(at),context:{deviceId:'phone'}},connectionDiagnosticPolicy);
  journal.record('stream.reconnecting',{threadId:'thread',bindingId:'binding',cause:'socket-close',closeCode:1006});
- const plugin=Object.assign(Object.create(h.Plugin.prototype),{settings:{vaultId:'vault'},deviceId:'phone',diagnosticLogging:{connection:true,follow:false},diagnostics:journal,clientMaintenance:{execute:async()=>({ok:true,client:{loadedVersion:'test'}})},app:{loadLocalStorage:()=>[{at,stage:'dispatch',elapsedMs:1,delivery:'accepted',threadId:'thread',error:{message:'failed'}}]}});
+ const plugin=Object.assign(Object.create(h.Plugin.prototype),{settings:{vaultId:'vault'},deviceId:'phone',diagnosticLogging:{connection:true,follow:false},diagnostics:journal,clientMaintenance:{client:{loadedVersion:'test'}},app:{loadLocalStorage:()=>[{at,stage:'dispatch',elapsedMs:1,delivery:'accepted',threadId:'thread',error:{message:'failed'}}]}});
  try{
   const command={version:1,id:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',kind:'send-failure-log',since:at};
-  const result=await plugin.executeAgentCommand(command);assert.equal(result.failureLog.failures.length,1);assert.equal(result.failureLog.diagnostics.events.length,1);assert.equal(result.failureLog.diagnostics.events[0].fields.threadId,'thread');assert.equal(result.failureLog.diagnostics.enabled.connection,true);
+  const result=await plugin.executeAgentCommand(command);assert.equal(result.client.loadedVersion,'test');assert.equal(result.failureLog.failures.length,1);assert.equal(result.failureLog.diagnostics.events.length,1);assert.equal(result.failureLog.diagnostics.events[0].fields.threadId,'thread');assert.equal(result.failureLog.diagnostics.enabled.connection,true);
   const later=await plugin.executeAgentCommand({...command,since:'2026-11-07T12:01:00.000Z'});assert.equal(later.failureLog.failures.length,0);assert.equal(later.failureLog.diagnostics.events.length,0);
   await plugin.exportDiagnostics();assert.equal(h.modalOpens(),1);
  }finally{await journal.close();}

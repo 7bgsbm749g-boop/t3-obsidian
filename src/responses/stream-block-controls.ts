@@ -243,7 +243,6 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
     const actions=block?.querySelector<HTMLElement>(':scope > .embed-actions');if(actions)touched.add(actions);
   };
   const changed=(batch:DomBatch)=>{
-    if(batch.opaque){schedule();return;}
     const before=pending.size+touched.size;
     for(const record of batch.attributes()){
       const target=record.target as Element;

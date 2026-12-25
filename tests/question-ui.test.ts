@@ -70,7 +70,6 @@ test('Dismiss closes synchronously and hides the whole question in native projec
 test('external resolution closes the dialog once while failed submission preserves its draft',async()=>{
   const h=await harness();const areas=h.modal.contentEl.querySelectorAll('textarea'),inputs=h.modal.contentEl.querySelectorAll('input');areas[2].value='Saved draft';areas[2].oninput!();inputs[2].checked=true;inputs[2].onchange!();
   h.failDispatch();await assert.rejects(h.controller.submit(target),/Connection lost/);assert.equal(h.modal.isOpen,true);assert.equal(areas[2].value,'Saved draft');
-  h.activities.push({id:'failed',kind:'provider.user-input.respond.failed',payload:{requestId:'request',detail:'Provider unavailable'}});
   await h.controller.refresh([target]);assert.equal(h.modal.isOpen,true);assert.equal(areas[2].value,'Saved draft');
   h.activities.push({id:'external',kind:'user-input.resolved',payload:{requestId:'request'}});
   await h.controller.refresh([target]);assert.equal(h.modal.isOpen,false);assert.equal(h.sent.length,1);

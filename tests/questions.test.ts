@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {pendingQuestions,questionAnswers,questionTargets,questionToken,parseQuestionToken,renderQuestion,clearResolvedQuestion,removeDismissedQuestions,questionSections,type QuestionTarget} from '../src/interaction/questions';
+import {pendingQuestions,questionAnswers,questionTargets,questionToken,parseQuestionToken,renderQuestion,removeQuestions,questionSections,type QuestionTarget} from '../src/interaction/questions';
 import {QuestionController,type QuestionRecord} from '../src/interaction/question-controller';
 import {applyThreadItem,renderInlineTurn,initialRegion,finalizeRegion} from '../src/conversations/inline-thread';
 import {markdownCodeCacheStatus} from '../src/responses/reply-html';
@@ -8,11 +8,10 @@ const target:QuestionTarget={environmentId:'original-machine',threadId:'original
 const questions=[{id:' exact id ',header:'Choice',question:'Which option?',multiSelect:false,options:[{label:' Label ',description:'Description',value:' exact value '},{label:'Second',description:''}]}];
 const opened=(requestId=target.requestId,responseMode?:'message')=>({id:'opened-'+requestId,kind:'user-input.requested',summary:'Input needed',turnId:'turn',createdAt:'2026-09-30T00:00:00Z',payload:{requestId,questions,...(responseMode?{responseMode}:{})}});
 const resolved=(requestId=target.requestId)=>({id:'resolved-'+requestId,kind:'user-input.resolved',summary:'Answered',turnId:'turn',payload:{requestId,answers:{' exact id ':'answer'}}});
-const failure=(detail:string,id='failed')=>({id,kind:'provider.user-input.respond.failed',summary:'Failed',turnId:'turn',payload:{requestId:target.requestId,detail}});
 
 test('terminal request IDs cannot reappear after out-of-order events or reconnects',()=>{
-  for(const activities of [[opened(),resolved()],[resolved(),opened()],[opened(),failure('Unknown pending Codex user input request: native:123')]])assert.deepEqual(pendingQuestions(activities),[]);
-  const activities=[opened(),resolved('different'),failure('Network unavailable')];assert.equal(pendingQuestions(activities).length,1);
+  for(const activities of [[opened(),resolved()],[resolved(),opened()]])assert.deepEqual(pendingQuestions(activities),[]);
+  const activities=[opened(),resolved('different')];assert.equal(pendingQuestions(activities).length,1);
   let state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{thread:{messages:[],activities}}}).state;
   state=applyThreadItem(state,{kind:'event',event:{sequence:3,type:'thread.activity-appended',payload:{activity:resolved()}}}).state;
   assert.deepEqual(pendingQuestions(state.activities),[]);
@@ -39,8 +38,8 @@ test('synced targets round trip punctuation and final responses retain async que
   assert.match(final,/Question pending/);assert.match(final,/> Done\./);assert.deepEqual(questionTargets(final),[target]);
   const id='0bf96232-2e70-434a-ae55-5a987387b4b7',initial=initialRegion(id),change=finalizeRegion(initial.text,id,initial.bodyHash,final)!;
   const document=initial.text.slice(0,change.from)+change.text+initial.text.slice(change.to);
-  assert.doesNotMatch(document,/t3-inline:/);assert.doesNotMatch(clearResolvedQuestion(document,target),/t3-question:|Question pending/);
-  assert.equal(clearResolvedQuestion(`<!-- t3-inline:start:${id} -->\n${section}\n<!-- t3-inline:end:${id} -->`,unusual),`<!-- t3-inline:start:${id} -->\n${section}\n<!-- t3-inline:end:${id} -->`);
+  assert.doesNotMatch(document,/t3-inline:/);assert.doesNotMatch(removeQuestions(document,()=>true),/t3-question:|Question pending/);
+  assert.equal(removeQuestions(`<!-- t3-inline:start:${id} -->\n${section}\n<!-- t3-inline:end:${id} -->`,()=>true),`<!-- t3-inline:start:${id} -->\n${section}\n<!-- t3-inline:end:${id} -->`);
 });
 
 function harness(){
@@ -52,7 +51,7 @@ function harness(){
     if(payload){order.push('dispatch');dispatches.push(structuredClone(payload));assert.equal(saved[0].command?.commandId,payload.commandId);if(resolveDispatch)activities.push(resolved());if(throwDispatch)throw Error('Lost acknowledgement');return {};}
     reads++;if(failReads)throw Error('History read must not block submission');
     assert.equal(path,'/api/orchestration/threads/original-thread?controlOnly=true');return {thread:{id:target.threadId,activities}};
-  },close:()=>{}};};
+  }};};
   const create=()=>new QuestionController(access,store,()=>`command-${++id}`,()=> '2026-09-30T01:00:00Z');
   return {create,dispatches,accesses,order,activities,get saved(){return saved;},get reads(){return reads;},offline:(v:boolean)=>{offline=v;},throwDispatch:(v:boolean)=>{throwDispatch=v;},resolveDispatch:(v:boolean)=>{resolveDispatch=v;},failSave:(v:boolean)=>{failSave=v;},failReads:(v:boolean)=>{failReads=v;}};
 }
@@ -81,13 +80,6 @@ test('observed resolution and write-ahead storage failures prevent dispatch',asy
   const other=harness(),c=other.create();await c.refresh([target]);c.draft(target,' exact id ',{text:'draft'});other.failSave(true);
   await assert.rejects(c.submit(target),/Storage unavailable/);assert.equal(other.dispatches.length,0);
   untrack();controller.dispose();c.dispose();
-});
-
-test('a failed provider response retains draft and permits a new command; old failures do not poison retries',async()=>{
-  const h=harness(),controller=h.create();await controller.refresh([target]);controller.draft(target,' exact id ',{text:'draft'});await controller.submit(target);
-  h.activities.push(failure('Provider disconnected'));await controller.refresh([target]);assert.equal(controller.view(target).status,'error');assert.equal(controller.record(target).drafts[' exact id '].text,'draft');
-  await controller.submit(target);assert.equal(h.dispatches.length,2);assert.notEqual(h.dispatches[0].commandId,h.dispatches[1].commandId);
-  await controller.refresh([target]);assert.equal(controller.view(target).status,'submitting');
 });
 
 test('async requests remain answerable after completion; only message-mode requests can dismiss',async()=>{
@@ -141,15 +133,13 @@ test('dismissed section cleanup preserves answers, other questions, code example
   const section=renderQuestion(pendingQuestions([opened(target.requestId,'message')])[0],target),other={...target,requestId:'other'},otherSection=renderQuestion(pendingQuestions([opened('other','message')])[0],other);
   const example='```md\n'+section+'\n```',document='Before\n\n'+section+'\n\n'+otherSection+'\n\nAfter';
   const dismissed=(value:QuestionTarget)=>value.requestId===target.requestId;
-  assert.equal(removeDismissedQuestions(document,dismissed),'Before\n\n\n\n'+otherSection+'\n\nAfter');
-  assert.equal(removeDismissedQuestions(example,dismissed),example);
-  assert.equal(removeDismissedQuestions(section+'\n\n'+example,dismissed),'\n\n'+example);
+  assert.equal(removeQuestions(document,dismissed),'Before\n\n\n\n'+otherSection+'\n\nAfter');
+  assert.equal(removeQuestions(example,dismissed),example);
+  assert.equal(removeQuestions(section+'\n\n'+example,dismissed),'\n\n'+example);
   const live='<!-- t3-inline:start:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee -->\n'+section+'\n<!-- t3-inline:end:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee -->';
-  assert.equal(removeDismissedQuestions(live,dismissed),live);assert.equal(questionSections(live).length,1);
-  assert.equal(removeDismissedQuestions(live.replaceAll('t3-inline:','t3-response:'),dismissed),live.replaceAll('t3-inline:','t3-response:'));
-  assert.equal(removeDismissedQuestions(section.replace('t3-question:end:','broken:end:'),dismissed),section.replace('t3-question:end:','broken:end:'));
-  assert.equal(clearResolvedQuestion(section,target),'');
-  assert.equal(clearResolvedQuestion(example,target),example);
+  assert.equal(removeQuestions(live,dismissed),live);assert.equal(questionSections(live).length,1);
+  assert.equal(removeQuestions(live.replaceAll('t3-inline:','t3-response:'),dismissed),live.replaceAll('t3-inline:','t3-response:'));
+  assert.equal(removeQuestions(section.replace('t3-question:end:','broken:end:'),dismissed),section.replace('t3-question:end:','broken:end:'));
 });
 
 test('a loaded question submits without preflight or confirmation history reads',async()=>{
@@ -245,7 +235,7 @@ test('an omitted old control can resolve from its explicit runtime request, but 
 
 test('large notes without question markers do not invoke the Markdown code parser after old dismissals',()=>{
   const before=markdownCodeCacheStatus().sourceParses;
-  assert.equal(removeDismissedQuestions('ordinary content '.repeat(30000),()=>true).length,510000);
+  assert.equal(removeQuestions('ordinary content '.repeat(30000),()=>true).length,510000);
   assert.equal(markdownCodeCacheStatus().sourceParses,before);
 });
 

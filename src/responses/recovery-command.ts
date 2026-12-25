@@ -1,7 +1,5 @@
 import {isRecord} from '../shared/values';
 export interface RecoveryCommand {version:1;id:string;kind:'response-recovery-info'|'retry-response-save';bindingId:string;hash?:string}
-export interface RecoveryInfo {id:string;notePath:string;currentHash:string;proofHash:string;proposedHash:string;proposedCharacters:number}
-export interface RecoveryCommandResult {id:string;ok:boolean;recovery?:RecoveryInfo;status?:string}
 export function isRecoveryCommand(value:unknown):value is RecoveryCommand{return isRecord(value)&&typeof value.kind==='string'&&(value.kind==='response-recovery-info'||value.kind==='retry-response-save');}
 export function validateRecoveryCommand(input:unknown):RecoveryCommand {
   if(!isRecord(input))throw Error('Invalid command object.');

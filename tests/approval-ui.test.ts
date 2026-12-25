@@ -4,7 +4,7 @@ import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
 import {EditorState} from '@codemirror/state';
-import {approvalUrl,renderApproval} from '../src/interaction/approvals';
+import {approvalOptions,approvalUrl,renderApproval} from '../src/interaction/approvals';
 
 const target={environmentId:'env',threadId:'thread',requestId:'request'};
 class Element {
@@ -44,7 +44,7 @@ test('lost acknowledgement offers only the saved decision as a retry',async()=>{
 });
 
 test('Live Preview controls are inline and exclude fenced examples; source mode retains Markdown',async()=>{
-  const h=await harness(),section=renderApproval({requestId:'request',turnId:'turn',kind:'command',summary:'Command approval requested',detail:'printf hello'},target),text=section+'\n\n```text\n'+section+'\n```';
+  const h=await harness(),section=renderApproval({requestId:'request',turnId:'turn',kind:'command',summary:'Command approval requested',detail:'printf hello',options:approvalOptions(undefined)},target),text=section+'\n\n```text\n'+section+'\n```';
   const extension=h.module.exports.approvalEditorExtension(h.controller),plugin=extension[0];
   const view=(live:boolean)=>({state:EditorState.create({doc:text}),contentDOM:{closest:()=>({classList:{contains:()=>live}})}});
   const instance=plugin.create(view(true)),ranges:string[]=[];instance.decorations.between(0,text.length,(from:number,to:number)=>ranges.push(text.slice(from,to)));

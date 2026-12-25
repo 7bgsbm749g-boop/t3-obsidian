@@ -2,6 +2,7 @@ import {installDomFactories} from './dom-factories';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installStreamStopControls,type StreamStopTarget} from '../src/responses/stream-stop-control';
+import {responseControlsChanged} from '../src/responses/response-controls-event';
 import {NativeResponseView} from '../src/responses/native-response-view';
 import {responseAnchor} from '../src/responses/native-response-projection';
 import {failedStreamBody} from '../src/connection/t3-response-limits';
@@ -63,15 +64,15 @@ class Element {
   setAttribute(name:string,value:string){this.attrs.set(name,value);}
 }
 function fixture(stop:(target:StreamStopTarget)=>Promise<void>=async()=>{}){
-  const savedObserver=globalThis.MutationObserver;let mutated=()=>{};
-  (globalThis as any).MutationObserver=class {constructor(callback:()=>void){mutated=callback;}observe(){}disconnect(){}};
+  const savedObserver=globalThis.MutationObserver;
+  (globalThis as any).MutationObserver=class {observe(){}disconnect(){}};
   const root=new EventTarget() as any;root.body=new Element('body');root.querySelectorAll=()=>folds;root.createElement=()=>new Element('button');installDomFactories(root);
   const folds=[new Element('fold'),new Element('fold')],view={} as any,targets=new Map(folds.map((fold,i)=>[fold,{id:i?other:id,key:`${i}:active`,view}]));
   for(const fold of folds)root.body.appendChild(fold);
   const errors:unknown[]=[],calls:StreamStopTarget[]=[];
   const dispose=installStreamStopControls(root,fold=>targets.get(fold as any),async target=>{calls.push(target);await stop(target);},(button,name)=>{assert.equal(name,'square');button.setAttribute('data-icon',name);},error=>errors.push(error));
   const fire=(type:string,target:Element,relatedTarget:Element|null=null)=>{const event=new Event(type,{cancelable:true});Object.defineProperty(event,'target',{value:target});Object.defineProperty(event,'relatedTarget',{value:relatedTarget});if(type==='focusin')root.activeElement=target;if(type==='focusout')root.activeElement=relatedTarget;root.dispatchEvent(event);return event;};
-  const flush=async()=>{mutated();await new Promise(resolve=>setImmediate(resolve));};
+  const flush=async()=>{root.dispatchEvent(new Event(responseControlsChanged));await new Promise(resolve=>setImmediate(resolve));};
   return {root,folds,targets,view,errors,calls,fire,flush,button:(i=0)=>folds[i].children.find(child=>child.className.split(' ').includes('send-to-t3-stream-stop'))!,dispose:()=>{dispose();globalThis.MutationObserver=savedObserver;}};
 }
 test('click, touch-generated click and keyboard focus on plain content reveal only their box without cancelling selection',async()=>{

@@ -9,7 +9,7 @@ import {contentHash} from '../src/responses/completion';
 import {editorStream} from '../src/responses/editor-stream';
 import {ResponseNoteLocator} from '../src/responses/response-location';
 import {hiddenInlineMarkerExtension,type ContainerMarkerDecorations} from '../src/conversations/inline-markers';
-import {renderQuestion,clearResolvedQuestion,removeDismissedQuestions} from '../src/interaction/questions';
+import {renderQuestion,removeQuestions} from '../src/interaction/questions';
 import {renderApproval,clearApprovalControls} from '../src/interaction/approvals';
 import {historyFixture} from './fixtures/stream-history';
 import {streamBlock,removeStreamBlock} from '../src/responses/stream-block';
@@ -73,9 +73,9 @@ test('moved and duplicated saved containers use the existing destination recover
 });
 test('question and approval cleanup leaves controls inside active containers for the response writer',()=>{
   const target={environmentId:'machine',threadId:'thread',requestId:'request'},request:any={requestId:'request',questions:[{id:'q',header:'Question',question:'Choose',options:[]}]};
-  const question=renderQuestion(request,target),approval=renderApproval({requestId:'request',kind:'command',summary:'Review command',command:'pwd'} as any,target);
+  const question=renderQuestion(request,target),approval=renderApproval({requestId:'request',kind:'command',summary:'Review command',command:'pwd',options:[]} as any,target);
   const document=containerBody(id,question+'\n\n'+approval);
-  assert.equal(clearResolvedQuestion(document,target),document);assert.equal(removeDismissedQuestions(document,()=>true),document);assert.equal(clearApprovalControls(document,target),document);
+  assert.equal(removeQuestions(document,()=>true),document);assert.equal(clearApprovalControls(document,target),document);
 });
 test('Source and Live Preview hide container syntax and its extra separators, preserving legacy line layout',()=>{
   const body='**T3 · Working**\n\n> Reply',document='Before\n'+renderResponse(id,body)+'\nAfter';
