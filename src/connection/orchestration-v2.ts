@@ -173,29 +173,6 @@ export function normalizeV2StreamItem(input:unknown):ThreadStreamItem {
   return readThreadStreamItem({kind:'event',event});
 }
 
-/** A title listener needs identity, title and cursor only. Do not normalize or
- * retain its duplicate transcript, tool output, runs or request controls. */
-export function normalizeV2TitleItem(input:{kind:'event'|'unknown-event';[key:string]:unknown}):Extract<ThreadStreamItem,{kind:'event'}>;
-export function normalizeV2TitleItem(input:{kind:'snapshot';[key:string]:unknown}):Extract<ThreadStreamItem,{kind:'snapshot'}>;
-export function normalizeV2TitleItem(input:unknown):ThreadStreamItem;
-export function normalizeV2TitleItem(input:unknown):ThreadStreamItem {
-  if(!isRecord(input))throw Error('T3 returned an invalid title stream item.');
-  const item=input;
-  if(item?.kind==='snapshot'){
-    const snapshot=item.projection?item:item.snapshot;
-    if(!isRecord(snapshot))throw Error('T3 returned an invalid title snapshot.');
-    const projection=isRecord(snapshot.projection)?snapshot.projection:undefined,thread=projection?.thread??snapshot.thread;
-    if(!isRecord(thread)||typeof thread.id!=='string'||typeof thread.projectId!=='string')throw Error('T3 returned an invalid title snapshot.');
-    return readThreadStreamItem({kind:'snapshot',snapshot:{snapshotSequence:snapshot.snapshotSequence,thread:{id:thread.id,projectId:thread.projectId,title:thread.title,protocolVersion:snapshot.projection?2:thread.protocolVersion,messages:[]}}});
-  }
-  if(item?.kind==='event'||item?.kind==='unknown-event'){
-    const event=isRecord(item.event)?item.event:undefined,sequence=item.sequence??event?.sequence;
-    const title=event?.type==='thread.updated'||event?.type==='thread.metadata-updated';
-    return readThreadStreamItem({kind:'event',event:{sequence,type:title?'thread.metadata-updated':'v2.unknown',payload:title&&isRecord(event?.payload)?{title:event.payload.title}:{}}});
-  }
-  return readThreadStreamItem(item);
-}
-
 /** Updates requiring both a turn item and its runtime capability are joined by
  * app IDs. Either event may arrive first; closed requests stay closed. */
 export function applyV2ControlEvent(state:InlineThreadState,input:unknown):InlineThreadState {
