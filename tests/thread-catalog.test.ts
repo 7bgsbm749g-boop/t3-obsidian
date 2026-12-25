@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {ThreadCatalogCache} from '../src/connection/thread-catalog';
 import {environmentApi} from '../src/connection/direct';
 import {readImportThreads} from '../src/conversations/import-source';
-import {RECENT_THREAD_LIST} from '../src/connection/thread-list';
+import {FULL_THREAD_LIST,RECENT_THREAD_LIST} from '../src/connection/thread-list';
 
 const shell={threads:[{id:'source',projectId:'project',title:'Source',updatedAt:'2026-01-01',privateBody:'Do not retain'},{id:'archived',projectId:'project',title:'Old',archivedAt:'2026-01-01'},{id:'other',projectId:'another',title:'Another project'}]};
 test('picker metadata excludes archived threads and all unrelated payload fields',()=>{
@@ -39,7 +39,8 @@ test('import warm-up reads the list itself when the discovery that it joined fai
  cache.observe('credential',new Promise<void>((_resolve,reject)=>{fail=()=>reject(Error('offline'));}));
  const read=async()=>{reads++;cache.remember('credential',shell,1_000_000);},warm=[cache.prepare('credential',read),cache.prepare('credential',read)];
  await Promise.resolve();assert.equal(reads,0);fail();await Promise.all(warm);assert.equal(reads,1);assert.equal(cache.partial('credential'),false);
- cache.delete('credential');await assert.rejects(cache.prepare('credential',async()=>{throw Error('refused');}),/refused/,'Its own failure is reported');
+ cache.delete('credential');reads=0;const failing=cache.prepare('credential',async()=>{throw Error('refused');}),joined=cache.prepare('credential',read);
+ await assert.rejects(failing,/refused/,'Its own failure is reported');await joined;assert.equal(reads,1,'The failure of another attempt is not');
 });
 test('opaque cache identities survive metadata refresh and change after access revocation',()=>{
  const cache=new ThreadCatalogCache(()=>0),identity=cache.scope('credential');cache.remember('credential',shell,1_000_000);
@@ -69,18 +70,19 @@ test('native thread watchers publish changed rows and stop after the picker clos
  rows=[...rows,{id:'new',projectId:'project',title:'New',updatedAt:'2026-01-02',privateBody:'Discard'}];await api('/api/orchestration/shell');assert.equal(updates,1);
  stop();rows=rows.slice(1);await api('/api/orchestration/shell');assert.equal(updates,1);
 });
-test('a full list that stalls ends, and the next attempt can succeed',async context=>{
+for(const path of [FULL_THREAD_LIST,RECENT_THREAD_LIST])test(`a thread list that stalls ends, and one that keeps arriving does not (${path===FULL_THREAD_LIST?'full':'recent'})`,async context=>{
  context.mock.timers.enable({apis:['setTimeout','Date'],now:1_000});
- const url='https://catalog-stall.example',session={token:'synthetic',url,environmentId:'machine',expiresAt:Date.now()+6_000_000};let stalled=true,reads=0;
+ const url='https://catalog-stall.example',session={token:'synthetic',url,environmentId:'machine',expiresAt:Date.now()+6_000_000};let body!:ReadableStreamDefaultController<Uint8Array>,reads=0;
  const fetcher=async(target:RequestInfo|URL)=>{
-  if(String(target).endsWith('/environment'))return new Response(JSON.stringify({environmentId:'machine',label:'Fixture',orchestrationProtocolVersion:2}));
-  reads++;return stalled?new Promise<Response>(()=>{}):new Response(JSON.stringify(shell));
+  if(String(target).endsWith('/environment'))return new Response(JSON.stringify({environmentId:'machine',label:'Fixture',orchestrationProtocolVersion:2,capabilities:{shellThreadFamilies:true,shellOlderSettled:true}}));
+  assert.equal(String(target),url+path);reads++;return new Response(new ReadableStream<Uint8Array>({start(controller){body=controller;}}));
  };
- const api=await environmentApi({transport:'direct',host:'direct',executable:'',url,environmentId:'machine'},session,fetcher),settle=async()=>{for(let n=0;n<20;n++)await Promise.resolve();};
- let failure:Error|undefined;const work=api.prepareImportCatalog!().catch((error:Error)=>{failure=error;});await settle();assert.equal(reads,1);
- context.mock.timers.tick(119_000);await settle();assert.equal(failure,undefined,'A slow connection keeps its time');
- context.mock.timers.tick(1_000);await work;assert.match(failure!.message,/thread list in time/);
- stalled=false;await api.prepareImportCatalog!();assert.equal(reads,2);assert.equal(api.cachedImportThreads!('project')!.length,1);
+ const api=await environmentApi({transport:'direct',host:'direct',executable:'',url,environmentId:'machine'},session,fetcher),settle=()=>new Promise(resolve=>setImmediate(resolve)),bytes=new TextEncoder().encode(JSON.stringify(shell));
+ let ended=false;const slow=api(path).finally(()=>{ended=true;});await settle();
+ for(let at=0;at<bytes.length;at+=Math.ceil(bytes.length/4)){context.mock.timers.tick(59_000);await settle();assert.equal(ended,false);body.enqueue(bytes.slice(at,at+Math.ceil(bytes.length/4)));await settle();}
+ body.close();assert.deepEqual(await slow,shell,'A slow connection keeps its time');
+ const stalled=assert.rejects(api(path),/stopped sending its thread list/);await settle();body.enqueue(bytes.slice(0,5));await settle();context.mock.timers.tick(60_000);await stalled;
+ const next=api(path);await settle();body.enqueue(bytes);body.close();assert.deepEqual(await next,shell);assert.equal(reads,3);
 });
 test('application cancellation aborts a background catalog fetch',async()=>{
  const url='https://catalog-cancel.example',session={token:'synthetic',url,environmentId:'machine',expiresAt:Date.now()+600_000};let requestSignal:AbortSignal|undefined;

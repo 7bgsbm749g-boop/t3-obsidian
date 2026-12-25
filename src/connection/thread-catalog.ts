@@ -16,7 +16,7 @@ export class ThreadCatalogCache {
   return scope;
  }
  /** A recent list updates the rows it holds. Threads that it leaves out are idle
-  * and stay as the last full list gave them. It cannot show a thread that ran
+  * and stay as the last full list gave them. It cannot show a subagent that ran
   * between two reads, so the next use of the choices asks for a full list. */
  remember(identity:string,shell:unknown,expiresAt:number,recent=false){
   const threads=readThreadList(shell),groups=new Map<string,typeof threads>(),projects=new Map<string,ThreadChoice[]>();
@@ -51,8 +51,7 @@ export class ThreadCatalogCache {
   // Another owner's read can fail for its own reason, so it does not count as an attempt.
   while(this.needsRefresh(identity)){
    const pending=this.refreshing.get(identity);if(pending){if(await pending)return;continue;}
-   const work=Promise.resolve().then(read).then(()=>true).finally(()=>{if(this.refreshing.get(identity)===work)this.refreshing.delete(identity);});
-   this.refreshing.set(identity,work);await work;return;
+   const own=Promise.resolve().then(read);this.observe(identity,own);await own;return;
   }
  }
  watch(identity:string,changed:()=>void){

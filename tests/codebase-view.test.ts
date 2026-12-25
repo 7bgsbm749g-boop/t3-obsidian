@@ -20,6 +20,11 @@ test('Refresh folders during a timer refresh reads the folders again',async()=>{
  const f=await fixture();f.hold();const timer=f.view.refresh(),requested=[f.view.refresh(true),f.view.refresh(true)];await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(f.calls,['']);
  f.release();await Promise.all([timer,...requested]);assert.deepEqual(f.calls,['','']);
 });
+test('a requested refresh asks for worktrees as they are at or after the click',async()=>{
+ const f=await fixture(),asked:Array<number|undefined>=[];f.bridge.browse.io.workspaces=async(_scope:unknown,since?:number)=>{asked.push(since);return [];};
+ f.hold();const timer=f.view.refresh(),clicked=Date.now(),requested=f.view.refresh(true),after=Date.now();f.release();await Promise.all([timer,requested]);
+ assert.equal(asked.length,2);assert.equal(asked[0],undefined);assert.ok(asked[1]!>=clicked&&asked[1]!<=after);
+});
 test('cold restored nested expansion loads immediately and collapsed ancestors suppress background reads',async()=>{const f=await fixture();f.view.expanded.add(folderKey(scope,'docs'));await f.view.refresh();assert.deepEqual(f.calls,['','docs']);f.reset();f.view.expanded.delete(folderKey(scope,''));f.view.invalidate();await f.view.refresh(true);assert.deepEqual(f.calls,[]);});
 test('keyboard navigates rows and an empty expanded folder does not jump to its sibling',async()=>{const f=await fixture();await f.view.refresh();const rows=f.contentEl.querySelectorAll('[role="treeitem"]'),key=(row:El,name:string)=>row.onkeydown!({key:name,preventDefault(){}});key(rows[0],'ArrowDown');assert.equal(rows[1].focused,true);key(rows[1],'ArrowRight');await f.view.refresh();key(rows[1],'ArrowRight');assert.equal(rows[2].focused,false);assert.equal(f.local.get('expanded').includes(folderKey(scope,'docs')),true);});
 test('only project roots expose project actions; folders and files keep separate context menus',async()=>{

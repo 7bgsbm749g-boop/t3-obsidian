@@ -13,7 +13,8 @@ import type {InlineStartRequest} from '../conversations/inline-thread';
 import {existingThreadTurn,responseOwnsActiveTurn} from '../conversations/thread-target';
 import {readNewThreadDefaults,type NewThreadDefaults} from '../conversations/model-defaults';
 import {T3HttpError} from '../conversations/thread-access-cache';
-import {t3Api,abortableRead,requestAborted,withDeadline,type AbortableT3Api,type T3RequestOptions} from './t3-api';
+import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
+import {t3Api,abortableRead,requestAborted,type AbortableT3Api,type T3RequestOptions} from './t3-api';
 import {T3_PROTOCOL_VERSION,T3_PROTOCOL_HEADER} from './orchestration-v2';
 import type {ThreadAccess} from '../conversations/thread-stream';
 import type {SocketFactory,T3UnaryRpcOwner} from './t3-rpc';
@@ -22,8 +23,9 @@ import {ensureNoProject} from '../projects/no-project';
 import {AUTO_THREAD_TITLE,promptThreadTitle} from '../conversations/thread-title';
 import {ThreadCatalogCache} from './thread-catalog';
 import {isNoteFileAttachment} from './note-attachment';
-/** The list can be large and the connection slow, but a stalled read must end. */
-const FULL_LIST_MS=120_000;
+/** A list can be large and the connection slow, so its time has no limit while
+ * data arrives. A machine that sends nothing must not hold up its readers. */
+const LIST_SILENCE_MS=60_000;
 export interface RemoteEnvironmentDescriptor extends Record<string,unknown>{environmentId:string;label:string;orchestrationProtocolVersion:2}
 export interface PairedConnection {id:string;name:string;url:string;environmentId:string;managed?:boolean;routeKind?:'local'|'https'|'ssh'}
 export interface PairedSession {token:string;expiresAt:number;environmentId:string;url:string;dpopKeyId?:string;accountId?:string;permissions?:string[]}
@@ -46,11 +48,13 @@ export function pairingInput(address:string,code=''):{url:string;code:string}{
  if(!['/','/pair',''].includes(u.pathname)||u.search)throw Error('Use a T3 address or its /pair link. Companion addresses are not T3 pairing links.');
  u.hash='';u.pathname='/';return {url:endpoint(u.href),code:token};
 }
-export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher=browserFetch,compactImport=false):Promise<unknown>{
+export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher=browserFetch,compactImport=false,silenceMs?:number):Promise<unknown>{
  const controller=new AbortController(),cancel=()=>controller.abort(options.signal?.reason);
+ let silence:TimerHandle|undefined;
+ const heard=()=>{if(silenceMs===undefined)return;cancelTimeout(silence);silence=scheduleTimeout(()=>controller.abort(Error('T3 stopped sending its thread list.')),silenceMs);};
  if(options.signal?.aborted)cancel();else options.signal?.addEventListener('abort',cancel,{once:true});
  try{
-  requestAborted(controller.signal);
+  requestAborted(controller.signal);heard();
   const r=await abortableRead(fetcher(url,{...options,credentials:'omit',redirect:'error',cache:'no-store',signal:controller.signal}),controller.signal);
   if(!r.ok){if(r.status===401||r.status===403)throw new T3HttpError(r.status,'T3 access denied or expired. Create a fresh pairing link in T3 and pair this device again.');throw new T3HttpError(r.status,`T3 returned HTTP ${r.status}.`);}
   if(compactImport&&r.body?.getReader){
@@ -59,14 +63,14 @@ export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher
    finally{if(!complete)void reader.cancel().catch(()=>{});reader.releaseLock();}
   }
   let body='';
-  if(r.body?.getReader){const reader=r.body.getReader();const parts:Uint8Array[]=[];try{for(;;){const {done,value}=await abortableRead(reader.read(),controller.signal);if(done)break;parts.push(value);}}finally{if(controller.signal.aborted)void reader.cancel().catch(()=>{});reader.releaseLock();}
+  if(r.body?.getReader){const reader=r.body.getReader();const parts:Uint8Array[]=[];try{for(;;){const {done,value}=await abortableRead(reader.read(),controller.signal);if(done)break;heard();parts.push(value);}}finally{if(controller.signal.aborted)void reader.cancel().catch(()=>{});reader.releaseLock();}
    // The platform decoder avoids the browser Buffer polyfill's large temporary
    // code-point arrays. Preserve BOM handling.
    body=new TextDecoder('utf-8',{ignoreBOM:true}).decode(Buffer.concat(parts));}
   else body=await abortableRead(r.text(),controller.signal);
   try{return parseJson(body);}catch{throw Error('T3 returned an invalid response; response contents withheld.');}
  }catch(e){requestAborted(options.signal??undefined);if(e instanceof Error && (e.message.startsWith('T3 ')||e.message.startsWith('Use ')))throw e;throw Object.assign(Error('Cannot reach T3 directly. Check its public address, network access, and that T3 is running. Nothing is queued.'),{cause:e});}
- finally{options.signal?.removeEventListener('abort',cancel);}
+ finally{cancelTimeout(silence);options.signal?.removeEventListener('abort',cancel);}
 }
 export async function descriptor(url:string,fetcher?:Fetcher,signal?:AbortSignal){
  const d=await jsonHttp(endpoint(url)+'/.well-known/t3/environment',{signal},fetcher);
@@ -93,8 +97,7 @@ export async function environmentApi(c:Connection,s:PairedSession|undefined,fetc
  const d=await descriptor(url,fetcher,signal);if(d.environmentId!==c.environmentId)throw Error('The address now points to a different T3 environment. Nothing was sent; add it as a new connection.');
  const key=s.dpopKeyId?await proofKey(s.dpopKeyId,false):undefined;
  const recentThreads=supportsRecentThreads(d);
- const api=t3Api(async(path:string,payload?:unknown,options?:T3RequestOptions)=>{requestAborted(options?.signal);if(!path.startsWith('/api/')||path.includes('..')||path.includes('\\'))throw Error('Invalid T3 API path.');const target=url+path;const method=payload===undefined?'GET':'POST';const request=async(signal?:AbortSignal)=>jsonHttp(target,{method,signal,headers:{Authorization:(key?'DPoP ':'Bearer ')+s.token,'Content-Type':'application/json',[T3_PROTOCOL_HEADER]:String(T3_PROTOCOL_VERSION),...(key?{DPoP:await proof(key,method,target,s.token)}:{})},...(payload===undefined?{}:{body:JSON.stringify(payload)})},fetcher,options?.compactImport===true);
-  return path===FULL_THREAD_LIST&&method==='GET'?withDeadline(FULL_LIST_MS,()=>Error('T3 did not send its thread list in time.'),request,options?.signal):request(options?.signal);
+ const api=t3Api(async(path:string,payload?:unknown,options?:T3RequestOptions)=>{requestAborted(options?.signal);if(!path.startsWith('/api/')||path.includes('..')||path.includes('\\'))throw Error('Invalid T3 API path.');const target=url+path;const method=payload===undefined?'GET':'POST';return jsonHttp(target,{method,signal:options?.signal,headers:{Authorization:(key?'DPoP ':'Bearer ')+s.token,'Content-Type':'application/json',[T3_PROTOCOL_HEADER]:String(T3_PROTOCOL_VERSION),...(key?{DPoP:await proof(key,method,target,s.token)}:{})},...(payload===undefined?{}:{body:JSON.stringify(payload)})},fetcher,options?.compactImport===true,payload===undefined&&(path===FULL_THREAD_LIST||path===RECENT_THREAD_LIST)?LIST_SILENCE_MS:undefined);
  },url,makeSocket,s.expiresAt-5000,unary,recentThreads);
  const transport=fetcher??browserFetch;let catalog=threadCatalogs.get(transport);if(!catalog){catalog=new ThreadCatalogCache();threadCatalogs.set(transport,catalog);}
  const identity=JSON.stringify([url,c.environmentId,s.token,s.expiresAt,s.dpopKeyId,s.accountId,s.permissions]),cache=catalog;

@@ -29,12 +29,20 @@ test('exact rows need one read for a whole family, omit unknown threads and retu
 
 test('a thread that T3 cannot read does not end the read of the others',async()=>{
  const refused:string[]=[],h=fixture({},{root:[{id:'root'},{id:'child'}],other:[{id:'other'}]}),rpc=await h.access.api.acquireUnaryRpc();
- let failure:Error=new T3RpcError('OrchestrationV2GetShellSnapshotError');
- h.access.api.acquireUnaryRpc=async()=>({...rpc,close(){},call:async(tag:string,payload:any)=>{if(['child','broken'].includes(payload.threadId))throw failure;return rpc.call(tag,payload);}});
+ let failure:Error=new T3RpcError('OrchestrationV2GetShellSnapshotError'),closed=false;
+ h.access.api.acquireUnaryRpc=async()=>({get closed(){return closed;},close(){},call:async(tag:string,payload:any)=>{if(['child','broken'].includes(payload.threadId))throw failure;return rpc.call(tag,payload);}});
  const read=(report?:(id:string)=>void)=>readThreadRows(h.access,['child','broken','root','other'],undefined,report);
  assert.deepEqual((await read(id=>refused.push(id))).map(row=>row.id).sort(),['child','other','root']);assert.deepEqual(refused,['broken'],'A family read can still give a refused thread');
  await assert.rejects(read(),T3RpcError);
- failure=Error('The connection closed');await assert.rejects(read(id=>refused.push(id)),/connection closed/);assert.deepEqual(refused,['broken']);
+ closed=true;failure=Error('The connection closed');await assert.rejects(read(id=>refused.push(id)),/connection closed/);assert.deepEqual(refused,['broken']);
+});
+test('a thread that T3 answers late or wrongly does not end the read of the others, and a silent machine is asked no more',async context=>{
+ context.mock.timers.enable({apis:['setTimeout']});const settle=async()=>{for(let n=0;n<40;n++)await Promise.resolve();};
+ const asked:string[]=[],refused:string[]=[],ids=['silent','wrong','one','two'];let machine='slow';
+ const api=Object.assign(async()=>({}),{acquireUnaryRpc:async()=>({closed:false,close(){},call:async(_tag:string,{threadId}:any)=>{asked.push(threadId);return threadId==='silent'||machine==='silent'?new Promise<never>(()=>{}):threadId==='wrong'?{}:{threads:[{id:threadId}]};}})});
+ const read=async()=>{asked.length=refused.length=0;const work=readThreadRows({api,origin:'https://synthetic'},ids,undefined,id=>refused.push(id));await settle();context.mock.timers.tick(15_000);return (await work).map(row=>row.id);};
+ assert.deepEqual(await read(),['one','two']);assert.deepEqual(refused.sort(),['silent','wrong']);
+ machine='silent';assert.deepEqual(await read(),[]);assert.deepEqual(asked,['silent','wrong']);assert.deepEqual(refused.sort(),[...ids].sort());
 });
 test('an exact read that gets no answer ends after a time limit and returns the connection',async context=>{
  context.mock.timers.enable({apis:['setTimeout']});const settle=async()=>{for(let n=0;n<20;n++)await Promise.resolve();};

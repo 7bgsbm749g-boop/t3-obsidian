@@ -1,6 +1,6 @@
 import {forEachBounded} from '../shared/bounded-work';
 import {isRecord,records} from '../shared/values';
-import {T3RequestTimeoutError,T3RpcError,acquireT3UnaryRpc} from './t3-rpc';
+import {T3RequestTimeoutError,acquireT3UnaryRpc} from './t3-rpc';
 import {withDeadline} from './t3-api';
 import {normalizeV2ShellThread} from './orchestration-v2';
 import type {WireThread} from './wire-types';
@@ -25,11 +25,11 @@ const EXACT_READ_MS=15_000;
 const FAMILY='orchestration.getThreadFamily';
 const normalized=(row:Record<string,unknown>)=>normalizeV2ShellThread(row as unknown as WireThread) as unknown as Record<string,unknown>;
 /** Rows of exact threads that a recent list can leave out. Unknown and archived
- * ids are absent. With `refused`, a thread that T3 cannot read does not end the
- * read of the others. */
+ * ids are absent. With `refused`, a thread that T3 does not answer for does not
+ * end the read of the others. After a time limit, no more threads are asked for. */
 export async function readThreadRows(access:RowAccess,ids:readonly string[],signal?:AbortSignal,refused?:(id:string)=>void):Promise<Record<string,unknown>[]>{
   if(!ids.length)return [];
-  const wanted=new Set(ids),found=new Map<string,Record<string,unknown>>(),failed:string[]=[];
+  const wanted=new Set(ids),found=new Map<string,Record<string,unknown>>(),failed:string[]=[];let silent=false;
   const limited=<T>(run:(signal:AbortSignal)=>Promise<T>)=>withDeadline(EXACT_READ_MS,()=>new T3RequestTimeoutError(FAMILY,EXACT_READ_MS),run,signal);
   if(wanted.size>EXACT_ROWS){
     const shell=await access.api(FULL_THREAD_LIST,undefined,signal?{signal}:undefined);
@@ -41,10 +41,16 @@ export async function readThreadRows(access:RowAccess,ids:readonly string[],sign
     await forEachBounded([...wanted],2,async threadId=>{
       // One family can answer for several requested threads.
       if(found.has(threadId))return;
+      if(silent){failed.push(threadId);return;}
       let family:unknown;
-      try{family=await limited(()=>rpc.call(FAMILY,{threadId}));}
-      catch(error){if(!refused||!(error instanceof T3RpcError))throw error;failed.push(threadId);return;}
-      if(!isRecord(family)||!Array.isArray(family.threads))throw Error('T3 returned an invalid thread family.');
+      try{
+        family=await limited(()=>rpc.call(FAMILY,{threadId}));
+        if(!isRecord(family)||!Array.isArray(family.threads))throw Error('T3 returned an invalid thread family.');
+      }catch(error){
+        // Only a failure that leaves the connection open belongs to one thread.
+        if(!refused||rpc.closed||signal?.aborted)throw error;
+        silent||=error instanceof T3RequestTimeoutError;failed.push(threadId);return;
+      }
       for(const row of records(family.threads))if(typeof row.id==='string'&&wanted.has(row.id))found.set(row.id,normalized(row));
     });
     for(const id of failed)if(!found.has(id))refused!(id);

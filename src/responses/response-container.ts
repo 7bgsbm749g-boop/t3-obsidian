@@ -22,20 +22,22 @@ export function containerNeedsParse(body:string):boolean {
 export interface ResponseBoundary {id:string;kind:'start'|'end';format:'inline'|'response'|'container';from:number;to:number;text:string}
 export interface ResponseFrame {from:number;to:number;bodyFrom:number;bodyTo:number;body:string;format:ResponseBoundary['format']}
 
-export const htmlCodeTags=/<\/?(?:pre|code)\b[^>]*>/gi;
+const htmlCodeTags=/<(?:(?:pre|code)\b[^<>]*|\/(?:pre|code)\s*)>/gi;
 /** Extents of HTML code, from its tags in document order. Its text can hold
- * literal directives. A tag in Markdown code or after a backslash starts nothing:
- * a reply can name a tag that the note closes much later. `literal` gives the
- * start of that code. Code that starts inside HTML code is tool output with a
- * backtick, and the tags after it are real. */
-export function htmlCodeRanges(tags:ReadonlyArray<{from:number;to:number;text:string}>,literal:(from:number)=>number|undefined):Array<[number,number]>{
-  const ranges:Array<[number,number]>=[],unclosed=new Set<string>();let closed=0;
-  const closes=(text:string,name:string)=>text[1]==='/'&&text.slice(2).toLowerCase().startsWith(name);
+ * literal directives. A tag in Markdown code or after a backslash can be one that
+ * a reply only names, so it reaches no further than its line. Generated rows have
+ * each code element on one line, whatever backticks and backslashes they hold. */
+export function htmlCodeRanges(tags:ReadonlyArray<{from:number;to:number;text:string}>,oneLine:(from:number,to:number)=>boolean,literal:(from:number)=>boolean):Array<[number,number]>{
+  const ranges:Array<[number,number]>=[],closing=new Int32Array(tags.length);let pre=-1,code=-1;
+  for(let index=tags.length;index--;){
+    const {text}=tags[index],close=text[1]==='/',isPre=/p/i.test(text[close?2:1]);
+    closing[index]=close?-1:isPre?pre:code;if(close){if(isPre)pre=index;else code=index;}
+  }
   for(let index=0;index<tags.length;index++){
-    const {from,text}=tags[index],name=text[1].toLowerCase()==='p'?'pre':'code';
-    if(text[1]==='/'||unclosed.has(name)||(literal(from)??-1)>=closed)continue;
-    const end=tags.findIndex((tag,at)=>at>index&&closes(tag.text,name));
-    if(end<0)unclosed.add(name);else{closed=tags[end].to;ranges.push([from,closed]);index=end;}
+    const end=closing[index];if(end<0)continue;
+    const {from}=tags[index],{to}=tags[end];
+    if(!oneLine(from,to)&&literal(from))continue;
+    ranges.push([from,to]);index=end;
   }
   return ranges;
 }
@@ -51,11 +53,11 @@ export function responseBoundaries(document:string):ResponseBoundary[]{
   const code=markdownCodeRanges(document),boundaries:ResponseBoundary[]=[],sections:Array<ResponseBoundary|undefined>=[];
   // Native tool groups store escaped commands/output in HTML code elements.
   // Their literal directive text must not close the enclosing live response.
-  const codeAt=(at:number)=>code.find(([start,end])=>at>=start&&at<end)?.[0];
-  code.push(...htmlCodeRanges([...document.matchAll(htmlCodeTags)].map(({index,0:text})=>({from:index,to:index+text.length,text})),from=>escapedAt(document,from)?from:codeAt(from)));
+  const inCode=(at:number)=>code.some(([start,end])=>at>=start&&at<end);
+  code.push(...htmlCodeRanges([...document.matchAll(htmlCodeTags)].map(({index,0:text})=>({from:index,to:index+text.length,text})),(from,to)=>!document.slice(from,to).includes('\n'),from=>escapedAt(document,from)||inCode(from)));
   for(const match of candidates){
     const from=match.index,to=from+match[0].length;
-    if(codeAt(from)!==undefined||escapedAt(document,from))continue;
+    if(inCode(from)||escapedAt(document,from))continue;
     if(match[1]){boundaries.push({id:match[3],kind:match[2] as 'start'|'end',format:match[1] as 'inline'|'response',from,to,text:match[0]});continue;}
     if(match[0]===containerEnd){
       const opening=sections.pop();if(opening)boundaries.push({...opening,kind:'end',from,to,text:match[0]});
