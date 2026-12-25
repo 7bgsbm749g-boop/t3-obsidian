@@ -1,11 +1,12 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {changeInboxThreads,inboxThreadTargets,type InboxThreadTarget} from '../src/notes/note-inbox-threads';
+import {changeInboxThreads,inboxThreadTargets} from '../src/notes/note-inbox-threads';
+import type {ThreadTarget} from '../src/conversations/thread-display';
 import type {InboxNote} from '../src/notes/note-inbox';
 import type {ResponseRequest} from '../src/responses/response-model';
 import type {NormalizedThread} from '../src/connection/wire-types';
 import type {ThreadAccess} from '../src/conversations/thread-stream';
-const target=(environmentId='one',threadId='thread'):InboxThreadTarget=>({environmentId,threadId,projectId:'project'});
+const target=(environmentId='one',threadId='thread'):ThreadTarget=>({environmentId,threadId,projectId:'project'});
 function fixture(){
  const calls:any[]=[],closed:string[]=[],threads=new Map<string,NormalizedThread>();let serial=0;
  for(const env of ['one','two'])threads.set(env,{id:'thread',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}});

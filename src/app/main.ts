@@ -1096,7 +1096,7 @@ export default class SendToT3 extends Plugin {
 
   async executeAgentCommand(raw:unknown,route?:CommandRoute){
     const input=validateAgentCommand(raw);
-    if(isNoteEditCommand(input)){if(!route)throw Error('Use the authenticated T3 Connect edit route.');return this.checkedEdits().execute(input,route);}
+    if(isNoteEditCommand(input)){if(!route)throw Error('Use the authenticated T3 Connect edit route.');return this.checkedEdits().execute(input);}
     if(isNoteContextCommand(input)){
       const latest=await this.loadSettings();
       const root=(this.app.vault.adapter as {getFullPath?:(path:string)=>string}).getFullPath?.('');
@@ -3609,13 +3609,7 @@ export default class SendToT3 extends Plugin {
       ...(request.inlineHost?.localOnly?{inlineLocal:true as const,inlineNotePath:request.inlineHost.notePath}:{}),...(inlineJobId?{inlineJobId:request.inlineHost?.id??inlineJobId}:{}),...(request.inlineBindings?{inlineBindings:request.inlineBindings.map(binding=>({id:binding.id,host:binding.host,notePath:binding.notePath}))}:{}),...(inlineHost?{inlineHost,inlineVersion:(request.inlineHost?.version??2) as 1|2|3}:{})});
   }
   rememberStarted(request:Request,threadId:string) {
-    if(request.smartSend){
-      const path=request.noteThread?.notePath??request.completion?.notePath;
-      const bindings=[...(request.inlineBindings??(request.inlineHost?[request.inlineHost]:[])).filter(binding=>binding.notePath===path).map(binding=>binding.id),
-        ...(request.inlineSteering?.targets??(request.inlineSteering?[{jobId:request.inlineSteering.jobId,notePath:path}]:[])).filter(target=>target.notePath===path).map(target=>target.jobId),
-        ...(request.inlineFollow&&(!request.inlineFollow.notePath||request.inlineFollow.notePath===path)?[request.inlineFollow.jobId]:[])];
-      confirmSmartSend(this.smartData(),request.id,smartDestination(request.connection.environmentId??request.connection.connectionId??'local',request.project.id,threadId),request.smartSend,bindings);
-    }
+    if(request.smartSend)confirmSmartSend(this.smartData(),request.id,smartDestination(request.connection.environmentId??request.connection.connectionId??'local',request.project.id,threadId),request.smartSend);
     if(request.folderLinkIntent&&!this.settings.folderLinks.some(link=>link.folderPath===request.folderLinkIntent!.folderPath))this.settings.folderLinks=upsertFolderLink(this.settings.folderLinks,request.folderLinkIntent);
     const remembered=request.noteThread??request.noteLink; // Resume requests saved before the terminology change.
     if(remembered)this.rememberNoteThread(remembered,threadId);

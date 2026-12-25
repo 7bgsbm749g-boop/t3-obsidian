@@ -1,12 +1,12 @@
 import type {ResponseRequest} from '../responses/response-model';
 import type {ExplorerResponse} from '../responses/explorer-responses';
 import {readInlineSnapshot,type ThreadAccess} from '../conversations/thread-stream';
+import type {ThreadTarget} from '../conversations/thread-display';
 import type {InboxNote} from './note-inbox';
 
-export interface InboxThreadTarget {environmentId:string;projectId:string;threadId:string}
 /** Historical bindings retain the original machine and thread, even after Stop. */
-export function inboxThreadTargets(note:InboxNote,bindings:readonly ResponseRequest[],responses:readonly ExplorerResponse[]):InboxThreadTarget[]{
-  const targets=new Map<string,InboxThreadTarget>();
+export function inboxThreadTargets(note:InboxNote,bindings:readonly ResponseRequest[],responses:readonly ExplorerResponse[]):ThreadTarget[]{
+  const targets=new Map<string,ThreadTarget>();
   for(const id of note.ids){
     const binding=bindings.find(binding=>binding.id===id),completion=responses.find(response=>response.id===id)?.completion;
     const target=binding?{environmentId:binding.threadEnvironmentId,projectId:binding.projectId,threadId:binding.threadId}:completion;
@@ -20,8 +20,8 @@ export function inboxThreadTargets(note:InboxNote,bindings:readonly ResponseRequ
 }
 /** Check every destination first. A failed command never reports a local success.
  * T3 owns actual settlement, permissions, worktree cleanup and reopened state. */
-export async function changeInboxThreads(targets:InboxThreadTarget[],settled:boolean,access:(environmentId:string)=>Promise<ThreadAccess>,check:()=>void,uuid:()=>string){
-  const connections=new Map<string,ThreadAccess>(),commands:InboxThreadTarget[]=[];
+export async function changeInboxThreads(targets:ThreadTarget[],settled:boolean,access:(environmentId:string)=>Promise<ThreadAccess>,check:()=>void,uuid:()=>string){
+  const connections=new Map<string,ThreadAccess>(),commands:ThreadTarget[]=[];
   try{
     for(const target of targets){
       check();let connection=connections.get(target.environmentId);
@@ -35,6 +35,5 @@ export async function changeInboxThreads(targets:InboxThreadTarget[],settled:boo
     for(const target of commands){
       check();await connections.get(target.environmentId)!.api('/api/orchestration/dispatch',{type:settled?'thread.settle':'thread.unsettle',commandId:uuid(),threadId:target.threadId,...(!settled?{reason:'user'}:{})});
     }
-    check();
   }finally{await Promise.allSettled([...connections.values()].map(async connection=>{await connection.close?.();}));}
 }

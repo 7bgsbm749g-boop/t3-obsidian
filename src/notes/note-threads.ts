@@ -23,7 +23,7 @@ export function loadNoteThreads(value:unknown):NoteThread[]{
     if(!entry.notePath||!entry.threadId||!entry.projectId||!entry.selectedAt)continue;
     result.push({notePath:entry.notePath as string,threadId:entry.threadId as string,projectId:entry.projectId as string,workspaceRoot:entry.workspaceRoot as string,connectionId:entry.connectionId as string,selectedAt:entry.selectedAt as string,...(typeof entry.noteId==='string'&&/^[a-f0-9]{64}$/.test(entry.noteId)?{noteId:entry.noteId}:{}),...(typeof entry.renamedAt==='string'&&Number.isFinite(Date.parse(entry.renamedAt))?{renamedAt:entry.renamedAt}:{}),...(typeof entry.updatedAt==='string'&&Number.isFinite(Date.parse(entry.updatedAt))?{updatedAt:entry.updatedAt}:{}),...(typeof entry.environmentId==='string'?{environmentId:entry.environmentId}:{}),...(typeof entry.deletedAt==='string'?{deletedAt:entry.deletedAt}:{})});
   }
-  return mergeNoteThreads([],result);
+  return mergeNoteThreads(result);
 }
 
 function key(entry:NoteThread){return `${entry.noteId?'id:'+entry.noteId:'path:'+entry.notePath}\0${entry.projectId}\0${entry.environmentId??entry.connectionId}\0${entry.threadId}`;}
@@ -65,7 +65,7 @@ export function resolveNoteThreadPaths(entries:NoteThread[],notes:NoteIdentities
 }
 
 export function lastUsedNoteThread(entries:NoteThread[],path:string):NoteThread|undefined{
-  return entries.filter(entry=>entry.notePath===path&&!entry.deletedAt).sort((a,b)=>b.selectedAt.localeCompare(a.selectedAt))[0];
+  return previousNoteThreads(entries,path)[0];
 }
 
 export function previousNoteThreads(entries:NoteThread[],path:string):NoteThread[]{

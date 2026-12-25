@@ -5,7 +5,7 @@ export interface NoteSteeringCandidate {
   id:string;notePath:string;threadId:string;projectId:string;environmentId:string;
   state?:{turnId?:string;turnIds?:string[];status?:string};
 }
-export interface NoteSteeringDestination {notePath:string;threadId:string;projectId:string;environmentId:string}
+interface NoteSteeringDestination {notePath:string;threadId:string;projectId:string;environmentId:string}
 
 /** Callers supply only responses whose intact anchors are still in the note.
  * A saved routing identity alone cannot prove ownership after a reload. */
