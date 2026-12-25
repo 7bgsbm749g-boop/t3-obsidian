@@ -63,7 +63,8 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
       const doc=editorCM(view.editor)?.state?.doc;
       let index=doc?documentIndexes.get(doc):indexes.get(view);
       if(!index){
-        index=streamBlockIndex(view.editor.getValue());
+        const text=view.editor.getValue();
+        index=streamBlockIndex(nativeResponses(app).view(view)?.historySource(text)??text);
         if(doc)documentIndexes.set(doc,index);else indexes.set(view,index);
       }
       // An edit can change other mounted streams too (a pasted duplicate
@@ -119,8 +120,8 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
       // This is only a visibility hint. Use the compact native document for
       // it; the click handler above rechecks canonical saved bytes before any
       // destructive action. Layout must not repeatedly parse hidden output.
-      let ready=false;try{const found=id&&view&&!reading&&view.getMode()==='source'?indexFor(view).get(id):undefined;ready=!!found?.complete&&!found.tracked;}catch{/* An unparseable saved block exposes no destructive action. */}
       const response=id&&view?nativeResponses(app).view(view)?.responseForFold(id):undefined;
+      let ready=false;try{const found=id&&view&&!reading&&view.getMode()==='source'?indexFor(view).get(id):undefined;ready=!!found?.complete&&!found.tracked;}catch{/* An unparseable saved block exposes no destructive action. */}
       const needsSignIn=!!response&&nativeResponses(app).connectionIssue(response)?.kind==='sign-in-required';
       controls.signIn.hidden=!needsSignIn;actions.classList.toggle('send-to-t3-stream-auth-required',needsSignIn);
       controls.close.hidden=!ready||reading||needsSignIn;

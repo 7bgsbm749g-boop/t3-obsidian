@@ -21,9 +21,9 @@ import {loadNativePreviews,checkedNativePreview,sameNativePreview,previewMatches
 interface DeviceCompletionReceipt {version:1;id:string;actor:string;vaultId:string;notePath:string;commitId:string;hash:string;token:string;requestHash:string;at:number}
 import type {NativeStoppedResponse,NativeStoppedStore,NativeStoppedReference} from './native-stop-store';
 import {retainedLease,isCompletedLeaseIndex,canCompactLease} from './completed-lease-index';
-import {streamBlocks} from './stream-block';
+import {finishedStreamBlocks} from './stream-block';
 
-const hasSavedHistory=(document:string)=>streamBlocks(document).some(block=>block.complete&&!block.tracked);
+const hasSavedHistory=(document:string)=>finishedStreamBlocks(document).length>0;
 
 const managers=new WeakMap<App,NativeResponseManager>();
 export function nativeResponses(app:App){let manager=managers.get(app);if(!manager){manager=new NativeResponseManager(app);managers.set(app,manager);}return manager;}

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {streamBlocks,streamBlock,removeStreamBlock,streamBlockCacheStatus} from '../src/responses/stream-block';
+import {finishedStreamBlocks,streamBlocks,streamBlock,removeStreamBlock,streamBlockCacheStatus} from '../src/responses/stream-block';
 import {initialRegion} from '../src/conversations/inline-thread';
 import {contentHash} from '../src/responses/completion';
 import {validateResponseCommand} from '../src/responses/response-command';
@@ -76,4 +76,13 @@ test('a repeated fold key cannot identify a block for removal',()=>{
   assert.equal(streamBlocks(duplicate).length,3);
   assert.equal(streamBlock(duplicate,key),undefined);
   assert.throws(()=>removeStreamBlock(duplicate,key));
+});
+
+test('finished history is found without a parse of unfinished or unrelated notes',()=>{
+  const {body}=historyFixture(),stopped=interruptedHistoryFixture().body,active=historyFixture(true).body;
+  const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',tracked=initialRegion(id).text.replace(/\*\*T3 · Working(?: for)?\*\*[\s\S]*?(?=<!-- t3-inline:end:)/,body);
+  for(const note of [body,stopped,'Before\n\n'+body+'\n\n'+stopped,tracked,'```md\n'+body+'\n```','> [!note]\n'+body.split('\n').map(line=>'> '+line).join('\n'),body.replaceAll('\n','\r\n')])
+    assert.deepEqual(finishedStreamBlocks(note),streamBlocks(note).filter(block=>block.complete&&!block.tracked));
+  assert.equal(finishedStreamBlocks(body).length,1);assert.equal(finishedStreamBlocks(stopped).length,1);
+  const before=streamBlockCacheStatus();assert.deepEqual(finishedStreamBlocks(active+'\n\nA line about · Interrupted'),[]);assert.deepEqual(streamBlockCacheStatus(),before);
 });
