@@ -44,6 +44,12 @@ test('Stop freezes a Moving to worktree header and removes its spinner',()=>{
  assert.match(body,/Test · Interrupted/);assert.doesNotMatch(body,/Moving to worktree|inline-spinner/);assert.match(body,/Previous progress/);
 });
 
+test('Stop turns a live tool group of an older release into finished history',()=>{
+ const group=(kind:string,live:string,summary:string)=>`> <details class="${kind}" data-t3-tool-group="group" data-t3-tool-summary="Ran 2 commands"${live}><summary>${summary}</summary><div class="send-to-t3-tool-group-content"></div></details>`;
+ const running=group('send-to-t3-response-activity',' data-t3-live-tool="true"','<span data-t3-tool-icon="terminal" aria-hidden="true"></span><span>Running npm</span> <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>');
+ assert.equal(stoppedResponseBody(running),group('send-to-t3-tool-group','','<span data-t3-tool-icon="hammer" aria-hidden="true"></span><span>Ran 2 commands · stopped</span>'));
+});
+
 test('stop cleanup preserves the displayed transcript and status/tag examples inside code',()=>{
   const id=randomUUID(),initial=initialRegion(id);
   const body='> [!t3-steering] You\n> Continue\n\n**Named thread · Reconnecting** <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>\n\n> Partial answer\n\n```text\n**T3 · Working**\n<!-- t3-inline:start:'+id+' -->\n<!-- t3-inline:end:'+id+' -->\n```';

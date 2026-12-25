@@ -64,7 +64,7 @@ test('a repeated fold key cannot identify a block for removal',()=>{
   const duplicate=body+'\n\n'+body+'\n\n'+body;
   assert.equal(streamBlocks(duplicate).length,3);
   assert.equal(streamBlock(duplicate,key),undefined);
-  assert.throws(()=>removeStreamBlock(duplicate,key));
+  assert.throws(()=>removeStreamBlock(duplicate,key),/changed/);
 });
 
 test('finished history is found without a parse of unfinished or unrelated notes',()=>{
