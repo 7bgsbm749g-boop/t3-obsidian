@@ -376,8 +376,8 @@ test('ordinary closed notes finish through checked file IO without reopening',as
 });
 test('import completion reports missing verification and waits for a checked write without a deadline',async()=>{
   const h=fixture();await h.manager.register(h.binding);
-  const unverified=await h.manager.waitForSave(h.binding.id);
-  assert.deepEqual(unverified,{saved:false,reason:'verification'});assert.equal(h.writes(),0);
+  let unverified:unknown;void h.manager.waitForSave(h.binding.id).then(result=>{unverified=result;});
+  await drain();assert.deepEqual(unverified,{saved:false,reason:'verification'});assert.equal(h.writes(),0);
   const compare=h.notes.compareAndSet;let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
   h.notes.compareAndSet=async(...args)=>{await gate;return compare(...args);};
   h.emit();await drain();let completed=false;const wait=h.manager.waitForSave(h.binding.id).then(result=>{completed=true;return result;});
