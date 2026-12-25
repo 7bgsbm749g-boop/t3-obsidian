@@ -38,6 +38,8 @@ export class InlineChatManager {
     const saved:unknown=this.app.loadLocalStorage(key);
     if(Array.isArray(saved))this.jobs=saved.filter(validJob).filter(job=>!job.hosted||job.localOnly===true||job.phase==='cancelled').map(job=>{
       if(job.hosted&&!job.localOnly)job.remoteStopPending=false;
+      // 2.12.6 mistook the client command ID for T3's provider-assigned turn ID.
+      if(job.turnId===commandId(job.requestId,'turn'))delete job.turnId;
       job.messageId??=commandId(job.requestId,'message');
       return job;
     });
@@ -188,7 +190,7 @@ export class InlineChatManager {
         if(job.remoteStopFailures===1)new Notice('The response is frozen in this note. Host Stop confirmation is pending; it will retry automatically.',10000);
       }
     })();
-    // One stop at a time: a UI wait deadline must not start a second one.
+    // One remote stop at a time: the retry timer or a repeated Stop must not start a second one.
     runtime.stopWork=work;void work.finally(()=>{runtime.stopWork=undefined;if(!this.stopped&&job.remoteStopPending)this.requestRemoteStop(job);});
   }
   async stop(job:InlineJob){

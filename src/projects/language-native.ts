@@ -25,6 +25,7 @@ const clipboardHooks=EditorView as typeof EditorView&{clipboardCopyHook?:unknown
 function nativeEdit(view:MarkdownView):NativeEditMode{
   const value:unknown=Reflect.get(view,'editMode');if(!isRecord(value))throw Error('Native editor mode is unavailable.');return value as unknown as NativeEditMode;
 }
+/** Only loaded by a named code factory. No global Markdown method is changed. */
 class NativeCodeView extends MarkdownView {
   declare scroll:number|null|undefined;
   private compartment=new Compartment();

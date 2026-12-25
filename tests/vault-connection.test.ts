@@ -33,8 +33,7 @@ function harness(initialPermissions:readonly string[]=PLUGIN_PERMISSIONS){
     const u=new URL(url);assert.equal(u.origin,'wss://laptop.example');assert.equal(u.pathname,'/ws');assert.equal(u.searchParams.get('wsTicket'),'short-lived-ticket');assert.ok(!url.includes(session.token));
     const ws:any={close(){closed++;queueMicrotask(()=>ws.onclose?.());},send(text:string){
       const req=JSON.parse(text);rpc.push(req);
-      const requiredPermission='filesystem:read';
-      if(!permissions.includes(requiredPermission)){queueMicrotask(()=>ws.onmessage({data:JSON.stringify({_tag:'Exit',requestId:req.id,exit:{_tag:'Failure',cause:[{_tag:'Fail',error:{_tag:'EnvironmentAuthorizationError',requiredScope:'orchestration:operate',requiredPermission,message:'Bearer DO_NOT_LEAK'}}]}})}));return;}
+      if(!permissions.includes('filesystem:read')){queueMicrotask(()=>ws.onmessage({data:JSON.stringify({_tag:'Exit',requestId:req.id,exit:{_tag:'Failure',cause:[{_tag:'Fail',error:{_tag:'EnvironmentAuthorizationError',requiredScope:'orchestration:operate',requiredPermission:'filesystem:read',message:'Bearer DO_NOT_LEAK'}}]}})}));return;}
       let value:any;
       if(req.tag==='filesystem.browse')value={parentPath:'C:\\Users\\Alex\\Vault',entries:[]};
       else if(req.tag==='projects.readFile'){

@@ -247,11 +247,12 @@ export class ImportRunModal extends Modal {
     new Setting(this.contentEl).addButton(button=>button.setButtonText('Cancel').onClick(()=>this.close())).addButton(button=>button.setButtonText(this.allCount?`Import all ${this.allCount} runs`:'Import response').setCta().onClick(()=>{
       if(this.submitted)return;
       this.submitted=true;
+      const follow=this.follow;
       button.setDisabled(true);
       this.close();
       new Notice(this.allCount?`Importing ${this.allCount} T3 responses…`:'Importing T3 response…',2000);
       void (async()=>{
-        try{const result=await this.attach(this.follow);const text=this.allCount?`${result.duplicate?'All responses were already imported.':result.saveState==='saved'?`All ${this.allCount} responses imported and saved.`:`All ${this.allCount} responses attached; waiting for running responses to finish.`}${result.following?' Following future runs.':''}`:runImportResultMessage(result);new Notice(text,result.saveState==='pending'?10000:5000);}
+        try{const result=await this.attach(follow);const text=this.allCount?`${result.duplicate?'All responses were already imported.':result.saveState==='saved'?`All ${this.allCount} responses imported and saved.`:`All ${this.allCount} responses attached; waiting for running responses to finish.`}${result.following?' Following future runs.':''}`:runImportResultMessage(result);new Notice(text,result.saveState==='pending'?10000:5000);}
         catch(error){new Notice(`Import T3 run: ${errorText(error)}`,10000);}
       })();
     }));

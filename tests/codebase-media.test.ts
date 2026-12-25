@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {nativeMediaSource,originalMediaSource,originalLinkAt,codebaseMediaExtension} from '../src/projects/codebase-media';
+import {nativeMediaSource,originalMediaSource,originalLinkAt,codebaseMediaExtension,mediaSourceCacheStatus} from '../src/projects/codebase-media';
 
 test('Live Preview file links retain the exact target even when labels repeat',()=>{
   const line='> [report](C:/Users/Public/Documents/report.md) and [report](/other/report.md)';
@@ -58,10 +58,13 @@ test('a slow media request retains only one active scan and one pending rescan p
   notify([{type:'attributes',target:{getAttribute:()=> 'https://t3.example/api/assets/signed'}}]);await new Promise(resolve=>setTimeout(resolve,0));assert.equal(renders,2,'The signed URL assigned by the bridge must not schedule another resource fill');instance.destroy();
 });
 
-test('repeated native media scans retain exact changed sources',()=>{
+test('repeated native media scans reuse bounded section parses and retain exact changed sources',()=>{
  const markdown='![chart](/first.png) ![other](/other.png)';assert.equal(originalMediaSource(markdown,'chart'),'/first.png');
+ const before=mediaSourceCacheStatus();
  for(let i=0;i<100;i++){assert.equal(originalMediaSource(markdown,'chart'),'/first.png');assert.equal(originalMediaSource(markdown,'other'),'/other.png');}
+ assert.equal(mediaSourceCacheStatus().sourceParses,before.sourceParses);
  assert.equal(originalMediaSource(markdown.replace('first','changed'),'chart'),'/changed.png');
  for(let i=0;i<150;i++)originalMediaSource('![chart](/'+i+'.png)','chart');
+ const status=mediaSourceCacheStatus();assert.ok(status.entries<=128);assert.ok(status.characters<=status.maxCharacters);
  assert.equal(originalMediaSource(markdown,'chart'),'/first.png');
 });

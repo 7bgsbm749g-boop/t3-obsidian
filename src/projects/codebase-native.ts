@@ -125,7 +125,8 @@ export class CodebaseBridge {
     this.patch(vault,'append',original=>async(file:TFile,text:string,options?:DataWriteOptions)=>{const item=this.files.get(file.path);if(!item)return original(file,text,options);await vault.process(file,old=>old+text);});
     this.patch(vault,'readBinary',original=>async(file:TFile)=>{const item=this.files.get(file.path);if(!item)return original(file);await this.prepare(item,true);const response=await browserFetch(item.resource!.url,{credentials:'omit'});if(!response.ok)throw Error('The project file is unavailable.');return response.arrayBuffer();});
     this.patch(vault,'getResourcePath',original=>(file:TFile)=>{const item=this.files.get(file.path);return item?this.resource(item):original(file);});
-    // Native viewers sometimes read the adapter directly.
+    // Native viewers sometimes read the adapter directly. No list, getRoot,
+    // getFiles, getAllLoadedFiles, fileMap, or global vault event is changed.
     this.undo.push(installCodebaseAdapter(vault.adapter,(method,path,args)=>{
       if(this.stopped)throw Error('The T3 project file bridge is stopped. Project bytes cannot be written to the vault.');
       const item=this.files.get(path);
