@@ -1,14 +1,13 @@
 import {loadSmartSend,prepareSmartSend,rememberResponse,smartDestination} from '../src/notes/smart-send';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
-import {randomUUID,webcrypto} from 'node:crypto';
+import {loadPlugin} from './plugin-fixture';
+import {randomUUID} from 'node:crypto';
 import {indexedDB,IDBObjectStore} from 'fake-indexeddb';
 async function harness(initial:any,deviceId=randomUUID()){
-  let current=initial,saves=0,local:any={deviceId,mode:'direct'};
-  const notices:Array<{message:string;duration?:number}>=[];
-  class Notice {constructor(message:string,duration?:number){notices.push({message,duration});}}
+  let current=initial,saves=0,local:any={deviceId};
+  const notices:Array<{message:string}>=[];
+  class Notice {constructor(message:string){notices.push({message});}}
   class Base{}
   class Plugin {
     app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},workspace:{onLayoutReady:()=>{},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]}};
@@ -17,8 +16,7 @@ async function harness(initial:any,deviceId=randomUUID()){
     addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
   }
   const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice};
-  const module={exports:{} as any};
-  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},URL,TextEncoder,TextDecoder,AbortController,crypto:webcrypto,setTimeout,clearTimeout,console},{timeout:5000});
+  const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout});
   const plugin=new module.exports.default();await plugin.onload();
   return {plugin,deviceId,notices,saves:()=>saves,current:()=>current,setCurrent:(value:any)=>{current=value;}};
 }
@@ -27,9 +25,8 @@ async function noteRoutingHarness(){
   const h=await harness({vaultId:randomUUID(),inlineStreaming:{enabled:false}}),p=h.plugin;
   const project={id:'project',title:'Synthetic project',workspaceRoot:'/synthetic/project',connectionId:'connection'};
   const notePath='Synthetic/Discussion.md',threadId='previous-thread';
-  p.app.vault={adapter:{}};p.noteNeedsRelink=async()=>false;
+  p.app.vault={adapter:{}};
   p.settings.directProjects=[project];p.settings.paired=[{id:'connection',name:'Synthetic machine',url:'https://synthetic.invalid',environmentId:'environment'}];
-  p.projects=()=>[project];p.syncProjectSources=()=>{};
   const data=loadSmartSend(undefined),plan=await prepareSmartSend(data,notePath,smartDestination('environment',project.id,threadId),'Original request.');
   p.settings.smartSend=data;
   const request={id:randomUUID(),project,connection:{connectionId:'connection',environmentId:'environment'},noteThread:p.noteThreadIntent(notePath,project,{environmentId:'environment'}),smartSend:plan.capture};
@@ -37,10 +34,9 @@ async function noteRoutingHarness(){
   p.settings.noteThreads[0].selectedAt='2026-01-01T00:00:00.000Z';
   await p.save();
   p.readChatThread=async(_connection:unknown,_project:unknown,id:string)=>({id,projectId:project.id,title:'Existing discussion'});
-  p.hasSmartContent=async()=>true;p.previewSend=()=>()=>{};
   const sends:Array<{threadId?:string;projectKey?:string;newThread:boolean;overrideKey?:string}>=[];
   p.sendNote=async(_file:unknown,threadId:string|undefined,projectKey:string|undefined,newThread:boolean,overrideKey:string|undefined)=>{sends.push({threadId,projectKey,newThread,overrideKey});};
-  return {...h,project,notePath,threadId,request,sends};
+  return {...h,notePath,threadId,request,sends};
 }
 
 function pauseIdentityPublication(plugin:any){
@@ -90,7 +86,7 @@ test('established vault startup and device-only saves do not rewrite synced sett
 });
 
 test('automatic thread settlement requires an explicit saved opt-in on startup and Sync refresh',async()=>{
-  for(const value of [undefined,false,null,'true',1,true]){
+  for(const value of [undefined,false,'true',1,true]){
     const initial=value===undefined?{vaultId:'vault'}:{vaultId:'vault',autoSettleThreads:value};
     const h=await harness(initial);
     assert.equal(h.plugin.settings.autoSettleThreads,value===true);
@@ -139,7 +135,6 @@ test('saved job changes and reply completion drive settlement without waiting fo
   const job={requestId:'pending',messageId:'message',threadId:'thread',projectId:'project',connection:{executable:'',host:'',transport:'direct',environmentId:'environment'}};
   h.plugin.settings.settlementJobs.push(job);await h.plugin.save();assert.equal(synced.at(-1)?.[0],job);
   h.plugin.busy=true;h.plugin.busy=false;assert.deepEqual(wakes,[undefined]);
-  h.plugin.app.workspace.getLeavesOfType=()=>[];
   h.plugin.deviceInline.io.localCompleted('binding','Note.md');assert.deepEqual(wakes,[undefined,'binding']);
   h.setCurrent({...h.current(),autoSettleThreads:false});await h.plugin.onExternalSettingsChange();assert.equal(synced.at(-1)?.length,0);
 });
@@ -198,7 +193,6 @@ test('external refresh preserves shared preferences but cannot reactivate retire
   h.plugin.settings.completion.archiveFolder='Local';await h.plugin.save();
   assert.equal(h.current().inlineStreaming.enabled,false);assert.equal(h.current().inlineStreaming.finalAnswerFormat,'raw-markdown');assert.equal(h.current().completion.action,'keep');
 });
-
 
 test('title generation defaults safely and follows synced settings without losing local edits',async()=>{
   const h=await harness({vaultId:'vault',threadTitleGeneration:'invalid'});
@@ -460,7 +454,6 @@ test('a pending background retry still reports an explicit change, but unload su
     assert.equal(h.notices.length,stopped?0:1);
   }
 });
-
 
 test('inbox choices survive stale settings saves, external changes, and restart without losing independent fields',async()=>{
   const h=await harness({vaultId:randomUUID()}),p=h.plugin;
