@@ -6,20 +6,20 @@ import {reference,tool} from './fixtures/html-result';
 import {contentHash} from '../src/responses/completion';
 const html='<!doctype html><button>Interactive ✓</button>',bytes=new TextEncoder().encode(html).buffer;
 function fixture(){
- const values=new Map<string,any>(),calls:Array<{path:string;payload:any}>=[];let downloads=0,closes=0,online=true,accessError:unknown,apiError:unknown,closeError:unknown,item:any=tool(),signed:any={relativeUrl:'/api/assets/signed/result.html',expiresAt:Date.now()+60_000},response:any={status:200,mimeType:'text/html; charset=utf-8',bytes};
+ const values=new Map<string,any>(),calls:Array<{path:string;payload:any}>=[];let downloads=0,online=true,accessError:unknown,apiError:unknown,item:any=tool(),signed:any={relativeUrl:'/api/assets/signed/result.html',expiresAt:Date.now()+60_000},response:any={status:200,mimeType:'text/html; charset=utf-8',bytes};
  const storage={read:async(key:string)=>structuredClone(values.get(key)),write:async(key:string,value:any)=>{values.set(key,structuredClone(value));}};
- const create=(options:HtmlResultStoreOptions={})=>new HtmlResultStore(storage,async environmentId=>{assert.equal(environmentId,reference.environmentId);if(accessError)throw accessError;if(!online)throw Error('offline');return {origin:'https://t3.example',api:async(path,payload)=>{calls.push({path,payload});if(apiError)throw apiError;return path==='/api/orchestration/turn-item'?item:signed;},close:()=>{closes++;if(closeError)throw closeError;}};},async url=>{assert.equal(url,'https://t3.example/api/assets/signed/result.html');downloads++;return response;},options);
- return {values,calls,storage,create,get downloads(){return downloads;},get closes(){return closes;},offline(){online=false;},online(){online=true;},accessError(value:unknown){accessError=value;},apiError(value:unknown){apiError=value;},closeError(value:unknown){closeError=value;},item(value:any){item=value;},signed(value:any){signed=value;},response(value:any){response=value;}};
+ const create=(options:HtmlResultStoreOptions={})=>new HtmlResultStore(storage,async environmentId=>{assert.equal(environmentId,reference.environmentId);if(accessError)throw accessError;if(!online)throw Error('offline');return {origin:'https://t3.example',api:async(path,payload)=>{calls.push({path,payload});if(apiError)throw apiError;return path==='/api/orchestration/turn-item'?item:signed;}};},async url=>{assert.equal(url,'https://t3.example/api/assets/signed/result.html');downloads++;return response;},options);
+ return {values,calls,storage,create,get downloads(){return downloads;},offline(){online=false;},online(){online=true;},accessError(value:unknown){accessError=value;},apiError(value:unknown){apiError=value;},item(value:any){item=value;},signed(value:any){signed=value;},response(value:any){response=value;}};
 }
 test('coalesces concurrent loads, verifies exact source, and reopens from persistent bytes offline',async()=>{
- const f=fixture(),store=f.create();assert.deepEqual(await Promise.all([store.get(reference),store.get(reference)]),[html,html]);assert.equal(f.downloads,1);assert.equal(f.closes,1);
+ const f=fixture(),store=f.create();assert.deepEqual(await Promise.all([store.get(reference),store.get(reference)]),[html,html]);assert.equal(f.downloads,1);
  assert.deepEqual(f.calls[0].payload,{threadId:reference.threadId,itemId:reference.itemId,revision:reference.revision});assert.equal(f.calls[1].path,'/api/assets/create-url');
  const saved=f.values.get(htmlResultKey(reference));assert.equal(saved.hash,contentHash(html));assert.doesNotMatch(JSON.stringify(saved),/signed\/|expiresAt/);
  store.dispose();f.offline();assert.equal(await f.create().get(reference),html);
 });
 test('rejects a mismatched run, attachment, item, revision and failed result before download',async()=>{
  for(const update of [{id:'other'},{threadId:'other'},{runId:'other'},{updatedAt:'older'},{status:'failed'},{output:{htmlRender:{...reference,attachmentId:'other-html'}}}]){
-  const f=fixture();f.item({...tool(),...update});await assert.rejects(f.create().get(reference),/verify/);assert.equal(f.downloads,0);assert.equal(f.closes,1);
+  const f=fixture();f.item({...tool(),...update});await assert.rejects(f.create().get(reference),/verify/);assert.equal(f.downloads,0);
  }
 });
 test('signed URLs stay on the verified server and must be current attachment routes',async()=>{
@@ -88,14 +88,6 @@ test('invalid content and failed verification have non-recoverable classificatio
   await assert.rejects(f.create().get(reference),(error:unknown)=>error instanceof HtmlResultError&&error.code===code&&error.stage==='download'&&!error.recoverable);
  }
  const f=fixture();f.item({...tool(),runId:'other'});await assert.rejects(f.create().get(reference),{code:'verification',stage:'verification'});
-});
-
-test('connection cleanup failures preserve both successful bytes and the original failure',async()=>{
- const f=fixture(),diagnostics:HtmlResultDiagnostic[]=[];f.closeError(Error('private cleanup cause'));
- const store=f.create({onDiagnostic:diagnostic=>diagnostics.push(diagnostic)});assert.equal(await store.get(reference),html);
- const other=f.create({onDiagnostic:diagnostic=>diagnostics.push(diagnostic)});f.values.clear();f.item({...tool(),runId:'wrong'});
- await assert.rejects(other.get(reference),{code:'verification',stage:'verification'});
- assert.equal(diagnostics.filter(row=>row.code==='close').length,2);assert.equal(diagnostics.at(-1)?.code,'verification');
 });
 
 test('a download that completes after disposal is neither cached nor published',async()=>{

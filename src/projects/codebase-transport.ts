@@ -2,14 +2,14 @@ import {FULL_THREAD_LIST,RECENT_THREAD_LIST,omitsThreads,readThreadRows} from '.
 import {hasControlCharacters,isRecord,parseJson,records,toError} from '../shared/values';
 import {connectT3Rpc} from '../connection/t3-rpc';
 import {ThreadAccessCache} from '../conversations/thread-access-cache';
-import type {ThreadAccess,ThreadAccessCloseReason} from '../conversations/thread-stream';
+import type {ThreadAccess} from '../conversations/thread-stream';
 import type {CodebaseIO,CodebaseScope,CodebaseEntry} from './codebase-core';
 import {relativeCodebasePath,catalogCodebases} from './codebase-core';
 import {validFilesystemScope} from './codebase-links';
 
 interface Options {connect?:typeof connectT3Rpc;now?:()=>number}
 /** One credential owner and multiplexed socket per machine. No file bytes persist. */
-export function codebaseTransport(createAccess:(environmentId:string,reason?:ThreadAccessCloseReason)=>Promise<ThreadAccess>,options:Options={}):CodebaseIO {
+export function codebaseTransport(createAccess:(environmentId:string,rejected?:boolean)=>Promise<ThreadAccess>,options:Options={}):CodebaseIO {
   const now=options.now??Date.now,connect=options.connect??connectT3Rpc;
   const access=new ThreadAccessCache(createAccess,now);
   type Rpc=Awaited<ReturnType<typeof connectT3Rpc>>;
@@ -94,7 +94,7 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
   }
   return {
     async catalog(environmentId){return catalogCodebases(environmentId,await catalog(environmentId));},
-    dispose(){stopped=true;for(const socket of sockets.values())socket.rpc.close();sockets.clear();for(const read of Object.values(reads))read.clear();void access.dispose();},
+    dispose(){stopped=true;for(const socket of sockets.values())socket.rpc.close();sockets.clear();for(const read of Object.values(reads))read.clear();access.dispose();},
     async workspaces(scope,since){await verify(scope);const shell=await catalog(scope.environmentId,since);return records(shell.threads).flatMap(t=>t.projectId===scope.projectId&&typeof t.worktreePath==='string'&&typeof t.id==='string'?[{...scope,root:t.worktreePath,threadId:t.id,title:typeof t.title==='string'?t.title:t.id}]:[]);},
     list:async(scope,directory)=>{if(directory)relativeCodebasePath(directory);const result=await call(scope,'projects.listEntries',{cwd:scope.root,directoryPath:directory});if(typeof result.truncated!=='boolean')throw Error('T3 returned an invalid folder completeness flag.');return {entries:readEntries(result.entries),truncated:result.truncated};},
     async search(scope,name){const result=await call(scope,'projects.searchEntries',{cwd:scope.root,query:name,limit:200,kind:'file'});if(result.truncated)throw Error('T3 returned incomplete file matches. Use Codebase view to choose the file.');return readEntries(result.entries??[]);},

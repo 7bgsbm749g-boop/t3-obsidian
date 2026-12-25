@@ -14,7 +14,7 @@ interface DiagnosticIO {retain?:(event:DiagnosticEvent)=>void;load():Promise<unk
 const sensitive=/^(prompt|text|content|body|before|after|selection|attachments|context|credentials?|password|secret|token|authorization|cookie|session|ticket|code|url|connection|account|key|draft)$/i;
 export function redact(value:unknown,depth=0):unknown {
   if(depth>5)return '[bounded]';
-  if(value instanceof Error){const result:Record<string,unknown>={name:value.name,message:clean(value.message),stack:clean(value.stack??'').slice(0,2500)};for(const key of ['status','kind','rpcMethod','connectionId','elapsedMs','idleMs','pendingCount','cause'])if(key in value)result[key]=redact(Reflect.get(value,key),depth+1);return result;}
+  if(value instanceof Error){const result:Record<string,unknown>={name:value.name,message:clean(value.message),stack:clean(value.stack??'').slice(0,2500)};for(const key of ['status','kind','rpcMethod','elapsedMs','cause'])if(key in value)result[key]=redact(Reflect.get(value,key),depth+1);return result;}
   if(typeof value==='string')return clean(value).slice(0,1500);
   if(value===null||typeof value==='number'||typeof value==='boolean')return value;
   if(Array.isArray(value))return value.slice(0,30).map(item=>redact(item,depth+1));

@@ -9,7 +9,7 @@ import {watchThread,readInlineSnapshot,PendingThreadError,type ThreadAccess,type
 import {logEvent,logFailure,diagnosticEnabled} from '../app/diagnostics';
 import {streamMemory} from '../app/stream-memory-diagnostics';
 import {checkFinalResponse,finalResponseKey} from './final-response';
-import {responseTooLarge,type StreamReadFailure} from '../connection/t3-response-limits';
+import type {StreamReadFailure} from '../connection/t3-response-limits';
 import {signInRequired,type ResponseConnectionIssue} from '../connection/sign-in-state';
 import {delegatedWork} from '../conversations/inline-delegation';
 import {failedContinuations} from './failed-continuation';
@@ -47,7 +47,6 @@ export class DirectInlinePreview {
   private completionOptions(){return {historicalImport:this.record.request.importTurn?.state==='completed'};}
   private failure?:StreamReadFailure;
   private verification?:Promise<void>;
-  private closeVerification?:()=>void;
   private nextVerification=0;
   private terminal=false;
   private questionsPending=false;
@@ -122,21 +121,19 @@ export class DirectInlinePreview {
       const generation=++this.generation,abort=new AbortController(),request=record.request;
       this.monitor={stop:()=>abort.abort()};
       void this.access().then(async access=>{
-        try{
-          const seeded=this.importedSnapshot;this.importedSnapshot=undefined;
-          let result=seeded?{snapshot:seeded,state:applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:seeded}).state}:await this.readImported(access,request.threadId,request.projectId,request.importTurn!.turnId,{signal:abort.signal,firstPageOnly:true});
+        const seeded=this.importedSnapshot;this.importedSnapshot=undefined;
+        let result=seeded?{snapshot:seeded,state:applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:seeded}).state}:await this.readImported(access,request.threadId,request.projectId,request.importTurn!.turnId,{signal:abort.signal,firstPageOnly:true});
+        if(this.stopped||generation!==this.generation)return;
+        this.importedRead=true;
+        if(result.state.turns?.[request.importTurn!.turnId]?.state!=='completed'){this.monitor=undefined;this.tick(open);return;}
+        // The selected canonical run owns this import. A general thread
+        // snapshot can omit it and replace it with a later continuation.
+        this.item({kind:'snapshot',snapshot:result.snapshot},true);
+        if(result.state.historyComplete===false){
+          result=await this.readImported(access,request.threadId,request.projectId,request.importTurn!.turnId,{signal:abort.signal});
           if(this.stopped||generation!==this.generation)return;
-          this.importedRead=true;
-          if(result.state.turns?.[request.importTurn!.turnId]?.state!=='completed'){this.monitor=undefined;this.tick(open);return;}
-          // The selected canonical run owns this import. A general thread
-          // snapshot can omit it and replace it with a later continuation.
           this.item({kind:'snapshot',snapshot:result.snapshot},true);
-          if(result.state.historyComplete===false){
-            result=await this.readImported(access,request.threadId,request.projectId,request.importTurn!.turnId,{signal:abort.signal});
-            if(this.stopped||generation!==this.generation)return;
-            this.item({kind:'snapshot',snapshot:result.snapshot},true);
-          }
-        }finally{await access.close?.();}
+        }
       }).then(()=>{
         // The import reader is a one-shot placeholder, not a live monitor.
         // Pending questions need the shared stream to observe their resolution.
@@ -145,8 +142,7 @@ export class DirectInlinePreview {
         if(this.stopped||generation!==this.generation)return;
         logFailure('stream.direct.import-read',error,{bindingId:request.id});
         this.monitor=undefined;this.importedRead=false;this.nextImportedRead=this.clock.now()+1000;
-        if(responseTooLarge(error)){this.failure={kind:'response-too-large',operation:'snapshot'};this.receive({request,messageId:this.messageId(),sequence:this.state.sequence??0,body:this.record.state?.body??'> **T3 · Working**',failure:this.failure,completionVerified:false});}
-        else this.connectionFailed(error,'import-read');
+        this.connectionFailed(error,'import-read');
       });
       return;
     }
@@ -157,7 +153,6 @@ export class DirectInlinePreview {
     this.monitor=this.watch(record.request.threadId,this.access,{
       item:item=>{if(!this.stopped&&this.generation===generation)this.item(item);},
       reconnecting:error=>{if(!this.stopped&&this.generation===generation)this.connectionFailed(error,'stream-or-snapshot');},
-      failure:error=>{if(!this.stopped&&this.generation===generation&&responseTooLarge(error)){this.failure??={kind:'response-too-large',operation:'snapshot'};if(!this.render())this.receive({request:this.record.request,messageId:this.messageId(),sequence:this.state.sequence??0,body:this.record.state?.body??'> **T3 · Working**',failure:this.failure,completionVerified:false});}},
     },undefined,()=>({messageIds:[...(this.messageId()===this.unsentMessageId?[]:[this.messageId()]),...this.record.state?.steering?.map(input=>input.messageId)??[],...this.follows?.filter(item=>!item.dismissed).map(item=>`async-answer:${item.requestId}`)??[]],turnIds:this.turnIds,recoveryVersion:String(this.recoveryVersion)}),{afterSequence:()=>this.state.sequence??0,pollImmediately:true,pollSnapshots:()=>this.state.protocolVersion!==2&&this.failure?.operation!=='snapshot',diagnostics:()=>this.diagnosticContext()});
   }
   private messageId(){return this.record.state?.pendingMessageId??this.record.state?.messageId??this.record.request.messageId;}
@@ -240,7 +235,7 @@ export class DirectInlinePreview {
     const turnId=this.interruptedTurnId;if(!turnId)return;
     if(this.verifiedInterruptions.has(turnId)&&!delegatedWork(this.state,this.turnIds).moving)return;
     const generation=this.generation,request=this.record.request;
-    const work=this.access().then(async access=>{try{return await readInlineSnapshot(access,request.threadId,request.projectId,{messageIds:[this.messageId()],turnIds:this.turnIds});}finally{await access.close?.();}}).then(snapshot=>{
+    const work=this.access().then(access=>readInlineSnapshot(access,request.threadId,request.projectId,{messageIds:[this.messageId()],turnIds:this.turnIds})).then(snapshot=>{
       if(this.stopped||generation!==this.generation)return;
       const checked=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
       if(checked.turns?.[turnId]?.state!=='interrupted')return;
@@ -251,7 +246,7 @@ export class DirectInlinePreview {
       const next=applyThreadItem(this.state,{kind:'snapshot',snapshot}).state;this.state=next;
       this.nextInterruptionVerification=this.clock.now()+1200;
       this.schedule(true);
-    }).catch(error=>{if(!this.stopped&&generation===this.generation){if(!this.connectionIssue)logFailure('stream.direct.interruption-verification',error,this.diagnosticContext());if(responseTooLarge(error)){this.failure={kind:'response-too-large',operation:'snapshot'};this.schedule(true);}else this.connectionFailed(error,'interruption-verification');}})
+    }).catch(error=>{if(!this.stopped&&generation===this.generation){if(!this.connectionIssue)logFailure('stream.direct.interruption-verification',error,this.diagnosticContext());this.connectionFailed(error,'interruption-verification');}})
       .finally(()=>{if(this.interruptionVerification===work){this.interruptionVerification=undefined;this.nextInterruptionVerification=this.clock.now()+1200;}});
     this.interruptionVerification=work;
   }
@@ -262,19 +257,10 @@ export class DirectInlinePreview {
     const turnId=this.completionTurnId!,key=finalResponseKey(this.state,turnId,this.completionOptions()),state=this.state;
     if(state.protocolVersion===2&&(!key||key===this.verifiedKey||this.failure?.operation==='final-reply'&&this.failure.key===key))return;
     if(state.protocolVersion!==2&&this.failure)return;
-    let access:ThreadAccess|undefined,closed=false,expired=false;
-    const close=()=>{
-      if(!access||closed)return;closed=true;
-      try{void Promise.resolve(access.close?.(expired?'late-access':'caller-closed')).catch(error=>logFailure('stream.direct.verification-close',error,{bindingId:request.id}));}catch(error){logFailure('stream.direct.verification-close',error,{bindingId:request.id});}
-    };
-    const cancel=()=>{expired=true;close();};this.closeVerification=cancel;
     const work=this.access().then(async ready=>{
-        access=ready;
-        try{
-          if(expired||this.stopped||generation!==this.generation)throw Error('T3 completion verification cancelled.');
-          return await (state.protocolVersion===2?checkFinalResponse(ready,request.threadId,state,turnId,this.completionOptions()):readInlineSnapshot(ready,request.threadId,request.projectId,{messageIds:[this.messageId()],turnIds:this.turnIds}));
-        }finally{close();}
-      }).then(result=>{
+      if(this.stopped||generation!==this.generation)throw Error('T3 completion verification cancelled.');
+      return state.protocolVersion===2?checkFinalResponse(ready,request.threadId,state,turnId,this.completionOptions()):readInlineSnapshot(ready,request.threadId,request.projectId,{messageIds:[this.messageId()],turnIds:this.turnIds});
+    }).then(result=>{
       if(this.stopped||generation!==this.generation)return;
       if(state.protocolVersion===2){
         if(finalResponseKey(this.state,turnId,this.completionOptions())!==key)return;
@@ -289,10 +275,10 @@ export class DirectInlinePreview {
         this.verifiedSequence=result.snapshotSequence;
       }
       this.schedule(true);
-    }).catch(error=>{if(!this.stopped&&generation===this.generation){if(!this.connectionIssue)logFailure('stream.direct.completion-verification',error,this.diagnosticContext());if(responseTooLarge(error)){this.failure={kind:'response-too-large',operation:state.protocolVersion===2?'final-reply':'snapshot',key};this.schedule(true);}else this.connectionFailed(error,'completion-verification');}}).finally(()=>{cancel();if(this.closeVerification===cancel)this.closeVerification=undefined;if(this.verification===work){this.verification=undefined;this.nextVerification=this.clock.now()+1000;}});
+    }).catch(error=>{if(!this.stopped&&generation===this.generation){if(!this.connectionIssue)logFailure('stream.direct.completion-verification',error,this.diagnosticContext());this.connectionFailed(error,'completion-verification');}}).finally(()=>{if(this.verification===work){this.verification=undefined;this.nextVerification=this.clock.now()+1000;}});
     this.verification=work;
   }
   reconnect(open:boolean){if(this.stopped)return;logEvent('stream.direct.reset',{...this.diagnosticContext(),cause:'requested-reconnect',open});this.suspend();this.connectionIssue=undefined;this.connectionChanged?.();this.tick(open);}
-  suspend(){this.generation++;this.monitor?.stop();this.monitor=undefined;this.importedRead=false;this.importedSnapshot=undefined;this.nextImportedRead=0;this.closeVerification?.();this.closeVerification=undefined;this.verification=undefined;this.interruptionVerification=undefined;this.nextInterruptionVerification=0;this.nextVerification=0;if(this.pending!==undefined)this.clock.cancel(this.pending);this.pending=undefined;this.lastRender=-Infinity;}
+  suspend(){this.generation++;this.monitor?.stop();this.monitor=undefined;this.importedRead=false;this.importedSnapshot=undefined;this.nextImportedRead=0;this.verification=undefined;this.interruptionVerification=undefined;this.nextInterruptionVerification=0;this.nextVerification=0;if(this.pending!==undefined)this.clock.cancel(this.pending);this.pending=undefined;this.lastRender=-Infinity;}
   dispose(){streamMemory.sample('end',()=>({bindingId:this.record.request.id,threadId:this.record.request.threadId,messageCount:this.state.messages.length,activityCount:this.state.activities.length}));this.stopped=true;this.suspend();this.state={messages:[],activities:[]};this.prose=[];this.turnIds=[];this.follows=[];this.incoming=[];this.verifiedInterruptions.clear();this.record={...this.record,request:{...this.record.request,localResume:undefined},state:undefined};streamMemory.sample('dispose',()=>({bindingId:this.record.request.id,messageCount:0,activityCount:0}));}
 }

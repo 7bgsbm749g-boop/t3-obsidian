@@ -7,7 +7,7 @@ export function identityPathForSettings(settingsPath:string):string|undefined{
   return vaultIdentityPath(configDir);
 }
 export function readVaultIdentityRecord(contents:string):string|undefined{
-  try{const record=parseJsonRecord(contents);return record?.version===1&&typeof record.vaultId==='string'&&record.vaultId.length>0&&record.vaultId.length<=512?record.vaultId:undefined;}catch{return undefined;}
+  try{const record=parseJsonRecord(contents);return record.version===1&&typeof record.vaultId==='string'&&record.vaultId.length>0&&record.vaultId.length<=512?record.vaultId:undefined;}catch{return undefined;}
 }
 interface VaultIdentityFiles {
   exists(path:string):Promise<boolean>;

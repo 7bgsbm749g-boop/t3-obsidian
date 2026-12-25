@@ -5,7 +5,7 @@ import {webcrypto,createHash} from 'node:crypto';
 import {proofKey,proof,thumbprint} from '../src/connection/dpop';
 import {connectMachine} from '../src/connection/cloud';
 import {readDirect} from '../src/connection/direct';
-import {PLUGIN_PERMISSIONS,PLUGIN_SCOPE,AGENT_SETUP_PERMISSIONS} from '../src/connection/environment-permissions';
+import {PLUGIN_PERMISSIONS,AGENT_SETUP_PERMISSIONS} from '../src/connection/environment-permissions';
 globalThis.indexedDB=indexedDB;
 Object.defineProperty(globalThis,'crypto',{value:webcrypto,configurable:true});
 const response=(d:any)=>new Response(JSON.stringify(d));
@@ -29,7 +29,7 @@ test('account connects without pairing codes and uses scoped DPoP for subsequent
   if(url.endsWith('/dpop-token')){const f=new URLSearchParams(o.body);assert.equal(f.get('subject_token'),a.accessToken);assert.equal(f.get('scope'),'environment:connect');assert.ok(o.headers.DPoP);return response({token_type:'DPoP',access_token:'relay-secret',scope:'environment:connect'});}
   if(url.endsWith('/connect')){assert.equal(o.headers.Authorization,'DPoP relay-secret');assert.equal(JSON.parse(o.body).clientProofKeyThumbprint,await thumbprint(await proofKey('connect')));return response({environmentId:'env',endpoint:{httpBaseUrl:m.url},credential:'bootstrap-secret'});}
   if(url.endsWith('/environment')){assert.equal(o.headers?.Authorization,undefined);return response({environmentId:'env',label:'Computer',orchestrationProtocolVersion:2});}
-  if(url.endsWith('/oauth/token')){const f=new URLSearchParams(o.body);assert.equal(f.get('subject_token'),'bootstrap-secret');assert.equal(f.get('scope'),PLUGIN_SCOPE);assert.ok(o.headers.DPoP);return response({token_type:'DPoP',access_token:'env-secret',expires_in:600,scope:PLUGIN_SCOPE});}
+  if(url.endsWith('/oauth/token')){const f=new URLSearchParams(o.body);assert.equal(f.get('subject_token'),'bootstrap-secret');assert.equal(f.get('scope'),PLUGIN_PERMISSIONS.join(' '));assert.ok(o.headers.DPoP);return response({token_type:'DPoP',access_token:'env-secret',expires_in:600,scope:PLUGIN_PERMISSIONS.join(' ')});}
   assert.equal(o.headers.Authorization,'DPoP env-secret');assert.ok(o.headers.DPoP);return response({projects:[]});
  };
  const s=await connectMachine(a,m,'connect',mock as any);assert.equal(s.dpopKeyId,'connect');assert.deepEqual(s.permissions,PLUGIN_PERMISSIONS);

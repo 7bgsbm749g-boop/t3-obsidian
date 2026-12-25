@@ -3,7 +3,6 @@ import type {ThreadStreamItem} from '../connection/thread-events';
 import {scheduleTimeout,cancelTimeout} from '../shared/clock';
 import {logEvent,logFailure} from '../app/diagnostics';
 import {streamMemory} from '../app/stream-memory-diagnostics';
-import {responseTooLarge} from '../connection/t3-response-limits';
 import {applyThreadItem} from './inline-thread';
 import {isRecord} from '../shared/values';
 import {contentHash} from '../responses/completion';
@@ -30,7 +29,7 @@ function threadFingerprint(state:ReturnType<typeof replayState>){
 
 type Watch=typeof watchThread;
 type Reader={callbacks:ThreadStreamCallbacks;targets?:()=>InlineHistoryTargets;replay?:Parameters<Watch>[5];completed:boolean;priority:()=>number};
-type Source={acknowledgement?:string;key:string;threadId:string;access:Parameters<Watch>[1];readers:Set<Reader>;watch?:ReturnType<Watch>;snapshot?:ThreadStreamItem;events:ThreadStreamItem[];characters:number;comparison?:string;comparisonDirty?:boolean;slot?:()=>void;refresh?:Promise<void>;started:boolean;retry?:ReturnType<typeof scheduleTimeout>;attempt?:number;refreshAgain?:boolean;controller?:AbortController;freshAt:number;sequence:number;retryAt:number;readAt?:number;expire?:()=>void;refreshWanted?:boolean;recovery?:boolean;fatal?:boolean};
+type Source={acknowledgement?:string;key:string;threadId:string;access:Parameters<Watch>[1];readers:Set<Reader>;watch?:ReturnType<Watch>;snapshot?:ThreadStreamItem;events:ThreadStreamItem[];characters:number;comparison?:string;comparisonDirty?:boolean;slot?:()=>void;refresh?:Promise<void>;started:boolean;retry?:ReturnType<typeof scheduleTimeout>;attempt?:number;refreshAgain?:boolean;controller?:AbortController;freshAt:number;sequence:number;retryAt:number;readAt?:number;expire?:()=>void;refreshWanted?:boolean;recovery?:boolean};
 
 /** One source connection per authenticated environment/project/thread. Each
  * consumer still owns its exact run binding, projection and final save. */
@@ -78,7 +77,7 @@ export class SharedThreadStreams {
         if(current.readers.has(reader))this.refresh(current,true);
       });
       return {refresh:(_read=true,accepted)=>{
-        if(this.stopped||!current.readers.has(reader)||current.fatal)return;
+        if(this.stopped||!current.readers.has(reader))return;
         if(accepted&&current.acknowledgement===accepted)return;
         current.acknowledgement=accepted;
         current.retryAt=0;current.attempt=0;
@@ -129,8 +128,8 @@ export class SharedThreadStreams {
     source.comparison=threadFingerprint(state);source.comparisonDirty=(state.sequence??0)<source.sequence;
     source.snapshot=undefined;source.events=[];source.characters=0;
   }
-  private issue(source:Source,error:Error,fatal=false){
-    for(const reader of [...source.readers])try{if(fatal)reader.callbacks.failure?.(error);else reader.callbacks.reconnecting(error);}catch(failure){logFailure('response.render.failed',failure,{threadId:source.threadId});}
+  private issue(source:Source,error:Error){
+    for(const reader of [...source.readers])try{reader.callbacks.reconnecting(error);}catch(failure){logFailure('response.render.failed',failure,{threadId:source.threadId});}
   }
   /** Foreground events and the existing response tick share one bounded read
    * per source. Socket pings do not certify that transcript data is current. */
@@ -138,7 +137,7 @@ export class SharedThreadStreams {
     if(this.stopped)return;
     for(const source of this.sources.values()){
       if(source.readAt!==undefined&&this.now()-source.readAt>=30_000)source.expire?.();
-      if(!source.watch||source.fatal||source.retryAt>this.now())continue;
+      if(!source.watch||source.retryAt>this.now())continue;
       // Enqueue the entire eligible set before assigning the limited slots so
       // a later visible source can precede earlier background sources.
       if(foreground||this.now()-source.freshAt>=10_000){source.recovery=true;if(!source.refresh)source.refreshWanted=true;}
@@ -146,7 +145,7 @@ export class SharedThreadStreams {
     this.drainRefresh();
   }
   private refresh(source:Source,again=false){
-    if(!source.readers.size||this.stopped||source.fatal)return;
+    if(!source.readers.size||this.stopped)return;
     if(source.refresh){if(again)source.refreshAgain=true;return;}
     source.refreshWanted=true;this.drainRefresh();
   }
@@ -179,10 +178,8 @@ export class SharedThreadStreams {
     const controller=source.controller=new AbortController();
     source.expire=()=>controller.abort();
     const read=source.access().then(async access=>{
-      try{
-        if(controller.signal.aborted)throw Error('T3 response recovery read was cancelled.');
-        return await readInlineSnapshot({...access,api:(path,payload,options)=>access.api(path,payload,{...options,signal:controller.signal})},source.threadId,undefined,()=>this.targets(source));
-      }finally{await access.close?.();}
+      if(controller.signal.aborted)throw Error('T3 response recovery read was cancelled.');
+      return await readInlineSnapshot({...access,api:(path,payload,options)=>access.api(path,payload,{...options,signal:controller.signal})},source.threadId,undefined,()=>this.targets(source));
     });
     const work=read.then(snapshot=>{
       if(controller.signal.aborted)throw Error('T3 response recovery read was cancelled.');
@@ -196,7 +193,6 @@ export class SharedThreadStreams {
       }
     }).catch(error=>{
       source.slot?.();if(!source.readers.size||this.stopped)return;
-      if(responseTooLarge(error)){source.fatal=true;this.issue(source,error as Error,true);return;}
       this.issue(source,error instanceof Error?error:Error(String(error)));
       const delay=Math.min(30_000,(source.watch?5000:1000)*2**Math.min(source.attempt??0,5));source.attempt=(source.attempt??0)+1;
       source.retryAt=this.now()+delay;
@@ -225,7 +221,6 @@ export class SharedThreadStreams {
       source.watch=this.watch(source.threadId,source.access,{
         item:item=>this.deliver(source,item),
         reconnecting:error=>{source.slot?.();this.issue(source,error);},
-        failure:error=>{source.slot?.();this.issue(source,error,true);},
       },undefined,()=>this.targets(source),{
         afterSequence:()=>Math.min(...[...source.readers].map(reader=>reader.replay?.afterSequence()??0)),
         pollImmediately:true,jitter:true,

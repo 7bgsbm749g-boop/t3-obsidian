@@ -50,8 +50,8 @@ class Socket {
 
 test('native shell events trigger terminal checks without periodic reads and reconnect to a fresh snapshot',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
-  const sockets:Socket[]=[],changes:Array<string|undefined>=[],paths:string[]=[];let releases=0;
-  const access=async():Promise<ThreadAccess>=>({origin:'https://fixture',api:async path=>{paths.push(path);return {ticket:'fixture'};},close:()=>{releases++;}});
+  const sockets:Socket[]=[],changes:Array<string|undefined>=[],paths:string[]=[];
+  const access=async():Promise<ThreadAccess>=>({origin:'https://fixture',api:async path=>{paths.push(path);return {ticket:'fixture'};}});
   const watch=watchSettlementShell(access,id=>changes.push(id),()=>{const socket=new Socket();sockets.push(socket);return socket as unknown as WebSocket;});
   try{
     await drain();sockets[0].onopen?.();assert.equal(sockets[0].sent[0].tag,'orchestration.subscribeShell');
@@ -59,14 +59,14 @@ test('native shell events trigger terminal checks without periodic reads and rec
     for(let i=0;i<10;i++)sockets[0].chunk([{kind:'thread.updated',thread:{id:'thread',status:'running'}}]);assert.equal(changes.length,1,'streaming does not cause canonical checks');
     sockets[0].chunk([{kind:'thread.updated',thread:{id:'thread',status:'completed'}},{kind:'thread.updated',thread:{id:'thread',status:'failed'}},{kind:'thread.removed',threadId:'removed'}]);assert.deepEqual(changes,[undefined,'thread','thread','removed']);
     t.mock.timers.tick(60_000);await drain();assert.deepEqual(paths,['/api/auth/websocket-ticket']);assert.equal(sockets.length,1);
-    sockets[0].onerror?.();assert.equal(sockets[0].closed,true);assert.equal(releases,1);t.mock.timers.tick(1000);await drain();assert.equal(sockets.length,2);
+    sockets[0].onerror?.();assert.equal(sockets[0].closed,true);t.mock.timers.tick(1000);await drain();assert.equal(sockets.length,2);
     sockets[1].onopen?.();sockets[1].chunk([{kind:'snapshot',snapshot:{threads:[]}}]);assert.equal(changes.at(-1),undefined);
-    watch.stop();sockets[1].chunk([{kind:'thread.removed',threadId:'late'}]);t.mock.timers.tick(60_000);await drain();assert.equal(sockets.length,2);assert.equal(releases,2);assert.notEqual(changes.at(-1),'late');
+    watch.stop();sockets[1].chunk([{kind:'thread.removed',threadId:'late'}]);t.mock.timers.tick(60_000);await drain();assert.equal(sockets.length,2);assert.notEqual(changes.at(-1),'late');
   }finally{watch.stop();t.mock.timers.reset();}
 });
 
-test('stopping during authentication closes late access without creating a socket',async()=>{
-  let resolve!:(access:ThreadAccess)=>void,releases=0,sockets=0;
+test('stopping during authentication creates no socket',async()=>{
+  let resolve!:(access:ThreadAccess)=>void,sockets=0;
   const watch=watchSettlementShell(()=>new Promise<ThreadAccess>(done=>{resolve=done;}),()=>assert.fail('late event'),()=>{sockets++;return new Socket() as unknown as WebSocket;});
-  watch.stop();resolve({origin:'https://fixture',api:async()=>({}),close:()=>{releases++;}});await drain();assert.equal(releases,1);assert.equal(sockets,0);
+  watch.stop();resolve({origin:'https://fixture',api:async()=>({})});await drain();assert.equal(sockets,0);
 });

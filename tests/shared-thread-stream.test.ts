@@ -2,7 +2,6 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {SharedThreadStreams} from '../src/conversations/shared-thread-stream';
 import type {watchThread,ThreadAccess} from '../src/conversations/thread-stream';
-import {T3ResponseTooLargeError} from '../src/connection/t3-response-limits';
 
 const drain=async()=>{for(let n=0;n<12;n++)await Promise.resolve();};
 function fixture(limit=2){
@@ -57,11 +56,6 @@ test('completed shared hints use one canonical read and never open a live socket
   const access=async()=>({origin:'https://synthetic.invalid',api:async()=>{reads++;return {thread:{id:'thread',projectId:'project',messages:[],activities:[]},snapshotSequence:1};}}) as ThreadAccess;
   for(let n=0;n<12;n++)h.pool.forSource('done',true)('thread',access,{item:()=>{},reconnecting:()=>{}},undefined,()=>({messageIds:[],turnIds:[]}));
   await drain();assert.equal(h.starts.length,0);assert.equal(reads,1);assert.equal(h.pool.status().opening,0);h.pool.dispose();
-});
-test('an oversized completed read reports its specific failure without a reconnect loop',async()=>{
-  const h=fixture(),failures:unknown[]=[],reconnecting:unknown[]=[];
-  h.pool.forSource('too-large',true)('thread',async()=>({origin:'https://synthetic.invalid',api:async()=>{throw new T3ResponseTooLargeError();}}),{item:()=>{},reconnecting:error=>reconnecting.push(error),failure:error=>failures.push(error)});
-  await drain();assert.equal(failures.length,1);assert.equal(reconnecting.length,0);assert.equal(h.pool.status().retryTimers,0);assert.equal(h.pool.status().opening,0);h.pool.dispose();
 });
 test('a live reader can join a pending completed read without leaking a startup slot',async()=>{
   const h=fixture();let resolve!:(value:unknown)=>void;

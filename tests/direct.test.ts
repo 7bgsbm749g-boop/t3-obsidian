@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {pair, pairingInput,sendDirect,readDirect,commandId,jsonHttp} from '../src/connection/direct';
 import type {Request} from '../src/app/bridge';
 import {modelConfig,settingsSocket} from './rpc-fixture';
-import {PLUGIN_PERMISSIONS,PLUGIN_SCOPE,AGENT_SETUP_PERMISSIONS} from '../src/connection/environment-permissions';
+import {expectRecord} from './wire-fixture';
+import {PLUGIN_PERMISSIONS,AGENT_SETUP_PERMISSIONS} from '../src/connection/environment-permissions';
 import {noteThreadTitle} from '../src/conversations/thread-title';
 import {obsidianFooter} from '../src/notes/obsidian-prompt';
 const eid='environment';const url='https://t3.example';const now=Date.now();
@@ -32,10 +33,10 @@ test('pairing parses native and hosted links without leaking secrets into endpoi
 });
 test('pairing exchanges code once for scoped device credentials, no cookies or redirects',async()=>{
  const calls:any[]=[];
- const fetcher=async(u:any,o:any)=>{calls.push({u,o});assert.equal(o.redirect,'error');assert.equal(o.credentials,'omit');return response(calls.length===1?descriptor:{token_type:'Bearer',access_token:'new-token',expires_in:3600,scope:PLUGIN_SCOPE});};
+ const fetcher=async(u:any,o:any)=>{calls.push({u,o});assert.equal(o.redirect,'error');assert.equal(o.credentials,'omit');return response(calls.length===1?descriptor:{token_type:'Bearer',access_token:'new-token',expires_in:3600,scope:PLUGIN_PERMISSIONS.join(' ')});};
  const result=await pair(url+'/pair#token=secret-code','',fetcher as any);
  assert.equal(calls[0].u,url+'/.well-known/t3/environment');assert.equal(calls[1].u,url+'/oauth/token');assert.equal(new URLSearchParams(calls[1].o.body).get('subject_token'),'secret-code');assert.equal(result.session.token,'new-token');assert.ok(!JSON.stringify(result).includes('secret-code'));
- assert.equal(new URLSearchParams(calls[1].o.body).get('scope'),PLUGIN_SCOPE);assert.deepEqual(result.session.permissions,PLUGIN_PERMISSIONS);
+ assert.equal(new URLSearchParams(calls[1].o.body).get('scope'),PLUGIN_PERMISSIONS.join(' '));assert.deepEqual(result.session.permissions,PLUGIN_PERMISSIONS);
 });
 for(const missing of ['filesystem:read','filesystem:write'])test(`pairing refuses a partial grant without ${missing}`,async()=>{
  const fetcher=async(u:any)=>response(u.endsWith('/environment')?descriptor:{token_type:'Bearer',access_token:'partial-token',expires_in:600,scope:PLUGIN_PERMISSIONS.filter(p=>p!==missing).join(' ')});
@@ -136,7 +137,7 @@ test('control reads reuse verified credential access but fetch fresh state and f
  const fetcher=async(u:any,o:any)=>{if(u.endsWith('/environment')){descriptors++;return response(descriptor);}assert.ok(u.endsWith('/bounded?compactTurnItems=1'));snapshots++;return response({thread:{id:'thread',projectId:'p',title:'Revision '+snapshots}});};
  const first=await readDirect(c,['read','thread'],session,fetcher as any,{control:true});
  const second=await readDirect(c,['read','thread'],session,fetcher as any,{control:true});
- assert.equal(descriptors,1);assert.equal(snapshots,2);assert.notEqual(first.title,second.title);
+ assert.equal(descriptors,1);assert.equal(snapshots,2);assert.notEqual(expectRecord(first).title,expectRecord(second).title);
  await readDirect(c,['read','thread'],{...session,token:'renewed-token'},fetcher as any,{control:true});assert.equal(descriptors,2);
  await readDirect(c,['read','thread'],{...session,accountId:'different-account'},fetcher as any,{control:true});assert.equal(descriptors,3);
 });
@@ -154,7 +155,7 @@ test('cancelling one shared descriptor waiter does not cancel another reader',as
  const a=new AbortController(),b=new AbortController();
  const first=readDirect(c,['read','thread'],session,fetcher,{control:true,signal:a.signal});
  const second=readDirect(c,['read','thread'],session,fetcher,{control:true,signal:b.signal});
- a.abort(Error('first closed'));await assert.rejects(first,/first closed/);assert.equal(descriptorSignal?.aborted,false);release();assert.equal((await second).id,'thread');assert.equal(descriptors,1);
+ a.abort(Error('first closed'));await assert.rejects(first,/first closed/);assert.equal(descriptorSignal?.aborted,false);release();assert.equal(expectRecord(await second).id,'thread');assert.equal(descriptors,1);
 });
 
 test('existing-thread sends preserve conversation settings and retry one immutable message without creating a thread',async(t)=>{

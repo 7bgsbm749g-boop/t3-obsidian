@@ -5,7 +5,7 @@ import {ComposerModelPicker} from './composer-model-picker';
 import {clockForDocument,type TimerHandle} from '../shared/clock';
 import {renderProviderIcon} from './provider-icons';
 
-export interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>}
+interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>}
 interface SpeechResult {results:ArrayLike<ArrayLike<{transcript:string}>>}
 interface Speech {interimResults:boolean;onresult:((event:SpeechResult)=>void)|null;onend:(()=>void)|null;onerror:(()=>void)|null;start():void;abort():void}
 export class ChatComposer extends Component {

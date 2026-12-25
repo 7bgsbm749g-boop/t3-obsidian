@@ -168,8 +168,9 @@ test('direct pairing works in mobile bundle, keeps sessions local, and never rep
  assert.equal((localValues.get(`t3-send-failures-v1:${q.settings.vaultId}`) as any[]).at(-1).delivery,'not-started');
 });
 
-test('mobile OAuth sign-in discovers machines, persists credentials locally and ignores a cancelled response',async()=>{
- let local:any={};const shared:any[]=[];const timers=new Map<number,{fn:()=>any;delay:number}>();let next=1;let tokenReply:((r:Response)=>void)|undefined;let delayToken=false;
+test('a saved mobile account discovers machines, persists credentials locally and ignores a cancelled response',async()=>{
+ const expired=()=>({accessToken:'oauth-expired',refreshToken:'refresh-old',expiresAt:0,identity:'T3 account'});
+ let local:any={cloudAccount:expired()};const shared:any[]=[];let next=1;let tokenReply:((r:Response)=>void)|undefined;let delayToken=false;
  class Base{};class Plugin{
   app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,v:any)=>{local=v;},workspace:{onLayoutReady:()=>{},on:()=>{}}};
   async loadData(){return {}; }async saveData(d:any){shared.push(d);}addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
@@ -179,14 +180,12 @@ test('mobile OAuth sign-in discovers machines, persists credentials locally and 
  const token=()=>result({access_token:'oauth-private',refresh_token:'refresh-private',expires_in:3600,token_type:'Bearer'});
  const fetcher=async(url:string,o:any)=>{
   assert.equal(o.credentials,'omit');assert.equal(o.redirect,'error');
-  if(url.endsWith('/device_authorization'))return result({device_code:'device-private',user_code:'ABCD',verification_uri:'https://accounts.t3.codes/device',expires_in:600,interval:5});
   if(url.endsWith('/oauth/token'))return delayToken?new Promise<Response>(r=>tokenReply=r):token();
   assert.ok(url.endsWith('/v1/environments'));assert.equal(o.headers.Authorization,'Bearer oauth-private');return result({environments:[{environmentId:'env',label:'Laptop',endpoint:{httpBaseUrl:'https://t3.example'}}]});
  };
- const module={exports:{} as any};runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},fetch:fetcher,WebSocket:settingsSocket(),AbortController,URLSearchParams,URL,TextEncoder,TextDecoder,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout:(fn:()=>any,delay:number)=>{const id=next++;timers.set(id,{fn,delay});return id;},clearTimeout:(id:number)=>timers.delete(id),console},{timeout:5000});
- const p=new module.exports.default();await p.onload();let pollWork:Promise<void>|undefined;const runPoll=p.pollCloudLogin.bind(p);p.pollCloudLogin=(...args:unknown[])=>{pollWork=runPoll(...args);return pollWork;};await p.startCloudLogin();assert.equal(p.cloudLogin.userCode,'ABCD');assert.equal(local.cloudAccount,null);p.cloudLogin.nextPollAt=0;
- let poll=[...timers].find(([,t])=>t.delay<30000)!;timers.delete(poll[0]);await poll[1].fn();await pollWork;assert.equal(p.cloudMachines[0].name,'Laptop');assert.equal(local.cloudAccount.refreshToken,'refresh-private');
- for(const d of shared)assert.ok(!JSON.stringify(d).match(/oauth-private|refresh-private|device-private/));
+ const module={exports:{} as any};runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},fetch:fetcher,WebSocket:settingsSocket(),AbortController,URLSearchParams,URL,TextEncoder,TextDecoder,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout:()=>next++,clearTimeout:()=>{},console},{timeout:5000});
+ const p=new module.exports.default();await p.onload();await p.refreshMachines();assert.equal(p.cloudMachines[0].name,'Laptop');assert.equal(local.cloudAccount.refreshToken,'refresh-private');
+ for(const d of shared)assert.ok(!JSON.stringify(d).match(/oauth-private|refresh-private/));
  await p.signOutCloud();assert.equal(local.cloudAccount,null);assert.equal(p.cloudMachines.length,0);
- await p.startCloudLogin();p.cloudLogin.nextPollAt=0;delayToken=true;poll=[...timers].find(([,t])=>t.delay<30000)!;timers.delete(poll[0]);poll[1].fn();const pending=pollWork;await new Promise(r=>setImmediate(r));await p.signOutCloud();tokenReply!(token());await pending;assert.equal(p.cloudAccount,null);assert.equal(local.cloudAccount,null);p.onunload();
+ p.cloudAccount=expired();delayToken=true;const pending=p.refreshMachines();await new Promise(r=>setImmediate(r));await p.signOutCloud();tokenReply!(token());await pending;assert.equal(p.cloudAccount,null);assert.equal(local.cloudAccount,null);p.onunload();
 });

@@ -4,7 +4,7 @@ import type {VaultRemote} from './vault-connection';
 import {discoverVaultRoots} from './vault-connection';
 
 export interface VaultMachine {id:string;name:string;detail?:string;environmentId?:string}
-export interface VaultSetupHost {
+interface VaultSetupHost {
   vaultId:string;vaultName:string;settingsPath:string;
   machines():VaultMachine[];
   refresh():Promise<void>;
@@ -17,14 +17,14 @@ export class VaultSetupCancelled extends Error {constructor(){super('Vault setup
 export class VaultSetupModal extends Modal {
   private machineId='';private machine?:VaultMachine;private remote?:VaultRemote;
   private roots:string[]=[];private folder='~';private entries:{name:string;fullPath:string}[]=[];
-  private status='';private working=false;private ended=false;private generation=0;private completed=false;
+  private status='';private working=false;private ended=false;private generation=0;
   private resolve!:(host:VaultHost)=>void;private reject!:(error:Error)=>void;
   private readonly result=new Promise<VaultHost>((resolve,reject)=>{this.resolve=resolve;this.reject=reject;});
   constructor(app:App,private host:VaultSetupHost){super(app);}
   wait(){this.open();return this.result;}
   get isClosed(){return this.ended;}
   onOpen(){this.draw();}
-  onClose(){this.ended=true;this.generation++;this.remote?.close();this.contentEl.empty();if(!this.completed)this.reject(new VaultSetupCancelled());}
+  onClose(){this.ended=true;this.generation++;this.remote?.close();this.contentEl.empty();this.reject(new VaultSetupCancelled());}
   private draw(){
     if(this.ended)return;
     this.titleEl.setText(`Connect ${this.host.vaultName}`);this.contentEl.empty();
@@ -77,5 +77,5 @@ export class VaultSetupModal extends Modal {
     if(this.ended)return;
     const project=await this.host.link(machine,folder);if(!this.ended)this.finish(project);
   });}
-  private finish(host:VaultHost){this.completed=true;this.resolve(host);this.close();}
+  private finish(host:VaultHost){this.resolve(host);this.close();}
 }

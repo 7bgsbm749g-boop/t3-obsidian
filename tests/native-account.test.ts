@@ -56,12 +56,12 @@ test('account expiry is distinct from a temporary transport failure or a wrong v
 });
 
 test('native sign-in rejects unsupported factors, wrong codes, stale accounts and hostile error details',async()=>{
- await assert.rejects(beginEmailLogin('not-email'),/email address/);
+ await assert.rejects(beginEmailLogin('not-email',fetch),/email address/);
  let n=0;await assert.rejects(beginEmailLogin('user@example.com',(async()=>++n===1?reply({}):reply({id:'sign_1',supported_first_factors:[{strategy:'password'}]})) as any),/does not support/);
  const login={clientToken:'secret',signInId:'sign_1',email:'user@example.com',expiresAt:Date.now()+600000};
  await assert.rejects(verifyEmailLogin(login,'123456',(async()=>new Response(JSON.stringify({errors:[{code:'form_code_incorrect',message:'LEAK_SECRET'}]}),{status:422})) as any),e=>e instanceof Error&&/incorrect/.test(e.message)&&!e.message.includes('LEAK_SECRET'));
- await assert.rejects(verifyEmailLogin({...login,expiresAt:0},'123456'),/expired/);
- await assert.rejects(verifyEmailLogin(login,'abc'),/six-digit/);
+ await assert.rejects(verifyEmailLogin({...login,expiresAt:0},'123456',fetch),/expired/);
+ await assert.rejects(verifyEmailLogin(login,'abc',fetch),/six-digit/);
  const account={clientToken:'secret',sessionId:'sess_1',userId:'user_1',identity:'user@example.com'};
  await assert.rejects(nativeRelayAccount(account,async()=>{},(async()=>reply({sessions:[{...session,user:{id:'another-user'}}]})) as any),/expired/);
 });

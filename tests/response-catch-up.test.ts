@@ -76,19 +76,19 @@ async function pluginFixture(){
  plugin.settings={vaultId,responseBindings:data(binding('first'))};plugin.deviceInline={cachedResponse:()=>undefined};
  plugin.app={workspace:{getLeavesOfType:()=>[]},vault:{getFileByPath:()=>file,read:async()=>'User text with edits.'}};
  plugin.recoveryProject=async()=>({id:source.projectId});
- let closes=0;const reads:string[]=[],attached:string[]=[];
+ const reads:string[]=[],attached:string[]=[];
  const catalog=runs(),projection={thread:{id:source.threadId,projectId:source.projectId,title:'Canonical'},runs:catalog.slice().reverse().map(run=>({id:run.turnId,ordinal:run.turn!.ordinal,userMessageId:run.messageId,status:'completed',requestedAt:at})),messages:catalog.slice().reverse().map(run=>({id:run.messageId,role:'user',runId:run.turnId,text:run.prompt,streaming:false,createdAt:at})),turnItems:[]};
- plugin.inlineThreadAccess=async()=>({origin:'https://synthetic.invalid',api:async(route:string)=>{reads.push(route);return {snapshotSequence:1,hasMoreHistory:false,projection};},close:()=>{closes++;}});
+ plugin.inlineThreadAccess=async()=>({origin:'https://synthetic.invalid',api:async(route:string)=>{reads.push(route);return {snapshotSequence:1,hasMoreHistory:false,projection};}});
  plugin.attachImportRun=async(notePath:string,_project:any,_threadId:string,messageId:string,follow:boolean,insertion:any,index:any)=>{
   assert.equal(notePath,path);assert.equal(follow,false);assert.equal(insertion,undefined);assert.equal(index.length,3);assert.equal(plugin.busy,true);
   attached.push(messageId);const entry=binding(messageId);plugin.settings.responseBindings[entry.request.id]=entry;
   return {duplicate:false,following:false,saveState:'saved'};
  };
- return {plugin,file,notices,reads,attached,closes:()=>closes,catchUp:()=>plugin.catchUpResponses(file,plugin.noteCatchUpThreads(path))};
+ return {plugin,file,notices,reads,attached,catchUp:()=>plugin.catchUpResponses(file,plugin.noteCatchUpThreads(path))};
 }
 test('catch-up reads each thread once, imports chronologically without sending/following, and repeated catch-up is a no-op',async()=>{
- const h=await pluginFixture();await h.catchUp();assert.deepEqual(h.attached,['second','third']);assert.equal(h.closes(),1);assert.equal(h.plugin.busy,false);assert.match(h.notices.at(-1)!,/2 responses imported and saved/);
- await h.catchUp();assert.deepEqual(h.attached,['second','third']);assert.equal(h.closes(),2);assert.match(h.notices.at(-1)!,/up to date/);
+ const h=await pluginFixture();await h.catchUp();assert.deepEqual(h.attached,['second','third']);assert.equal(h.plugin.busy,false);assert.match(h.notices.at(-1)!,/2 responses imported and saved/);
+ await h.catchUp();assert.deepEqual(h.attached,['second','third']);assert.match(h.notices.at(-1)!,/up to date/);
 });
 test('catch-up stops on a pending save and reports it without importing later runs',async()=>{
  const h=await pluginFixture();h.plugin.attachImportRun=async(...args:any[])=>{h.attached.push(args[3]);return {saveState:'pending',pendingReason:'note-changed'};};

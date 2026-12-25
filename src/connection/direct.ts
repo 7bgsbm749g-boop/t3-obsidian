@@ -17,7 +17,7 @@ import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
 import {t3Api,abortableRead,requestAborted,type AbortableT3Api,type T3RequestOptions} from './t3-api';
 import {T3_PROTOCOL_VERSION,T3_PROTOCOL_HEADER} from './orchestration-v2';
 import type {ThreadAccess} from '../conversations/thread-stream';
-import type {SocketFactory,T3UnaryRpcOwner} from './t3-rpc';
+import type {T3UnaryRpcOwner} from './t3-rpc';
 import {PLUGIN_PERMISSIONS,hasPluginPermissions} from './environment-permissions';
 import {ensureNoProject} from '../projects/no-project';
 import {AUTO_THREAD_TITLE,promptThreadTitle} from '../conversations/thread-title';
@@ -26,16 +26,16 @@ import {isNoteFileAttachment} from './note-attachment';
 /** A list can be large and the connection slow, so its time has no limit while
  * data arrives. A machine that sends nothing must not hold up its readers. */
 const LIST_SILENCE_MS=60_000;
-export interface RemoteEnvironmentDescriptor extends Record<string,unknown>{environmentId:string;label:string;orchestrationProtocolVersion:2}
+interface RemoteEnvironmentDescriptor extends Record<string,unknown>{environmentId:string;label:string;orchestrationProtocolVersion:2}
 export interface PairedConnection {id:string;name:string;url:string;environmentId:string;managed?:boolean;routeKind?:'local'|'https'|'ssh'}
 export interface PairedSession {token:string;expiresAt:number;environmentId:string;url:string;dpopKeyId?:string;accountId?:string;permissions?:string[]}
-export interface DirectPlan {protocolVersion?:2;launch?:boolean;generateTitle?:boolean;workspaceStrategy?:import('../conversations/model-defaults').WorkspaceStrategy;hash:string;environmentId:string;phase:'prepared'|'created'|'started';create:CreateThreadCommand|null;turn:TurnStartCommand;observedActiveTurnId?:string;delivery?:InlineStartRequest}
+export interface DirectPlan {launch?:boolean;generateTitle?:boolean;workspaceStrategy?:import('../conversations/model-defaults').WorkspaceStrategy;hash:string;environmentId:string;phase:'prepared'|'created'|'started';create:CreateThreadCommand|null;turn:TurnStartCommand;observedActiveTurnId?:string;delivery?:InlineStartRequest}
 export type Fetcher=typeof fetch;
 const threadCatalogs=new WeakMap<Fetcher,ThreadCatalogCache>();
+export const loopbackHost=(host:string)=>['localhost','127.0.0.1','[::1]'].includes(host);
 export function endpoint(value:string):string {
  let u:URL;try{u=new URL(value.trim());}catch{throw Error('Enter a T3 HTTPS address or pairing link.');}
- const local=['localhost','127.0.0.1','[::1]'].includes(u.hostname);
- if((u.protocol!=='https:'&&!(u.protocol==='http:'&&local))||u.username||u.password||u.search||u.hash||!['','/'].includes(u.pathname))throw Error('Use a T3 HTTPS origin. HTTP is allowed only for localhost testing.');
+ if((u.protocol!=='https:'&&!(u.protocol==='http:'&&loopbackHost(u.hostname)))||u.username||u.password||u.search||u.hash||!['','/'].includes(u.pathname))throw Error('Use a T3 HTTPS origin. HTTP is allowed only for localhost testing.');
  return u.origin;
 }
 export function pairingInput(address:string,code=''):{url:string;code:string}{
@@ -69,12 +69,12 @@ export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher
    body=new TextDecoder('utf-8',{ignoreBOM:true}).decode(Buffer.concat(parts));}
   else body=await abortableRead(r.text(),controller.signal);
   try{return parseJson(body);}catch{throw Error('T3 returned an invalid response; response contents withheld.');}
- }catch(e){requestAborted(options.signal??undefined);if(e instanceof Error && (e.message.startsWith('T3 ')||e.message.startsWith('Use ')))throw e;throw Object.assign(Error('Cannot reach T3 directly. Check its public address, network access, and that T3 is running. Nothing is queued.'),{cause:e});}
+ }catch(e){requestAborted(options.signal??undefined);if(e instanceof Error&&e.message.startsWith('T3 '))throw e;throw Object.assign(Error('Cannot reach T3 directly. Check its public address, network access, and that T3 is running. Nothing is queued.'),{cause:e});}
  finally{cancelTimeout(silence);options.signal?.removeEventListener('abort',cancel);}
 }
 export async function descriptor(url:string,fetcher?:Fetcher,signal?:AbortSignal){
  const d=await jsonHttp(endpoint(url)+'/.well-known/t3/environment',{signal},fetcher);
- if(!isRecord(d)||typeof d.environmentId!=='string'||typeof d?.label!=='string')throw Error('This address is not a compatible T3 environment. Use its T3 pairing link.');
+ if(!isRecord(d)||typeof d.environmentId!=='string'||typeof d.label!=='string')throw Error('This address is not a compatible T3 environment. Use its T3 pairing link.');
  if(d.orchestrationProtocolVersion!==T3_PROTOCOL_VERSION)throw Error('Update this T3 machine to Orchestrator v2 before connecting.');
  return d as unknown as RemoteEnvironmentDescriptor;
 }
@@ -89,16 +89,19 @@ export async function pair(address:string,code:string,fetcher?:Fetcher,expectedE
  if(!permissions.every(scope=>granted.includes(scope)))throw Error('This pairing link does not permit MCP setup. Create a fresh T3 pairing link with agent configuration access, then reconnect this computer.');
  return {descriptor:d,session:{token:token.access_token,expiresAt:Date.now()+token.expires_in*1000,environmentId:d.environmentId,url:input.url,permissions:granted}};
 }
-export async function environmentApi(c:Connection,s:PairedSession|undefined,fetcher?:Fetcher,makeSocket?:SocketFactory,signal?:AbortSignal,unary?:T3UnaryRpcOwner){
- const url=endpoint(c.url||'');
+function requireSession(url:string,c:Connection,s:PairedSession|undefined):asserts s is PairedSession{
  if(!s||!s.token||s.url!==url||s.environmentId!==c.environmentId)throw Error('Pair this connection on this device first. Session credentials do not sync.');
  if(s.expiresAt<=Date.now()+5000)throw Error('T3 pairing session expired. Pair this device again using a fresh T3 link.');
+}
+export async function environmentApi(c:Connection,s:PairedSession|undefined,fetcher?:Fetcher,signal?:AbortSignal,unary?:T3UnaryRpcOwner){
+ const url=endpoint(c.url||'');
+ requireSession(url,c,s);
  s={...s,permissions:s.permissions?.slice()};
  const d=await descriptor(url,fetcher,signal);if(d.environmentId!==c.environmentId)throw Error('The address now points to a different T3 environment. Nothing was sent; add it as a new connection.');
  const key=s.dpopKeyId?await proofKey(s.dpopKeyId,false):undefined;
  const recentThreads=supportsRecentThreads(d);
  const api=t3Api(async(path:string,payload?:unknown,options?:T3RequestOptions)=>{requestAborted(options?.signal);if(!path.startsWith('/api/')||path.includes('..')||path.includes('\\'))throw Error('Invalid T3 API path.');const target=url+path;const method=payload===undefined?'GET':'POST';return jsonHttp(target,{method,signal:options?.signal,headers:{Authorization:(key?'DPoP ':'Bearer ')+s.token,'Content-Type':'application/json',[T3_PROTOCOL_HEADER]:String(T3_PROTOCOL_VERSION),...(key?{DPoP:await proof(key,method,target,s.token)}:{})},...(payload===undefined?{}:{body:JSON.stringify(payload)})},fetcher,options?.compactImport===true,payload===undefined&&(path===FULL_THREAD_LIST||path===RECENT_THREAD_LIST)?LIST_SILENCE_MS:undefined);
- },url,makeSocket,s.expiresAt-5000,unary,recentThreads);
+ },url,undefined,s.expiresAt-5000,unary,recentThreads);
  const transport=fetcher??browserFetch;let catalog=threadCatalogs.get(transport);if(!catalog){catalog=new ThreadCatalogCache();threadCatalogs.set(transport,catalog);}
  const identity=JSON.stringify([url,c.environmentId,s.token,s.expiresAt,s.dpopKeyId,s.accountId,s.permissions]),cache=catalog;
  const routed:import('./t3-rpc').T3Api=async(path,payload,options)=>{
@@ -127,15 +130,14 @@ const readApis=new WeakMap<Fetcher,Map<string,CachedReadApi>>();
 /** Only connection/detail caches are reused. Thread control state is always fetched. */
 async function readApi(c:Connection,s:PairedSession|undefined,fetcher:Fetcher,signal?:AbortSignal){
  requestAborted(signal);const url=endpoint(c.url||'');
- if(!s||!s.token||s.url!==url||s.environmentId!==c.environmentId)throw Error('Pair this connection on this device first. Session credentials do not sync.');
- if(s.expiresAt<=Date.now()+5000)throw Error('T3 pairing session expired. Pair this device again using a fresh T3 link.');
+ requireSession(url,c,s);
  let cache=readApis.get(fetcher);if(!cache){cache=new Map();readApis.set(fetcher,cache);}
  const identity=JSON.stringify([url,c.environmentId,c.connectionId,s.token,s.expiresAt,s.dpopKeyId,s.accountId,s.permissions]);
  let entry=cache.get(identity);
  if(entry&&entry.expires<=Date.now()){cache.delete(identity);entry=undefined;}
  if(!entry){
   const controller=new AbortController();
-  const selected:CachedReadApi={controller,users:0,settled:false,expires:Math.min(Date.now()+30_000,s.expiresAt-5000),work:environmentApi(c,{...s},fetcher,undefined,controller.signal).then(api=>{selected.settled=true;return api;},error=>{selected.settled=true;if(cache.get(identity)===selected)cache.delete(identity);throw error;})};entry=selected;cache.set(identity,entry);
+  const selected:CachedReadApi={controller,users:0,settled:false,expires:Math.min(Date.now()+30_000,s.expiresAt-5000),work:environmentApi(c,s,fetcher,controller.signal).then(api=>{selected.settled=true;return api;},error=>{selected.settled=true;if(cache.get(identity)===selected)cache.delete(identity);throw error;})};entry=selected;cache.set(identity,entry);
   while(cache.size>16)cache.delete(cache.keys().next().value!);
  }
  entry.users++;
@@ -143,9 +145,7 @@ async function readApi(c:Connection,s:PairedSession|undefined,fetcher:Fetcher,si
  finally{if(--entry.users===0&&!entry.settled){entry.controller.abort();if(cache.get(identity)===entry)cache.delete(identity);}}
 }
 export interface DirectReadOptions extends T3RequestOptions {control?:boolean;access?:ThreadAccess}
-export function readDirect(c:Connection,args:['read',string],s?:PairedSession,fetcher?:Fetcher,options?:DirectReadOptions):Promise<import('./wire-readers').ThreadMetadata>;
-export function readDirect(c:Connection,args:string[],s?:PairedSession,fetcher?:Fetcher,options?:DirectReadOptions):Promise<unknown>;
-export async function readDirect(c:Connection,args:string[],s?:PairedSession,fetcher:Fetcher=browserFetch,options:DirectReadOptions={}){
+export async function readDirect(c:Connection,args:string[],s?:PairedSession,fetcher:Fetcher=browserFetch,options:DirectReadOptions={}):Promise<unknown>{
  const access=options.access?{api:options.access.api,origin:options.access.origin,invalidate:()=>{}}:{...await readApi(c,s,fetcher,options.signal),origin:endpoint(c.url||'')},api=(path:string)=>access.api('/api/orchestration/'+path,undefined,options);
  try{
  if(args[0]==='no-project'&&args.length===1)return await ensureNoProject(access.api);
@@ -185,7 +185,7 @@ export async function sendDirect(r:Request,s:PairedSession|undefined,save:()=>Pr
    if(r.inlineSteering?.activeTurnId&&!responseOwnsActiveTurn(thread,{turnId:r.inlineSteering.activeTurnId}))throw Error('This response no longer owns the active turn. Reopen the chooser before sending.');
    if(r.jobOptions?.modelSelection)turn.modelSelection=structuredClone(r.jobOptions.modelSelection);
    if(r.jobOptions?.interactionMode)turn.interactionMode=r.jobOptions.interactionMode;
-   r.directPlan={protocolVersion:2,hash,environmentId:r.connection.environmentId!,phase:'created',create:null,turn,...(thread.session?.status==='running'&&thread.session.activeTurnId?{observedActiveTurnId:thread.session.activeTurnId}:{})};
+   r.directPlan={hash,environmentId:r.connection.environmentId!,phase:'created',create:null,turn,...(thread.session?.status==='running'&&thread.session.activeTurnId?{observedActiveTurnId:thread.session.activeTurnId}:{})};
   }else{
   const project=r.project;
   // Speculative reads can fail before the dispatch connection recovers.
@@ -195,12 +195,12 @@ export async function sendDirect(r:Request,s:PairedSession|undefined,save:()=>Pr
   const {workspaceStrategy,...accessDefaults}=defaults;
   const common={threadId:commandId(r.id,'thread'),...accessDefaults,...(r.jobOptions?.modelSelection?{modelSelection:structuredClone(r.jobOptions.modelSelection)}:{}),interactionMode:r.jobOptions?.interactionMode??'default',createdAt:new Date().toISOString()};
   const generateTitle=r.title===AUTO_THREAD_TITLE,title=generateTitle?promptThreadTitle(r.prompt,r.attachments):r.title;
-  r.directPlan={protocolVersion:2,...(generateTitle||workspaceStrategy?.type==='worktree'?{launch:true,generateTitle,workspaceStrategy}:{}),hash,environmentId:r.connection.environmentId!,phase:'prepared',create:{...common,type:'thread.create',commandId:commandId(r.id,'create'),projectId:project.id,title,branch:null,worktreePath:null},turn:{...common,type:'thread.turn.start',commandId:commandId(r.id,'turn'),message:{messageId:commandId(r.id,'message'),role:'user',text:r.prompt,attachments:r.attachments??[],...(r.context?{context:r.context}:{})}}};
+  r.directPlan={...(generateTitle||workspaceStrategy?.type==='worktree'?{launch:true,generateTitle,workspaceStrategy}:{}),hash,environmentId:r.connection.environmentId!,phase:'prepared',create:{...common,type:'thread.create',commandId:commandId(r.id,'create'),projectId:project.id,title,branch:null,worktreePath:null},turn:{...common,type:'thread.turn.start',commandId:commandId(r.id,'turn'),message:{messageId:commandId(r.id,'message'),role:'user',text:r.prompt,attachments:r.attachments??[],...(r.context?{context:r.context}:{})}}};
   }
  }
  // Persist the complete commands before their first attempt AND on every retry.
  // A lost reply can only replay the same commands, including timestamps/model.
- await save();const plan=r.directPlan;if(!plan)throw Error('The saved T3 request plan is missing. Nothing was sent.');
+ await save();const plan=r.directPlan;
  // V2 generates automatic titles only when launch receives the first message.
  // Persist the choice so old pending plans retain their original command path.
  if(plan.phase==='prepared'&&plan.launch){
@@ -210,8 +210,8 @@ export async function sendDirect(r:Request,s:PairedSession|undefined,save:()=>Pr
   await environment('/api/orchestration/launch',{commandId,threadId,projectId,title,generateTitle:plan.generateTitle??true,modelSelection,runtimeMode,interactionMode,creationSource:'web',workspaceStrategy:plan.workspaceStrategy??{type:'root'},initialMessage:{messageId,text,attachments,...(context?{context}:{})}},requestOptions);
   plan.phase='started';await save();
  }
- if(plan.phase==='prepared'){await api('dispatch',{...plan.create,...(plan.protocolVersion===2?{}:{__legacyV1:true})});plan.phase='created';await save();}
+ if(plan.phase==='prepared'){await api('dispatch',plan.create);plan.phase='created';await save();}
  if(plan.phase==='created'&&!plan.create&&r.jobOptions?.interactionMode&&plan.turn.interactionMode)await api('dispatch',{type:'thread.interaction-mode.set',commandId:commandId(r.id,'interaction-mode'),threadId:plan.turn.threadId,interactionMode:plan.turn.interactionMode});
- if(plan.phase==='created'){const acknowledged=await api('dispatch',{...plan.turn,...(plan.protocolVersion===2?{}:{__legacyV1:true})});if(isRecord(acknowledged)&&typeof acknowledged.sequence==='number'&&Number.isSafeInteger(acknowledged.sequence)&&acknowledged.sequence>=0)plan.delivery={messageId:plan.turn.message.messageId,requestedAt:plan.turn.createdAt,sequence:acknowledged.sequence,activeTurnId:plan.observedActiveTurnId};plan.phase='started';await save();}
+ if(plan.phase==='created'){const acknowledged=await api('dispatch',plan.turn);if(isRecord(acknowledged)&&typeof acknowledged.sequence==='number'&&Number.isSafeInteger(acknowledged.sequence)&&acknowledged.sequence>=0)plan.delivery={messageId:plan.turn.message.messageId,requestedAt:plan.turn.createdAt,sequence:acknowledged.sequence,activeTurnId:plan.observedActiveTurnId};plan.phase='started';await save();}
  return {threadId:plan.turn.threadId,phase:'started' as const};
 }

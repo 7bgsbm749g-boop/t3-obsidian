@@ -7,8 +7,8 @@ interface CachedPage {version:1;identity:string;html:string;hash:string;bytes:nu
 export interface HtmlResultStorage {read(key:string):Promise<unknown>;write(key:string,value:unknown):Promise<void>}
 export interface HtmlResultDownload {status:number;mimeType:string;bytes:ArrayBuffer}
 export const HTML_CACHE_MAX_BYTES=100*1024*1024,HTML_CACHE_MAX_ENTRIES=64;
-export type HtmlResultFailureCode='unavailable'|'closed'|'sign-in'|'connection'|'verification'|'invalid-url'|'http'|'mime'|'size'|'encoding'|'cache-read'|'cache-write'|'close';
-export type HtmlResultStage='reference'|'cache'|'access'|'verification'|'url'|'download'|'close';
+export type HtmlResultFailureCode='unavailable'|'closed'|'sign-in'|'connection'|'verification'|'invalid-url'|'http'|'mime'|'size'|'encoding'|'cache-read'|'cache-write';
+export type HtmlResultStage='reference'|'cache'|'access'|'verification'|'url'|'download';
 export interface HtmlResultDiagnostic {code:HtmlResultFailureCode;stage:HtmlResultStage;status?:number}
 export interface HtmlResultStoreOptions {
   /** Recognize the host's typed sign-in error without copying its message. */
@@ -24,7 +24,7 @@ const messages:Record<HtmlResultFailureCode,string>={
   'invalid-url':'T3 returned an invalid HTML attachment URL.',
   http:'The HTML attachment could not be loaded.',mime:'The attachment is not an HTML page.',
   size:'The HTML attachment is empty or exceeds the size limit.',encoding:'The HTML attachment has invalid UTF-8 text.',
-  'cache-read':'The device HTML cache could not be read.','cache-write':'The device HTML cache could not be saved.',close:'The HTML connection could not be closed.',
+  'cache-read':'The device HTML cache could not be read.','cache-write':'The device HTML cache could not be saved.',
 };
 /** Only fixed public text and safe metadata survive a failed fetch. */
 export class HtmlResultError extends Error implements HtmlResultDiagnostic {
@@ -61,9 +61,9 @@ export class HtmlResultStore {
     const identity=htmlResultIdentity(reference),cached=await this.storage.read(key).catch(()=>{this.diagnostic({code:'cache-read',stage:'cache'});return undefined;}) as CachedPage|undefined;
     if(cached?.version===1&&cached.identity===identity&&typeof cached.html==='string'&&cached.html.length<=HTML_RESULT_MAX_BYTES&&cached.hash===contentHash(cached.html)&&new TextEncoder().encode(cached.html).byteLength<=HTML_RESULT_MAX_BYTES)return cached.html;
     if(this.stopped)throw new HtmlResultError('closed','reference');
-    let stage:HtmlResultStage='access',access:ThreadAccess|undefined;
+    let stage:HtmlResultStage='access';
     try{
-      access=await this.access(reference.environmentId);
+      const access=await this.access(reference.environmentId);
       if(this.stopped)throw new HtmlResultError('closed','access');
       stage='verification';
       const item=await access.api('/api/orchestration/turn-item',{threadId:reference.threadId,itemId:reference.itemId,...(reference.revision?{revision:reference.revision}:{})});
@@ -85,7 +85,6 @@ export class HtmlResultStore {
       await this.save(key,{version:1,identity,html,hash:contentHash(html),bytes:response.bytes.byteLength}).catch(()=>this.diagnostic({code:'cache-write',stage:'cache'}));
       return html;
     }catch(error){throw this.failure(error,stage);}
-    finally{try{await access?.close?.();}catch{this.diagnostic({code:'close',stage:'close'});}}
   }
   private save(key:string,page:CachedPage):Promise<void>{
     const work=this.writes.catch(()=>{}).then(async()=>{

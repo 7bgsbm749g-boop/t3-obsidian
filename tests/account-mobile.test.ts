@@ -5,7 +5,7 @@ import {runInNewContext} from './obsidian-context';
 import {settingsSocket} from './rpc-fixture';
 import {webcrypto} from 'node:crypto';
 import {indexedDB} from 'fake-indexeddb';
-import {PLUGIN_PERMISSIONS,PLUGIN_SCOPE,AGENT_SETUP_PERMISSIONS} from '../src/connection/environment-permissions';
+import {PLUGIN_PERMISSIONS,AGENT_SETUP_PERMISSIONS} from '../src/connection/environment-permissions';
 
 test('mobile account sign-in connects all machines, preserves selections, survives restart, renews, and signs out without replay',{timeout:20000},async()=>{
  let local:any={deviceId:'account-mobile-device',mode:'direct',pairedSessions:{manual:{url:'https://manual.example',environmentId:'manual',token:'manual-private',expiresAt:Date.now()+600000}}};
@@ -42,7 +42,7 @@ test('mobile account sign-in connects all machines, preserves selections, surviv
   if(url.startsWith('https://manual.example')){if(url.endsWith('/environment'))return response({environmentId:'manual',label:'Manual',orchestrationProtocolVersion:2});assert.equal(o.headers.Authorization,'Bearer manual-private');return response({projects:[],threads:[]});}
   const id=new URL(url).hostname[0];
   if(url.endsWith('/environment'))return response({environmentId:id,label:id,orchestrationProtocolVersion:2});
-  if(url.endsWith('/oauth/token')){const form=new URLSearchParams(o.body);const manual=form.get('subject_token')==='synthetic-code';assert.equal(form.get('scope'),manual?AGENT_SETUP_PERMISSIONS.join(' '):PLUGIN_SCOPE);return response({token_type:manual?'Bearer':'DPoP',access_token:manual?'manual-private-'+id:'environment-private-'+id,expires_in:600,scope:form.get('scope')});}
+  if(url.endsWith('/oauth/token')){const form=new URLSearchParams(o.body);const manual=form.get('subject_token')==='synthetic-code';assert.equal(form.get('scope'),manual?AGENT_SETUP_PERMISSIONS.join(' '):PLUGIN_PERMISSIONS.join(' '));return response({token_type:manual?'Bearer':'DPoP',access_token:manual?'manual-private-'+id:'environment-private-'+id,expires_in:600,scope:form.get('scope')});}
   if(o.headers.Authorization!=='Bearer manual-private-'+id){assert.equal(o.headers.Authorization,'DPoP environment-private-'+id);assert.ok(o.headers.DPoP);}
   if(url.endsWith('/api/auth/session'))return response({authenticated:true,permissions:PLUGIN_PERMISSIONS});
   if(url.endsWith('/websocket-ticket'))return response({ticket:'ephemeral'});

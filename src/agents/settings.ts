@@ -2,12 +2,11 @@ import {Notice,Setting} from 'obsidian';
 import {scheduleTimeout,cancelTimeout} from '../shared/clock';
 import {toError} from '../shared/values';
 import {AgentFleet,fleetSummary,type FleetHost} from './fleet';
-export type AgentToolsHost=FleetHost;
 /** Status reads run in the background. Only explicit buttons change setup. */
 export class AgentToolsSettings {
   private fleet:AgentFleet;private busy=false;private again=false;private checking=false;private element?:HTMLElement;
   private expanded=new Set<string>();private drafts=new Map<string,{base:readonly string[];text:string}>();private stale=false;private editors=new Set<unknown>();private saving=new Set<string>();private notified='';private timer?:ReturnType<typeof scheduleTimeout>;private lastScan=0;
-  constructor(host:AgentToolsHost){this.fleet=new AgentFleet(host);}
+  constructor(host:FleetHost){this.fleet=new AgentFleet(host);}
   dispose(){if(this.timer!==undefined)cancelTimeout(this.timer);this.element=undefined;}
   private refresh(){if(this.element?.isConnected)this.render(this.element);}
   private refreshLater(){if(this.typing())this.stale=true;else this.refresh();}

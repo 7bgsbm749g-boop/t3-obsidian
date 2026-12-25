@@ -6,18 +6,18 @@ import {MAX_IMAGE_BYTES,imageResultKey,type ImageResultReference} from '../src/r
 const reference:ImageResultReference={version:1,environmentId:'env',threadId:'thread',runId:'run',itemId:'tool',revision:'revision',source:{kind:'output',index:0,mimeType:'image/png'}};
 const png=Uint8Array.from([137,80,78,71,13,10,26,10,1]).buffer;
 function fixture(){
- const values=new Map<string,any>(),calls:any[]=[];let downloads=0,closes=0,online=true;
+ const values=new Map<string,any>(),calls:any[]=[];let downloads=0,online=true;
  let item:any={id:'tool',threadId:'thread',runId:'run',updatedAt:'revision',type:'dynamic_tool',status:'completed',output:[{type:'image',mimeType:'image/png'}]};
  let signed:any={relativeUrl:'/api/assets/signed/image',expiresAt:Date.now()+60000},response:any={bytes:png,mimeType:'image/png',status:200};
  const create=()=>new ImageResultStore({read:async key=>structuredClone(values.get(key)),write:async(key,value)=>{values.set(key,structuredClone(value));}},async environmentId=>{
   assert.equal(environmentId,'env');if(!online)throw Error('private connection failure');
-  return {origin:'https://t3.example',api:async(path,payload)=>{calls.push({path,payload});return path.endsWith('/turn-item')?item:signed;},close:()=>{closes++;}};
+  return {origin:'https://t3.example',api:async(path,payload)=>{calls.push({path,payload});return path.endsWith('/turn-item')?item:signed;}};
  },async url=>{assert.equal(url,'https://t3.example/api/assets/signed/image');downloads++;return response;});
- return {values,calls,create,get downloads(){return downloads;},get closes(){return closes;},item:(update:any)=>{item={...item,...update};},signed:(update:any)=>{signed={...signed,...update};},response:(update:any)=>{response={...response,...update};},offline:()=>{online=false;}};
+ return {values,calls,create,get downloads(){return downloads;},item:(update:any)=>{item={...item,...update};},signed:(update:any)=>{signed={...signed,...update};},response:(update:any)=>{response={...response,...update};},offline:()=>{online=false;}};
 }
 test('verifies source before minting an image URL, coalesces loads and reopens offline',async()=>{
  const f=fixture(),store=f.create();const [a,b]=await Promise.all([store.get(reference),store.get(reference)]);
- assert.deepEqual(a,b);assert.equal(f.downloads,1);assert.equal(f.closes,1);
+ assert.deepEqual(a,b);assert.equal(f.downloads,1);
  assert.deepEqual(f.calls,[{path:'/api/orchestration/turn-item',payload:{threadId:'thread',itemId:'tool',revision:'revision'}},{path:'/api/assets/create-url',payload:{resource:{_tag:'tool-output-image',threadId:'thread',itemId:'tool',index:0}}}]);
  assert.doesNotMatch(JSON.stringify(f.values.get(imageResultKey(reference))),/signed|expiresAt/);
  store.dispose();f.offline();assert.deepEqual(await f.create().get(reference),a);
@@ -31,7 +31,7 @@ test('the view_image path is verified against the canonical tool before file acc
 });
 test('mismatched items, runs, revisions and image indexes cannot download bytes',async()=>{
  for(const update of [{id:'other'},{threadId:'other'},{runId:'other'},{updatedAt:'old'},{status:'failed'},{output:[]},{output:[{type:'image',mimeType:'image/jpeg'}]}]){
-  const f=fixture();f.item(update);await assert.rejects(f.create().get(reference),/verify/);assert.equal(f.downloads,0);assert.equal(f.closes,1);
+  const f=fixture();f.item(update);await assert.rejects(f.create().get(reference),/verify/);assert.equal(f.downloads,0);
  }
 });
 test('signed URLs must be current image routes on the selected T3 origin',async()=>{
@@ -71,9 +71,9 @@ test('retry bypasses rejected cached bytes even if persistent eviction fails',as
 test('network fills are limited to two and unload retires queued and in-flight work',async()=>{
  const gates:Array<()=>void>=[],values=new Map<string,unknown>();let active=0,maximum=0,opens=0;
  const store=new ImageResultStore({read:async key=>values.get(key),write:async(key,value)=>{values.set(key,value);}},async()=>{
-  opens++;active++;maximum=Math.max(maximum,active);
-  return {origin:'https://t3.example',api:async(path,payload:any)=>path.endsWith('/turn-item')?{id:payload.itemId,threadId:'thread',runId:'run',updatedAt:'revision',type:'dynamic_tool',status:'completed',output:[{type:'image',mimeType:'image/png'}]}:{relativeUrl:'/api/assets/image',expiresAt:Date.now()+60000},close:()=>{active--;}};
- },async()=>{await new Promise<void>(resolve=>gates.push(resolve));return {bytes:png,mimeType:'image/png',status:200};});
+  opens++;
+  return {origin:'https://t3.example',api:async(path,payload:any)=>path.endsWith('/turn-item')?{id:payload.itemId,threadId:'thread',runId:'run',updatedAt:'revision',type:'dynamic_tool',status:'completed',output:[{type:'image',mimeType:'image/png'}]}:{relativeUrl:'/api/assets/image',expiresAt:Date.now()+60000}};
+ },async()=>{active++;maximum=Math.max(maximum,active);await new Promise<void>(resolve=>gates.push(resolve));active--;return {bytes:png,mimeType:'image/png',status:200};});
  const work=Array.from({length:5},(_,index)=>store.get({...reference,itemId:'tool-'+index}));const result=Promise.allSettled(work);
  await new Promise<void>(resolve=>setImmediate(resolve));assert.equal(opens,2);assert.equal(maximum,2);
  gates.shift()!();await new Promise<void>(resolve=>setImmediate(resolve));assert.equal(opens,3);assert.equal(maximum,2);

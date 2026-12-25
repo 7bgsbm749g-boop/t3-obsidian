@@ -38,9 +38,9 @@ test('an upload started by the composer is reused by the send; changed text uplo
 test('a refused or foreign upload is not cached, and the message goes without the note',async t=>{
  t.after(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();});
  const s=server(),file=noteFileAttachment('Note.md','Text\n')!,image={type:'image',id:'image',name:'a.png',mimeType:'image/png',sizeBytes:1,dataUrl:'data:image/png;base64,YQ=='};
- s.fail(500);const errors:unknown[]=[];
- const sent=await uploadNoteFiles({attachments:[image,file]},s.createUrl,origin,error=>errors.push(error));
- assert.deepEqual(sent.attachments,[image]);assert.match(String(errors[0]),/HTTP 500/);
+ s.fail(500);
+ const sent=await uploadNoteFiles({attachments:[image,file]},s.createUrl,origin);
+ assert.deepEqual(sent.attachments,[image]);
  s.fail(204);const retried=await uploadNoteFiles({attachments:[file]},s.createUrl,origin);
  assert.deepEqual(retried.attachments.map((a:any)=>a.id),['pending-2-md']);assert.ok(!JSON.stringify(retried).includes('Text'));
  const foreign=async()=>({attachmentId:'pending-x',relativeUrl:'https://other.example/api/attachments/upload/x'});
@@ -73,9 +73,9 @@ test('selections, Inline agent edits, steers and provider commands do not attach
 
 test('a stalled upload does not hold the message',async t=>{
  t.after(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();});
- setNoteAttachmentPost(async()=>({status:204}));const errors:unknown[]=[];
- const sent=await uploadNoteFiles({attachments:[noteFileAttachment('Slow.md','Slow\n')!]},()=>new Promise(()=>{}),origin,error=>errors.push(error),20);
- assert.deepEqual(sent.attachments,[]);assert.match(String(errors[0]),/too long/);
+ setNoteAttachmentPost(async()=>({status:204}));
+ const sent=await uploadNoteFiles({attachments:[noteFileAttachment('Slow.md','Slow\n')!]},()=>new Promise(()=>{}),origin,20);
+ assert.deepEqual(sent.attachments,[]);
 });
 
 test('a message to a running thread leaves the note file out',async()=>{

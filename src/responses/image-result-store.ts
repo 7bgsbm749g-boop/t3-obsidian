@@ -40,9 +40,8 @@ export class ImageResultStore {
     if(this.active>=2)await new Promise<void>(resolve=>this.queue.push(resolve));
     else this.active++;
     if(this.stopped){this.release();throw new ImageResultError('closed');}
-    let access:ThreadAccess|undefined;
     try{
-      access=await this.access(reference.environmentId);
+      const access=await this.access(reference.environmentId);
       const item=await access.api('/api/orchestration/turn-item',{threadId:reference.threadId,itemId:reference.itemId,...(reference.revision?{revision:reference.revision}:{})});
       if(!isRecord(item)||item.id!==reference.itemId||item.threadId!==reference.threadId||item.runId!==reference.runId||reference.revision&&item.updatedAt!==reference.revision||!toolImageSources(item).some(source=>JSON.stringify(source)===JSON.stringify(reference.source)))throw new ImageResultError('verification');
       const source=reference.source,resource=source.kind==='output'?{_tag:'tool-output-image',threadId:reference.threadId,itemId:reference.itemId,index:source.index}:{_tag:'media-file',threadId:reference.threadId,path:source.path};
@@ -61,7 +60,6 @@ export class ImageResultStore {
       await this.save(key,page).catch(()=>{/* Verified bytes can display if local storage is full. */});
       return {bytes:response.bytes,mimeType};
     }finally{
-      try{await access?.close?.();}catch{/* A close failure must not discard a verified image. */}
       this.release();
     }
   }

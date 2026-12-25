@@ -14,9 +14,9 @@ test('selection preserves exact values at every chunk boundary, including escape
 test('discarded multi-megabyte fields do not accumulate in the retained JSON',()=>{
  const parser=new StreamingJson(omitImportField);parser.write('{"projection":{"subagents":[{"result":"');
  for(let n=0;n<3000;n++)parser.write('x'.repeat(4096));
- assert.ok(parser.retainedCharacters<100);
+ assert.ok(parser['parts'].join('').length<100);
  parser.write('"}],"thread":{"id":"source"},"messages":[{"text":"complete answer"}]}}');
- assert.deepEqual(parser.finish(),{projection:{thread:{id:'source'},messages:[{text:'complete answer'}]}});assert.ok(parser.retainedCharacters<200);
+ assert.deepEqual(parser.finish(),{projection:{thread:{id:'source'},messages:[{text:'complete answer'}]}});assert.ok(parser['parts'].join('').length<200);
 });
 
 test('all omitted fields, arrays, nulls and primitive roots preserve valid JSON',()=>{

@@ -34,7 +34,7 @@ export function sidebarRunning(state:InlineThreadState){
  * response reservations, or stream registrations. */
 export class SidebarThreadTransport {
   constructor(private access:(environmentId:string)=>Promise<ThreadAccess>,private uuid:()=>string){}
-  private async use<T>(target:ThreadTarget,work:(access:ThreadAccess)=>Promise<T>):Promise<T>{const access=await this.access(target.environmentId);try{return await work(access);}finally{await access.close?.();}}
+  private async use<T>(target:ThreadTarget,work:(access:ThreadAccess)=>Promise<T>):Promise<T>{return work(await this.access(target.environmentId));}
   private async read(access:ThreadAccess,target:ThreadTarget){
     const snapshot=await readInlineSnapshot(access,target.threadId,target.projectId);
     if(snapshot.thread.archivedAt||snapshot.thread.deletedAt)throw Error('This thread is no longer available.');
@@ -53,7 +53,7 @@ export class SidebarThreadTransport {
     });
   }
   async defaults(project:SidebarProject){
-    const access=await this.access(project.environmentId);try{return await readNewThreadDefaults(access.api,access.origin,{id:project.projectId,workspaceRoot:project.workspaceRoot});}finally{await access.close?.();}
+    const access=await this.access(project.environmentId);return readNewThreadDefaults(access.api,access.origin,{id:project.projectId,workspaceRoot:project.workspaceRoot});
   }
   async catalog(target:ThreadTarget,cwd?:string,refresh=false){return this.use(target,async access=>{
     const rpc=await acquireT3UnaryRpc(access.api,access.origin);
@@ -67,13 +67,12 @@ export class SidebarThreadTransport {
     return this.use(target,async access=>{const {thread}=await this.read(access,target);for(const [field,type] of [['modelSelection','thread.model-selection.set'],['runtimeMode','thread.runtime-mode.set'],['interactionMode','thread.interaction-mode.set']] as const)if(settings[field]!==undefined&&JSON.stringify(settings[field])!==JSON.stringify(thread[field]))await access.api('/api/orchestration/dispatch',{type,commandId:this.uuid(),threadId:target.threadId,[field]:settings[field]});});
   }
   async launch(project:SidebarProject,text:string,commandId:string,threadId:string,messageId:string,options:SidebarSendOptions={}):Promise<SidebarTarget>{
-    const access=await this.access(project.environmentId);try{
-      const shell=await access.api(RECENT_THREAD_LIST);const entries:unknown[]=isRecord(shell)&&Array.isArray(shell.projects)?shell.projects:[];const found=entries.find(row=>isRecord(row)&&row.id===project.projectId);
-      if(!isRecord(found)||typeof found.id!=='string')throw Error('This project is no longer available.');
-      const defaults=await readNewThreadDefaults(access.api,access.origin,{id:found.id,workspaceRoot:typeof found.workspaceRoot==='string'?found.workspaceRoot:undefined});
-      await access.api('/api/orchestration/launch',{commandId,threadId,projectId:project.projectId,title:text.slice(0,80)||'New thread',generateTitle:true,creationSource:'web',modelSelection:options.modelSelection??defaults.modelSelection,runtimeMode:options.runtimeMode??defaults.runtimeMode,interactionMode:options.interactionMode??'default',workspaceStrategy:defaults.workspaceStrategy??{type:'root'},initialMessage:{messageId,role:'user',text,attachments:options.attachments??[],...(options.context?{context:options.context}:{})}});
-      return {kind:'thread',threadId,projectId:project.projectId,environmentId:project.environmentId,title:text.slice(0,80)||'New thread'};
-    }finally{await access.close?.();}
+    const access=await this.access(project.environmentId);
+    const shell=await access.api(RECENT_THREAD_LIST);const entries:unknown[]=isRecord(shell)&&Array.isArray(shell.projects)?shell.projects:[];const found=entries.find(row=>isRecord(row)&&row.id===project.projectId);
+    if(!isRecord(found)||typeof found.id!=='string')throw Error('This project is no longer available.');
+    const defaults=await readNewThreadDefaults(access.api,access.origin,{id:found.id,workspaceRoot:typeof found.workspaceRoot==='string'?found.workspaceRoot:undefined});
+    await access.api('/api/orchestration/launch',{commandId,threadId,projectId:project.projectId,title:text.slice(0,80)||'New thread',generateTitle:true,creationSource:'web',modelSelection:options.modelSelection??defaults.modelSelection,runtimeMode:options.runtimeMode??defaults.runtimeMode,interactionMode:options.interactionMode??'default',workspaceStrategy:defaults.workspaceStrategy??{type:'root'},initialMessage:{messageId,role:'user',text,attachments:options.attachments??[],...(options.context?{context:options.context}:{})}});
+    return {kind:'thread',threadId,projectId:project.projectId,environmentId:project.environmentId,title:text.slice(0,80)||'New thread'};
   }
   async deleteSideChat(target:SidebarTarget){
     if(target.kind!=='side-chat')throw Error('Choose a side chat to delete.');
