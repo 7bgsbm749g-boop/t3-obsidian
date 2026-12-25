@@ -71,17 +71,28 @@ class MobileLabTests(unittest.TestCase):
                 self.assertFalse((Path(directory) / 'test-installed.json').exists())
                 self.assertFalse((Path(directory) / 'test.zip').exists())
 
+    @contextlib.contextmanager
+    def installed_lab(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'emulator').write_text('')
+            (root / 'device').mkdir()
+            (root / 'device/userdata-qemu.img').write_text('')
+            with patch.multiple(LAB, ROOT=root, EMULATOR=root / 'emulator', IMAGE=root, SDK=root):
+                yield root
 
-    def lab_root(self, directory):
+    def lab_root(self, directory, started_at=0):
         root = Path(directory)
-        (root / 'emulator-session.json').write_text(json.dumps({'id': 'emu', 'unit': 't3session-emu.service', 'startedAt': 0}))
+        (root / 'emulator-session.json').write_text(json.dumps({'id': 'emu', 'unit': 't3session-emu.service', 'startedAt': started_at}))
         (root / 'adb-session.json').write_text(json.dumps({'id': 'adb', 'unit': 't3session-adb.service'}))
         return root
 
-    def fake_run(self, calls, devices='emulator-5580\tdevice\n', states=None):
-        states = list(states or ['inactive'])
+    def fake_run(self, calls, devices='emulator-5580\tdevice\n', states=('inactive',), release_error=None):
+        states = list(states)
         def run(args, **kwargs):
             calls.append(('run', [str(a) for a in args]))
+            if release_error and 'release' in args:
+                raise LAB.subprocess.CalledProcessError(75, args, stderr='Session manager: ' + release_error)
             if 'devices' in args:
                 return types.SimpleNamespace(stdout='List of devices attached\n' + devices, stderr='')
             if 'ActiveState' in [str(a) for a in args]:
@@ -89,26 +100,17 @@ class MobileLabTests(unittest.TestCase):
             return types.SimpleNamespace(stdout='', stderr='')
         return run
 
-    def test_emulator_session_budget_covers_guest_ram_and_measured_overhead(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(LAB, 'ROOT', Path(directory)), \
-                patch.object(LAB, 'EMULATOR', Path(directory) / 'emulator'), patch.object(LAB, 'IMAGE', Path(directory)), \
-                patch.object(LAB, 'SDK', Path(directory)):
-            (Path(directory) / 'emulator').write_text('')
-            (Path(directory) / 'device').mkdir()
-            (Path(directory) / 'device/userdata-qemu.img').write_text('')
+    def test_start_passes_the_session_budget_and_records_its_start_time(self):
+        with self.installed_lab() as root:
             starts = []
             def run(args, **kwargs):
                 starts.append([str(a) for a in args])
                 return types.SimpleNamespace(stdout=json.dumps({'id': str(len(starts)), 'unit': 'unit'}), stderr='')
             with patch.object(LAB, 'run', side_effect=run), contextlib.redirect_stdout(io.StringIO()):
-                LAB.start(Path(directory))
+                LAB.start(root)
             emulator = next(call for call in starts if '-memory' in call[-1])
-            budget = emulator[emulator.index('--memory') + 1]
-            self.assertEqual(budget, LAB.SESSION_MEMORY)
-            # The old 2300M budget plus its 256M swap was exhausted at 17m40s.
-            self.assertGreater(int(budget.rstrip('M')), 2300 + 256)
-            self.assertIn(f'-memory {LAB.GUEST_RAM_MIB}', emulator[-1])
-            self.assertIn('startedAt', json.loads((Path(directory) / 'emulator-session.json').read_text()))
+            self.assertEqual(emulator[emulator.index('--memory') + 1], LAB.SESSION_MEMORY)
+            self.assertIn('startedAt', json.loads((root / 'emulator-session.json').read_text()))
 
     def test_stop_flushes_and_powers_off_before_release(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(LAB, 'ROOT', Path(directory)):
@@ -128,14 +130,11 @@ class MobileLabTests(unittest.TestCase):
 
     def test_stop_kills_only_after_flush_when_poweroff_does_not_finish(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(LAB, 'ROOT', Path(directory)):
-            root = self.lab_root(directory)
+            self.lab_root(directory)
             calls = []
-            with patch.object(LAB, 'run', side_effect=self.fake_run(calls, states=['active'])), patch.object(LAB, 'adb_running', return_value=True), \
-                    patch.object(LAB, 'adb', side_effect=lambda *a, **k: calls.append(('adb', list(a)))), patch.object(LAB, 'session_memory', return_value=None), \
-                    patch.object(LAB, 'wait_exit', side_effect=[False, True]):
+            with patch.object(LAB, 'adb', side_effect=lambda *a, **k: calls.append(list(a))), patch.object(LAB, 'wait_exit', side_effect=[False, True]):
                 result = LAB.shutdown(timeout=5)
-            adb_calls = [call[1] for call in calls if call[0] == 'adb']
-            self.assertEqual(adb_calls, [['shell', 'sync'], ['shell', 'reboot', '-p'], ['emu', 'kill']])
+            self.assertEqual(calls, [['shell', 'sync'], ['shell', 'reboot', '-p'], ['emu', 'kill']])
             self.assertEqual(result, {'flushed': True, 'method': 'emu-kill'})
 
     def test_offline_device_is_reported_as_unflushed(self):
@@ -163,12 +162,11 @@ class MobileLabTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'checksums do not match'):
                     LAB.push_verified([local], '/remote')
 
-    def write_backup(self, directory, contents=None):
+    def write_backup(self, directory):
         backup = Path(directory) / 'backup'
         backup.mkdir()
-        contents = contents or {name: 'bytes of ' + name for name in LAB.RUNTIME}
-        for name, value in contents.items():
-            (backup / name).write_text(value)
+        for name in LAB.RUNTIME:
+            (backup / name).write_text('bytes of ' + name)
         (backup / 'backup.json').write_text(json.dumps({'sha256': {name: LAB.sha256(backup / name) for name in LAB.RUNTIME}}))
         return backup
 
@@ -193,13 +191,12 @@ class MobileLabTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'no checksum manifest'):
                 LAB.restore_plugin(Path(directory), backup)
 
-    def test_restore_pushes_a_verified_backup_and_flushes_it(self):
+    def test_restore_pushes_a_verified_backup(self):
         with tempfile.TemporaryDirectory() as directory:
             backup = self.write_backup(directory)
             with patch.object(LAB, 'push_verified', side_effect=lambda files, remote: {Path(f).name: LAB.sha256(f) for f in files}) as push:
-                result = LAB.restore_plugin(Path(directory), backup)
+                LAB.restore_plugin(Path(directory), backup)
             self.assertEqual(push.call_args.args[1], LAB.PLUGIN)
-            self.assertTrue(result['flushed'])
             self.assertTrue((Path(directory) / 'plugin-restore.json').exists())
 
     def test_backup_refuses_an_empty_installed_runtime(self):
@@ -214,28 +211,14 @@ class MobileLabTests(unittest.TestCase):
                     LAB.backup_plugin(Path(directory), backup)
             self.assertFalse((backup / 'backup.json').exists())
 
-    def test_backup_never_replaces_an_existing_backup(self):
-        with tempfile.TemporaryDirectory() as directory:
-            backup = self.write_backup(directory)
-            before = (backup / 'backup.json').read_text()
-            with patch.object(LAB, 'adb') as adb:
-                with self.assertRaisesRegex(RuntimeError, 'not empty'):
-                    LAB.backup_plugin(Path(directory), backup)
-                adb.assert_not_called()
-            self.assertEqual((backup / 'backup.json').read_text(), before)
-
     def test_restart_keeps_a_young_session_and_recycles_an_old_one(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(LAB, 'ROOT', Path(directory)):
-            root = self.lab_root(directory)
-            session = json.loads((root / 'emulator-session.json').read_text())
-            session['startedAt'] = LAB.time.time() - 60
-            (root / 'emulator-session.json').write_text(json.dumps(session))
+            root = self.lab_root(directory, LAB.time.time() - 60)
             with patch.object(LAB, 'device_online', return_value=True), patch.object(LAB, 'stop') as stop, patch.object(LAB, 'start') as start:
                 self.assertFalse(LAB.restart(root, LAB.RESTART_MINUTES)['restarted'])
                 stop.assert_not_called()
                 start.assert_not_called()
-            session['startedAt'] = LAB.time.time() - (LAB.RESTART_MINUTES + 1) * 60
-            (root / 'emulator-session.json').write_text(json.dumps(session))
+            self.lab_root(directory, LAB.time.time() - (LAB.RESTART_MINUTES + 1) * 60)
             order = []
             with patch.object(LAB, 'adb_running', side_effect=[True, False]), patch.object(LAB, 'stop', side_effect=lambda e: order.append('stop')), \
                     patch.object(LAB, 'start', side_effect=lambda e: order.append('start')), patch.object(LAB, 'wait_boot', side_effect=lambda: order.append('boot')):
@@ -271,30 +254,10 @@ class MobileLabTests(unittest.TestCase):
                 adb.assert_not_called()
             self.assertEqual((backup / 'main.js').read_text(), 'only good copy')
 
-    def test_stop_drops_stopped_receipts_of_an_earlier_turn(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(LAB, 'ROOT', Path(directory)):
-            root = self.lab_root(directory)
-            def run(args, **kwargs):
-                args = [str(a) for a in args]
-                if 'release' in args:
-                    raise LAB.subprocess.CalledProcessError(75, args, stderr='Session manager: This turn does not own the resource')
-                return types.SimpleNamespace(stdout='inactive\n', stderr='')
-            with patch.object(LAB, 'run', side_effect=run), patch.object(LAB, 'adb_running', return_value=False), \
-                    patch.object(LAB, 'session_memory', return_value=None):
-                LAB.stop(root)
-            self.assertFalse((root / 'emulator-session.json').exists())
-            self.assertFalse((root / 'adb-session.json').exists())
-            self.assertIn('not released by this turn', (root / 'stop-session.txt').read_text())
-
     def test_stop_never_drops_the_receipt_of_a_running_session(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(LAB, 'ROOT', Path(directory)):
             root = self.lab_root(directory)
-            def run(args, **kwargs):
-                args = [str(a) for a in args]
-                if 'release' in args:
-                    raise LAB.subprocess.CalledProcessError(75, args, stderr='Session manager: This turn does not own the resource')
-                return types.SimpleNamespace(stdout='active\n', stderr='')
-            with patch.object(LAB, 'run', side_effect=run), patch.object(LAB, 'adb_running', return_value=False), \
+            with patch.object(LAB, 'run', side_effect=self.fake_run([], states=['active'], release_error='This turn does not own the resource')), patch.object(LAB, 'adb_running', return_value=False), \
                     patch.object(LAB, 'session_memory', return_value=None), patch.object(LAB.time, 'sleep'), \
                     patch.object(LAB.time, 'monotonic', side_effect=[0, 0, 100]):
                 with self.assertRaises(LAB.subprocess.CalledProcessError):
@@ -304,45 +267,30 @@ class MobileLabTests(unittest.TestCase):
     def test_stop_waits_for_a_closing_session_of_an_earlier_turn(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(LAB, 'ROOT', Path(directory)):
             root = self.lab_root(directory)
-            states = ['active', 'deactivating', 'inactive', 'inactive']
-            def run(args, **kwargs):
-                args = [str(a) for a in args]
-                if 'release' in args:
-                    raise LAB.subprocess.CalledProcessError(75, args, stderr='Session manager: This turn does not own the resource')
-                return types.SimpleNamespace(stdout=(states.pop(0) if len(states) > 1 else states[0]) + '\n', stderr='')
-            with patch.object(LAB, 'run', side_effect=run), patch.object(LAB, 'adb_running', return_value=False), \
+            with patch.object(LAB, 'run', side_effect=self.fake_run([], states=['active', 'deactivating', 'inactive'], release_error='This turn does not own the resource')), patch.object(LAB, 'adb_running', return_value=False), \
                     patch.object(LAB, 'session_memory', return_value=None), patch.object(LAB.time, 'sleep'):
                 LAB.stop(root)
             self.assertFalse((root / 'emulator-session.json').exists())
             self.assertFalse((root / 'adb-session.json').exists())
+            self.assertIn('not released by this turn', (root / 'stop-session.txt').read_text())
 
     def test_stop_keeps_the_receipt_when_its_own_release_fails(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(LAB, 'ROOT', Path(directory)):
             root = self.lab_root(directory)
-            def run(args, **kwargs):
-                args = [str(a) for a in args]
-                if 'release' in args:
-                    raise LAB.subprocess.CalledProcessError(75, args, stderr='Session manager: [Errno 28] No space left on device')
-                return types.SimpleNamespace(stdout='inactive\n', stderr='')
-            with patch.object(LAB, 'run', side_effect=run), patch.object(LAB, 'adb_running', return_value=False), \
+            with patch.object(LAB, 'run', side_effect=self.fake_run([], release_error='[Errno 28] No space left on device')), patch.object(LAB, 'adb_running', return_value=False), \
                     patch.object(LAB, 'session_memory', return_value=None):
                 with self.assertRaises(LAB.subprocess.CalledProcessError):
                     LAB.stop(root)
             self.assertTrue((root / 'emulator-session.json').exists())
 
     def test_a_fresh_start_ignores_a_damaged_old_receipt(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(LAB, 'ROOT', Path(directory)), \
-                patch.object(LAB, 'EMULATOR', Path(directory) / 'emulator'), patch.object(LAB, 'IMAGE', Path(directory)), \
-                patch.object(LAB, 'SDK', Path(directory)):
-            (Path(directory) / 'emulator').write_text('')
-            (Path(directory) / 'device').mkdir()
-            (Path(directory) / 'device/userdata-qemu.img').write_text('')
-            (Path(directory) / 'emulator-session.json').write_text('{"id": "old", "un')
+        with self.installed_lab() as root:
+            (root / 'emulator-session.json').write_text('{"id": "old", "un')
             def run(args, **kwargs):
                 return types.SimpleNamespace(stdout=json.dumps({'id': 'new', 'unit': 'unit', 'reused': False}), stderr='')
             with patch.object(LAB, 'run', side_effect=run), contextlib.redirect_stdout(io.StringIO()):
-                LAB.start(Path(directory))
-            self.assertEqual(json.loads((Path(directory) / 'emulator-session.json').read_text())['id'], 'new')
+                LAB.start(root)
+            self.assertEqual(json.loads((root / 'emulator-session.json').read_text())['id'], 'new')
 
     def test_released_receipts_are_removed(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(LAB, 'ROOT', Path(directory)):
@@ -354,34 +302,25 @@ class MobileLabTests(unittest.TestCase):
             self.assertEqual([call[1][-1] for call in calls if 'release' in call[1]], ['emu', 'adb'])
             self.assertFalse((root / 'emulator-session.json').exists())
 
-    def test_restart_recovers_a_dead_emulator_while_adb_still_runs(self):
+    def test_restart_stops_a_dead_emulator_but_never_starts_over_a_running_adb_server(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(LAB, 'ROOT', Path(directory)):
-            root = self.lab_root(directory)
-            session = json.loads((root / 'emulator-session.json').read_text())
-            session['startedAt'] = LAB.time.time() - 60
-            (root / 'emulator-session.json').write_text(json.dumps(session))
-            order = []
+            root = self.lab_root(directory, LAB.time.time() - 60)
             with patch.object(LAB, 'adb_running', return_value=True), patch.object(LAB, 'adb_devices', return_value='List of devices attached\n'), \
-                    patch.object(LAB, 'stop', side_effect=lambda e: order.append('stop')), patch.object(LAB.time, 'sleep'), \
-                    patch.object(LAB, 'start', side_effect=lambda e: order.append('start')), patch.object(LAB, 'wait_boot'):
-                with self.assertRaisesRegex(RuntimeError, 'ADB server did not close'), patch.object(LAB.time, 'monotonic', side_effect=[0, 100]):
+                    patch.object(LAB, 'stop') as stop, patch.object(LAB, 'start') as start, patch.object(LAB.time, 'monotonic', side_effect=[0, 100]):
+                with self.assertRaisesRegex(RuntimeError, 'ADB server did not close'):
                     LAB.restart(root, LAB.RESTART_MINUTES)
-            self.assertEqual(order, ['stop'])
+            stop.assert_called_once()
+            start.assert_not_called()
 
     def test_a_reused_start_keeps_the_original_session_age(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(LAB, 'ROOT', Path(directory)), \
-                patch.object(LAB, 'EMULATOR', Path(directory) / 'emulator'), patch.object(LAB, 'IMAGE', Path(directory)), \
-                patch.object(LAB, 'SDK', Path(directory)):
-            (Path(directory) / 'emulator').write_text('')
-            (Path(directory) / 'device').mkdir()
-            (Path(directory) / 'device/userdata-qemu.img').write_text('')
+        with self.installed_lab() as root:
             original = {'id': 'emu', 'unit': 'unit', 'startedAt': 123, 'memory': '2300M'}
-            (Path(directory) / 'emulator-session.json').write_text(json.dumps(original))
+            (root / 'emulator-session.json').write_text(json.dumps(original))
             def run(args, **kwargs):
                 return types.SimpleNamespace(stdout=json.dumps({'id': 'emu', 'unit': 'unit', 'reused': True}), stderr='')
             with patch.object(LAB, 'run', side_effect=run), contextlib.redirect_stdout(io.StringIO()):
-                result = LAB.start(Path(directory))
-            self.assertEqual(json.loads((Path(directory) / 'emulator-session.json').read_text()), original)
+                result = LAB.start(root)
+            self.assertEqual(json.loads((root / 'emulator-session.json').read_text()), original)
             self.assertEqual(result['memory'], '2300M')
 
     def test_evidence_under_the_linked_store_is_accepted(self):

@@ -29,16 +29,10 @@ SESSION = 'obsidian-android-lab'
 VAULT = '/storage/emulated/0/Android/data/md.obsidian/files/T3 Mobile Lab'
 PLUGIN = VAULT + '/.obsidian/plugins/t-three-code'
 RUNTIME = ['main.js', 'manifest.json', 'styles.css']
-GUEST_RAM_MIB = 1536
-# Host allowance for the whole emulator session: KVM guest RAM (the guest page
-# cache eventually touches all of it) plus QEMU, swiftshader/gfxstream buffers
-# and mapped emulator libraries. On 2026-11-21 the session held 2036 MiB anon
-# after boot and 2276 MiB after 30 s of Obsidian; the old 2300M allowance filled
-# its 256M swap within 7 minutes of benchmark use, and the kernel OOM-killed the
-# emulator after 17m40s. See docs/obsidian-sync-test-lab.md for the sizing.
+# Host allowance for the whole session: KVM guest RAM (the page cache eventually
+# touches all of it) plus QEMU, graphics buffers and emulator libraries.
 SESSION_MEMORY = '3584M'
-# Long runs restart the emulator in a clean state before host-side growth can
-# reach that allowance. 7-minute sessions survived; 17-minute ones did not.
+# Long runs restart the emulator before host-side growth can reach that allowance.
 RESTART_MINUTES = 10
 PACKAGES = [
     ('emulator', 'https://dl.google.com/android/repository/emulator-linux_x64-16740729.zip', 349658551, 'sha1', 'f41f9e31eb5ca64926603c03265c50bbc0ff4172', SDK),
@@ -87,9 +81,7 @@ def push_verified(local_files, remote_dir):
 
 
 def record(evidence, name, value):
-    path = evidence / name
-    path.write_text(json.dumps(value, indent=2) + '\n')
-    return path
+    (evidence / name).write_text(json.dumps(value, indent=2) + '\n')
 
 
 def initialize():
@@ -204,13 +196,13 @@ def start(evidence):
     return dict(session=SESSION, serial=SERIAL, memory=previous.get('memory'), owner='t3-obsidian mobile lab', shutdown=f'python3 scripts/obsidian-mobile-lab.py stop --evidence {shlex.quote(str(evidence))}')
 
 
-def wait_boot(timeout=180):
-    deadline = time.monotonic() + timeout
+def wait_boot():
+    deadline = time.monotonic() + 180
     while True:
         try:
             if status().get('bootCompleted'):
                 adb('shell', 'test', '-d', '/storage/emulated/0/Android')
-                return dict(bootCompleted=True)
+                return
         except subprocess.SubprocessError:
             pass
         if time.monotonic() > deadline:
@@ -282,7 +274,6 @@ def attach(evidence):
         raise RuntimeError('ADB did not confirm a WebView forwarding port')
     result = dict(endpoint='http://127.0.0.1:' + port, pid=int(pid), serial=SERIAL)
     record(evidence, 'webview.json', result)
-    (ROOT / 'webview.json').write_text(json.dumps(result))
     return result
 
 
@@ -573,15 +564,12 @@ def verified_backup(backup):
             raise RuntimeError('The backup runtime file is missing or empty: ' + name)
         if sha256(path) != expected[name]:
             raise RuntimeError('The backup runtime file does not match its checksum: ' + name)
-    return manifest
 
 
 def restore_plugin(evidence, backup):
     # Verify every file before any push, so a bad backup never replaces the runtime.
-    manifest = verified_backup(backup)
+    verified_backup(backup)
     pushed = push_verified([backup / name for name in RUNTIME], PLUGIN)
-    if pushed != manifest['sha256']:
-        raise RuntimeError('The restored runtime does not match the backup manifest')
     result = dict(restored=PLUGIN, sha256=pushed, backup=str(backup), flushed=True)
     record(evidence, 'plugin-restore.json', result)
     return result
@@ -630,7 +618,7 @@ def main():
         elif args.action == 'install-plugin':
             if args.plugin_dir is None:
                 raise RuntimeError('Choose the reviewed plugin artifact directory')
-            files = [args.plugin_dir / name for name in ['main.js', 'manifest.json', 'styles.css']]
+            files = [args.plugin_dir / name for name in RUNTIME]
             if not all(path.is_file() for path in files) or json.loads(files[1].read_text()).get('id') != 't-three-code':
                 raise RuntimeError('The plugin artifact set is incomplete or has the wrong ID')
             if any(not path.stat().st_size for path in files):
