@@ -1,4 +1,5 @@
-import {hasControlCharacters,isRecord,records,toError} from '../shared/values';
+import {FULL_THREAD_LIST,RECENT_THREAD_LIST,omitsThreads,readThreadRows} from '../connection/thread-list';
+import {hasControlCharacters,isRecord,parseJson,records,toError} from '../shared/values';
 import {connectT3Rpc} from '../connection/t3-rpc';
 import {ThreadAccessCache} from '../conversations/thread-access-cache';
 import type {ThreadAccess,ThreadAccessCloseReason} from '../conversations/thread-stream';
@@ -15,7 +16,6 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
   const access=new ThreadAccessCache(createAccess,now),timings:CodebaseTiming[]=[];
   type Rpc=Awaited<ReturnType<typeof connectT3Rpc>>;
   const sockets=new Map<string,{rpc:Rpc;origin:string;until:number}>(),opening=new Map<string,Promise<{rpc:Rpc;origin:string;until:number}>>();
-  const catalogs=new Map<string,{value:Record<string,unknown>;at:number}>(),catalogPending=new Map<string,Promise<Record<string,unknown>>>();
   let stopped=false;
   async function measured<T>(operation:string,work:()=>Promise<T>):Promise<T>{const start=now();try{return await work();}finally{timings.push({operation,milliseconds:now()-start});if(timings.filter(value=>value.operation===operation).length>200)timings.splice(timings.findIndex(value=>value.operation===operation),1);}}
   async function active<T>(work:Promise<T>,late?:(value:T)=>void):Promise<T>{
@@ -34,13 +34,43 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
     });
     opening.set(environmentId,work);try{return await work;}finally{if(opening.get(environmentId)===work)opening.delete(environmentId);}
   }
-  async function catalog(environmentId:string,fresh=false){
-    const cached=catalogs.get(environmentId);if(!fresh&&cached&&now()-cached.at<15000)return cached.value;
-    const pending=catalogPending.get(environmentId);if(pending){if(!fresh)return pending;try{await pending;}catch{/* A fresh read replaces the failed request below. */}if(stopped)throw Error('The project connection is stopped.');}
-    const work=measured('catalog',async()=>{const borrowed=await active(access.get(environmentId)),value:unknown=await active(borrowed.api('/api/orchestration/shell'));if(!isRecord(value))throw Error('T3 returned an invalid project catalog.');if(stopped)throw Error('The project connection is stopped.');catalogs.set(environmentId,{value,at:now()});return value;});
-    catalogPending.set(environmentId,work);try{return await work;}finally{if(catalogPending.get(environmentId)===work)catalogPending.delete(environmentId);}
+  const worktrees=(rows:unknown)=>records(rows).filter(thread=>typeof thread.worktreePath==='string'&&!thread.deletedAt).map(({id,projectId,title,worktreePath})=>({id,projectId,title,worktreePath}));
+  const listedWorktrees=new Map<string,Set<unknown>>();
+  const reads={
+    /** Projects and recent threads. Also the whole list on an older server. */
+    recent:sharedRead(15_000,16,now,environmentId=>measured('catalog',async()=>{
+      const borrowed=await active(access.get(environmentId)),value:unknown=await active(borrowed.api(RECENT_THREAD_LIST));
+      if(!isRecord(value))throw Error('T3 returned an invalid project catalog.');return value;
+    })),
+    /** Worktrees of the threads that a recent list leaves out. They change only
+     * when a settled thread is archived, and each file access checks its own. */
+    older:sharedRead(300_000,16,now,environmentId=>measured('worktrees',async()=>{
+      const borrowed=await active(access.get(environmentId)),value:unknown=await active(borrowed.api(FULL_THREAD_LIST));
+      if(!isRecord(value))throw Error('T3 returned an invalid project catalog.');
+      return new Map(worktrees(value.threads).map(thread=>[thread.id,thread]));
+    })),
+    exact:sharedRead(15_000,64,now,key=>measured('thread',async()=>{
+      const [environmentId,threadId]=parseJson(key) as [string,string];
+      return active(readThreadRows(await active(access.get(environmentId)),[threadId]));
+    }))
+  };
+  /** Every project and thread workspace. */
+  async function catalog(environmentId:string){
+    const shell=await reads.recent.get(environmentId);if(!omitsThreads(shell))return shell;
+    const recent=records(shell.threads),listed=new Set<unknown>(recent.map(thread=>thread.id)),older=await reads.older.get(environmentId);
+    // A thread can leave the recent list after the last full one was read.
+    const left=[...listedWorktrees.get(environmentId)??[]].filter((id):id is string=>typeof id==='string'&&!listed.has(id)&&!older.has(id));
+    if(left.length)for(const thread of worktrees(await active(readThreadRows(await active(access.get(environmentId)),left))))older.set(thread.id,thread);
+    listedWorktrees.set(environmentId,new Set(worktrees(recent).map(thread=>thread.id)));
+    return {...shell,threads:[...recent,...[...older.values()].filter(thread=>!listed.has(thread.id))]};
   }
-  async function verify(scope:CodebaseScope,fresh=false,allowMissing=false){const shell=await catalog(scope.environmentId,fresh),project=records(shell.projects).find(p=>p.id===scope.projectId&&!p.deletedAt),thread=scope.threadId?records(shell.threads).find(t=>t.id===scope.threadId&&t.projectId===scope.projectId&&!t.deletedAt):undefined;if(!project&&allowMissing)return undefined;const known=catalogCodebases(scope.environmentId,shell).some(value=>value.projectId===scope.projectId&&value.threadId===scope.threadId&&value.root===scope.root);if(!project||!known||scope.threadId&&!thread)throw Error('The project workspace changed or is unavailable. Refresh project locations before opening files.');return project;}
+  /** The project and thread of one scope. */
+  async function located(scope:CodebaseScope,fresh:boolean){
+    const shell=await reads.recent.get(scope.environmentId,fresh);
+    if(!scope.threadId||!omitsThreads(shell)||records(shell.threads).some(thread=>thread.id===scope.threadId))return shell;
+    return {...shell,threads:await reads.exact.get(JSON.stringify([scope.environmentId,scope.threadId]),fresh)};
+  }
+  async function verify(scope:CodebaseScope,fresh=false,allowMissing=false){const shell=await located(scope,fresh),project=records(shell.projects).find(p=>p.id===scope.projectId&&!p.deletedAt),thread=scope.threadId?records(shell.threads).find(t=>t.id===scope.threadId&&t.projectId===scope.projectId&&!t.deletedAt):undefined;if(!project&&allowMissing)return undefined;const known=catalogCodebases(scope.environmentId,shell).some(value=>value.projectId===scope.projectId&&value.threadId===scope.threadId&&value.root===scope.root);if(!project||!known||scope.threadId&&!thread)throw Error('The project workspace changed or is unavailable. Refresh project locations before opening files.');return project;}
   async function call(scope:CodebaseScope,tag:string,payload:unknown){return measured(tag,async()=>{
     if(scope.filesystem&&!validFilesystemScope(scope))throw Error('Invalid machine file location.');
     const [socket]=await Promise.all([connection(scope.environmentId),scope.filesystem?Promise.resolve():verify(scope,tag==='projects.writeFile')]);
@@ -56,15 +86,14 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
     // One attempt only. A lost reply is reconciled by the fresh project catalog.
     let failure:unknown;
     try{await active(borrowed.api('/api/orchestration/dispatch',command));}catch(error){failure=error;}
-    catalogs.delete(scope.environmentId);
-    const shell=await catalog(scope.environmentId,true),project=records(shell.projects).find(p=>p.id===scope.projectId);
+    const shell=await reads.recent.get(scope.environmentId,true),project=records(shell.projects).find(p=>p.id===scope.projectId);
     const confirmed='title' in change?project?.workspaceRoot===scope.root&&project?.title===change.title:!project;
     if(!confirmed)throw failure===undefined?Error('The project change could not be confirmed. Refresh before trying again.'):toError(failure);
   }
   return {
     timings,
     async catalog(environmentId){return catalogCodebases(environmentId,await catalog(environmentId));},
-    dispose(){stopped=true;for(const socket of sockets.values())socket.rpc.close();sockets.clear();catalogs.clear();void access.dispose();},
+    dispose(){stopped=true;for(const socket of sockets.values())socket.rpc.close();sockets.clear();for(const read of Object.values(reads))read.clear();void access.dispose();},
     async workspaces(scope){await verify(scope);const shell=await catalog(scope.environmentId);return records(shell.threads).flatMap(t=>t.projectId===scope.projectId&&typeof t.worktreePath==='string'&&typeof t.id==='string'?[{...scope,root:t.worktreePath,threadId:t.id,title:typeof t.title==='string'?t.title:t.id}]:[]);},
     list:async(scope,directory)=>{if(directory)relativeCodebasePath(directory);const result=await call(scope,'projects.listEntries',{cwd:scope.root,directoryPath:directory});if(typeof result.truncated!=='boolean')throw Error('T3 returned an invalid folder completeness flag.');return {entries:readEntries(result.entries),truncated:result.truncated};},
     async search(scope,name){const result=await call(scope,'projects.searchEntries',{cwd:scope.root,query:name,limit:200,kind:'file'});if(result.truncated)throw Error('T3 returned incomplete file matches. Use Codebase view to choose the file.');return readEntries(result.entries??[]);},
@@ -73,6 +102,22 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
     async resource(scope,path){relativeCodebasePath(path);const result=await call(scope,'assets.createUrl',{resource:{_tag:'draft-workspace-file',cwd:scope.root,path}});if(typeof result.relativeUrl!=='string'||!result.relativeUrl.startsWith('/api/assets/'))throw Error('T3 did not return a file preview.');const socket=await connection(scope.environmentId);return {url:new URL(result.relativeUrl,socket.origin).href,expiresAt:Number(result.expiresAt)};},
     async renameProject(scope,title){title=title.trim();if(!title||hasControlCharacters(title))throw Error('Enter a project name.');await projectCommand(scope,{title});},
     async deleteProject(scope){await projectCommand(scope,{deleted:true});}
+  };
+}
+
+/** One read per key at a time, reused for a short age. A fresh read starts after
+ * an older one ends, so it always shows the state at or after its request. */
+function sharedRead<T>(age:number,limit:number,now:()=>number,read:(key:string)=>Promise<T>){
+  const held=new Map<string,{value:T;at:number}>(),pending=new Map<string,Promise<T>>();
+  return {
+    async get(key:string,fresh=false):Promise<T>{
+      const cached=held.get(key);if(!fresh&&cached&&now()-cached.at<age)return cached.value;
+      const active=pending.get(key);
+      if(active){if(!fresh)return active;try{await active;}catch{/* A fresh read replaces the failed request below. */}}
+      const work=read(key).then(value=>{held.delete(key);held.set(key,{value,at:now()});while(held.size>limit)held.delete(held.keys().next().value!);return value;});
+      pending.set(key,work);try{return await work;}finally{if(pending.get(key)===work)pending.delete(key);}
+    },
+    clear(){held.clear();}
   };
 }
 

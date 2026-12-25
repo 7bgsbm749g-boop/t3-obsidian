@@ -1,7 +1,8 @@
 import {expectRecord} from './wire-fixture';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {CompletionGlow,COMPLETION_READ_INTERVAL_MS,unreadCompletionFolders} from '../src/responses/completion-glow';
+import {RECENT_THREAD_LIST} from '../src/connection/thread-list';
+import {CompletionGlow,COMPLETION_READ_INTERVAL_MS,UNLISTED_READ_INTERVAL_MS,unreadCompletionFolders} from '../src/responses/completion-glow';
 import type {ExplorerResponse} from '../src/responses/explorer-responses';
 
 const before='2026-10-20T10:00:00.000Z',completed='2026-10-20T10:01:00.000Z',later='2026-10-20T10:02:00.000Z';
@@ -21,15 +22,17 @@ function fixture(saved?:unknown){
     const target=threads.get(environmentId)?.find(t=>t.id===expectRecord(command).threadId);
     if(target&&Date.parse(command.visitedAt)>Date.parse(target.lastVisitedAt))target.lastVisitedAt=expectRecord(command).visitedAt;
   };
+  const families:string[]=[];let family=async(threadId:string):Promise<any>=>({threads:structuredClone([...threads.values()].flat().filter(thread=>thread.id===threadId))});
+  const acquireUnaryRpc=async()=>({closed:false,close(){},call:async(tag:string,payload:any)=>{assert.equal(tag,'orchestration.getThreadFamily');families.push(payload.threadId);return family(payload.threadId);}});
   const glow=new CompletionGlow(saved,value=>{persisted=structuredClone(value);writes++;},{changed:()=>{changed++;},access:async environmentId=>{
     issued++;
-    return {origin:'https://synthetic.invalid',api:async(path,command)=>{
-      if(path==='/api/orchestration/shell'){reads++;return read(environmentId);}
+    return {origin:'https://synthetic.invalid',api:Object.assign(async(path:string,command?:any)=>{
+      if(path===RECENT_THREAD_LIST){reads++;return read(environmentId);}
       assert.equal(path,'/api/orchestration/dispatch');assert.equal(expectRecord(command).type,'thread.visit');
       visits.push({environmentId,command:structuredClone(command)});await visit(environmentId,command);
-    },close:()=>{closed++;}};
+    },{acquireUnaryRpc}),close:()=>{closed++;}};
   }},()=>now);
-  return {glow,thread,threads,visits,read:(fn:typeof read)=>{read=fn;},visit:(fn:typeof visit)=>{visit=fn;},reads:()=>reads,issued:()=>issued,closed:()=>closed,changed:()=>changed,writes:()=>writes,saved:()=>persisted,advance:(ms=COMPLETION_READ_INTERVAL_MS)=>{now+=ms;},view:(path='App/Nested/Note.md')=>{glow.view(path,now);glow.view(path,now+800);}};
+  return {glow,thread,threads,visits,families,family:(fn:typeof family)=>{family=fn;},read:(fn:typeof read)=>{read=fn;},visit:(fn:typeof visit)=>{visit=fn;},reads:()=>reads,issued:()=>issued,closed:()=>closed,changed:()=>changed,writes:()=>writes,saved:()=>persisted,advance:(ms=COMPLETION_READ_INTERVAL_MS)=>{now+=ms;},view:(path='App/Nested/Note.md')=>{glow.view(path,now);glow.view(path,now+800);}};
 }
 
 test('T3 owns read state across clients, reloads and retired response projections',async()=>{
@@ -143,4 +146,39 @@ test('folder moves preserve source identity and deletion cannot relight a recrea
   assert.deepEqual([...unreadCompletionFolders(h.glow.project(new Map(),()=>true))],['App/Nested','App','Application']);
   h.glow.relocate('App','Renamed');h.glow.observe([response()]);assert.deepEqual(unread(h.glow),['Renamed/Nested/Note.md','Application/Note.md']);
   assert.equal(h.glow.project(new Map(),()=>false).size,0);h.glow.relocate('Renamed');h.glow.observe([response()]);assert.deepEqual(unread(h.glow),['Application/Note.md']);h.glow.dispose();
+});
+
+test('a thread that the recent list leaves out keeps its read state from an exact read',async()=>{
+  const h=fixture();h.read(async()=>({threads:[],olderSettled:{counts:[]}}));
+  h.glow.observe([response()]);await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),['App/Nested/Note.md']);assert.deepEqual(h.families,['thread']);
+  h.advance();await h.glow.refresh();h.advance();await h.glow.refresh();
+  assert.equal(h.reads(),3);assert.deepEqual(h.families,['thread'],'An unchanged older thread needs no read at each interval');
+  assert.deepEqual(unread(h.glow),['App/Nested/Note.md']);
+  h.view();await drain();
+  assert.equal(h.visits.length,1);assert.equal(h.families.length,2,'Viewing confirms the exact server state');assert.deepEqual(unread(h.glow),[]);
+  h.thread.lastVisitedAt=before;h.advance();await h.glow.refresh(true);assert.deepEqual(unread(h.glow),[]);
+  h.advance(UNLISTED_READ_INTERVAL_MS);await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),['App/Nested/Note.md'],'The slower check finds a thread that was marked unread in T3');
+  h.glow.dispose();
+});
+
+test('a failed exact read keeps confirmed states, applies the recent rows and tries again',async()=>{
+  const h=fixture(),recent={...h.thread,id:'recent'};let listed:any[]=[recent];
+  h.read(async()=>({threads:structuredClone(listed),olderSettled:{counts:[]}}));
+  h.family(async()=>{throw Error('offline');});
+  h.glow.observe([response(),response({id:'recent',notePath:'Recent.md',completion:{...source,threadId:'recent'}})]);await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),['Recent.md'],'The recent rows do not wait for older threads');
+  h.family(async()=>({threads:[structuredClone(h.thread)]}));h.advance();await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),['App/Nested/Note.md','Recent.md']);
+  h.family(async()=>{throw Error('offline');});listed=[{...recent,lastVisitedAt:completed}];h.advance(UNLISTED_READ_INTERVAL_MS);await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),['App/Nested/Note.md'],'Offline is never a read receipt for the older thread');
+  h.glow.dispose();
+});
+
+test('a thread that is archived after it left the recent list loses its marker',async()=>{
+  const h=fixture();h.read(async()=>({threads:[],olderSettled:{counts:[]}}));
+  h.glow.observe([response()]);await h.glow.refresh();assert.deepEqual(unread(h.glow),['App/Nested/Note.md']);
+  h.family(async()=>({threads:[]}));h.advance();await h.glow.refresh(true);assert.deepEqual(unread(h.glow),[]);
+  h.advance();await h.glow.refresh(true);assert.equal(h.families.length,2,'A missing thread is not read again at each refresh');h.glow.dispose();
 });

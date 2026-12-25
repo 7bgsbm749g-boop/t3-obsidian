@@ -28,7 +28,11 @@ refocusing, or displaying a new completion permits another acknowledgement.
 
 The plugin shares one credential and one shell metadata read per machine every
 15 seconds while its explorer projection refreshes. Refocusing requests a fresh
-read. No transcript or unrelated thread metadata is retained by this component.
+read. T3 servers that support it leave idle subagents and older settled threads
+out of this read. The plugin reads the state of those threads by exact ID: once
+when they leave the list, at each requested refresh while they are unread, and
+every five minutes. A settled thread that you mark unread in T3 can therefore
+take up to five minutes to show here. No transcript or unrelated thread metadata is retained by this component.
 Connection failures keep the last confirmed server state and never create a
 local read flag. Servers without `lastVisitedAt` cannot supply this feature;
 ordinary activity indicators and response delivery continue to work.
