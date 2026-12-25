@@ -8,7 +8,6 @@ import type {SessionSetupStage} from './connection-setup';
 // Public client configuration shipped by T3 Code; these are not secrets.
 export const CLOUD={issuer:'https://clerk.t3.codes',relay:'https://relay.t3.codes',clientId:'hzxSgY2cH10sDU2r'};
 export interface CloudAccount {accessToken:string;refreshToken?:string;expiresAt:number;identity:string}
-export interface DeviceLogin {deviceCode:string;userCode:string;verificationUrl:string;expiresAt:number;interval:number;nextPollAt:number}
 export interface CloudMachine {environmentId:string;name:string;url:string}
 export class CloudError extends Error {constructor(public code:string,public status=0){super(code==='environment_setup_access_required'?'This T3 connection does not permit MCP setup. Reconnect this computer with agent configuration access.':code==='environment_note_access_required'?'This T3 connection does not permit note access. Reconnect this machine with filesystem read and write access.':code==='access_denied'?'T3 sign-in was denied.':code==='expired_token'?'T3 sign-in expired. Start again.':code==='invalid_grant'?'T3 sign-in expired or was revoked. Sign in again.':`T3 Connect request failed (${code}).`);}}
 async function request(url:string,options:RequestInit,fetcher:Fetcher=browserFetch):Promise<Record<string,unknown>>{
@@ -21,24 +20,12 @@ async function request(url:string,options:RequestInit,fetcher:Fetcher=browserFet
  }catch(e){if(e instanceof CloudError)throw e;throw new CloudError('network_unavailable');}
 }
 const form=(data:Record<string,string>):RequestInit=>({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data).toString()});
-function account(body:Record<string,unknown>,old?:CloudAccount):CloudAccount{
+function account(body:Record<string,unknown>,old:CloudAccount):CloudAccount{
  if(typeof body.access_token!=='string'||!body.access_token||typeof body.expires_in!=='number'||!Number.isFinite(body.expires_in)||body.expires_in<=0||String(body.token_type).toLowerCase()!=='bearer')throw new CloudError('invalid_token_response');
- let identity=old?.identity??'T3 account';
+ let identity=old.identity;
  // Display only. Identity claims are never used to authorize a request.
  try{if(typeof body.id_token==='string'){const claims=parseJson(Buffer.from(body.id_token.split('.')[1],'base64').toString());if(isRecord(claims)){const label=claims.email??claims.preferred_username;if(typeof label==='string')identity=label;}}}catch{/* An optional display claim does not authorize the account. */}
- return {accessToken:body.access_token,refreshToken:typeof body.refresh_token==='string'?body.refresh_token:old?.refreshToken,expiresAt:Date.now()+body.expires_in*1000,identity};
-}
-export async function beginLogin(fetcher?:Fetcher):Promise<DeviceLogin>{
- const d=await request(CLOUD.issuer+'/oauth/device_authorization',form({client_id:CLOUD.clientId,scope:'openid profile email offline_access'}),fetcher);
- const verification=d.verification_uri_complete??d.verification_uri;if(typeof verification!=='string')throw new CloudError('invalid_device_response');const url=new URL(verification);
- if(url.origin!=='https://accounts.t3.codes'||url.username||url.password||typeof d.device_code!=='string'||typeof d.user_code!=='string'||typeof d.expires_in!=='number'||!Number.isFinite(d.expires_in)||d.expires_in<=0)throw new CloudError('invalid_device_response');
- const interval=Math.max(5,Number(d.interval)||5)*1000;return {deviceCode:d.device_code,userCode:d.user_code,verificationUrl:url.href,expiresAt:Date.now()+d.expires_in*1000,interval,nextPollAt:Date.now()+interval};
-}
-export async function pollLogin(login:DeviceLogin,fetcher?:Fetcher):Promise<CloudAccount|null>{
- if(Date.now()>=login.expiresAt)throw new CloudError('expired_token');if(Date.now()<login.nextPollAt)return null;
- try{return account(await request(CLOUD.issuer+'/oauth/token',form({client_id:CLOUD.clientId,grant_type:'urn:ietf:params:oauth:grant-type:device_code',device_code:login.deviceCode}),fetcher));}
- catch(e){if(e instanceof CloudError){if(e.code==='authorization_pending')return null;if(e.code==='slow_down'||e.code==='network_unavailable'||e.status>=500){login.interval=Math.min(login.interval+5000,60000);return null;}}throw e;}
- finally{login.nextPollAt=Date.now()+login.interval;}
+ return {accessToken:body.access_token,refreshToken:typeof body.refresh_token==='string'?body.refresh_token:old.refreshToken,expiresAt:Date.now()+body.expires_in*1000,identity};
 }
 export async function refreshAccount(current:CloudAccount,fetcher?:Fetcher):Promise<CloudAccount>{
  if(current.expiresAt>Date.now()+60000)return current;if(!current.refreshToken)throw new CloudError('invalid_grant');

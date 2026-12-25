@@ -101,7 +101,7 @@ import {configureDiagnostics,logEvent,logFailure,EventJournal,diagnosticPreferen
 import {diagnosticMachine} from './diagnostic-machine';
 import {DiagnosticArchive} from './diagnostic-archive';
 import {streamMemory} from './stream-memory-diagnostics';
-import {beginLogin,pollLogin,refreshAccount,discoverMachines,connectMachine,type CloudAccount,type DeviceLogin,type CloudMachine} from '../connection/cloud';
+import {refreshAccount,discoverMachines,connectMachine,type CloudAccount,type CloudMachine} from '../connection/cloud';
 import {beginEmailLogin,verifyEmailLogin,nativeRelayAccount,revokeNativeAccount,SignInRateLimitError,type NativeAccount,type EmailLogin} from '../connection/native-account';
 import {pair,readDirect,commandId,environmentApi,endpoint,type PairedConnection,type PairedSession} from '../connection/direct';
 import {RouteAuthorizationCache,verifyOrchestrationRead} from '../connection/route-authorization';
@@ -228,11 +228,9 @@ export default class SendToT3 extends Plugin {
   private codebase?:CodebaseBridge;
   private projectListeners=new Set<()=>void>();
   private refreshRun=0;
-  cloudLogin:DeviceLogin|null=null;
   cloudMachines:CloudMachine[]=[];
   cloudError='';
   cloudChanged:(()=>void)|undefined;
-  private cloudTimer:ReturnType<typeof setTimeout>|undefined;
   private cloudGeneration=0;
   private cloudRefreshing:Promise<CloudAccount>|undefined;
   private readonly localKey = 'send-to-t3-code-device-v1';
@@ -3063,24 +3061,7 @@ export default class SendToT3 extends Plugin {
     if(changed)await this.save();else await this.saveDeviceState();
     return c;
   }
-  async startCloudLogin(){
-    this.cancelCloudLogin();const generation=this.cloudGeneration;this.cloudError='';
-    const login=await beginLogin();if(this.stopped||generation!==this.cloudGeneration)return;
-    this.cloudLogin=login;this.cloudChanged?.();this.scheduleCloudPoll();
-  }
-  cancelCloudLogin(reason?:unknown){this.emailSignInWork=undefined;this.emailSignInPending=null;this.connectionSetupOwner.abort(reason);this.connectionSetupOwner=new AbortController();this.renewalPreparation=new ConnectionPreparation();this.smartRecoveryEmpty.clear();for(const entry of this.smartRecovering.values())entry.controller.abort();this.projectDiscovery?.invalidate();this.cloudGeneration++;this.refreshRun++;this.connecting=false;if(this.cloudTimer)clearTimeout(this.cloudTimer);this.cloudLogin=null;this.emailLogin=null;this.cloudChanged?.();}
-  private scheduleCloudPoll(){
-    const login=this.cloudLogin;if(!login||this.stopped)return;const generation=this.cloudGeneration;
-    this.cloudTimer=setTimeout(()=>{void this.pollCloudLogin(login,generation).catch(error=>logFailure('connection.account.poll',error));},Math.max(1000,login.nextPollAt-Date.now()));
-  }
-  private async pollCloudLogin(login:DeviceLogin,generation:number){
-    try{
-      const account=await pollLogin(login);if(this.stopped||generation!==this.cloudGeneration)return;
-      if(account){this.cloudAccount=account;this.cloudLogin=null;await this.save();await this.refreshMachines();}
-      else this.scheduleCloudPoll();
-    }catch(e){if(generation!==this.cloudGeneration)return;this.cloudError=message(e);this.cloudLogin=null;}
-    this.cloudChanged?.();
-  }
+  cancelCloudLogin(reason?:unknown){this.emailSignInWork=undefined;this.emailSignInPending=null;this.connectionSetupOwner.abort(reason);this.connectionSetupOwner=new AbortController();this.renewalPreparation=new ConnectionPreparation();this.smartRecoveryEmpty.clear();for(const entry of this.smartRecovering.values())entry.controller.abort();this.projectDiscovery?.invalidate();this.cloudGeneration++;this.refreshRun++;this.connecting=false;this.emailLogin=null;this.cloudChanged?.();}
   async currentCloudAccount():Promise<CloudAccount>{
     if(!this.cloudAccount)throw Error('Sign in to T3 Connect on this device first.');
     if(this.cloudRefreshing)return this.cloudRefreshing;
