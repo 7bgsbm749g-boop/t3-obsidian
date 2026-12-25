@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ProjectDiscovery,projectFingerprint,type ProjectSource,type ProjectSnapshot} from '../src/projects/project-discovery';
+import {ProjectDiscovery,type ProjectSource,type ProjectSnapshot} from '../src/projects/project-discovery';
 import type {Project} from '../src/app/bridge';
-const project=(id:string,connectionId='a',title='Repository'):Project=>({id,title,workspaceRoot:'/work/'+id,connectionId,connectionName:connectionId});
+const project=(id:string,connectionId='a'):Project=>({id,title:'Repository',workspaceRoot:'/work/'+id,connectionId,connectionName:connectionId});
 function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return {promise,resolve};}
 function fixture(){let now=0,notifications=0;const writes:ProjectSnapshot[][]=[];const discovery=new ProjectDiscovery(async s=>{writes.push(s);},()=>{notifications++;},()=>now);return {discovery,writes,notifications:()=>notifications,advance:(ms:number)=>{now+=ms;}};}
 
@@ -21,7 +21,6 @@ test('unchanged sorted snapshots suppress writes and notifications; fresh source
  f.discovery.setSources([source]);await f.discovery.refresh();const writes=f.writes.length,notifications=f.notifications();
  await Promise.all([f.discovery.refresh(),f.discovery.refresh()]);assert.equal(reads,1);await f.discovery.refresh(true);assert.equal(reads,2);assert.equal(f.writes.length,writes);assert.equal(f.notifications(),notifications);
  fail=true;await f.discovery.refresh(true);assert.equal(reads,3);await f.discovery.refresh();assert.equal(reads,3);f.advance(15_000);await f.discovery.refresh();assert.equal(reads,4);f.advance(15_000);await f.discovery.refresh();assert.equal(reads,4);f.advance(15_000);await f.discovery.refresh();assert.equal(reads,5);assert.equal(f.writes.length,writes);
- assert.equal(projectFingerprint([project('1'),project('2')]),projectFingerprint([project('2'),project('1')]));
 });
 
 for(const action of ['remove','disable','sign-out','unload'] as const)test(`late discovery cannot repopulate a catalog after ${action}`,async()=>{

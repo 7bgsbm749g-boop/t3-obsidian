@@ -10,7 +10,7 @@ export interface ProjectSource {
 export interface ProjectSnapshot {key:string;projects:Project[];fingerprint:string}
 type ProjectAvailability='checking'|'available'|'offline'|'unverified';
 interface SourceState {source:ProjectSource;failures:number;nextAttempt:number;availability:ProjectAvailability;error?:string}
-export function projectFingerprint(projects:Project[]):string {
+function projectFingerprint(projects:Project[]):string {
   // This suppresses unchanged writes/notifications, not network reads.
   return contentHash(JSON.stringify([...projects].sort((a,b)=>a.id.localeCompare(b.id)).map(p=>[p.id,p.title,p.workspaceRoot,p.connectionId??'',p.connectionName??''])));
 }
