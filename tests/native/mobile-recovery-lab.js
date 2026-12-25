@@ -109,7 +109,7 @@
       const next = Object.fromEntries(Object.entries(p.responseBindingReplica).filter(([key]) => key !== id));
       p.responseBindingReplica = next; p.settings.responseBindings = next;
       await p.save(true);
-      const result = {clean: !app.vault.getFileByPath(state.path), deletedNote: state.path, testThreads: []};
+      const result = {clean: !app.vault.getFileByPath(state.path), deletedNote: state.path};
       localStorage.removeItem(key); state = null;
       return result;
     },

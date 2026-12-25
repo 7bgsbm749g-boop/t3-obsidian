@@ -65,10 +65,10 @@ TOOLS = [
          dict(vault=SAVED, notePath=NOTE, source=dict(type='string', enum=['auto', 'live', 'saved'], description='auto is the default. live reads only from an open Obsidian app. saved reads only the file on this T3 computer.')), ['notePath'], True),
     tool('note_context', 'Find the send record (thread, message and reply destinations) for a sent note. It does not read the note; use read_note for that. When several sends match, it returns candidates, newest first: choose one and call again with its exact IDs.',
          dict(notePath=NOTE, threadId=string('Exact T3 thread ID.'), messageId=string('Exact T3 message ID.'), environmentId=string('Exact T3 environment ID.')), readonly=True),
-    tool('prepare_note_edit', 'Prepare a checked edit of a note. To only read a note, use read_note. During an editor stream this returns a read-only copy and no edit: give proposed text in your reply and finish the turn. Use Inline agent for a separate edit.',
-         dict(notePath=NOTE, bindingId=BINDING), ['notePath'], True),
+    tool('prepare_note_edit', 'Prepare a checked edit of a note. To only read a note, use read_note. During an editor stream this returns a read-only copy and no edit: give proposed text in your reply and finish the turn.',
+         dict(notePath=NOTE), ['notePath'], True),
     tool('submit_note_edit', 'Submit the complete proposed note using editId and originalHash. Active editor streams reserve the destination until their final save.',
-         dict(editId=string('Prepared edit UUID.'), originalHash=HASH, proposed=string('Complete proposed Markdown, at most 1 MB. Preserve active response frames byte-for-byte.')), ['editId', 'originalHash', 'proposed']),
+         dict(editId=string('Prepared edit UUID.'), originalHash=HASH, proposed=string('Complete proposed Markdown, at most 1 MB.')), ['editId', 'originalHash', 'proposed']),
     tool('note_edit_status', 'Check whether an edit is submitted or saved; returns the current note checksum for reviewed withdrawal.', dict(editId=string('Prepared edit UUID.')), ['editId'], True),
     tool('cancel_note_edit', 'Withdraw only an unsaved proposal after reviewing its current note checksum. Does not undo saved text.', dict(editId=string('Prepared edit UUID.'), hash=HASH), ['editId', 'hash']),
     tool('create_note', 'Create an explicitly requested ordinary Markdown note through Obsidian. Parent folders must exist; an existing destination is refused.', dict(notePath=NOTE, proposed=string('Complete new Markdown, at most 1 MB; no active response frames.')), ['notePath', 'proposed']),
@@ -114,7 +114,7 @@ def older_client(result):
 OLD_STREAM = 'Finish the editor stream before editing this note.'
 
 
-def read_with_prepare(vault, command, root, client, vault_id, retry, timeout=45):
+def read_with_prepare(vault, command, root, client, vault_id, retry, timeout):
     # A derived ID keeps a retry of this read_note on the same prepare request.
     request = str(uuid.uuid5(uuid.UUID(command['id']), 'prepare-note-edit'))
     result = send_command(vault, dict(version=1, id=request, kind='prepare-note-edit', notePath=command['notePath']), root=root, client_id=client, vault_id=vault_id, retry=retry, timeout=timeout)
@@ -353,7 +353,7 @@ def dispatch(message, root):
     if method == 'initialize':
         version = params.get('protocolVersion')
         result = dict(protocolVersion=version if version in PROTOCOLS else PROTOCOLS[-1], capabilities=dict(tools={}, resources={}, prompts={}), serverInfo=dict(name='t3-obsidian', version='1.0.0'), instructions=instructions())
-        atomic_text(Path(__file__).with_name('last-connected.json'), json.dumps(dict(at=int(time.time() * 1000), protocolVersion=result['protocolVersion'])))
+        atomic_text(Path(__file__).with_name('last-connected.json'), json.dumps(dict(at=int(time.time() * 1000))))
         return result
     if method == 'ping':
         return {}

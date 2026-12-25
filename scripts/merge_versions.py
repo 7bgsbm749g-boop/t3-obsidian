@@ -11,19 +11,17 @@ import re
 import subprocess
 
 import github_release as release
+from release_policy import bump
 
 LEDGER = 'pr-versions.json'
 FILES = (*release.VERSION_FILES, LEDGER)
 
 
 def ledger_state(value: dict) -> dict:
-    if value.get('schemaVersion') != 1 or not isinstance(value.get('pullRequests'), dict):
+    if (value.get('schemaVersion') != 1 or not isinstance(value.get('since'), str)
+            or not isinstance(value.get('pullRequests'), dict)):
         raise ValueError('Invalid PR version ledger.')
-    if value.get('since') is None:
-        if value['pullRequests'] or value.get('latest'):
-            raise ValueError('Assigned ledger cannot reset its cutover.')
-    else:
-        datetime.fromisoformat(value['since'].replace('Z', '+00:00'))
+    datetime.fromisoformat(value['since'].replace('Z', '+00:00'))
     assigned = []
     for number, row in value['pullRequests'].items():
         if not re.fullmatch(r'[1-9][0-9]*', number) or not release.NUMERIC_VERSION.fullmatch(row['version']):
@@ -45,22 +43,6 @@ def ledger_state(value: dict) -> dict:
     return value
 
 
-def activate(repo: str, source: str, ledger: dict) -> None:
-    if ledger['since'] is not None:
-        return
-    # A development timestamp would renumber PRs merged while this change was
-    # awaiting review. Find the PR that actually introduced the ledger to main.
-    history = release.pages(f'repos/{repo}/commits?sha={source}&path={LEDGER}')
-    initial = history[-1]
-    prs = release.pages(f'repos/{repo}/commits/{initial["sha"]}/pulls')
-    merged = sorted((row for row in prs if row.get('merged_at') and row['base']['ref'] == 'main'),
-                    key=lambda row: row['merged_at'])
-    ledger['since'] = merged[0]['merged_at'] if merged else initial['commit']['committer']['date']
-    ledger['startCommit'] = merged[0]['merge_commit_sha'] if merged else initial['sha']
-    if not re.fullmatch(r'[a-f0-9]{40}', ledger['startCommit']):
-        raise ValueError('Invalid versioning cutover source.')
-
-
 def pending_prs(repo: str, source: str, ledger: dict, merged_event=None) -> list[dict]:
     since = datetime.fromisoformat(ledger['since'].replace('Z', '+00:00'))
     rows = release.pages(f'repos/{repo}/pulls?state=closed&base=main&sort=updated&direction=desc')
@@ -76,10 +58,9 @@ def pending_prs(repo: str, source: str, ledger: dict, merged_event=None) -> list
         merged = row['merge_commit_sha']
         if not re.fullmatch(r'[a-f0-9]{40}', merged):
             raise ValueError('Invalid PR merge identity.')
-        if ledger.get('startCommit'):
-            order = release.api(f'repos/{repo}/compare/{ledger["startCommit"]}...{merged}')
-            if order['status'] not in ('ahead', 'identical'):
-                continue
+        order = release.api(f'repos/{repo}/compare/{ledger["startCommit"]}...{merged}')
+        if order['status'] not in ('ahead', 'identical'):
+            continue
         comparison = release.api(f'repos/{repo}/compare/{merged}...{source}')
         # A newer merge may appear after this main snapshot was read. Its push
         # or the next reconciliation will handle it, without stamping old code.
@@ -135,7 +116,6 @@ def assign(repo: str, prepare_snapshot=None, merged_event=None) -> dict:
         source = release.api(f'repos/{repo}/git/ref/heads/main')['object']['sha']
         values = {name: release.remote_json(repo, source, name) for name in FILES}
         ledger = ledger_state(values[LEDGER])
-        activate(repo, source, ledger)
         release.metadata_version(values)
         pending = pending_prs(repo, source, ledger, merged_event)
         if not pending or (prepare_snapshot and ledger.get('latest') and ledger['latest']['version'] != prepared):
@@ -154,8 +134,7 @@ def assign(repo: str, prepare_snapshot=None, merged_event=None) -> dict:
             if not pending:
                 return {'source': completed, 'version': selected, 'assignments': assigned}
         row = pending[0]
-        selected = release.bump(release.ROOT, max(used_versions(repo, values, ledger),
-                                                key=lambda value: int(value.rsplit('.', 1)[1])), 'patch')
+        selected = bump(max(used_versions(repo, values, ledger), key=lambda value: int(value.rsplit('.', 1)[1])))
         release.set_version(values, selected)
         number = row['number']
         ledger['pullRequests'][str(number)] = {'version': selected, 'mergeCommit': row['merge_commit_sha']}
@@ -179,10 +158,8 @@ def versioned_snapshot(root: Path, source: str) -> str:
     def read(name: str):
         return json.loads(subprocess.check_output(['git', 'show', f'{source}:{name}'], cwd=root, timeout=30))
 
-    ledger = ledger_state(read(LEDGER))
-    latest = ledger.get('latest', {})
-    number = str(latest.get('pr', ''))
-    if number not in ledger['pullRequests'] or ledger['pullRequests'][number]['version'] != latest.get('version'):
+    latest = ledger_state(read(LEDGER)).get('latest')
+    if latest is None:
         raise ValueError('This snapshot has no completed PR version assignment.')
     values = {name: read(name) for name in release.VERSION_FILES}
     if release.metadata_version(values) != latest['version']:
@@ -191,7 +168,7 @@ def versioned_snapshot(root: Path, source: str) -> str:
                                       text=True, timeout=30).split()
     changed = subprocess.check_output(['git', 'diff-tree', '--no-commit-id', '--name-only', '-r', source],
                                      cwd=root, text=True, timeout=30).splitlines()
-    if parents != [source, latest.get('source')] or not changed or not set(changed).issubset(FILES):
+    if parents != [source, latest['source']] or not changed or not set(changed).issubset(FILES):
         raise ValueError('Release source is not the completed version metadata commit.')
     return latest['version']
 
@@ -217,11 +194,7 @@ def main() -> None:
         if (payload['action'] != 'closed' or not merged.get('merged') or not merged.get('merged_at')
                 or merged['base']['ref'] != 'main' or merged['base']['repo']['full_name'] != repo):
             raise ValueError('Expected a merged PR for this repository and main branch.')
-    result = assign(repo, prepare_completed, merged)
-    if output := os.environ.get('GITHUB_OUTPUT'):
-        with open(output, 'a') as stream:
-            stream.write(f'source={result["source"]}\nversion={result["version"]}\n')
-    print(json.dumps(result))
+    print(json.dumps(assign(repo, prepare_completed, merged)))
 
 
 if __name__ == '__main__':
