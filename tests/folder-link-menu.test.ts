@@ -317,7 +317,7 @@ test('default No project uses a paired loopback API and stages in its exact proj
  }finally{h.plugin.onunload();}
 });
 
-test('a single paired remote No project works without local CLI discovery or a chooser',async()=>{
+test('a single paired remote No project works without a chooser',async()=>{
  const h=await folderMenuHarness(),notices=h.notices.length;
  try{
   const reads:any[]=[];h.plugin.readNoProjectProject=async(connection:any)=>{reads.push(connection);return {id:'remote-scratch',title:'No project',workspaceRoot:'/remote-scratch'};};

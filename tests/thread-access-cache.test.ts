@@ -113,11 +113,11 @@ test('a persistently rejected replacement is bounded to one retry and a cooldown
 test('failed cleanup and failed issuance do not strand the cache opening promise',async()=>{
   let creates=0;
   const cache=new ThreadAccessCache(async()=>{
-    const generation=++creates;if(generation===2)throw Error('Temporary CLI failure');
+    const generation=++creates;if(generation===2)throw Error('Temporary failure');
     return {origin:'https://test',api:async()=>{if(generation===1)throw rejected();return generation;},close:()=>{throw Error('Already closed');}};
   });
   try{
-    const access=await cache.get('env');await assert.rejects(access.api(path),/Temporary CLI failure/);
+    const access=await cache.get('env');await assert.rejects(access.api(path),/Temporary failure/);
     assert.equal(await access.api(path),3);assert.equal(creates,3);
   }finally{await cache.dispose();}
 });

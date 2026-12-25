@@ -3,10 +3,6 @@ export function isRecord(value:unknown):value is Record<string,unknown>{
   return typeof value==='object'&&value!==null&&!Array.isArray(value);
 }
 
-export function errorCode(value:unknown):string|undefined{
-  return isRecord(value)&&typeof value.code==='string'?value.code:undefined;
-}
-
 /** Preserve typed errors and cancellation identities; contain arbitrary throws. */
 export function toError(value:unknown,fallback='Unknown error'):Error{
   if(value instanceof Error)return value;

@@ -84,15 +84,14 @@ export class ThreadAccessCache {
   }
 
   private async close(access:ThreadAccess,reason:ThreadAccessCloseReason){
-    try{await access.close?.(reason);}catch{/* Failed cleanup cannot prevent fresh access or release of the host lock. */}
+    try{await access.close?.(reason);}catch{/* Failed cleanup cannot prevent fresh access. */}
   }
 
   dispose():Promise<void>{
     if(this.closing)return this.closing;
     this.stopped=true;
     this.closing=(async()=>{
-      // Late factories are fenced and close their own result. They cannot hold
-      // host ownership while a CLI issuance is still waiting to finish.
+      // Late factories are fenced and close their own result.
       await Promise.allSettled([...this.entries.values()].map(entry=>this.close(entry.access,'host-disposed')));
       this.entries.clear();this.blocked.clear();
     })();
