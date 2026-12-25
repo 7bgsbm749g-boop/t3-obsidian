@@ -16,13 +16,15 @@ test('large nested generated groups leave CodeMirror while exact canonical bytes
 });
 test('compact groups have no instructional text while details wait to load',()=>{
  // Notes saved by older releases can still hold a live tool row.
- const completed=renderResponseToolGroup(group()),running=completed.replace('class="send-to-t3-tool-group"','class="send-to-t3-response-activity"').replace('><summary>',' data-t3-live-tool="true"><summary>');
+ const completed=renderResponseToolGroup(group()),running=completed.replace('class="send-to-t3-tool-group"','class="send-to-t3-response-activity"').replace(/><summary>.*?<\/summary>/,' data-t3-live-tool="true"><summary><span data-t3-tool-icon="terminal" aria-hidden="true"></span><span>Running npm</span> <span class="send-to-t3-inline-spinner" aria-label="Loading"></span></summary>');
  for(const canonical of [completed,running]){
   const p=presentToolGroups(canonical);
   assert.equal(p.groups.length,1);assert.doesNotMatch(p.display,/Open to view tool details\./);
   assert.match(p.display,/<div class="send-to-t3-tool-group-content"><\/div><\/details>$/);
   assert.equal(canonicalToolGroup(p,p.groups[0].ref),canonical);
  }
+ const live=presentToolGroups(running).display;
+ assert.match(live,/data-t3-live-tool="true"/);assert.match(live,/Running npm/);assert.match(live,/inline-spinner/);
 });
 
 test('mixed and thought-only batches retain formatted summaries and exact canonical bytes',()=>{
