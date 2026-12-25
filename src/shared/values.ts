@@ -3,6 +3,9 @@ export function isRecord(value:unknown):value is Record<string,unknown>{
   return typeof value==='object'&&value!==null&&!Array.isArray(value);
 }
 
+export function isUuid(value:unknown):value is string{return typeof value==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);}
+export function escapeHtml(text:string):string{return text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\r\n?|\n/g,'&#10;');}
+
 /** Preserve typed errors and cancellation identities; contain arbitrary throws. */
 export function toError(value:unknown,fallback='Unknown error'):Error{
   if(value instanceof Error)return value;
@@ -12,8 +15,6 @@ export function toError(value:unknown,fallback='Unknown error'):Error{
   return error;
 }
 
-/** Text for generated note HTML. A raw line break would end the Markdown HTML block. */
-export function escapeHtml(text:string):string{return text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\r\n?|\n/g,'&#10;');}
 export function parseJson(text:string):unknown{return JSON.parse(text) as unknown;}
 
 /** Reject ASCII controls without embedding control codes in a regular expression. */
@@ -39,7 +40,6 @@ export function callMember(owner:Record<string,unknown>,name:string,...args:unkn
 /** Match the existing persisted JSON representation while retaining its type. */
 export function jsonClone<T>(value:T):T{return parseJson(JSON.stringify(value)) as T;}
 
-export function isUuid(value:unknown):value is string{return typeof value==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);}
 export function optionalString(value:unknown):string|undefined{return typeof value==='string'?value:undefined;}
 export function parseJsonRecord(text:string):Record<string,unknown>{
   const value=parseJson(text);if(!isRecord(value))throw Error('Expected a JSON object.');return value;
