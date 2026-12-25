@@ -13,7 +13,7 @@ async function plugin(){
   {id:'connect',name:'T3 Connect',url:'https://relay.invalid',environmentId:'machine'},
   {id:'local',name:'This computer',url:'http://127.0.0.1:3773',environmentId:'machine'},
   {id:'other',name:'Other',url:'https://other.invalid',environmentId:'other-machine'},
- ],folderLinks:[],directProjects:[],projects:[]};
+ ],folderLinks:[],directProjects:[]};
  return value;
 }
 const project=(connectionId:string,id='no-project',workspaceRoot='/scratch')=>({id,title:'No project',workspaceRoot,connectionId});
@@ -34,7 +34,7 @@ test('a steered thread still refuses another machine, project or workspace',asyn
 async function steer(composerKey:string,composerProject:ReturnType<typeof project>){
  const p=await plugin(),sent:any[]=[];
  const request={id:'reply',threadId:'thread',projectId:'no-project',threadEnvironmentId:'machine',notePath:'Note.md'};
- p.steeringRecord=async()=>({record:{request,state:{turnId:'turn'}},host:{environmentId:'machine'}});p.checkRecoveryBlock=async()=>{};
+ p.deviceInline={localResponse:()=>({record:{request,state:{turnId:'turn'}},host:{environmentId:'machine'}})};p.checkRecoveryBlock=async()=>{};
  p.recoveryProject=async()=>project('connect');p.projects=()=>[];
  p.noProjectTarget=async()=>({project:composerProject});
  p.readChatThread=async()=>({id:'thread',projectId:'no-project',session:{activeTurnId:'turn'}});

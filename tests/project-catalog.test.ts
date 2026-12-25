@@ -11,7 +11,7 @@ async function harness(){
  const initial:any={vaultId:deviceId,paired:['a','b'].map(id=>({id,name:id==='a'?'Laptop':'VPS',url:`https://${id}.example`,environmentId:id})),directSelected:[],directProjects:['a','b'].map(connectionId=>({id:'same',title:'Same name',workspaceRoot:'/repo',connectionId,connectionName:connectionId==='a'?'Laptop':'VPS'})),folderLinks:[{id:'route',folderPath:'Notes',projectId:'same',projectTitle:'Same name',workspaceRoot:'/repo',connectionId:'b',environmentId:'b',self:false}],noteThreads:[{notePath:'Notes/Note.md',threadId:'remembered',projectId:'same',workspaceRoot:'/repo',connectionId:'b',environmentId:'b',selectedAt:new Date().toISOString()}]};
  let disk=initial;class Base{};class Folder{path='Notes';name='Notes';}
  class Plugin{
-  app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>Object.assign(local,value),workspace:{getLeavesOfType:()=>[],onLayoutReady:(cb:Function)=>layouts.push(cb),on:(name:string,cb:Function)=>events.set(name,cb)},vault:{getName:()=> 'Catalog test'}};
+  app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>Object.assign(local,value),workspace:{getLeavesOfType:()=>[],onLayoutReady:(cb:Function)=>layouts.push(cb),on:(name:string,cb:Function)=>events.set(name,cb)},vault:{getName:()=> 'Catalog test',getFileByPath:(path:string)=>({path})}};
   async loadData(){return disk;}async saveData(value:any){disk=value;saves++;}addSettingTab(){}registerEvent(){}addCommand(){}registerInterval(){}register(_cleanup:()=>void){}
  }
  const api={Plugin,Platform:{isMobile:true},TFolder:Folder,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};const module={exports:{} as any};
@@ -27,10 +27,10 @@ async function harness(){
 }
 
 test('startup shows cached unchecked projects immediately, discovers every connection without settings, preserves routing/history, and never syncs derived cache',async()=>{
- const h=await harness(),p=h.plugin;assert.equal(p.projects().length,2);assert.equal(p.settings.directSelected.length,0);
+ const h=await harness(),p=h.plugin;assert.equal(p.projects().length,2);
  const menu:any={items:[],addSeparator(){},addItem(cb:Function){const item:any={setTitle(title:string){this.title=title;return this;},setIcon(){return this;},setSubmenu:()=>menu,setDisabled(){return this;},onClick(){return this;}};cb(item);menu.items.push(item);return menu;}};
  h.events.get('file-menu')!(menu,new h.Folder(),'file-explorer-context-menu');assert.ok(menu.items.some((i:any)=>i.title.startsWith('Link to Same name · Laptop')));assert.ok(menu.items.some((i:any)=>i.title.startsWith('Link to Same name · VPS')));
- const startup=h.layouts.find(cb=>cb.toString().includes('refreshProjectsInBackground(true)'));assert.ok(startup,'startup registers automatic discovery');startup!();await p.refreshMachines();assert.equal(h.reads(),2);assert.equal(p.projects().length,4);assert.equal(h.saves(),0);
+ const startup=h.layouts.find(cb=>cb.toString().includes('refreshProjectsInBackground(true)'));assert.ok(startup,'startup registers automatic discovery');p.registerDomEvent=()=>{};startup!();await p.refreshMachines();assert.equal(h.reads(),2);assert.equal(p.projects().length,4);assert.equal(h.saves(),0);
  assert.equal(p.projectForLink(p.settings.folderLinks[0]).connectionId,'b');assert.equal(p.projectForNoteThread(p.settings.noteThreads[0]).connectionId,'b');
  const choices=p.destinationContext({path:'Notes/Note.md'}).getProjectChoices();assert.ok(choices.some((c:any)=>c.key==='a:new'));assert.ok(choices.some((c:any)=>c.key==='b:new'));
  await p.refreshMachines();assert.equal(h.saves(),0);const reads=h.reads();await p.refreshMachines(false);assert.equal(h.reads(),reads,'healthy background ticks do not read or rewrite');await p.save();assert.equal(h.saves(),0,'catalog changes are excluded from shared settings baseline');

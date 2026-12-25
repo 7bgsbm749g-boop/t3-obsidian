@@ -181,7 +181,7 @@ test('old vault conversations remain selectable while new notes ignore the legac
   try{
     const link={id:'old-root',folderPath:'/',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.vaultRoot,connectionId:'',self:true};
     const remembered={notePath:'Old.md',projectId:h.project.id,workspaceRoot:h.vaultRoot,connectionId:'',threadId:randomUUID(),selectedAt:new Date().toISOString()};
-    h.plugin.settings.folderLinks=[link];h.plugin.settings.projects=[h.project];h.plugin.settings.noteThreads=[remembered];
+    h.plugin.app.vault.getFileByPath=(path:string)=>({path});h.plugin.settings.folderLinks=[link];h.plugin.settings.directProjects=[h.project];h.plugin.settings.noteThreads=[remembered];
     const before=JSON.stringify({links:h.plugin.settings.folderLinks,threads:h.plugin.settings.noteThreads});
     assert.equal((await h.plugin.chatTarget('Old.md')).project.id,h.project.id);
     assert.equal((await h.plugin.chatTarget('Fresh.md')).project.id,h.noProject.id);

@@ -76,9 +76,10 @@ async function folderMenuHarness(initial?:any){
   const folders=new Map([[folder.path,folder]]);
   const addFolder=(path:string)=>{const item=new Folder();item.path=path;item.name=path.split('/').at(-1)!;folders.set(path,item);return item;};
   class Plugin {
+    manifest={id:'t-three-code'};
     app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},
       workspace:{getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[],onLayoutReady:()=>{},on:(name:string,callback:(...args:any[])=>void)=>{if(name==='file-menu')fileMenu=callback;}},
-      vault:{getName:()=> 'QLO2',read:async()=> '# Synthetic note',getAbstractFileByPath:(path:string)=>folders.get(path)},
+      vault:{getName:()=> 'QLO2',read:async()=> '# Synthetic note',getAbstractFileByPath:(path:string)=>folders.get(path),getFileByPath:(path:string)=>({path})},
     };
     async loadData(){return {...(shared.at(-1)??{}),paired:[{id:'c',name:'Laptop',url:'https://folder.example',environmentId:'env'}],directScanId:'c',directProjects:[project],directSelected:['c:project']};}
     async saveData(data:any){if(failSave)throw Error('Simulated settings storage failure');shared.push(data);}
@@ -194,7 +195,6 @@ for(const mobile of [false,true])test(`note menu in a linked folder offers new a
   try{
     const nested={...h.project,id:'nested',title:'Nested'};
     h.plugin.settings.directProjects.push(nested);
-    h.plugin.settings.directSelected=[];
     h.plugin.settings.folderLinks=[{id:'parent',folderPath:'Notes',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.project.workspaceRoot,connectionId:'c',self:false},
       {id:'inner',folderPath:'Notes/Inner',projectId:nested.id,projectTitle:nested.title,workspaceRoot:nested.workspaceRoot,connectionId:'c',self:false}];
     h.plugin.chatReadinessError=()=>undefined;
