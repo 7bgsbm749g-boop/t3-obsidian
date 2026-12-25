@@ -7,7 +7,7 @@ import {webcrypto} from 'node:crypto';
 import {indexedDB} from 'fake-indexeddb';
 import {PLUGIN_PERMISSIONS,AGENT_SETUP_PERMISSIONS} from '../src/connection/environment-permissions';
 
-test('mobile account sign-in connects all machines, preserves selections, survives restart, renews, and signs out without replay',{timeout:20000},async()=>{
+test('mobile account sign-in connects all machines, survives restart, renews, and signs out without replay',{timeout:20000},async()=>{
  let local:any={deviceId:'account-mobile-device',mode:'direct',pairedSessions:{manual:{url:'https://manual.example',environmentId:'manual',token:'manual-private',expiresAt:Date.now()+600000}}};
  const initial={paired:[{id:'a-connection',environmentId:'a',url:'https://a.example',name:'Laptop'},{id:'manual',environmentId:'manual',url:'https://manual.example',name:'Manual'}],directSelected:['a-connection:p-a'],directProjects:[{id:'p-a',title:'Project a',workspaceRoot:'/',connectionId:'a-connection',connectionName:'Laptop'}],directScanId:'a-connection'};
  const shared:any[]=[];let verified=false,offline=true,connects=0,revoked=0,nativeOffline=false;const dispatches:any[]=[];

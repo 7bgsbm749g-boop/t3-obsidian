@@ -980,7 +980,7 @@ export default class SendToT3 extends Plugin {
           // Keep the previous targets and retry that revision.
           if(file&&text===undefined){this.changedPromptNotes.add(path);continue;}
           const views=[...this.promptViews].filter(([view])=>view.file?.path===path);
-          const documents=[text??'',...views.map(([view])=>view.editor.getValue())];
+          const documents=[text??'',...views.map(([view])=>view.editor?.getValue()??'')];
           const questions=documents.flatMap(questionTargets),approvals=documents.flatMap(approvalTargets);
           if(text?.includes('<!-- t3-question:start:'))dismissedCandidates.add(path);
           if(questions.length||approvals.length){

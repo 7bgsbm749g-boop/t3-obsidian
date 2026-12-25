@@ -85,7 +85,7 @@ async function harness(existing:boolean){
 for(const existing of [false,true])test(`desktop chat uses No project with ${existing?'an existing':'no'} vault project without creating a root link`,{timeout:20_000},async()=>{
   const h=await harness(existing);
   try{
-    h.setNote('draft.md');await h.plugin.sendChat('Edit this note',{path:'draft.md',absolutePath:join(h.vaultRoot,'draft.md')});
+    h.setNote('draft.md');await h.plugin.sendChat('Edit this note',{path:'draft.md'});
     assert.equal(h.commands[0].projectId,h.noProject.id);
     assert.equal(h.commands[0].title,'draft');
     assert.match(h.commands[1].text,/draft.md/);
@@ -108,12 +108,12 @@ test('desktop unlinked notes choose an external workspace and persist the link o
     await h.addFolder('Fresh/deep');
     const external=join(h.vaultRoot,'..','External project');await mkdir(external);
     h.plugin.pickFolderProject=async(folderPath:string,name:string)=>{const location=await h.plugin.projectLocation({id:'loopback',name:'This computer'});return {project:await location.create(external,name),folderPath};};
-    await h.plugin.sendChat('Reply only OK',{path:'Fresh/deep/note.md',absolutePath:join(h.vaultRoot,'Fresh/deep/note.md')},{projectOverrideKey:'folder:new'});
+    await h.plugin.sendChat('Reply only OK',{path:'Fresh/deep/note.md'},{projectOverrideKey:'folder:new'});
     const link=h.plugin.settings.folderLinks.find((link:any)=>link.folderPath==='Fresh/deep');
     assert.equal(link.projectTitle,'deep');assert.equal(link.self,false);
     assert.equal(link.workspaceRoot,external);
     assert.equal(h.commands[0].projectId,link.projectId);
-    await h.plugin.sendChat('Another note',{path:'Fresh/deep/child/note.md',absolutePath:join(h.vaultRoot,'Fresh/deep/child/note.md')},{newThread:true});
+    await h.plugin.sendChat('Another note',{path:'Fresh/deep/child/note.md'},{newThread:true});
     assert.equal(h.commands[2].projectId,link.projectId);
     assert.equal(h.projectMutations.length,1);
   }finally{await h.dispose();}
