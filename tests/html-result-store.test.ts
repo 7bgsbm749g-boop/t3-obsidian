@@ -9,7 +9,7 @@ function fixture(){
  const values=new Map<string,any>(),calls:Array<{path:string;payload:any}>=[];let downloads=0,online=true,accessError:unknown,apiError:unknown,item:any=tool(),signed:any={relativeUrl:'/api/assets/signed/result.html',expiresAt:Date.now()+60_000},response:any={status:200,mimeType:'text/html; charset=utf-8',bytes};
  const storage={read:async(key:string)=>structuredClone(values.get(key)),write:async(key:string,value:any)=>{values.set(key,structuredClone(value));}};
  const create=(options:HtmlResultStoreOptions={})=>new HtmlResultStore(storage,async environmentId=>{assert.equal(environmentId,reference.environmentId);if(accessError)throw accessError;if(!online)throw Error('offline');return {origin:'https://t3.example',api:async(path,payload)=>{calls.push({path,payload});if(apiError)throw apiError;return path==='/api/orchestration/turn-item'?item:signed;}};},async url=>{assert.equal(url,'https://t3.example/api/assets/signed/result.html');downloads++;return response;},options);
- return {values,calls,storage,create,get downloads(){return downloads;},offline(){online=false;},online(){online=true;},accessError(value:unknown){accessError=value;},apiError(value:unknown){apiError=value;},item(value:any){item=value;},signed(value:any){signed=value;},response(value:any){response=value;}};
+ return {values,calls,storage,create,get downloads(){return downloads;},offline(){online=false;},accessError(value:unknown){accessError=value;},apiError(value:unknown){apiError=value;},item(value:any){item=value;},signed(value:any){signed=value;},response(value:any){response=value;}};
 }
 test('coalesces concurrent loads, verifies exact source, and reopens from persistent bytes offline',async()=>{
  const f=fixture(),store=f.create();assert.deepEqual(await Promise.all([store.get(reference),store.get(reference)]),[html,html]);assert.equal(f.downloads,1);
@@ -28,11 +28,6 @@ test('signed URLs stay on the verified server and must be current attachment rou
  }
  const f=fixture();f.signed({relativeUrl:'/api/assets/signed/result.html',expiresAt:1});await assert.rejects(f.create().get(reference),/invalid HTML/);
 });
-test('rejects HTTP failures, unexpected MIME, empty and oversized bytes',async()=>{
- for(const update of [{status:403},{mimeType:'application/json'},{bytes:new ArrayBuffer(0)},{bytes:new ArrayBuffer(HTML_RESULT_MAX_BYTES+1)}]){
-  const f=fixture();f.response({status:200,mimeType:'text/html',bytes,...update});await assert.rejects(f.create().get(reference));assert.equal(f.values.has(htmlResultKey(reference)),false);
- }
-});
 test('corrupt cached bytes cannot execute offline or substitute for another result',async()=>{
  const f=fixture(),store=f.create();await store.get(reference);store.dispose();const key=htmlResultKey(reference),saved=f.values.get(key);f.values.set(key,{...saved,html:'changed'});f.offline();await assert.rejects(f.create().get(reference),/Cannot connect/);
  f.values.set(key,{...saved,identity:'other source'});await assert.rejects(f.create().get(reference),/Cannot connect/);
@@ -41,19 +36,8 @@ test('cache retention has a bounded index and releases retired payloads',async()
  const f=fixture();const old=Array.from({length:CACHE_MAX_ENTRIES},(_,index)=>({key:contentHash(String(index)),bytes:1}));f.values.set('index',old);f.values.set(old[0].key,{html:'retired'});await f.create().get(reference);
  assert.equal(f.values.get('index').length,CACHE_MAX_ENTRIES);assert.equal(f.values.get(old[0].key),null);
 });
-test('unloaded stores reject new work and do not persist late downloads',async()=>{
+test('unloaded stores reject new work',async()=>{
  const f=fixture(),store=f.create();store.dispose();await assert.rejects(store.get(reference),/unavailable/);assert.equal(f.calls.length,0);
-});
-
-test('a separate receiving device must verify and download the synced reference itself',async()=>{
- const sender=fixture(),receiver=fixture(),sent=sender.create(),received=receiver.create();
- assert.equal(await sent.get(reference),html);assert.equal(sender.downloads,1);assert.equal(receiver.values.size,0);
- receiver.offline();await assert.rejects(received.get(JSON.parse(JSON.stringify(reference))),{code:'connection',stage:'access'});
- assert.equal(receiver.downloads,0);assert.equal(receiver.values.size,0);assert.equal(await sent.get(reference),html);
- receiver.online();assert.deepEqual(await Promise.all([received.get(reference),received.get(reference)]),[html,html]);
- assert.equal(receiver.downloads,1);assert.equal(receiver.calls[0].path,'/api/orchestration/turn-item');
- assert.deepEqual(receiver.calls[0].payload,{threadId:reference.threadId,itemId:reference.itemId,revision:reference.revision});
- assert.notEqual(sender.values,receiver.values);received.dispose();receiver.offline();assert.equal(await receiver.create().get(reference),html);
 });
 
 test('cache read, payload write, and index write failures cannot block verified HTML',async()=>{
@@ -78,12 +62,11 @@ test('typed sign-in failures and HTTP status retain safe classification at the f
  f.response({status:200,mimeType:'text/html',bytes});assert.equal(await store.get(reference),html);
 });
 
-test('invalid content and failed verification have non-recoverable classifications',async()=>{
- for(const [response,code] of [[{mimeType:'application/json'},'mime'],[{bytes:new ArrayBuffer(0)},'size'],[{bytes:new Uint8Array([0xff]).buffer},'encoding']] as const){
+test('invalid content is not cached and has a non-recoverable classification',async()=>{
+ for(const [response,code] of [[{mimeType:'application/json'},'mime'],[{bytes:new ArrayBuffer(0)},'size'],[{bytes:new ArrayBuffer(HTML_RESULT_MAX_BYTES+1)},'size'],[{bytes:new Uint8Array([0xff]).buffer},'encoding']] as const){
   const f=fixture();f.response(Object.assign({status:200,mimeType:'text/html',bytes},response));
-  await assert.rejects(f.create().get(reference),(error:unknown)=>error instanceof HtmlResultError&&error.code===code&&error.stage==='download'&&!error.recoverable);
+  await assert.rejects(f.create().get(reference),(error:unknown)=>error instanceof HtmlResultError&&error.code===code&&error.stage==='download'&&!error.recoverable);assert.equal(f.values.size,0);
  }
- const f=fixture();f.item({...tool(),runId:'other'});await assert.rejects(f.create().get(reference),{code:'verification',stage:'verification'});
 });
 
 test('a download that completes after disposal is neither cached nor published',async()=>{

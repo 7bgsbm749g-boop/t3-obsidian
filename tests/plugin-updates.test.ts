@@ -4,7 +4,7 @@ import {latestRelease,newerRelease,PluginUpdates,readRelease,releaseManifest,REL
 const names:ReleaseFile[]=['main.js','styles.css','manifest.json'];
 const metadata=(version='0.0.451')=>({tag_name:version,draft:false,prerelease:false,assets:names.map(name=>({name,size:100,browser_download_url:`https://github.com/${RELEASE_REPOSITORY}/releases/download/${version}/${name}`}))});
 const release=readRelease(metadata())!;
-const files={'main.js':'new executable','styles.css':'new styles','manifest.json':JSON.stringify({id:'t-three-code',version:release.version,minAppVersion:'1.13.0',isDesktopOnly:false})};
+const manifest={id:'t-three-code',version:release.version,minAppVersion:'1.13.0',isDesktopOnly:false};
 
 test('numeric versions do not sort lexically or downgrade a newer test build',()=>{
  assert.equal(newerRelease('0.0.100','0.0.99'),true);assert.equal(newerRelease('0.0.99','0.0.100'),false);
@@ -27,16 +27,16 @@ test('release download rejects API failures and malformed metadata',async()=>{
  await assert.rejects(latestRelease(async()=>({status:200,text:'{}'})),/incomplete/);
 });
 test('preflight downloads only the manifest; reject wrong identity, version, app and platform',async()=>{
- const calls:string[]=[];const request=async(url:string)=>{calls.push(url);return {status:200,text:files[names.find(name=>url.endsWith(name))!]};};
- assert.deepEqual(await releaseManifest(release,request,'t-three-code',()=>true,false),JSON.parse(files['manifest.json']));assert.deepEqual(calls,[release.assets['manifest.json']]);
+ const calls:string[]=[];const request=async(url:string)=>{calls.push(url);return {status:200,text:JSON.stringify(manifest)};};
+ assert.deepEqual(await releaseManifest(release,request,'t-three-code',()=>true,false),manifest);assert.deepEqual(calls,[release.assets['manifest.json']]);
  for(const patch of [{id:'other'},{version:'0.0.452'},{minAppVersion:'bad'},{minAppVersion:'9.0.0'},{isDesktopOnly:true}]){
-  await assert.rejects(releaseManifest(release,async()=>({status:200,text:JSON.stringify({...JSON.parse(files['manifest.json']),...patch})}),'t-three-code',version=>version!=='9.0.0',true));
+  await assert.rejects(releaseManifest(release,async()=>({status:200,text:JSON.stringify({...manifest,...patch})}),'t-three-code',version=>version!=='9.0.0',true));
  }
  await assert.rejects(releaseManifest(release,async()=>({status:503,text:'down'}),'t-three-code',()=>true,false),/503/);
  await assert.rejects(releaseManifest(release,async()=>({status:200,text:' '.repeat(16_385)}),'t-three-code',()=>true,false),/too large/);
 });
 function controller(){let version='0.0.450',dismissed:unknown,checks=0,installs=0,fail=false,latest=release;const rendered:(UpdateState|null)[]=[],notices:string[]=[];const updates=new PluginUpdates({installed:async()=>version,running:()=>version,latest:async()=>{checks++;if(fail)throw Error('offline');return latest;},dismissed:()=>dismissed,dismiss:v=>{dismissed=v;},render:s=>rendered.push(s),report:s=>notices.push(s),install:async()=>{installs++;if(fail)throw Error('download failed');}});return {updates,rendered,notices,checks:()=>checks,installs:()=>installs,setFail:(v:boolean)=>{fail=v;},setVersion:(v:string)=>{version=v;},setRelease:(v:string)=>{latest=readRelease(metadata(v))!;}};}
-test('release announcements bypass the old throttle; dismiss survives checks but not the next release',async()=>{
+test('dismissing a release survives checks but not the next release',async()=>{
  const f=controller();await Promise.all([f.updates.check(),f.updates.check()]);assert.equal(f.checks(),1);assert.equal(f.rendered.at(-1)?.release.version,release.version);assert.equal(f.rendered.at(-1)?.message,'Update available for t3-obsidian (v0.0.451)');
  f.updates.dismiss();assert.equal(f.rendered.at(-1),null);await f.updates.announced(release.version);assert.equal(f.checks(),1);
  await f.updates.announced(release.version);assert.equal(f.rendered.at(-1),null);await f.updates.check(true);assert.equal(f.rendered.at(-1)?.release.version,release.version);

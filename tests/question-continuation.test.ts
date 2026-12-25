@@ -18,12 +18,12 @@ function fixture(){
  const request={requestId:target.requestId,turnId:'source',responseMode:'message' as const,createdAt:at(1),questions:[{id:'choice',header:'Choice',question:'Continue?',options:[],multiSelect:false}]};
  const follow:QuestionAnswerFollow={request,command:{type:'thread.user-input.respond',commandId:randomUUID(),threadId:target.threadId,requestId:target.requestId,answers:{choice:'Yes'},createdAt:at(20)},notePath:path,accepted:true};
  const source:ResponseRequest={version:4,localOnly:true,nativeProjection:true,responseContainer:true,id:randomUUID(),initialOwner:randomUUID(),vaultId:'vault',host:{environmentId:'environment',workspaceRoot:'/synthetic',directory:'.obsidian/inline'},notePath:path,threadId:target.threadId,messageId:randomUUID(),projectId:randomUUID(),threadEnvironmentId:'environment',initialHash:contentHash(''),createdAt:at(0),intermediateMode:'collapse',finalAnswerFormat:'raw-markdown'};
- let records:ResponseBindingData=updateResponseBindingData({},source,'test'),registrations=0;
+ let records:ResponseBindingData=updateResponseBindingData({},source,'test');
  const body='Original saved final.\n\n'+renderQuestion(request,target),saved=body+'\n\nOutside user text.\n';
  const documents=new Map([[path,saved]]),registered:ResponseRequest[]=[];
  const thread:any={id:target.threadId,projectId:source.projectId,title:'Late question',messages:[{id:'before',role:'assistant',turnId:'source',text:'Original saved final.',streaming:false,createdAt:at(5)},{id:`async-answer:${target.requestId}`,role:'user',turnId:'answer-run',text:'Continue? Yes',streaming:false,createdAt:at(20)}],activities:[{id:'requested',kind:'user-input.requested',summary:'Question',turnId:'source',createdAt:at(1),payload:request},{id:'resolved',kind:'user-input.resolved',summary:'Resolved',turnId:'source',createdAt:at(20),payload:{requestId:target.requestId,responseMode:'message',answers:{choice:'Yes'}}}],turns:{source:{turnId:'source',messageId:source.messageId,state:'completed',requestedAt:at(0),completedAt:at(10),assistantMessageId:'before'}},latestTurn:{turnId:'answer-run',state:'running',messageId:`async-answer:${target.requestId}`,requestedAt:at(20)},session:{status:'running',activeTurnId:'answer-run'}};
- const io:QuestionContinuationIO={allowed:()=>true,access:async()=>({origin:'https://synthetic.invalid',api:async()=>({snapshotSequence:10,thread})}),bindings:()=>responseBindingRequests(records),notePaths:()=>[...documents.keys()],readNote:async path=>documents.get(path),updateNote:async(path,change,allowed)=>{if(!allowed())return;const current=documents.get(path);if(current===undefined)return;const next=change(current);documents.set(path,next);return next;},savedBodies:async()=>[body],register:async value=>{registrations++;records=updateResponseBindingData(records,value,'test');registered.push(value);}};
- return {target,path,source,follow,thread,saved,documents,io,registered,registrations:()=>registrations,records:()=>records};
+ const io:QuestionContinuationIO={allowed:()=>true,access:async()=>({origin:'https://synthetic.invalid',api:async()=>({snapshotSequence:10,thread})}),bindings:()=>responseBindingRequests(records),notePaths:()=>[...documents.keys()],readNote:async path=>documents.get(path),updateNote:async(path,change,allowed)=>{if(!allowed())return;const current=documents.get(path);if(current===undefined)return;const next=change(current);documents.set(path,next);return next;},savedBodies:async()=>[body],register:async value=>{records=updateResponseBindingData(records,value,'test');registered.push(value);}};
+ return {target,path,source,follow,thread,saved,documents,io,registered,records:()=>records};
 }
 
 test('a late answer reopens the exact saved original response and preserves outside edits',async()=>{
@@ -41,7 +41,7 @@ test('a late answer reopens the exact saved original response and preserves outs
 
 test('active-run answers use their current stream; unrelated output cannot stand in for an unprojected answer',async()=>{
  const h=fixture();h.thread.messages[1].turnId='source';
- assert.equal(await continueQuestionAnswer(h.target,h.follow,h.io),true);assert.equal(h.registrations(),0);
+ assert.equal(await continueQuestionAnswer(h.target,h.follow,h.io),true);assert.equal(h.registered.length,0);
  h.thread.messages=h.thread.messages.slice(0,1);assert.equal(await continueQuestionAnswer(h.target,h.follow,h.io),false);assert.equal(h.documents.get(h.path),h.saved);
 });
 
@@ -91,9 +91,9 @@ test('an accepted answer remains recoverable through missing projection, reload,
  let controller=new QuestionController(access,store,randomUUID,()=>at(20),(target,follow)=>continueQuestionAnswer(target,follow,h.io));
  await controller.refresh([h.target]);controller.draft(h.target,'choice',{text:'Yes'});await assert.rejects(controller.submit(h.target,false,h.path),/Lost acknowledgement/);controller.dispose();
  controller=new QuestionController(access,store,randomUUID,()=>at(20),(target,follow)=>continueQuestionAnswer(target,follow,h.io));
- await controller.refresh([h.target]);await controller.recoverAnswerStreams();assert.equal(h.registrations(),0);assert.ok(stored[0].answerFollow);
+ await controller.refresh([h.target]);await controller.recoverAnswerStreams();assert.equal(h.registered.length,0);assert.ok(stored[0].answerFollow);
  h.thread.messages.push({id:`async-answer:${h.target.requestId}`,role:'user',turnId:'answer-run',text:'Yes',streaming:false,createdAt:at(20)});
- await Promise.all([controller.recoverAnswerStreams(),controller.recoverAnswerStreams()]);assert.equal(h.registrations(),1);assert.equal(dispatches,1);assert.equal(stored[0].answerFollow,undefined);controller.dispose();
+ await Promise.all([controller.recoverAnswerStreams(),controller.recoverAnswerStreams()]);assert.equal(h.registered.length,1);assert.equal(dispatches,1);assert.equal(stored[0].answerFollow,undefined);controller.dispose();
 });
 
 test('local final saving of the follow-up replaces the original container once',async()=>{
@@ -103,7 +103,7 @@ test('local final saving of the follow-up replaces the original container once',
  h.io.register=request=>manager.register(request);
  await continueQuestionAnswer(h.target,h.follow,h.io);const binding=h.registered[0];
  callbacks.get(binding.id)!({request:binding,messageId:binding.messageId,sequence:20,body:'New follow-up final.',turnId:'answer-run',phase:'complete',completionVerified:true});await drain();
- assert.equal(h.documents.get(h.path),'New follow-up final.\n\nOutside user text.\n');manager.dispose();h.io.register=register;
+ assert.equal(h.documents.get(h.path),'New follow-up final.\n\nOutside user text.\n');manager.dispose();
 });
 
 test('a retained original anchor resumes without adding a binding or changing saved note bytes',async()=>{

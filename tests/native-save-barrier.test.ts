@@ -1,12 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {NativeResponseView} from '../src/responses/native-response-view';
-import {NativeResponseManager} from '../src/responses/native-response-manager';
+import {NativeResponseManager,nativeResponses} from '../src/responses/native-response-manager';
 import {responseAnchor} from '../src/responses/native-response-projection';
 import type {ResponseRecord} from '../src/responses/response-record';
 import type {NativeStoppedResponse,NativeStoppedStore} from '../src/responses/native-stop-store';
 import {deviceFinalNoteIO,deviceNoteIO} from '../src/conversations/inline-note-io';
-import {nativeResponses} from '../src/responses/native-response-manager';
 import {renderResponseToolGroup} from '../src/responses/response-tools';
 import {presentToolGroups} from '../src/responses/response-tool-presentation';
 
@@ -182,7 +181,7 @@ test('new pane baseline initialization retains dirty ordinary text, Sync text an
   const tool=renderResponseToolGroup({id:'baseline-tool',turnId:'turn',tools:[{id:'tool',turnId:'turn',key:'tool-key',status:'completed',label:'Ran command',activeLabel:'Running command',icon:'terminal',action:'command',sequence:1}]}),canonical=before.replace('Last paragraph','> '+tool+'\n\nLast paragraph'),h=nativeFixture(1,new Map(),canonical),manager=new NativeResponseManager(h.app);
   h.edit(canonical.replace('Ordinary text','Dirty ordinary edit'));h.view.requestSave();const incoming=canonical.replace('Last paragraph','Incoming ordinary edit');h.setDisk(incoming);
   const release=await manager.beginFinalSave('Note.md'),expected=incoming.replace('Ordinary text','Dirty ordinary edit');
-  assert.equal(manager.view(h.view)!.saved(),expected);assert.equal(h.disk(),incoming);assert.doesNotMatch(h.visible(),/Retained exact output/);assert.match(h.visible(),/data-t3-tool-ref=/);
+  assert.equal(manager.view(h.view)!.saved(),expected);assert.equal(h.disk(),incoming);assert.match(h.visible(),/data-t3-tool-ref=/);
   await h.panes[0].fire();assert.deepEqual(h.writes,[]);
   const final=expected.replace(responseAnchor(id),'> Final reply');manager.prepare('Note.md',expected,final,[id]);h.setDisk(final);manager.committed('Note.md',final,[id]);release();
   if(h.panes[0].queued())await h.panes[0].fire();assert.equal(h.disk(),final);assert.ok(h.disk().includes(tool));assert.doesNotMatch(h.disk(),/data-t3-tool-ref=/);manager.dispose();

@@ -8,7 +8,7 @@ const stamp='2026-10-02T17:55:18.588Z',later='2026-10-02T17:56:18.588Z';
 const empty=():InlineThreadState=>({messages:[],activities:[]});
 const event=(state:InlineThreadState,sequence:number,type:string,payload:any)=>applyThreadItem(state,{kind:'event',event:{sequence,type,payload}}).state;
 function replay(end=observed.length){return observed.slice(0,end).reduce((s:InlineThreadState,e:any)=>applyThreadItem(s,{kind:'event',event:e}).state,empty());}
-const user=(id:string,createdAt:string,turnId:string|null=null)=>({id,role:'user',text:id,streaming:false,turnId,createdAt});
+const user=(id:string,createdAt:string)=>({id,role:'user',text:id,streaming:false,turnId:null,createdAt});
 const output=(id:string,turnId:string,createdAt:string)=>({id,role:'assistant',text:id,streaming:false,turnId,createdAt});
 const snapshot=(state:InlineThreadState,sequence:number,thread:any)=>applyThreadItem(state,{kind:'snapshot',snapshot:{snapshotSequence:sequence,thread}}).state;
 

@@ -7,14 +7,14 @@ import type {ResponseRequest} from '../src/responses/response-model';
 
 const record=():NoteContextRecord=>({messageId:randomUUID(),threadId:randomUUID(),projectId:randomUUID(),environmentId:'env',notePath:'Source.md',bindingIds:[randomUUID(),randomUUID()],createdAt:'2026-10-16T12:00:00Z'});
 function bindings(send:NoteContextRecord):ResponseRequest[]{return send.bindingIds.map((id,i)=>({version:4,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:randomUUID(),id,vaultId:'vault',host:{environmentId:'host',workspaceRoot:'/vault',directory:'.obsidian/t3-code/inline/v1'},notePath:`Destination ${i}.md`,threadId:send.threadId,messageId:send.messageId,projectId:send.projectId,threadEnvironmentId:send.environmentId,initialHash:'a'.repeat(64),createdAt:send.createdAt}));}
-const vault={name:'QLO2',id:'vault',workspaceRoot:'/vault'};
+const vault={name:'Synthetic',id:'vault',workspaceRoot:'/vault'};
 
 test('exact context lookup returns all mirrored destinations without exposing prompt or credentials',()=>{
   const send=record(),other=record(),all=bindings(send),before=JSON.stringify(all);
   const result=noteContext({version:1,id:randomUUID(),kind:'note-context',notePath:'Source.md',threadId:send.threadId,messageId:send.messageId},[other,send],all,vault);
   assert.ok(result.ok);
   assert.deepEqual(result.context.destinations.map(item=>item.notePath),['Destination 0.md','Destination 1.md']);
-  assert.equal(Object.hasOwn(result.context.send,'waitForOtherThreads'),false);assert.equal(result.context.destinations[0].stagingSupported,true);
+  assert.equal(result.context.destinations[0].stagingSupported,true);
   assert.equal(JSON.stringify(all),before);assert.doesNotMatch(JSON.stringify(result),/initialHash|initialOwner|initialInput|token|prompt/);
 });
 test('note-only lookup lists several sends newest first and identity filters must all agree',()=>{

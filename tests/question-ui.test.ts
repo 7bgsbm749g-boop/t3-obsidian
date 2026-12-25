@@ -10,7 +10,7 @@ import {projectResponses,responseAnchor} from '../src/responses/native-response-
 
 class Element {
   children:Element[]=[];textContent='';value='';checked=false;disabled=false;hidden=false;name='';type='';selectionStart=0;dataset:Record<string,string>={};onclick?:()=>void;oninput?:()=>void;onchange?:()=>void;onfocus?:()=>void;
-  constructor(public tag='div',public options:any={}){this.textContent=options.text??'';this.type=options.type??'';}
+  constructor(public tag='div',options:any={}){this.textContent=options.text??'';this.type=options.type??'';}
   closest(){return null;}
   focus(){}
   click(){this.checked=this.type==='checkbox'?!this.checked:true;this.onchange?.();this.onclick?.();}
@@ -24,7 +24,7 @@ async function harness(){
   const result=await build({stdin:{contents:"export * from './src/interaction/question-ui'; export * from './src/interaction/question-controller';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
   const module={exports:{} as any},realRequire=createRequire(import.meta.url),notices:string[]=[];
   class Modal {contentEl=new Element();isOpen=false;closeCount=0;constructor(public app:any){}open(){this.isOpen=true;(this as any).onOpen();}close(){this.app.restoreFocus?.();this.isOpen=false;this.closeCount++;(this as any).onClose();}}
-  runInNewContext(result.outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Modal,Notice:class{constructor(text:string){notices.push(text);}}}:realRequire(id),document:{createElement:(tag:string)=>new Element(tag)},console,setTimeout,clearTimeout,AbortController,DOMException,MutationObserver:class{constructor(_callback:any){}observe(){}disconnect(){}}});
+  runInNewContext(result.outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Modal,Notice:class{constructor(text:string){notices.push(text);}}}:realRequire(id),document:{createElement:(tag:string)=>new Element(tag)},console,setTimeout,clearTimeout});
   const activities:any[]=[{id:'opened',kind:'user-input.requested',summary:'Question',turnId:'turn',payload:{requestId:'request',responseMode:'message',questions:[
     {id:'choice',header:'Choice',question:'Which one?',options:[{label:'First',description:'First description',value:'native-first'},{label:'Second',description:'Second description'}]},
     {id:'multi',header:'Multiple',question:'Which ones?',multiSelect:true,options:[{label:'A',description:'A description'},{label:'B',description:'B description'}]},

@@ -4,7 +4,7 @@ import {changeNoteInbox,inboxNotes,mergeNoteInbox,type NoteInboxData} from '../s
 import type {ResponseRequest} from '../src/responses/response-model';
 import type {NoteIndicator} from '../src/responses/explorer-responses';
 const binding=(id:string,path='Project/Note.md',extra:Partial<ResponseRequest>={}):ResponseRequest=>({id,notePath:path,vaultId:'vault',createdAt:'2026-01-01T00:00:00Z',messageId:'message-'+id,...extra} as ResponseRequest);
-const indicator=(extra:Partial<NoteIndicator>={}):NoteIndicator=>({active:0,input:0,complete:0,total:1,...extra});
+const indicator=(extra:Partial<NoteIndicator>):NoteIndicator=>({active:0,input:0,complete:0,total:1,...extra});
 const project=(bindings:ResponseRequest[],data:NoteInboxData={},indicators=new Map<string,NoteIndicator>(),now=100)=>inboxNotes(bindings,[],indicators,data,'vault',path=>path!=='Deleted.md',now);
 
 test('only streamed Markdown notes enter; history survives Stop and removal; duplicates collapse',()=>{

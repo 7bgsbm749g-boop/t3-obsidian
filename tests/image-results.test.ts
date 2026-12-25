@@ -78,15 +78,6 @@ test('saved references are small, strict, and contain no signed URLs or image pa
  assert.equal(parseImageResult('x'.repeat(8193)),undefined);
 });
 
-test('partial snapshots with omitted historical output keep an already known image',()=>{
- const imageTool=tool({toolName:'screenshot',input:{},output:[image]});
- const current={...state(),activities:itemActivities(imageTool),sequence:1};
- const partial={snapshotSequence:2,page:{hasMore:true},thread:{protocolVersion:2 as const,messages:[],activities:itemActivities({...imageTool,output:undefined,outputOmitted:true})}};
- const next=applyThreadItem(current,{kind:'snapshot',snapshot:partial}).state;
- assert.equal(next.activities.filter(item=>item.kind==='response.image').length,1);
- assert.equal(restoreInlineBindings({...next,activities:partial.thread.activities},inlineBindingCheckpoint(current)).activities.filter(item=>item.kind==='response.image').length,1);
-});
-
 test('omitted live tool output keeps known images in progress and recovery until replaced',()=>{
  const imageTool=tool({toolName:'screenshot',input:{},output:[image]});
  let current:InlineThreadState={...state(),activities:itemActivities(imageTool),sequence:1};

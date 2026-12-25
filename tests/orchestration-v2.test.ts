@@ -82,7 +82,7 @@ test('sender titles come from exact rows when the machine can leave threads out 
 test('an archived or refused sender costs few reads and leaves the other titles current',async context=>{
  context.mock.timers.enable({apis:['Date'],now:1_000_000});
  const [archived,refused,active]=[1,2,3].map(n=>`2c9cb7b6-a4c9-5746-b9b7-bc463c5024f${n}`),families:string[]=[];let title='First title',refuse=false;
- const Socket=settingsSocket(undefined,undefined,(_tag,{threadId})=>{families.push(threadId);if(threadId===refused&&refuse)throw Object.assign(Error('refused'),{kind:'OrchestrationV2GetShellSnapshotError'});return {threads:threadId===archived?[{id:active,title:'Another family member'}].slice(1):[{id:threadId,title}]};});
+ const Socket=settingsSocket(undefined,undefined,(_tag,{threadId})=>{families.push(threadId);if(threadId===refused&&refuse)throw Object.assign(Error('refused'),{kind:'OrchestrationV2GetShellSnapshotError'});return {threads:threadId===archived?[]:[{id:threadId,title}]};});
  const api=t3Api(async path=>path==='/api/auth/websocket-ticket'?{ticket:'synthetic'}:snapshot({messages:[archived,refused,active].map((senderThreadId,index)=>({...message,id:'m'+index,createdBy:'agent',senderThreadId}))}),'https://t3.example',url=>new Socket(url) as any,Infinity,undefined,true);
  const labels=async()=>{families.length=0;return expectSnapshot(await api('/api/orchestration/threads/thread?turnLimit=1')).thread.messages.map((item:any)=>item.senderThreadTitle);};
  try{
@@ -187,7 +187,7 @@ test('v2 mutations use RPC, server delivery policy, runtime IDs, and the separat
 });
 
 test('v2 attachment uploads remap context asset IDs and retain the saved request for an identical retry',async()=>{
-  const wire:any[]=[],Socket=settingsSocket(undefined,undefined,(tag,payload)=>{wire.push(payload);return {};});
+  const wire:any[]=[],Socket=settingsSocket(undefined,undefined,(_tag,payload)=>{wire.push(payload);return {};});
   const api=t3Api(async()=>({ticket:'ticket'}),'https://t3.example',url=>new Socket(url) as any);
   const command={type:'thread.turn.start',commandId:'command',threadId:'thread',message:{messageId:'prompt',text:'[image](t3-context://context)',attachments:[{type:'image',id:'local-image',name:'a.png',mimeType:'image/png',sizeBytes:1,dataUrl:'data:image/png;base64,YQ=='}],context:{version:1,records:[{contextId:'context',attachmentId:'local-image'}]}}};
   const before=structuredClone(command);await api('/api/orchestration/dispatch',command);await api('/api/orchestration/dispatch',command);

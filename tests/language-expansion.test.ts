@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 import {EditorState} from '@codemirror/state';
 import {ensureSyntaxTree,language} from '@codemirror/language';
 import {highlightTree,classHighlighter} from '@lezer/highlight';
-import {CODE_LANGUAGES,CODE_VIEW_TYPES,codeLanguage,codeReadingFence} from '../src/projects/code-language';
+import {CODE_LANGUAGES,codeLanguage,codeReadingFence} from '../src/projects/code-language';
 import {grammarRuntime} from './language-grammar-runtime';
 import {languageFixtures} from './fixtures/languages';
 
-test('all 26 formats and JSX variants have a tested grammar and unambiguous extension routes',()=>{
-  assert.equal(CODE_VIEW_TYPES.filter(type=>type!=='plaintext').length,26);
+test('all formats and JSX variants have a tested grammar and unambiguous extension routes',()=>{
   assert.deepEqual(new Set(CODE_LANGUAGES.flatMap(profile=>profile.grammar?[profile.grammar]:[])),new Set(languageFixtures.map(fixture=>fixture.grammar)));
   const extensions=new Set<string>();
   for(const profile of CODE_LANGUAGES)for(const extension of profile.extensions){

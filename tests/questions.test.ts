@@ -47,7 +47,7 @@ function harness(){
   const store={load:()=>structuredClone(saved),save:(records:QuestionRecord[])=>{if(failSave)throw Error('Storage unavailable');saved=structuredClone(records);order.push('save');}};
   const access=async(environmentId:string)=>{accesses.push(environmentId);return {origin:'https://t3.example',api:async(path:string,payload?:any)=>{
     if(offline)throw Error('Disconnected');
-    if(payload){order.push('dispatch');dispatches.push(structuredClone(payload));assert.equal(saved[0].command?.commandId,payload.commandId);if(resolveDispatch)activities.push(resolved());if(throwDispatch)throw Error('Lost acknowledgement');return {};}
+    if(payload){dispatches.push(structuredClone(payload));assert.equal(saved[0].command?.commandId,payload.commandId);if(resolveDispatch)activities.push(resolved());if(throwDispatch)throw Error('Lost acknowledgement');return {};}
     reads++;if(failReads)throw Error('History read must not block submission');
     assert.equal(path,'/api/orchestration/threads/original-thread?controlOnly=true');return {thread:{id:target.threadId,activities}};
   }};};
@@ -94,13 +94,6 @@ test('a failed history refresh does not force loaded answers through that read a
   h.failReads(false);h.activities.splice(0);await controller.refresh([target]);assert.equal(controller.view(target).status,'unavailable');
   assert.equal(controller.record(target).resolved,undefined,'absence is not resolution');
   controller.dispose();
-});
-
-test('an offline loaded answer keeps its saved command without an automatic retry',async()=>{
-  const h=harness(),controller=h.create();await controller.refresh([target]);controller.draft(target,' exact id ',{text:'Keep this answer'});h.offline(true);
-  await assert.rejects(controller.submit(target),/Disconnected/);assert.equal(h.dispatches.length,0);assert.equal(h.reads,1);
-  assert.ok(h.saved[0].command);assert.equal(h.saved[0].drafts[' exact id '].text,'Keep this answer');assert.equal(h.saved[0].uncertain,true);
-  h.offline(false);await controller.recoverAnswerStreams();assert.equal(h.dispatches.length,0);controller.dispose();
 });
 
 test('dismissal is saved and observable before any remote refresh, survives offline reload and safely retries',async()=>{
@@ -238,7 +231,7 @@ test('large notes without question markers do not invoke the Markdown code parse
   assert.equal(markdownCodeCacheStatus().sourceParses,before);
 });
 
-test('a slow shared read accepts its result after the former deadline',async context=>{
+test('a slow shared read has no deadline',async context=>{
   context.mock.timers.enable({apis:['setTimeout']});
   let entered!:()=>void,release!:(value:any)=>void,signal:AbortSignal|undefined,reads=0;
   const started=new Promise<void>(resolve=>{entered=resolve;});

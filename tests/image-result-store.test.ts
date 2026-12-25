@@ -52,7 +52,7 @@ test('corrupt cache entries are rejected and cache eviction bounds retained imag
  const g=fixture();const old=Array.from({length:CACHE_MAX_ENTRIES},(_,index)=>({key:index.toString(16).padStart(64,'0'),bytes:1}));g.values.set('index',old);g.values.set(old[0].key,{old:true});await g.create().get(reference);
  assert.equal(g.values.get('index').length,CACHE_MAX_ENTRIES);assert.equal(g.values.get(old[0].key),null);
 });
-test('dispose prevents downloads and late cache writes',async()=>{
+test('dispose prevents downloads',async()=>{
  const f=fixture(),store=f.create();store.dispose();await assert.rejects(store.get(reference),/invalid/);assert.equal(f.downloads,0);
 });
 

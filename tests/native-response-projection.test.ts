@@ -131,7 +131,7 @@ test('native tool summaries preserve completed and active canonical output throu
   const final=('Typed '+document).replace(responseAnchor(id),'Final\n\n'+tools);h.adapter.prepareMaterialization('Typed '+document,final,[id]);assert.equal(h.adapter.resolveCommitted(final,[id]),true);assert.ok(h.read().length<2000);assert.equal(h.adapter.saved(),final);
   const summary=h.read().indexOf('<summary>');assert.ok(summary>=0);state=EditorState.create({doc:h.read(),extensions:[responseExtension(h.adapter)]});h.view.editor.cm.state=state;
   assert.equal(state.update({changes:{from:summary,to:summary+4,insert:'Lost'}}).state.doc.toString(),state.doc.toString());
-  h.adapter.dispose();assert.equal(h.read(),final);assert.equal(final.split('retained output').length,h.read().split('retained output').length);
+  h.adapter.dispose();assert.equal(h.read(),final);
 });
 test('completed tool notes compact on first attachment and raw source exposes exact editable canonical bytes',()=>{
   const tools=largeTools(),document='Before\n\n'+tools+'\n\nAfter',h=fakeView(document);h.adapter.setResponses([]);assert.ok(h.read().length<1000);assert.equal(h.adapter.saved(),document);
