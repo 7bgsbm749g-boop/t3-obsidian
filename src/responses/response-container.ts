@@ -3,6 +3,11 @@ import {markdownCodeRanges} from './reply-html';
 export const containerStart=(id:string)=>`:::send-to-t3-response data-t3-response="${id}"`;
 export const containerEnd=':::/send-to-t3-response';
 export const containerBody=(id:string,body:string)=>`${containerStart(id)}\n\n${body}\n\n${containerEnd}`;
+/** True when only a full parse can show that a body leaves its own container
+ * intact. The end line follows a blank line without indentation, so inline or
+ * indented code, quotes and lists cannot contain it. Only a boundary in the
+ * body or an unquoted fence that stays open can. A masked `<` is a space. */
+export const containerNeedsParse=(body:string)=>/<!-- t3-(?:inline|response):|data-t3-response=|:::\/send-to-t3-response/.test(body)||/^[ <]{0,3}(?:```|~~~)/m.test(body);
 export interface ResponseBoundary {id:string;kind:'start'|'end';format:'inline'|'response'|'container';from:number;to:number;text:string}
 export interface ResponseFrame {from:number;to:number;bodyFrom:number;bodyTo:number;body:string;format:ResponseBoundary['format']}
 
