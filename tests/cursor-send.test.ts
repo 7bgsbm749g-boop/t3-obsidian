@@ -135,7 +135,7 @@ test('a selection used as reference keeps its position instead of falling back t
   const data=loadSmartSend(undefined),sent:any[]=[];h.plugin.settings.pending=[];
   h.plugin.chatTarget=async()=>({project:{id:'scratch'},link:{}});h.plugin.projectReadinessError=()=>undefined;
   h.plugin.connection=()=>({});h.plugin.assertNoteMode=async()=>{};h.plugin.recoverSmartReplies=async()=>{};
-  h.plugin.smartData=()=>data;h.plugin.smartKey=async()=> 'synthetic';h.plugin.requestTitle=async()=> 'Synthetic';
+  h.plugin.smartData=()=>data;h.plugin.smartKey=()=> 'synthetic';h.plugin.requestTitle=async()=> 'Synthetic';
   h.plugin.prepareImages=async(markdown:string)=>({markdown,attachments:[]});h.plugin.noteThreadIntent=()=>undefined;h.plugin.folderLinkIntent=()=>({});
   h.plugin.prepareNoteSteering=async()=>false;h.plugin.dispatch=async(request:any)=>{sent.push(request);};
   h.plugin.openChatWithNote=(note:any,prompt:any,current:any)=>{
@@ -321,7 +321,7 @@ for(const selected of [false,true])for(const ask of ['', 'Explain this.'])test(`
  assert.equal(calls.length,1);
  if(!selected&&!ask){assert.equal(calls[0].kind,'note');assert.equal(calls[0].args[1],'chosen-thread');assert.equal(calls[0].args[5],options);}
  else{
-  const [text,note,context,,route]=calls[0].args;assert.equal(calls[0].kind,'chat');assert.equal(note.path,h.file.path);assert.equal(route.threadId,'chosen-thread');assert.equal(route.jobOptions,options);
+  const [text,note,context,route]=calls[0].args;assert.equal(calls[0].kind,'chat');assert.equal(note.path,h.file.path);assert.equal(route.threadId,'chosen-thread');assert.equal(route.jobOptions,options);
   if(selected){assert.equal(text,ask?`Selected text:\nFirst paragraph.\n\n**USER ASKS:**\n${ask}`:'First paragraph.');assert.ok(context.anchor);}
   else {assert.equal(text,ask);assert.ok(resolveCursorInsertion(original,context.insertion)<original.length);}
  }

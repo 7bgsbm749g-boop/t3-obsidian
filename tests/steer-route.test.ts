@@ -34,7 +34,7 @@ test('a steered thread still refuses another machine, project or workspace',asyn
 async function steer(composerKey:string,composerProject:ReturnType<typeof project>){
  const p=await plugin(),sent:any[]=[];
  const request={id:'reply',threadId:'thread',projectId:'no-project',threadEnvironmentId:'machine',notePath:'Note.md'};
- p.steeringRecord=async()=>({record:{request,state:{turnId:'turn'}},host:{environmentId:'machine'}});p.checkRecoveryBlock=async()=>{};
+ p.deviceInline={localResponse:()=>({record:{request,state:{turnId:'turn'}},host:{environmentId:'machine'}})};p.checkRecoveryBlock=async()=>{};
  p.recoveryProject=async()=>project('connect');p.projects=()=>[];
  p.noProjectTarget=async()=>({project:composerProject});
  p.readChatThread=async()=>({id:'thread',projectId:'no-project',session:{activeTurnId:'turn'}});
