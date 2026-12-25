@@ -21,7 +21,7 @@ export default class PerNoteSyncLab extends Plugin {
     const root=path.dirname((this.app.vault.adapter as any).getFullPath(''));
     if(!fs.existsSync(path.join(root,'ISOLATED-NATIVE-LAB')))throw Error('An isolated test vault is required.');
     const write=(name:string,value:any)=>fs.writeFileSync(path.join(root,name),JSON.stringify(value,(_key,item)=>item instanceof Error?{name:item.name,message:item.message,stack:item.stack}:item,2));
-    const events:unknown[]=[];configureDiagnostics({record:(event:string,fields:unknown)=>{events.push({event,fields});write('TRACE.json',events);}} as any);
+    const events:unknown[]=[];configureDiagnostics({accepts:()=>true,record:(event:string,fields:unknown)=>{events.push({event,fields});write('TRACE.json',events);}} as any);
     this.register(()=>configureDiagnostics());
     this.app.workspace.onLayoutReady(()=>void this.run(root,write).catch(error=>write('ERROR.json',{error:String(error),stack:error.stack})).finally(async()=>{
       for(const leaf of this.app.workspace.getLeavesOfType('markdown'))leaf.detach();

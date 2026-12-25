@@ -21,7 +21,7 @@ test('a healthy stream stays open beyond the old refresh and ticket deadline, th
   const events=journal.snapshot().events,closed=events.find(event=>event.event==='stream.closed')!,retry=events.find(event=>event.event==='stream.reconnecting')!,recovered=events.find(event=>event.event==='stream.recovered')!;
   assert.equal(closed.fields.closeCode,1006);assert.equal(closed.fields.wasClean,false);assert.equal(retry.fields.cause,'socket-close');assert.equal(retry.fields.retryDelayMs,1000);
   assert.equal(retry.fields.bindingId,'binding');assert.equal(retry.fields.turnId,'turn');assert.equal(retry.fields.routeId,'route');assert.equal(retry.fields.afterSequence,41);assert.equal(recovered.fields.recoveryMs,1000);
-  assert.notEqual(recovered.fields.streamId,retry.fields.streamId);assert.equal(errors.length,1);assert.equal(tickets,2);assert.doesNotMatch(journal.export(),/ticket=private/);await journal.flush();assert.ok(saved.length);
+  assert.notEqual(recovered.fields.streamId,retry.fields.streamId);assert.equal(errors.length,1);assert.equal(tickets,2);assert.doesNotMatch(JSON.stringify(journal.snapshot()),/ticket=private/);await journal.flush();assert.ok(saved.length);
  }finally{watcher.stop();configureDiagnostics();await journal.close();t.mock.timers.reset();}
 });
 

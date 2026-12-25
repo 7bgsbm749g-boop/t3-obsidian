@@ -45,7 +45,7 @@ export function safeMemoryFields(fields:Fields){
 }
 export function readJSHeap():Fields {
   try{
-    const memory:unknown=typeof performance==='undefined'?undefined:Reflect.get(performance,'memory');
+    const memory:unknown=Reflect.get(performance,'memory');
     if(!memory||typeof memory!=='object')return {status:'unsupported'};
     const used:unknown=Reflect.get(memory,'usedJSHeapSize'),total:unknown=Reflect.get(memory,'totalJSHeapSize'),limit:unknown=Reflect.get(memory,'jsHeapSizeLimit');
     if(![used,total,limit].every(value=>typeof value==='number'&&Number.isFinite(value)&&value>0))return {status:'unsupported'};

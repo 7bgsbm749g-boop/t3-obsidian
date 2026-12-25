@@ -48,7 +48,7 @@ test('Follow diagnostics distinguish a reconnect pause, recovery and explicit us
   h.connection(false);h.flush();h.event('wheel');h.flush();
   const fields=journal.snapshot().events.map(event=>event.fields);
   assert.deepEqual(fields.map(row=>[row.to,row.reason]),[['following','button-on'],['paused','reconnecting'],['following','projection-ready'],['off','manual-wheel']]);
-  assert.ok(fields.every(row=>row.bindingId===id));assert.equal(fields[1].retained,true);assert.equal(fields[3].retained,false);assert.doesNotMatch(journal.export(),/Response\.md|First paragraph/);
+  assert.ok(fields.every(row=>row.bindingId===id));assert.equal(fields[1].retained,true);assert.equal(fields[3].retained,false);assert.doesNotMatch(JSON.stringify(journal.snapshot()),/Response\.md|First paragraph/);
  }finally{h.scroll.dispose();configureDiagnostics();await journal.close();}
 });
 test('follow belongs to the reply whose own fold has the key, not to a reply that quotes it',()=>{
