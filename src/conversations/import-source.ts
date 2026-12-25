@@ -19,7 +19,7 @@ async function readHistory(access:ThreadAccess,threadId:string,projectId:string,
 }
 
 /** Use the same public shell, bounded snapshot and opaque history cursors as
- * a regular T3 client. No custom server endpoint is required. */
+ * a regular T3 client. */
 export async function readImportThreads(access:ThreadAccess,projectId:string,signal?:AbortSignal):Promise<ThreadChoice[]>{
  requestAborted(signal);
  const cached=access.api.cachedImportThreads?.(projectId);if(cached)return cached;
@@ -42,7 +42,7 @@ export async function readImportRuns(access:ThreadAccess,threadId:string,project
    indexes.delete(identity,threadId);requestAborted(signal);
    if(error instanceof T3HttpError&&(error.status===401||error.status===403)||error instanceof T3RpcError&&error.kind==='EnvironmentAuthorizationError')throw error;
    // Older servers or an unavailable revision reader can still perform the
-   // ordinary canonical read. They never receive a custom HTTP endpoint.
+   // ordinary canonical read.
   }
   if(access.api.importCacheIdentity!==identity){indexes.delete(identity,threadId);identity=access.api.importCacheIdentity;}
  }
@@ -99,7 +99,6 @@ export async function readImportRun(access:ThreadAccess,threadId:string,projectI
 }
 
 export async function readImportPreview(access:ThreadAccess,threadId:string,projectId:string,run:ImportRun,environmentId:string,signal?:AbortSignal){
- requestAborted(signal);
  const state=histories.get(run)?.state??(await readImportRun(access,threadId,projectId,run.turnId!,{preview:true,signal})).state;
  requestAborted(signal);
  return importRunPreview(state,run,environmentId,threadId);

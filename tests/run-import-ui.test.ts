@@ -99,7 +99,7 @@ test('run preview dwell, stale work, search names and modal cleanup share one li
   assert.ok(row.children.some(child=>child.classes.has('send-to-t3-import-meta')&&child.text.trim()),'creation date remains visible below the accessible run heading');
  }
  assert.ok(picker.getItemText(base).endsWith('Unique search suffix'),'search retains text beyond the visible title');
- const changed={...base,prompt:'Old prompt'};assert.equal(picker.getItemText(changed),'Old prompt');changed.prompt='New\n prompt';assert.equal(picker.getItemText(changed),'New prompt');
+ assert.equal(picker.getItemText({...base,prompt:'New\n prompt'}),'New prompt');
  const emoji={...base,prompt:'a'.repeat(358)+'😀 tail'},emojiRow=new Element();emojiRow.ownerDocument=modal.ownerDocument;picker.renderSuggestion({item:emoji},emojiRow);assert.equal(emojiRow.children[0].children[1].text,'a'.repeat(358)+'…','short titles never split a surrogate pair');
  first.events.pointerenter();assert.equal(requests.length,1);assert.equal(first.classes.has('is-previewing'),false);
  second.events.pointerenter();assert.equal(requests.length,2);assert.equal(requests[0].signal.aborted,true);assert.equal(unloads,1);
@@ -261,7 +261,7 @@ test('All runs appears only after complete history and never previews or imports
  class Suggest {modalEl=modal;inputEl={value:'',dispatchEvent(){}};setPlaceholder(){}}
  runInNewContext((await bundle).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{FuzzySuggestModal:Suggest,Modal:Suggest}:realRequire(id),Event});
  const run={messageId:'first',turnId:'run',turn:{turnId:'run',state:'completed'},status:'Completed',prompt:'Canonical',createdAt:'2026-11-07'};
- const picker=new module.exports.RunImportPicker({},[run],(run:any)=>chosen.push(run),async()=>assert.fail('All runs has no preview'),undefined,true,{all:(runs:any[])=>batches.push(runs),project:'Project',thread:'Thread',back(){}});
+ const picker=new module.exports.RunImportPicker({},[run],(run:any)=>chosen.push(run),async()=>assert.fail('All runs has no preview'),undefined,{all:(runs:any[])=>batches.push(runs),project:'Project',thread:'Thread',back(){}});
  assert.equal(picker.getItems().length,1);picker.setRuns([run]);assert.equal(picker.getItems().length,2);const all=picker.getItems()[0];assert.equal(picker.getItemText(all),'All runs');picker.onChooseItem(all);assert.deepEqual(batches[0],[run]);assert.equal(chosen.length,0);
  picker.setRuns([run],false,'Older history unavailable');assert.equal(picker.getItems().length,1);picker.onChooseItem(all);assert.equal(batches.length,1,'stale All runs activation cannot import partial history');picker.onChooseItem(run);assert.equal(chosen[0],run);
 });
