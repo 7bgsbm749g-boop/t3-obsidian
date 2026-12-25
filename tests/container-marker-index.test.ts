@@ -21,6 +21,17 @@ test('incremental marker visibility preserves CommonMark code and native HTML co
   for(const source of documents)check(source,ContainerMarkerIndex.create(EditorState.create({doc:source}).doc));
 });
 
+test('an HTML code tag that a reply only names hides no container boundary',()=>{
+  const reply=(text:string)=>containerBody(id,text)+'\n\n<code>saved</code> and </code>';
+  for(const text of ['Use `<code>` here.','Use \\<code> here.','```html\n<pre>\n```','Use `<pre>` or \\<code>, then `</code>`.']){
+    const source=reply(text);check(source,ContainerMarkerIndex.create(EditorState.create({doc:source}).doc));
+    assert.deepEqual(responseBoundaries(source).map(token=>token.kind),['start','end'],text);
+  }
+  // Tool output on one line can hold a backtick that pairs with a later one.
+  const output='<pre><code>echo `date</code></pre><pre><code>now` '+containerEnd+'</code></pre>',source=containerBody(id,output);
+  assert.deepEqual(responseBoundaries(source).map(token=>token.from),[0,source.length-containerEnd.length]);
+});
+
 test('marker edits, line joins, undo and code-context edits update the complete hidden ranges',()=>{
   let state=EditorState.create({doc:'Before\n\n'+marker+'\n\nAfter'}),index=ContainerMarkerIndex.create(state.doc);
   const edit=(from:number,to:number,insert:string)=>{const transaction=state.update({changes:{from,to,insert}});state=transaction.state;index=index.update(transaction.changes,state.doc);check(state.doc.toString(),index);};

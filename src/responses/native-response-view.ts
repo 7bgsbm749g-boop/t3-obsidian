@@ -13,6 +13,7 @@ import {ResponseScroll,type ResponseScrollState} from './response-scroll';
 import {presentToolGroups,historyToolBody,recoverToolGroups,compactToolGroups,assertCanonicalToolGroups,canonicalToolGroup,type ToolPresentation} from './response-tool-presentation';
 import {toolDisplayOffset} from './response-tool-presentation';
 import {responseFrame} from './response-container';
+import {ownFoldKey} from './stream-block';
 import {localResponseBindings} from './local-response-binding';
 import {movedResponse,responseMoveEffect,responseMoveHistory,guardResponseMoveHistory,type ResponseMove} from './response-move';
 import {registerNativeDocumentState} from './native-document-state';
@@ -144,17 +145,23 @@ export class NativeResponseView {
   private localIds(document:string){return new Set([...this.knownLocal,...localResponseBindings(document).map(binding=>binding.id)]);}
   scrollControl(key:string){return !this.blocked&&!this.disposed?this.scroll.control(key):undefined;}
   /** Text whose fold index stays valid while live replies in this view grow. */
-  historySource(document:string){return !this.blocked&&document===this.projection.display?historySource(this.projection):document;}
-  responseForFold(key:string){const matches=this.responses.filter(response=>response.body.includes(`data-t3-fold="${key}"`));return matches.length===1?matches[0].id:undefined;}
+  historySource(document:string){
+    if(this.blocked)return document;
+    // A checked edit has its projection before this view adopts it.
+    const doc=editorCM(this.view.editor)?.state?.doc,projection=[this.projection,doc&&this.checkedDocuments.get(doc)].find(value=>value?.display===document);
+    return projection?historySource(projection):document;
+  }
+  /** Live replies that this fold belongs to. */
+  liveReplies(key:string){return this.responses.filter(response=>ownFoldKey(response.body)===key).map(response=>response.id);}
   stopControl(key:string):string|undefined {
     if(this.blocked||this.disposed||this.unloading||this.view.file!==this.file||!key.endsWith(':active'))return;
-    const matches=this.responses.filter(response=>response.body.includes(`data-t3-fold="${key}"`));
+    const matches=this.responses.filter(response=>ownFoldKey(response.body)===key);
     return matches.length===1&&matches[0].stoppable?matches[0].id:undefined;
   }
   toggleScroll(key:string){if(!this.blocked&&!this.disposed)this.scroll.toggle(key);}
   moveControl(key:string):string|undefined {
     if(this.blocked||this.disposed||this.unloading||this.saveFences||this.materialization||this.view.file!==this.file||this.view.getMode()==='preview'||!key.endsWith(':active'))return;
-    const matches=this.responses.filter(response=>response.movable&&response.body.includes(`data-t3-fold="${key}"`));
+    const matches=this.responses.filter(response=>response.movable&&ownFoldKey(response.body)===key);
     return matches.length===1?matches[0].id:undefined;
   }
   private displayedSavedOffset(offset:number){

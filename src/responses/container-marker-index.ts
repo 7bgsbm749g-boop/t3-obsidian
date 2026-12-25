@@ -3,7 +3,7 @@ import * as lezerCommon from '@lezer/common';
 import * as lezerMarkdown from '@lezer/markdown';
 import type {ChangeDesc,Text} from '@codemirror/state';
 import type {TreeFragment,ChangedRange,Tree} from '@lezer/common';
-import type {ResponseBoundary} from './response-container';
+import {htmlCodeRanges,htmlCodeTags,type ResponseBoundary} from './response-container';
 
 // This private incremental parser does not install a language or change the
 // native editor grammar. Like the canonical code-range query, it recognizes
@@ -21,7 +21,6 @@ function editorParser(){
   return runtime;
 }
 const expression=/:::[A-Za-z][\w-]* data-t3-response="[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"|:::\/send-to-t3-response/g;
-const htmlTags=/<\/?(?:pre|code)\b[^>]*>/gi;
 type Candidate={from:number;to:number;text:string};
 type Span={from:number;to:number};
 
@@ -29,26 +28,20 @@ function scan(doc:Text,from:number,to:number):Candidate[]{
   const source=doc.sliceString(from,to);
   // An unfinished HTML tag can consume a later directive in a regex match.
   // Discover the two kinds independently; only a complete tag pair hides code.
-  return [...source.matchAll(expression),...source.matchAll(htmlTags)].map(match=>({from:from+match.index,to:from+match.index+match[0].length,text:match[0]})).sort((a,b)=>a.from-b.from);
+  return [...source.matchAll(expression),...source.matchAll(htmlCodeTags)].map(match=>({from:from+match.index,to:from+match.index+match[0].length,text:match[0]})).sort((a,b)=>a.from-b.from);
 }
 function codeAt(tree:Tree,position:number){
-  for(let node=tree.resolve(position,1);node;node=node.parent!)if(['FencedCode','CodeBlock','InlineCode'].includes(node.name))return true;
-  return false;
+  for(let node=tree.resolve(position,1);node;node=node.parent!)if(['FencedCode','CodeBlock','InlineCode'].includes(node.name))return node.from;
 }
 function escaped(doc:Text,position:number){
   let count=0;while(position>0&&doc.sliceString(position-1,position)==='\\'){position--;count++;}return count%2===1;
 }
 function boundaries(doc:Text,candidates:readonly Candidate[],tree?:Tree):ResponseBoundary[]{
   if(!tree)return [];
-  const html=new Map<string,Candidate>(),protectedHtml:Span[]=[],result:ResponseBoundary[]=[],sections:Array<ResponseBoundary|undefined>=[];
+  const result:ResponseBoundary[]=[],sections:Array<ResponseBoundary|undefined>=[];
+  const protectedHtml=htmlCodeRanges(candidates.filter(token=>token.text.startsWith('<')),from=>escaped(doc,from)?from:codeAt(tree,from));
   for(const token of candidates){
-    const tag=/^<(\/)?(pre|code)\b/i.exec(token.text);if(!tag||codeAt(tree,token.from))continue;
-    const name=tag[2].toLowerCase();
-    if(!tag[1]){if(!html.has(name))html.set(name,token);}
-    else{const opening=html.get(name);if(opening){protectedHtml.push({from:opening.from,to:token.to});html.delete(name);}}
-  }
-  for(const token of candidates){
-    if(!token.text.startsWith(':::')||codeAt(tree,token.from)||protectedHtml.some(range=>token.from>=range.from&&token.from<range.to)||escaped(doc,token.from))continue;
+    if(!token.text.startsWith(':::')||codeAt(tree,token.from)!==undefined||protectedHtml.some(([from,to])=>token.from>=from&&token.from<to)||escaped(doc,token.from))continue;
     if(token.text===':::/send-to-t3-response'){
       const opening=sections.pop();if(opening)result.push({...opening,kind:'end',...token});
     }else{

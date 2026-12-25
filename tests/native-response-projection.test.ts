@@ -561,7 +561,7 @@ test('a projection accepts exactly the generated bodies that a full Markdown par
   const lines=['text','```','~~~','````ts','``` a`b','open ` tick','- ```','1. ```','<```','<pre>','</pre>','<!--',':::','\\```',containerEnd,'`'+containerEnd+'`','data-t3-response='];
   const indents=['',' ','   ','    ','\t',' \t','> ','>> ','- ','<','\r'];
   let quick=0,refused=0;
-  for(const first of lines)for(const indent of indents)for(const second of ['','\n```','\n\n    code','\n> ```','\n\n  ```']){
+  for(const first of lines)for(const indent of indents)for(const second of ['','\n```','\n\n    code','\n> ```','\n\n  ```','\ncode\n```\n\ntext','\n```\ncode\n```','\n~~~ \t<','\n`````','\n   ```','\n    ```','\n``` x','\u2028```','\n```\n\n- item\n\n  ```']){
     const body=indent+first+second,rendered=renderResponse(id,body);
     let intact=false;try{const region=responseRegion(rendered,id);intact=region?.from===0&&region.to===rendered.length;}catch{/* The full parse refuses this body. */}
     if(!containerNeedsParse(body)){quick++;assert.ok(intact,JSON.stringify(body));}
@@ -569,11 +569,12 @@ test('a projection accepts exactly the generated bodies that a full Markdown par
     const project=()=>projectResponses(responseAnchor(id),[{id,body}]);
     if(intact)assert.equal(project().display,rendered);else assert.throws(project,/boundaries|container|spacing/i,JSON.stringify(body));
   }
-  assert.ok(quick>300&&refused>100,`${quick} quick, ${refused} refused`);
+  assert.ok(quick>800&&refused>1000,`${quick} quick, ${refused} refused`);
+  for(const closed of ['```t3-html\n<p>Result</p>\n```\n\nText','~~~\n```\n~~~','````md\n```\n````'])assert.equal(containerNeedsParse('> Reply\n\n'+closed),false,closed);
 });
 
 test('a growing reply parses no Markdown again, also below finished history',()=>{
-  const {body:history}=historyFixture(),reply=(text:string)=>'> [!t3-progress]+ **T3 · Working for** <span class="send-to-t3-fold-key" data-t3-fold="live:active"></span>\n>\n> Uses `code`.\n>\n> ```ts\n> const a = 1;\n> ```\n>\n> '+text;
+  const {body:history}=historyFixture(),reply=(text:string)=>'> [!t3-progress]+ **T3 · Working for** <span class="send-to-t3-fold-key" data-t3-fold="live:active"></span>\n>\n> Uses `code`.\n>\n> ```ts\n> const a = 1;\n> ```\n>\n> '+text+'\n\n```t3-html\n<p>Result</p>\n```';
   const parses=()=>streamBlockCacheStatus().sourceParses+markdownCodeCacheStatus().sourceParses;
   for(const before of ['Before',history+'\n\n'+interruptedHistoryFixture().body]){
     const document=before+'\n\n'+responseAnchor(id)+'\n\nAfter',h=heightFixture(document),adapter=new NativeResponseView(h.view,document,record=>{throw Error(record.reason);},async()=>document);
@@ -600,5 +601,9 @@ test('the toolbar reads history without live replies only while the editor shows
   const shown=h.cm.state.doc.toString();assert.ok(shown.includes('> Live'));
   assert.equal(adapter.historySource(shown).includes('> Live'),false);
   assert.equal(adapter.historySource(shown+' edited'),shown+' edited');
+  // The note state follows a checked edit later than the toolbar reads it.
+  adapter.currentProjection=()=>{throw Error('The toolbar must not advance the note state');};
+  (adapter as any).checkedDocuments.set(h.cm.state.doc,{...(adapter as any).projection,display:shown});(adapter as any).projection={...(adapter as any).projection,display:'Before the edit'};
+  assert.equal(adapter.historySource(shown).includes('> Live'),false);
   adapter.dispose();
 });

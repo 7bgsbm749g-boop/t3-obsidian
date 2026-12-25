@@ -10,6 +10,9 @@ let cachedCharacters=0;
 const maxCachedCharacters=8_000_000;
 let sourceParses=0,cacheHits=0;
 export function streamBlockCacheStatus(){return {entries:cache.size,characters:cachedCharacters,maxCharacters:maxCachedCharacters,sourceParses,hits:cacheHits};}
+/** The fold of a live reply itself, which is its first line. Later text can
+ * quote the fold of any other reply. */
+export function ownFoldKey(body:string):string|undefined {return /^> \[!t3-progress\][+-] [^\n]*data-t3-fold="([^"\n]+)"/.exec(body)?.[1];}
 /** The native Markdown boundary owns nested tool output and input quotes.
  * A fenced example, nested example or following final answer is not a block. */
 export function streamBlocks(document:string):StreamBlock[] {

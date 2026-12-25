@@ -21,6 +21,8 @@ test('Stop requires one explicitly active response; completion, conflicts and a 
   assert.equal(adapter.stopControl('first:complete'),undefined);
   adapter.setResponses([{id,body:body('same:active'),stoppable:true},{id:other,body:body('same:active'),stoppable:true}]);
   assert.equal(adapter.stopControl('same:active'),undefined,'Ambiguous folds cannot select a run');
+  adapter.setResponses([{id,body:body('first:active')+'\n> > '+body('stopped:active').split('\n')[0].slice(2),stoppable:true,movable:true}]);
+  assert.equal(adapter.stopControl('stopped:active'),undefined,'A quoted fold does not belong to the reply');assert.equal(adapter.stopControl('first:active'),id);
   adapter.setResponses([{id,body:body('first:active'),stoppable:true}]);
   view.file={path:'Other.md'};assert.equal(adapter.stopControl('first:active'),undefined);
   adapter.dispose();assert.equal(adapter.stopControl('first:active'),undefined);

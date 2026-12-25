@@ -6,10 +6,40 @@ export const containerBody=(id:string,body:string)=>`${containerStart(id)}\n\n${
 /** True when only a full parse can show that a body leaves its own container
  * intact. The end line follows a blank line without indentation, so inline or
  * indented code, quotes and lists cannot contain it. Only a boundary in the
- * body or an unquoted fence that stays open can. A masked `<` is a space. */
-export const containerNeedsParse=(body:string)=>/<!-- t3-(?:inline|response):|data-t3-response=|:::\/send-to-t3-response/.test(body)||/^[ <]{0,3}(?:```|~~~)/m.test(body);
+ * body or an unquoted fence that stays open can. A fence without indentation is
+ * outside every list, so its own closing line ends it. A masked `<` is a space.
+ * A regular expression also starts a line at U+2028 and U+2029; Markdown does not. */
+export function containerNeedsParse(body:string):boolean {
+  if(/<!-- t3-(?:inline|response):|data-t3-response=|:::\/send-to-t3-response|[\u2028\u2029]/.test(body))return true;
+  let open='';
+  for(const [,indent,fence,rest] of body.matchAll(/^([ <]*)(`{3,}|~{3,})([^\r\n]*)/gm)){
+    if(indent.length>3)continue;
+    if(open){if(fence[0]===open[0]&&fence.length>=open.length&&/^[ \t<]*$/.test(rest))open='';}
+    else if(fence[0]!=='`'||!rest.includes('`')){if(indent)return true;open=fence;}
+  }
+  return !!open;
+}
 export interface ResponseBoundary {id:string;kind:'start'|'end';format:'inline'|'response'|'container';from:number;to:number;text:string}
 export interface ResponseFrame {from:number;to:number;bodyFrom:number;bodyTo:number;body:string;format:ResponseBoundary['format']}
+
+export const htmlCodeTags=/<\/?(?:pre|code)\b[^>]*>/gi;
+/** Extents of HTML code, from its tags in document order. Its text can hold
+ * literal directives. A tag in Markdown code or after a backslash starts nothing:
+ * a reply can name a tag that the note closes much later. `literal` gives the
+ * start of that code. Code that starts inside HTML code is tool output with a
+ * backtick, and the tags after it are real. */
+export function htmlCodeRanges(tags:ReadonlyArray<{from:number;to:number;text:string}>,literal:(from:number)=>number|undefined):Array<[number,number]>{
+  const ranges:Array<[number,number]>=[],unclosed=new Set<string>();let closed=0;
+  const closes=(text:string,name:string)=>text[1]==='/'&&text.slice(2).toLowerCase().startsWith(name);
+  for(let index=0;index<tags.length;index++){
+    const {from,text}=tags[index],name=text[1].toLowerCase()==='p'?'pre':'code';
+    if(text[1]==='/'||unclosed.has(name)||(literal(from)??-1)>=closed)continue;
+    const end=tags.findIndex((tag,at)=>at>index&&closes(tag.text,name));
+    if(end<0)unclosed.add(name);else{closed=tags[end].to;ranges.push([from,closed]);index=end;}
+  }
+  return ranges;
+}
+export function escapedAt(document:string,position:number):boolean{let count=0;while(position>count&&document[position-count-1]==='\\')count++;return count%2===1;}
 
 /** Parse a complete Markdown container, excluding literal code. Its directive
  * lines leave the body's native Markdown grammar unchanged. Legacy comments
@@ -21,11 +51,11 @@ export function responseBoundaries(document:string):ResponseBoundary[]{
   const code=markdownCodeRanges(document),boundaries:ResponseBoundary[]=[],sections:Array<ResponseBoundary|undefined>=[];
   // Native tool groups store escaped commands/output in HTML code elements.
   // Their literal directive text must not close the enclosing live response.
-  for(const match of document.matchAll(/<(pre|code)\b[^>]*>[\s\S]*?<\/\1\s*>/gi))code.push([match.index,match.index+match[0].length]);
+  const codeAt=(at:number)=>code.find(([start,end])=>at>=start&&at<end)?.[0];
+  code.push(...htmlCodeRanges([...document.matchAll(htmlCodeTags)].map(({index,0:text})=>({from:index,to:index+text.length,text})),from=>escapedAt(document,from)?from:codeAt(from)));
   for(const match of candidates){
     const from=match.index,to=from+match[0].length;
-    if(code.some(([start,end])=>from>=start&&from<end))continue;
-    let escapes=0;for(let at=from-1;at>=0&&document[at]==='\\';at--)escapes++;if(escapes%2)continue;
+    if(codeAt(from)!==undefined||escapedAt(document,from))continue;
     if(match[1]){boundaries.push({id:match[3],kind:match[2] as 'start'|'end',format:match[1] as 'inline'|'response',from,to,text:match[0]});continue;}
     if(match[0]===containerEnd){
       const opening=sections.pop();if(opening)boundaries.push({...opening,kind:'end',from,to,text:match[0]});
