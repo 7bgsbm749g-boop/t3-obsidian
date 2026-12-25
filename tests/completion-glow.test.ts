@@ -3,7 +3,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {T3RpcError} from '../src/connection/t3-rpc';
 import {RECENT_THREAD_LIST} from '../src/connection/thread-list';
-import {CompletionGlow,COMPLETION_READ_INTERVAL_MS,UNLISTED_READ_INTERVAL_MS,unreadCompletionFolders} from '../src/responses/completion-glow';
+import {CompletionGlow,COMPLETION_READ_INTERVAL_MS,UNLISTED_READ_INTERVAL_MS} from '../src/responses/completion-glow';
+import {noteFolders} from '../src/ui/activity-titles';
 import type {ExplorerResponse} from '../src/responses/explorer-responses';
 
 const before='2026-10-20T10:00:00.000Z',completed='2026-10-20T10:01:00.000Z',later='2026-10-20T10:02:00.000Z';
@@ -144,7 +145,7 @@ test('switching notes or unloading during credential creation cannot send a visi
 
 test('folder moves preserve source identity and deletion cannot relight a recreated path',async()=>{
   const h=fixture();h.glow.observe([response(),response({id:'other',notePath:'Application/Note.md'})]);await h.glow.refresh();
-  assert.deepEqual([...unreadCompletionFolders(h.glow.project(new Map(),()=>true))],['App/Nested','App','Application']);
+  assert.deepEqual([...noteFolders(h.glow.project(new Map(),()=>true),'unread')],['App/Nested','App','Application']);
   h.glow.relocate('App','Renamed');h.glow.observe([response()]);assert.deepEqual(unread(h.glow),['Renamed/Nested/Note.md','Application/Note.md']);
   assert.equal(h.glow.project(new Map(),()=>false).size,0);h.glow.relocate('Renamed');h.glow.observe([response()]);assert.deepEqual(unread(h.glow),['Application/Note.md']);h.glow.dispose();
 });

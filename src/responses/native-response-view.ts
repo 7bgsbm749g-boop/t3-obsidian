@@ -1,25 +1,23 @@
 import {responseControlsChanged} from './response-controls-event';
-import * as cmState from '@codemirror/state';
-import * as cmCommands from '@codemirror/commands';
+import {ChangeSet,EditorSelection,Transaction,type TransactionSpec} from '@codemirror/state';
+import {isolateHistory} from '@codemirror/commands';
 import {nativeMarkdownView,editorCM} from '../shared/native-editor';
 import {scheduleTimeout as setTimeout} from '../shared/clock';
 import type {MarkdownView,TFile} from 'obsidian';
 import {regionBody,selectionAnchor} from '../conversations/inline-thread';
 import {completedSelectionDraft,type InlineSteering} from '../conversations/inline-steering';
-import type {EditorSelection,Extension,Transaction as CMTransaction,TransactionSpec} from '@codemirror/state';
 import {changedEdits,mergeSavedEdits} from './coordinated-merge';
 import {changedInterval} from '../shared/changed-interval';
-import {advanceProjection,projectResponses,savedProjection,savedToDisplay,displayToSaved,displayedHistory,historySource,responseRegion,type LocalResponse,type ResponseProjection,ProjectionConflict} from './native-response-projection';
+import {advanceProjection,projectResponses,savedProjection,savedToDisplay,displayToSaved,displayedHistory,historySource,responseRegion,type LocalResponse,type ResponseProjection} from './native-response-projection';
 import {ResponseScroll,type ResponseScrollState} from './response-scroll';
-import {presentToolGroups,historyToolBody,recoverToolGroups,compactToolGroups,assertCanonicalToolGroups,canonicalToolGroup,type ToolPresentation} from './response-tool-presentation';
-import {toolDisplayOffset} from './response-tool-presentation';
+import {presentToolGroups,historyToolBody,recoverToolGroups,compactToolGroups,assertCanonicalToolGroups,canonicalToolGroup,toolDisplayOffset,type ToolPresentation} from './response-tool-presentation';
 import {responseFrame} from './response-container';
 import {ownFoldKey} from './stream-block';
 import {localResponseBindings} from './local-response-binding';
-import {movedResponse,responseMoveEffect,responseMoveHistory,guardResponseMoveHistory,type ResponseMove} from './response-move';
+import {movedResponse,responseMoveEffect,guardResponseMoveHistory,type ResponseMove} from './response-move';
 import {registerNativeDocumentState} from './native-document-state';
 
-export interface NativeViewConflict {base:string;local:string;incoming:string;reason:string;awaitingCompletion?:boolean;attemptedIncoming?:string;unsafeIncoming?:boolean}
+interface NativeViewConflict {base:string;local:string;incoming:string;reason:string;awaitingCompletion?:boolean;unsafeIncoming?:boolean}
 interface CaretRegion {from:number;to:number;before?:number;after?:number;edges:boolean}
 // A native pane replaces its Markdown view/adapters when navigating. Retain
 // only small runtime control state, keyed by the original vault file identity.
@@ -44,7 +42,7 @@ export class NativeResponseView {
   private responses:LocalResponse[]=[];
   private savedTools:ToolPresentation={canonical:'',display:'',groups:[]};
   // View-local rendering backing follows native undo history. Completed tool
-  // groups can be deleted and restored without any response-host operation.
+  // groups can be deleted and restored.
   private savedToolHistory=new Map<string,{canonical:string;placeholder:string;count:number}>();
   private responseTools=new Map<string,ToolPresentation>();
   private lazyTools=new Map<string,string>();private lazyToolCharacters=0;
@@ -62,7 +60,7 @@ export class NativeResponseView {
   private knownLocal=new Set<string>();
   private ownSave?:{text:string;native?:boolean};
   private incomingRevision=0;
-  private materialization?:{before:string;after:string;ids:string[]};
+  private materialization?:{after:string;ids:string[]};
   private scroll:ResponseScroll;
   private moveEditor?:object;
   private releaseMoveHistory?:()=>void;
@@ -74,7 +72,7 @@ export class NativeResponseView {
     const pane=view.leaf??view;let notes=scrollStates.get(pane);
     if(!notes){notes=new Map();scrollStates.set(pane,notes);}
     let scrollState=this.file?notes.get(this.file):undefined;
-    if(!scrollState){scrollState={positions:new Map()};if(this.file)notes.set(this.file,scrollState);}
+    if(!scrollState){scrollState={};if(this.file)notes.set(this.file,scrollState);}
     while(notes.size>64)notes.delete(notes.keys().next().value!);
     this.scroll=new ResponseScroll(view,()=>this.currentProjection(),scrollState);
     // eslint-disable-next-line @typescript-eslint/unbound-method -- Capture the original identity for exact restoration; each invocation uses the native receiver with .call().
@@ -98,15 +96,15 @@ export class NativeResponseView {
       const previousDisk=await this.readSaved();
       if(this.saveFences){this.deferredSave=true;return;}
       if(this.disposed||view.file!==file)return;
-      // Obsidian's save can return before its debounce reaches disk. Recognize
-      // that exact own intent on the next read before merging a later edit or
-      // undo against the older baseline. The actual disk bytes remain proof.
-      if(previousDisk!==undefined)this.acknowledgeOwnSave(previousDisk);
-      // A completed file can arrive before its native notification or lease.
-      // Check only previously saved response anchors here. Ordinary autosave
-      // can bypass view.save, and cross-pane echoes can be ahead of disk; an
-      // ordinary difference alone must never overwrite edits or native undo.
       if(previousDisk!==undefined){
+        // Obsidian's save can return before its debounce reaches disk. Recognize
+        // that exact own intent on the next read before merging a later edit or
+        // undo against the older baseline. The actual disk bytes remain proof.
+        this.acknowledgeOwnSave(previousDisk);
+        // A completed file can arrive before its native notification.
+        // Check only previously saved response anchors here. Ordinary autosave
+        // can bypass view.save, and cross-pane echoes can be ahead of disk; an
+        // ordinary difference alone must never overwrite edits or native undo.
         const lost=this.responses.some(response=>{
           try{return !!responseRegion(this.diskBase,response.id)&&!responseRegion(previousDisk,response.id);}catch{return true;}
         });
@@ -116,7 +114,7 @@ export class NativeResponseView {
       const intended=this.saved(),previousBase=this.base;
       // Native document changes schedule autosave for local streaming too.
       // Do not touch the file when its saved projection is already identical.
-      if(clear||previousDisk!==this.saved()){this.ownSave={text:intended};await this.originalSave.call(view,clear);}
+      if(clear||previousDisk!==intended){this.ownSave={text:intended};await this.originalSave.call(view,clear);}
       const disk=await this.readSaved();
       // Save return alone is not proof. Without adopting a verified own save,
       // a later external edit containing the same ordinary edit could be
@@ -149,7 +147,7 @@ export class NativeResponseView {
   historySource(document:string){
     if(this.blocked)return document;
     // A checked edit has its projection before this view adopts it.
-    const doc=editorCM(this.view.editor)?.state?.doc,projection=[this.projection,doc&&this.checkedDocuments.get(doc)].find(value=>value?.display===document);
+    const doc=editorCM(this.view.editor)?.state.doc,projection=[this.projection,doc&&this.checkedDocuments.get(doc)].find(value=>value?.display===document);
     return projection?historySource(projection):document;
   }
   /** Live replies that this fold belongs to. */
@@ -168,11 +166,11 @@ export class NativeResponseView {
   private displayedSavedOffset(offset:number){
     let shift=0;
     for(const group of this.savedTools.groups){
-      if(offset>group.canonicalFrom&&offset<group.canonicalTo)throw new ProjectionConflict('The drop position is inside a retained tool group.');
+      if(offset>group.canonicalFrom&&offset<group.canonicalTo)throw Error('The drop position is inside a retained tool group.');
       if(offset>=group.canonicalTo)shift+=group.placeholder.length-(group.canonicalTo-group.canonicalFrom);
     }
     for(const range of this.projection.ranges){
-      if(offset>range.savedFrom&&offset<range.savedTo)throw new ProjectionConflict('The drop position is inside another response.');
+      if(offset>range.savedFrom&&offset<range.savedTo)throw Error('The drop position is inside another response.');
       if(offset>=range.savedTo)shift+=range.displayTo-range.displayFrom-(range.savedTo-range.savedFrom);
     }
     return offset+shift;
@@ -188,8 +186,6 @@ export class NativeResponseView {
     const id=this.moveControl(key),target=id&&this.moveTarget(key,displayOffset),cm=editorCM(this.view.editor);
     if(!id||!target||!cm?.dispatch)return false;
     const before=this.saved(),next=movedResponse(before,id,target.saved);if(!next||next.text===before)return false;
-    const {Transaction}=cmState;
-    const {isolateHistory}=cmCommands;
     this.scroll.suspend();
     cm.dispatch(cm.state.update({effects:responseMoveEffect().of({id,key,before,after:next.text,edits:next.edits,inverse:next.inverse}),annotations:[Transaction.userEvent.of('move.response'),isolateHistory.of('full')],filter:false,scrollIntoView:false}));
     const moved=this.saved()===next.text;if(moved)this.view.requestSave();return moved;
@@ -214,7 +210,7 @@ export class NativeResponseView {
   }
   private canonicalOffset(display:string,offset:number){
     const compact=compactToolGroups(display);let shift=0;
-    for(const actual of compact){const group=this.savedToolHistory.get(actual.ref);if(!group||actual.text!==group.placeholder)throw new ProjectionConflict('The retained tool summary changed.');if(offset<=actual.from)break;if(offset<actual.to)throw new ProjectionConflict('The saved offset is inside a tool summary.');shift+=group.canonical.length-(actual.to-actual.from);}
+    for(const actual of compact){const group=this.savedToolHistory.get(actual.ref);if(!group||actual.text!==group.placeholder)throw Error('The retained tool summary changed.');if(offset<=actual.from)break;if(offset<actual.to)throw Error('The saved offset is inside a tool summary.');shift+=group.canonical.length-(actual.to-actual.from);}
     return offset+shift;
   }
   private restoreSavedTools(display:string,presentation=this.savedTools){
@@ -222,7 +218,7 @@ export class NativeResponseView {
     let cursor=0;const parts:string[]=[],counts=new Map<string,number>();
     for(const actual of compactToolGroups(display)){
       const group=this.savedToolHistory.get(actual.ref),count=(counts.get(actual.ref)??0)+1;counts.set(actual.ref,count);
-      if(!group||!actual.complete||actual.text!==group.placeholder||count>group.count)throw new ProjectionConflict('The retained tool summary changed or was copied.');
+      if(!group||!actual.complete||actual.text!==group.placeholder||count>group.count)throw Error('The retained tool summary changed or was copied.');
       parts.push(display.slice(cursor,actual.from),group.canonical);cursor=actual.to;
     }
     parts.push(display.slice(cursor));return parts.join('');
@@ -256,7 +252,7 @@ export class NativeResponseView {
   private sourceDocument():object|undefined {
     const view=this.view as MarkdownView&{currentMode?:unknown;editMode?:{cm?:unknown}},cm=editorCM(this.view.editor);
     // Only Obsidian's own source mode reads this exact editor's document.
-    return cm&&view.currentMode!==undefined&&view.currentMode===view.editMode&&view.editMode?.cm===cm?cm.state?.doc:undefined;
+    return cm&&view.currentMode!==undefined&&view.currentMode===view.editMode&&view.editMode?.cm===cm?cm.state.doc:undefined;
   }
   private displayed():string {
     const doc=this.sourceDocument(),cache=this.displayCache;
@@ -300,12 +296,12 @@ export class NativeResponseView {
     this.base=document;this.diskBase=document;this.ownSave=undefined;
   }
   saved():string {
-    if(this.blocked)throw new ProjectionConflict(this.blocked.reason);
+    if(this.blocked)throw Error(this.blocked.reason);
     return this.localSaved();
   }
   /** Discovery can schedule recovery for a blocked pane. This is a read-only
    * projection; all file writes continue to use saved() and the save fence. */
-  recoveryDocument():string {return this.conflictLocal();}
+  recoveryDocument():string {return this.blocked&&this.displayed()===this.blockedDisplay?this.blocked.local:this.localSaved();}
   private localSaved():string {
     const display=this.displayed(),memo=this.savedCache;
     // Unchanged native bytes and the same validated projection give the same
@@ -317,20 +313,17 @@ export class NativeResponseView {
   }
   private checkedSaved(display:string):string {
     if(!this.projection.ranges.length&&display===this.projection.saved)return display;
-    const doc=editorCM(this.view.editor)?.state?.doc,cached=doc&&this.checkedDocuments.get(doc);
+    const doc=editorCM(this.view.editor)?.state.doc,cached=doc&&this.checkedDocuments.get(doc);
     if(cached&&cached.display===display){this.projection=cached;return cached.saved;}
     // Reuse only this view's already validated projection and only when its
     // actual native bytes are identical. Every ordinary edit takes the full
     // projection path; a cached whole-note snapshot never strips changed text.
     return display===this.projection.display?this.projection.saved:this.restoreSaved(display);
   }
-  private conflictLocal():string {
-    return this.blocked&&this.displayed()===this.blockedDisplay?this.blocked.local:this.localSaved();
-  }
   currentProjection():ResponseProjection{
-    if(this.blocked)throw new ProjectionConflict(this.blocked.reason);
+    if(this.blocked)throw Error(this.blocked.reason);
     if(this.displayed()===this.projection.display)return this.projection;
-    const doc=editorCM(this.view.editor)?.state?.doc,cached=doc&&this.checkedDocuments.get(doc);
+    const doc=editorCM(this.view.editor)?.state.doc,cached=doc&&this.checkedDocuments.get(doc);
     if(cached&&cached.display===this.displayed())return this.projection=cached;
     const saved=this.saved();
     this.projection=this.buildProjection(saved,this.responses);
@@ -343,18 +336,18 @@ export class NativeResponseView {
     const current=projectResponses(this.saved(),this.responses);
     // The live response can grow while the chooser or image preparation waits.
     // Compare ordinary source, then map through the captured response lengths.
-    if(savedProjection(document,current)!==current.saved)throw new ProjectionConflict('The source note changed before steering.');
+    if(savedProjection(document,current)!==current.saved)throw Error('The source note changed before steering.');
     const projection={...current,display:document,ranges:current.ranges.map(range=>{const captured=responseRegion(document,range.id)!;return {...range,displayFrom:captured.from,displayTo:captured.to};})};
     return ranges.map(([from,to])=>{
-      if(projection.ranges.some(range=>from<range.displayTo&&to>range.displayFrom))throw new ProjectionConflict('Generated responses cannot be consumed as steering source.');
+      if(projection.ranges.some(range=>from<range.displayTo&&to>range.displayFrom))throw Error('Generated responses cannot be consumed as steering source.');
       const start=displayToSaved(projection,from),end=displayToSaved(projection,to);
-      if(start.kind!=='saved'||end.kind!=='saved')throw new ProjectionConflict('The steering source overlaps a response.');
+      if(start.kind!=='saved'||end.kind!=='saved')throw Error('The steering source overlaps a response.');
       return selectionAnchor(projection.saved,projection.saved.slice(start.offset,end.offset),start.offset,end.offset);
     });
   }
   canonicalSelection(from:number,to:number){
     const projection=this.currentProjection();
-    if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<from||to>projection.display.length)throw new ProjectionConflict('The selected display range changed.');
+    if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<from||to>projection.display.length)throw Error('The selected display range changed.');
     const groups=compactToolGroups(projection.display),reference=groups.some(group=>from<group.to&&to>group.from);
     // A partial compact summary names its complete retained tool group. Never
     // treat a few placeholder characters as the selected canonical output.
@@ -363,28 +356,26 @@ export class NativeResponseView {
     const mapped=this.mapSelection(expandedFrom,expandedTo),canonical=projectResponses(projection.saved,this.responses);
     const position=(value:typeof mapped.from)=>{
       if(value.kind==='saved')return savedToDisplay(canonical,value.offset);
-      const range=canonical.ranges.find(range=>range.id===value.id);if(!range)throw new ProjectionConflict('The selected response changed.');
-      const offset=range.displayFrom+value.offset;if(offset<range.displayFrom||offset>range.displayTo)throw new ProjectionConflict('The selected response offset changed.');return offset;
+      const range=canonical.ranges.find(range=>range.id===value.id);if(!range)throw Error('The selected response changed.');
+      const offset=range.displayFrom+value.offset;if(offset<range.displayFrom||offset>range.displayTo)throw Error('The selected response offset changed.');return offset;
     };
-    const start=position(mapped.from),end=position(mapped.to);if(start>end||end>canonical.display.length)throw new ProjectionConflict('The canonical selection changed.');
+    const start=position(mapped.from),end=position(mapped.to);if(start>end||end>canonical.display.length)throw Error('The canonical selection changed.');
     return {document:canonical.display,start,end,text:canonical.display.slice(start,end),reference:reference||mapped.from.kind==='response'||mapped.to.kind==='response'};
   }
   mapSelection(from:number,to:number){
     const projection=this.currentProjection();
     const position=(offset:number,end:boolean)=>{
-      let delta=0;
-      for(const range of projection.ranges){
-        if(offset<=range.displayFrom)break;
-        if(offset<range.displayTo){const local=offset-range.displayFrom,prefix=responseFrame(this.projection.display,range.id)!.bodyFrom-range.displayFrom,presentation=this.responseTools.get(range.id);if(!presentation||local<prefix||local>prefix+presentation.display.length)return {kind:'response' as const,id:range.id,offset:local};const mapped=toolDisplayOffset(presentation,local-prefix);return {kind:'response' as const,id:range.id,offset:prefix+(mapped.kind==='canonical'?mapped.offset:end?mapped.to:mapped.from)};}
-        delta+=range.displayTo-range.displayFrom-range.anchor.length;
-      }
-      const smallSaved=savedProjection(projection.display,projection);return {kind:'saved' as const,offset:this.canonicalOffset(smallSaved,offset-delta)};
+      const found=displayToSaved(projection,offset);
+      if(found.kind==='saved')return {kind:'saved' as const,offset:this.canonicalOffset(savedProjection(projection.display,projection),found.offset)};
+      const {id,offset:local}=found,range=projection.ranges.find(range=>range.id===id)!,prefix=responseFrame(this.projection.display,id)!.bodyFrom-range.displayFrom,presentation=this.responseTools.get(id);
+      if(!presentation||local<prefix||local>prefix+presentation.display.length)return found;
+      const mapped=toolDisplayOffset(presentation,local-prefix);return {kind:'response' as const,id,offset:prefix+(mapped.kind==='canonical'?mapped.offset:end?mapped.to:mapped.from)};
     };
-    return {from:position(from,false),to:position(to,true),text:this.displayed().slice(from,to)};
+    return {from:position(from,false),to:position(to,true)};
   }
   setResponses(responses:readonly LocalResponse[],inputs:readonly {id:string;steering:InlineSteering[]}[]=[]){
     if(this.disposed)throw Error('Native response view is disposed.');
-    if(this.blocked)throw new ProjectionConflict(this.blocked.reason);
+    if(this.blocked)throw Error(this.blocked.reason);
     const cm=editorCM(this.view.editor);
     if(cm?.dispatch&&cm!==this.moveEditor){this.releaseMoveHistory?.();this.moveEditor=cm;this.releaseMoveHistory=guardResponseMoveHistory(cm,(transaction,move)=>this.moveTransaction(transaction,move));}
     const before=this.saved();let saved=before;
@@ -406,13 +397,12 @@ export class NativeResponseView {
     if(!change){this.correctCaret();this.scroll.updated();return;}
     const cm=editorCM(this.view.editor);
     if(!clear&&this.view.getMode()!=='preview'&&cm){
-      const {Transaction}=cmState;
       // Streaming updates map selections and ordinary undo history without
       // becoming user undo steps. Native rendering and folds stay in place.
-      const edit={from:change.from,to:change.to,insert:change.text},changes=cm.state?.changes?.(edit);
+      const edit={from:change.from,to:change.to,insert:change.text},changes=cm.state.changes(edit);
       const heightEffect=this.scroll.preserveHeight(display,changes);
-      const mapped=changes&&cm.state.selection.map(changes),selection=mapped&&this.outsideResponseSelection(mapped,cm.state.selection,this.projection);
-      cm.dispatch({changes:changes??edit,...(selection?{selection}:{}),effects:heightEffect?[heightEffect]:[],annotations:[Transaction.addToHistory.of(false),Transaction.userEvent.of('send-to-t3-projection')],filter:false,scrollIntoView:false});
+      const selection=this.outsideResponseSelection(cm.state.selection.map(changes),cm.state.selection,this.projection);
+      cm.dispatch({changes,...(selection?{selection}:{}),effects:heightEffect?[heightEffect]:[],annotations:[Transaction.addToHistory.of(false),Transaction.userEvent.of('send-to-t3-projection')],filter:false,scrollIntoView:false});
     }else {this.scroll.clearHeight();this.originalSet.call(this.view,display,clear);}
     this.scroll.updated();
   }
@@ -420,7 +410,6 @@ export class NativeResponseView {
     if(this.disposed)return this.originalSet.call(this.view,incoming,clear);
     this.incomingRevision++;
     if(this.view.file!==this.file){this.unwrap();return this.originalSet.call(this.view,incoming,clear);}
-    const attemptedIncoming=incoming;
     // Another pane can echo the committed file with remaining local response
     // bodies still displayed. Compare the exact saved projection to the
     // durable materialization intent, rather than those transient bodies.
@@ -431,7 +420,7 @@ export class NativeResponseView {
     }
     const committed=this.committedIncoming?.(incoming)??[];
     if(committed.length){this.resolveCommitted(incoming,committed,clear);return;}
-    if(this.blocked)throw new ProjectionConflict(this.blocked.reason);
+    if(this.blocked)throw Error(this.blocked.reason);
     // Obsidian synchronizes native editor data between panes before disk
     // autosave. Its setViewData payload can therefore be a displayed document.
     // Strip only this view's exact registered marker pairs; malformed/missing
@@ -441,12 +430,11 @@ export class NativeResponseView {
       try{incoming=this.restoreSavedTools(incoming);}catch(error){
         const local=this.saved();let canonical=local,unsafeIncoming=true;
         try{canonical=recoverToolGroups(incoming,this.savedTools);assertCanonicalToolGroups(canonical);projectResponses(canonical,this.responses);unsafeIncoming=false;}catch{/* Retain the save boundary until recovery or a file switch. */}
-        this.block({base:this.base,local,incoming:canonical,attemptedIncoming,unsafeIncoming,reason:error instanceof Error?error.message:String(error)});return;
+        this.block({base:this.base,local,incoming:canonical,unsafeIncoming,reason:error instanceof Error?error.message:String(error)});return;
       }
     }
     const local=this.saved();
     // A local binding ends when its block disappears through Sync or an edit.
-    // It needs no independently transported writer receipt to adopt that file.
     const localIds=this.localIds(this.base);
     for(const id of localIds)this.localMaterialized.add(id);
     this.responses=this.responses.filter(response=>!localIds.has(response.id)||!!responseRegion(incoming,response.id));
@@ -461,7 +449,6 @@ export class NativeResponseView {
       // A disappearance is not sufficient proof of final materialization or
       // deletion. Do not let a stale Sync version erase an active registration.
       const projection=this.buildProjection(merge.text,this.responses);
-      if(projection.ranges.length!==this.responses.length)throw new ProjectionConflict('An incoming note lost an active response anchor.');
       this.base=incoming;this.projection=projection;
       this.render(projection.display,clear);
       if(merge.text!==incoming)this.view.requestSave();
@@ -475,7 +462,7 @@ export class NativeResponseView {
     }
   }
   editSaved(saved:string){
-    if(this.blocked)throw new ProjectionConflict(this.blocked.reason);
+    if(this.blocked)throw Error(this.blocked.reason);
     this.projection=this.buildProjection(saved,this.responses);this.render(this.projection.display,false);this.view.requestSave();
   }
   conflictRecord(){return this.blocked;}
@@ -483,7 +470,7 @@ export class NativeResponseView {
     const base=this.blocked?.base??this.base,local=this.blocked?.local??this.saved();
     const merge=disk===local?{ok:true as const,text:local}:mergeSavedEdits(base,disk,changedEdits(base,local));
     if(!merge.ok)return;
-    try{const projection=projectResponses(merge.text,this.responses);if(projection.ranges.length!==this.responses.length)return;return merge.text;}catch{return;}
+    try{projectResponses(merge.text,this.responses);return merge.text;}catch{return;}
   }
   resumeReviewed(disk:string,reviewed:string){
     if(this.reviewSaved(disk)!==reviewed)throw Error('The reviewed native recovery changed.');
@@ -501,21 +488,20 @@ export class NativeResponseView {
    * creation bytes as a final-write snapshot. Compact summaries never supply
    * canonical backing for this boundary. */
   initializeDiskBaseline(disk:string,materializing=false){
-    if(this.blocked){if(materializing)return;throw new ProjectionConflict(this.blocked.reason);}
+    if(this.blocked){if(materializing)return;throw Error(this.blocked.reason);}
     const local=this.saved(),baseline=typeof this.saveBaseline?.value==='string'?this.saveBaseline.value:this.base;
     try{assertCanonicalToolGroups(baseline);assertCanonicalToolGroups(disk);}catch(error){
       const reason=error instanceof Error?error.message:String(error);
-      this.block({base:this.base,local,incoming:local,attemptedIncoming:disk,unsafeIncoming:true,reason});throw error;
+      this.block({base:this.base,local,incoming:local,unsafeIncoming:true,reason});throw error;
     }
     // A separately verified pending commit can have removed its anchor before
     // the native file notification. Retain the full original native baseline
     // for resolveCommitted's ordinary-edit merge; this does not adopt bytes.
     if(materializing){this.base=baseline;this.diskBase=baseline;return;}
     const merge=disk===local?{ok:true as const,text:local}:mergeSavedEdits(baseline,disk,changedEdits(baseline,local));
-    if(!merge.ok){this.block({base:baseline,local,incoming:disk,reason:merge.reason});throw new ProjectionConflict(merge.reason);}
+    if(!merge.ok){this.block({base:baseline,local,incoming:disk,reason:merge.reason});throw Error(merge.reason);}
     try{
       const projection=this.buildProjection(merge.text,this.responses);
-      if(projection.ranges.length!==this.responses.length)throw new ProjectionConflict('The exact durable response anchor is missing.');
       this.base=disk;this.diskBase=disk;this.projection=projection;this.render(projection.display,false);
       if(merge.text!==disk)this.view.requestSave();
     }catch(error){const reason=error instanceof Error?error.message:String(error);this.block({base:baseline,local,incoming:disk,reason});throw error;}
@@ -524,7 +510,7 @@ export class NativeResponseView {
   allowLocalBinding(id:string,disk:string){
     if(!responseRegion(disk,id))return;
     this.materialized.delete(id);this.localMaterialized.add(id);
-    if(this.blocked&&!this.adoptSaved(disk))throw new ProjectionConflict(this.blocked.reason);
+    if(this.blocked&&!this.adoptSaved(disk))throw Error(this.blocked.reason);
   }
   preserveConflict(record:NativeViewConflict){if(!this.blocked)this.block(record);}
   /** Reconcile a fresh saved revision with current ordinary typing. Conflicting
@@ -536,7 +522,7 @@ export class NativeResponseView {
     let merged:string;
     try{
       if([...this.materialized,...completed].some(id=>responseRegion(saved,id)))return false;
-      const local=this.conflictLocal(),result=mergeSavedEdits(this.blocked.base,saved,changedEdits(this.blocked.base,local));
+      const local=this.recoveryDocument(),result=mergeSavedEdits(this.blocked.base,saved,changedEdits(this.blocked.base,local));
       if(!result.ok){this.blocked={...this.blocked,local,incoming:saved};return false;}
       merged=result.text;projection=this.buildProjection(merged,responses);
     }catch{return false;}
@@ -550,13 +536,15 @@ export class NativeResponseView {
     if(this.disposed)return false;
     const base=this.blocked?.base??this.base;
     for(const id of this.localIds(base))this.localMaterialized.add(id);
-    const local=this.displayed()===saved?this.blocked?.local??this.base:this.conflictLocal();
+    // A native file update can load the exact verified bytes before this runs.
+    // The old projection no longer has anchors in that committed document.
+    const local=this.displayed()===saved?this.blocked?.local??this.base:this.recoveryDocument();
     const merge=mergeSavedEdits(base,saved,changedEdits(base,local));
     if(!merge.ok){if(!this.blocked||this.blocked.awaitingCompletion)this.block({base,local,incoming:saved,reason:merge.reason});return false;}
     const responses=this.responses.filter(r=>!ids.includes(r.id));
     let projection:ResponseProjection;
     try{
-      if(ids.some(id=>responseRegion(saved,id)))throw new ProjectionConflict('The saved result still contains a response anchor.');
+      if(ids.some(id=>responseRegion(saved,id)))throw Error('The saved result still contains a response anchor.');
       projection=this.buildProjection(merge.text,responses);
     }catch(error){if(!this.blocked||this.blocked.awaitingCompletion)this.block({base,local,incoming:saved,reason:error instanceof Error?error.message:String(error)});return false;}
     // All validation precedes this single transition. A failed merge cannot
@@ -583,18 +571,15 @@ export class NativeResponseView {
     this.notifyControls();
   }
   private block(record:NativeViewConflict){this.scroll.suspend();this.blockedDisplay=this.displayed();this.blocked=record;this.notifyControls();this.conflict(record);}
-  /** Install only AFTER the coordinator's immutable write intent is durable,
-   * before vault.process can synchronously notify native views. The incoming
-   * exact bytes may be displayed, but coordinator delivery remains pending
-   * until its independent disk readback succeeds. */
+  /** Install before vault.process, which can notify native views synchronously. */
   prepareMaterialization(before:string,after:string,ids:readonly string[]){
-    if(this.saved()!==before)throw new ProjectionConflict('The native saved projection changed before materialization.');
-    // The host has read this exact saved revision and checked every pane.
+    if(this.saved()!==before)throw Error('The native saved projection changed before materialization.');
+    // The caller has read this exact saved revision and checked every pane.
     // Another pane may have saved a new registration before this pane's own
     // save acknowledgement advanced its baseline. Materialize against that
     // checked revision, not the earlier document without the registration.
     this.base=before;
-    this.materialization={before,after,ids:[...ids]};
+    this.materialization={after,ids:[...ids]};
   }
   cancelMaterialization(){this.materialization=undefined;}
   /** Cancel the constructor-bound debounce and drain any save that already
@@ -634,30 +619,13 @@ export class NativeResponseView {
       return release;
     }catch(error){release();throw error;}
   }
-  /** Call only with a coordinator-verified saved document. Ordinary unsaved
-   * edits still take part in the same conservative three-way merge. */
-  acceptCommitted(saved:string,ids:readonly string[]){
-    // A native file update can load the exact verified bytes before our
-    // materialization callback runs. The old projection no longer has anchors
-    // in that document; it is already the authoritative committed version.
-    // A save hook can preserve a transient projection conflict during that
-    // update. Recheck its preserved versions with the same conservative merge;
-    // disk verification does not justify discarding competing ordinary edits.
-    return this.resolveCommitted(saved,ids);
-  }
-  /** Registered only on this view's native CodeMirror instance by the lab.
-   * Ordinary edits, selection and history use Obsidian's normal commands. */
-  extension():Extension {
-    const {EditorState}=cmState;
-    return [EditorState.transactionFilter.of(transaction=>this.filterTransaction(transaction)),responseMoveHistory()];
-  }
-  private moveTransaction(transaction:CMTransaction,move:ResponseMove):TransactionSpec|undefined {
+  private moveTransaction(transaction:Transaction,move:ResponseMove):TransactionSpec|undefined {
     if(transaction.docChanged||this.moveControl(move.key)!==move.id)return;
     try{
       const current=this.saved(),merged=mergeSavedEdits(move.before,current,move.edits);
       if(!merged.ok)return;
       const next=this.buildProjection(merged.text,this.responses),start=transaction.startState.doc;
-      const edits=changedEdits(start.toString(),next.display).map(edit=>({from:edit.from,to:edit.to,insert:edit.text})),{ChangeSet,Transaction}=cmState;
+      const edits=changedEdits(start.toString(),next.display).map(edit=>({from:edit.from,to:edit.to,insert:edit.text}));
       const selection=transaction.startState.selection.map(ChangeSet.of(edits,start.length));
       this.projection=next;
       return {changes:edits,selection,annotations:[Transaction.addToHistory.of(false),Transaction.userEvent.of('send-to-t3-projection')],filter:false,scrollIntoView:false};
@@ -689,7 +657,6 @@ export class NativeResponseView {
   private outsideResponseSelection(selection:EditorSelection,previous:EditorSelection,projection:ResponseProjection):EditorSelection|undefined {
     if(this.view.getState?.().source===true)return;
     const protectedRegions=this.protectedCaretRegions(projection);if(!protectedRegions.length)return;
-    const {EditorSelection}=cmState;
     let changed=false;
     const ranges=selection.ranges.map((caret,index)=>{
       if(!caret.empty&&caret.from===0&&caret.to===projection.display.length)return caret;
@@ -713,7 +680,7 @@ export class NativeResponseView {
     });
     return changed?EditorSelection.create(ranges,selection.mainIndex):undefined;
   }
-  filterTransaction(transaction:CMTransaction):CMTransaction|TransactionSpec[] {
+  filterTransaction(transaction:Transaction):Transaction|TransactionSpec[] {
     if(this.disposed)return transaction;
     const cm=editorCM(this.view.editor);
     if(!cm?.state||cm.state!==transaction.startState)return transaction;
@@ -734,9 +701,9 @@ export class NativeResponseView {
       const current=transaction.startState.doc.toString();
       let groups=this.checkedTools.get(transaction.startState.doc);
       if(!groups){groups=!this.responses.length&&current===this.savedTools.display?this.savedTools.groups.map(group=>({from:group.displayFrom,to:group.displayTo,ref:group.ref,text:group.placeholder,complete:true})):compactToolGroups(current);this.checkedTools.set(transaction.startState.doc,groups);}
-      transaction.changes.iterChangedRanges((from,to)=>{if(groups.some(group=>from<group.to&&to>group.from&&!(from<=group.from&&to>=group.to)||from===to&&from>group.from&&from<group.to))throw new ProjectionConflict('The retained tool summary is only partly edited.');});
+      transaction.changes.iterChangedRanges((from,to)=>{if(groups.some(group=>from<group.to&&to>group.from&&!(from<=group.from&&to>=group.to)||from===to&&from>group.from&&from<group.to))throw Error('The retained tool summary is only partly edited.');});
       let projection=this.checkedDocuments.get(transaction.startState.doc);
-      if(!projection){const current=transaction.startState.doc.toString();projection=current===this.projection.display?this.projection:this.buildProjection(this.restoreSaved(current),this.responses);this.checkedDocuments.set(transaction.startState.doc,projection);}
+      if(!projection){projection=current===this.projection.display?this.projection:this.buildProjection(this.restoreSaved(current),this.responses);this.checkedDocuments.set(transaction.startState.doc,projection);}
       // A same-line edit which preserves its initial ASCII letter cannot
       // create a flow opener. Without code/HTML delimiters it cannot change
       // the context of any retained shell. Map proven ranges and canonical
@@ -746,20 +713,16 @@ export class NativeResponseView {
         const before=transaction.startState.doc.lineAt(from),after=transaction.newDoc.lineAt(fromB);
         if(to>before.to||toB>after.to||!(/^[a-z]/i.test(before.text)&&/^[a-z]/i.test(after.text))||/[\n\r`~<>\\]/.test(inserted.toString()+transaction.startState.doc.sliceString(from,to)))ordinary=false;
       });
+      let next:ResponseProjection;
       if(ordinary){
-        const offset=(position:number)=>{let shift=0;for(const group of groups){if(position<group.to)break;const retained=this.savedToolHistory.get(group.ref);if(!retained)throw new ProjectionConflict('The retained tool details are unavailable.');shift+=retained.canonical.length-(group.to-group.from);}return position+shift;};
+        const offset=(position:number)=>{let shift=0;for(const group of groups){if(position<group.to)break;const retained=this.savedToolHistory.get(group.ref);if(!retained)throw Error('The retained tool details are unavailable.');shift+=retained.canonical.length-(group.to-group.from);}return position+shift;};
         const parts:string[]=[];let cursor=0;
         transaction.changes.iterChanges((from,to,_from,_to,inserted)=>{const start=offset(from),end=offset(to);parts.push(projection.saved.slice(cursor,start),inserted.toString());cursor=end;});
         parts.push(projection.saved.slice(cursor));
-        const next={saved:parts.join(''),display:transaction.newDoc.toString(),ranges:[]};
+        next={saved:parts.join(''),display:transaction.newDoc.toString(),ranges:[]};
         this.caretRegions.set(next,this.protectedCaretRegions(projection).map(region=>({...region,from:transaction.changes.mapPos(region.from,1),to:transaction.changes.mapPos(region.to,-1),before:region.before===undefined?undefined:transaction.changes.mapPos(region.before,-1),after:region.after===undefined?undefined:transaction.changes.mapPos(region.after,1)})));
-        this.checkedDocuments.set(transaction.newDoc,next);
         this.checkedTools.set(transaction.newDoc,groups.map(group=>({...group,from:transaction.changes.mapPos(group.from,1),to:transaction.changes.mapPos(group.to,-1)})));
-        if(this.blocked)this.blocked={...this.blocked,local:next.saved};
-        const selection=this.outsideResponseSelection(transaction.newSelection,transaction.startState.selection.map(transaction.changes),next);
-        return selection?[transaction,{selection,sequential:true}]:transaction;
-      }
-      const next=this.canonicalProjection(advanceProjection(transaction,projection));
+      }else next=this.canonicalProjection(advanceProjection(transaction,projection));
       this.checkedDocuments.set(transaction.newDoc,next);
       if(this.blocked)this.blocked={...this.blocked,local:next.saved};
       const selection=this.outsideResponseSelection(transaction.newSelection,transaction.startState.selection.map(transaction.changes),next);
@@ -772,12 +735,12 @@ export class NativeResponseView {
     if(this.disposed)return;
     this.scroll.dispose();
     if(this.view.file!==this.file){this.unwrap();return;}
-    if(this.blocked?.unsafeIncoming){this.unloading=true;this.scroll.dispose();return;}
+    if(this.blocked?.unsafeIncoming){this.unloading=true;return;}
     // Unload must retain the user's current ordinary buffer, including typing
     // after a conflict. Transient response bodies still stay out of autosave.
-    let saved=this.conflictLocal();
+    let saved=this.recoveryDocument();
     if(this.blocked){const merge=mergeSavedEdits(this.blocked.base,this.blocked.incoming,changedEdits(this.blocked.base,saved));if(merge.ok)saved=merge.text;}
-    try{assertCanonicalToolGroups(saved);}catch{this.unloading=true;this.scroll.dispose();return;}
+    try{assertCanonicalToolGroups(saved);}catch{this.unloading=true;return;}
     if(detached){
       // Native close can still ask for data after the leaf disappears. Keep
       // exact canonical bytes available without rebuilding a dead editor.

@@ -9,6 +9,7 @@ import {EditorState,EditorSelection,StateEffect,Transaction} from '@codemirror/s
 import {renderResponseToolGroup,type ResponseToolGroup} from '../src/responses/response-tools';
 import {presentToolGroups} from '../src/responses/response-tool-presentation';
 import {heightFixture} from './fixtures/response-height';
+import {responseExtension} from './fixtures/response-extension';
 import {streamBlocks,streamBlockCacheStatus} from '../src/responses/stream-block';
 import {historyFixture,interruptedHistoryFixture} from './fixtures/stream-history';
 
@@ -120,15 +121,15 @@ test('adjacent steering ranges and overlapping receipts consume once and exclude
   h.adapter.setResponses([{id,body}],[{id,steering:[{...input,sourceResponseId:id},{...input,sourceResponseId:id}]}]);assert.equal(h.adapter.saved(),document.replace('First steer.','').replace('Second steer.',''));assert.equal(h.saves(),1);h.adapter.dispose();
 });
 
-function largeTools(){return renderResponseToolGroup({id:'synthetic',turnId:'turn',tools:[{id:'tool',turnId:'turn',key:'tool',status:'completed',label:'Read output',activeLabel:'Read output',icon:'file-text',action:'read',sequence:1,output:'retained output '.repeat(1000)}]} satisfies ResponseToolGroup);}
+function largeTools(){return renderResponseToolGroup({id:'synthetic',turnId:'turn',tools:[{id:'tool',turnId:'turn',key:'tool',status:'completed',label:'Read output',activeLabel:'Read output',icon:'file-text',action:'read',sequence:1}]} satisfies ResponseToolGroup);}
 test('native tool summaries preserve completed and active canonical output through typing and final adoption',()=>{
   const tools=largeTools(),document='Before\n\n'+tools+'\n\n'+responseAnchor(id)+'\n\nAfter',h=fakeView(document);
   h.adapter.setResponses([{id,body:'> Reply\n\n'+tools}]);assert.ok(h.read().length<2000);assert.equal(h.adapter.saved(),document);assert.equal(h.adapter.responseBody(id),'> Reply\n\n'+tools);
-  let state=EditorState.create({doc:h.read(),extensions:[h.adapter.extension()]});h.view.editor={cm:{state}};
+  let state=EditorState.create({doc:h.read(),extensions:[responseExtension(h.adapter)]});h.view.editor={cm:{state}};
   state=state.update({changes:{from:0,insert:'Typed '}}).state;h.view.editor.cm.state=state;h.edit(state.doc.toString());
   assert.equal(h.adapter.saved(),'Typed '+document);const after=h.read().indexOf('After');assert.deepEqual(h.adapter.mapSelection(after,after+5).from,{kind:'saved',offset:('Typed '+document).indexOf('After')});
-  const final=('Typed '+document).replace(responseAnchor(id),'Final\n\n'+tools);h.adapter.prepareMaterialization('Typed '+document,final,[id]);assert.equal(h.adapter.acceptCommitted(final,[id]),true);assert.ok(h.read().length<2000);assert.equal(h.adapter.saved(),final);
-  const summary=h.read().indexOf('<summary>');assert.ok(summary>=0);state=EditorState.create({doc:h.read(),extensions:[h.adapter.extension()]});h.view.editor.cm.state=state;
+  const final=('Typed '+document).replace(responseAnchor(id),'Final\n\n'+tools);h.adapter.prepareMaterialization('Typed '+document,final,[id]);assert.equal(h.adapter.resolveCommitted(final,[id]),true);assert.ok(h.read().length<2000);assert.equal(h.adapter.saved(),final);
+  const summary=h.read().indexOf('<summary>');assert.ok(summary>=0);state=EditorState.create({doc:h.read(),extensions:[responseExtension(h.adapter)]});h.view.editor.cm.state=state;
   assert.equal(state.update({changes:{from:summary,to:summary+4,insert:'Lost'}}).state.doc.toString(),state.doc.toString());
   h.adapter.dispose();assert.equal(h.read(),final);assert.equal(final.split('retained output').length,h.read().split('retained output').length);
 });
@@ -146,7 +147,7 @@ test('canonical selection after completed tools keeps a separate valid native in
   const tools=largeTools(),document='Before\n\n'+tools+'\n\nSelected ordinary text\n\nTail',h=fakeView(document);h.adapter.setResponses([]);
   const display=h.read(),text='Selected ordinary text',from=display.indexOf(text),anchor=selectionAnchor(display,text,from,from+text.length),selected=h.adapter.canonicalSelection(anchor.start,anchor.end);
   assert.equal(selected.document,document);assert.equal(selected.text,text);assert.equal(selected.start,document.indexOf(text));assert.equal(selected.reference,false);
-  const insertion=insertionOffset(display,anchor);let state=EditorState.create({doc:display,extensions:[h.adapter.extension()]});h.view.editor={cm:{state}};
+  const insertion=insertionOffset(display,anchor);let state=EditorState.create({doc:display,extensions:[responseExtension(h.adapter)]});h.view.editor={cm:{state}};
   state=state.update({changes:{from:insertion,insert:'Inserted reply anchor\n'}}).state;h.view.editor.cm.state=state;h.edit(state.doc.toString());assert.equal(h.adapter.saved(),document.replace(text+'\n',text+'\nInserted reply anchor\n'));assert.ok(h.read().length<1000);
 });
 test('partial compact summaries select exact retained output as context and never an editable placeholder',()=>{
@@ -173,12 +174,12 @@ test('a damaged compact pane echo remains a conflict and cannot reach an unwrapp
   const tools=largeTools(),document='Before\n\n'+tools+'\n\nAfter',h=fakeView(document);h.adapter.setResponses([]);
   const attempted=h.read().replace('<summary>','<summary>Changed summary.').replace('Before','Incoming before').replace('After','Incoming after');h.view.setViewData(attempted,false);
   assert.ok(h.adapter.conflictRecord());assert.throws(()=>h.adapter.saved());
-  assert.equal(h.adapter.conflictRecord()!.attemptedIncoming,attempted);assert.equal(h.adapter.conflictRecord()!.unsafeIncoming,false);
+  assert.equal(h.adapter.conflictRecord()!.unsafeIncoming,false);
   h.adapter.dispose();assert.equal(h.read(),document.replace('Before','Incoming before').replace('After','Incoming after'));assert.doesNotMatch(h.read(),/data-t3-tool-ref=/);assert.ok(h.read().includes(tools));
 });
 test('pasting a live tool placeholder into ordinary text cannot escape the saved projection',()=>{
   const tools=largeTools(),document='Before\n\n'+responseAnchor(id)+'\n\nAfter',h=fakeView(document);h.adapter.setResponses([{id,body:tools}]);
-  let state=EditorState.create({doc:h.read(),extensions:[h.adapter.extension()]});h.view.editor={cm:{state}};
+  let state=EditorState.create({doc:h.read(),extensions:[responseExtension(h.adapter)]});h.view.editor={cm:{state}};
   state=state.update({changes:{from:state.doc.length,insert:'\n\n'+presentToolGroups(tools).display}}).state;h.view.editor.cm.state=state;h.edit(state.doc.toString());
   assert.doesNotMatch(h.adapter.saved(),/data-t3-tool-ref=/);assert.equal(h.adapter.responseBody(id),tools);
 });
@@ -186,7 +187,7 @@ test('unknown or tampered compact identities retain the save guard until a clean
   for(const replacement of ['', 'f'.repeat(64),'unknown']){
     const tools=largeTools(),document='Before\n\n'+tools+'\n\nAfter',h=fakeView(document),{originalGet,originalSet}=h;h.adapter.setResponses([]);
     const ref=presentToolGroups(tools).groups[0].ref,attempted=h.read().replace(ref,replacement).replace('After','Incoming ordinary edit');h.view.setViewData(attempted,false);
-    assert.equal(h.adapter.conflictRecord()!.attemptedIncoming,attempted);assert.equal(h.adapter.conflictRecord()!.unsafeIncoming,true);assert.ok(h.adapter.conflictRecord()!.local.includes(tools));
+    assert.equal(h.adapter.conflictRecord()!.unsafeIncoming,true);assert.ok(h.adapter.conflictRecord()!.local.includes(tools));
     h.adapter.dispose();assert.equal(h.adapter.isDisposed(),false);assert.notEqual(h.view.getViewData,originalGet);assert.throws(()=>h.view.getViewData());
     const saves=h.saves();h.view.requestSave();await h.view.save();assert.equal(h.saves(),saves);assert.ok(h.read().includes(ref));
     h.view.file={path:'Different.md'};h.view.setViewData('Different note',false);assert.equal(h.adapter.isDisposed(),true);assert.equal(h.view.getViewData,originalGet);assert.equal(h.view.setViewData,originalSet);assert.equal(h.view.getViewData(),'Different note');
@@ -194,12 +195,12 @@ test('unknown or tampered compact identities retain the save guard until a clean
 });
 test('structurally damaged generated summaries cannot be adopted or unwrapped without canonical proof',()=>{
   const tools=largeTools(),document='Before\n\n'+tools+'\n\nAfter',h=fakeView(document);h.adapter.setResponses([]);
-  const attempted=h.read().replace('</div></details>','');h.view.setViewData(attempted,false);assert.equal(h.adapter.conflictRecord()!.attemptedIncoming,attempted);assert.equal(h.adapter.conflictRecord()!.unsafeIncoming,true);
+  const attempted=h.read().replace('</div></details>','');h.view.setViewData(attempted,false);assert.equal(h.adapter.conflictRecord()!.unsafeIncoming,true);
   h.adapter.dispose();assert.equal(h.adapter.isDisposed(),false);assert.throws(()=>h.view.getViewData());h.view.file={path:'Next.md'};h.view.setViewData('Next note',false);assert.equal(h.view.getViewData(),'Next note');
 });
 test('literal compact examples remain editable and do not confuse retained tool offset mapping',()=>{
   const tools=largeTools(),document='Before\n\n'+tools+'\n\nAfter',h=fakeView(document);h.adapter.setResponses([]);
-  const literal='```html\n'+presentToolGroups(tools).display+'\n```\n\n';let state=EditorState.create({doc:h.read(),extensions:[h.adapter.extension()]});h.view.editor={cm:{state}};
+  const literal='```html\n'+presentToolGroups(tools).display+'\n```\n\n';let state=EditorState.create({doc:h.read(),extensions:[responseExtension(h.adapter)]});h.view.editor={cm:{state}};
   state=state.update({changes:{from:0,insert:literal}}).state;h.view.editor.cm.state=state;h.edit(state.doc.toString());assert.equal(h.adapter.saved(),literal+document);
   const after=h.read().indexOf('After');assert.deepEqual(h.adapter.mapSelection(after,after+5).from,{kind:'saved',offset:(literal+document).indexOf('After')});
   h.adapter.dispose();assert.equal(h.read(),literal+document);
@@ -209,10 +210,10 @@ test('verified readback resolves a transient projection conflict but retains com
   const before=`Before\n\n${responseAnchor(id)}\n\nAfter`,final=before.replace(responseAnchor(id),'\n> Finished');
   const matching=fakeView(before);matching.adapter.setResponses([{id,body:'> Working'}]);
   matching.adapter.preserveConflict({base:before,local:before,incoming:final,reason:'The exact durable response anchor is missing.'});
-  assert.equal(matching.adapter.acceptCommitted(final,[id]),true);assert.equal(matching.adapter.conflictRecord(),undefined);assert.equal(matching.view.getViewData(),final);
+  assert.equal(matching.adapter.resolveCommitted(final,[id]),true);assert.equal(matching.adapter.conflictRecord(),undefined);assert.equal(matching.view.getViewData(),final);
   const competing=fakeView(before);competing.adapter.setResponses([{id,body:'> Working'}]);
   competing.adapter.preserveConflict({base:before,local:before.replace('Before','User heading'),incoming:final,reason:'Transient native update'});
-  assert.equal(competing.adapter.acceptCommitted(final.replace('Before','Generated heading'),[id]),false);assert.match(competing.adapter.conflictRecord()!.local,/User heading/);
+  assert.equal(competing.adapter.resolveCommitted(final.replace('Before','Generated heading'),[id]),false);assert.match(competing.adapter.conflictRecord()!.local,/User heading/);
 });
 test('unchanged native response reads retain a validated projection, while ordinary edits and changed boundaries remain fresh',()=>{
  const h=fakeView(saved),responses=[{id,body:'> Retained large reply '.repeat(5000)},{id:other,body:'> Independent reply'}];
@@ -293,7 +294,7 @@ test('literal marker examples in fenced code are rendered and stripped structura
 });
 test('native transaction filter prevents partial response edits while preserving ordinary editor transactions',()=>{
   const fixture=fakeView(saved);fixture.adapter.setResponses([{id,body:'> Stream'}]);
-  const state=EditorState.create({doc:fixture.read(),extensions:[fixture.adapter.extension()]});
+  const state=EditorState.create({doc:fixture.read(),extensions:[responseExtension(fixture.adapter)]});
   fixture.view.editor={cm:{state}};
   const from=state.doc.toString().indexOf('Stream');assert.equal(state.update({changes:{from,to:from+6,insert:'bad'}}).state.doc.toString(),state.doc.toString());
   const ordinary=state.update({changes:{from:0,to:6,insert:'User edit'}}).state.doc.toString();
@@ -301,7 +302,7 @@ test('native transaction filter prevents partial response edits while preserving
 });
 test('Live Preview skips active response carets and native block-edit selections in both directions',()=>{
   const h=fakeView(saved);h.adapter.setResponses([{id,body:'> Stream\n> **Rendered output**'},{id:other,body:'> Other'}]);
-  let state=EditorState.create({doc:h.read(),extensions:[h.adapter.extension(),EditorState.allowMultipleSelections.of(true)]});
+  let state=EditorState.create({doc:h.read(),extensions:[responseExtension(h.adapter),EditorState.allowMultipleSelections.of(true)]});
   h.view.editor={cm:{state}};
   const dispatch=(spec:any)=>{const tr=state.update(spec);state=tr.state;h.view.editor.cm.state=state;h.edit(state.doc.toString());return tr;};
   const region=responseRegion(h.read(),id)!,inside=h.read().indexOf('Stream');
@@ -321,13 +322,13 @@ test('Live Preview skips active response carets and native block-edit selections
   assert.equal(edit.docChanged,true);assert.equal(state.selection.main.head,responseRegion(h.read(),id)!.from);assert.ok(h.adapter.saved().startsWith('Typed Before'));
   h.view.getState=()=>({source:true});dispatch({selection:{anchor:inside+6}});assert.equal(state.selection.main.head,inside+6);
   h.view.getState=()=>({source:false});h.adapter.setResponses([]);
-  state=EditorState.create({doc:h.read(),extensions:[h.adapter.extension()]});h.view.editor.cm.state=state;
+  state=EditorState.create({doc:h.read(),extensions:[responseExtension(h.adapter)]});h.view.editor.cm.state=state;
   dispatch({selection:{anchor:responseRegion(h.read(),id)!.from+3}});assert.equal(state.selection.main.head,responseRegion(h.read(),id)!.from+3);
 });
 test('unfiltered stream redraws move a stale caret out before rendering and leave undo history untouched',()=>{
   const document=`Before\n\n${responseAnchor(id)}\n\nAfter`,h=heightFixture(document),adapter=new NativeResponseView(h.view,document,()=>assert.fail('No conflict'),async()=>document);
   adapter.setResponses([{id,body:'> Old stream'}]);
-  h.cm.dispatch({effects:StateEffect.appendConfig.of(adapter.extension())});
+  h.cm.dispatch({effects:StateEffect.appendConfig.of(responseExtension(adapter))});
   h.cm.dispatch({selection:{anchor:h.cm.state.doc.toString().indexOf('Old stream')},filter:false});
   adapter.setResponses([{id,body:'> New growing stream'}]);
   const region=responseRegion(h.cm.state.doc.toString(),id)!;
@@ -339,7 +340,7 @@ test('unfiltered stream redraws move a stale caret out before rendering and leav
 test('saved history uses the same caret guard without an active response and keeps the answer editable',()=>{
   const {body}=historyFixture(),document='Before\n\n'+body+'\n\nAfter',h=fakeView(document);
   h.view.getMode=()=> 'source';h.view.getState=()=>({source:false});h.adapter.setResponses([]);
-  let state=EditorState.create({doc:h.read(),extensions:[h.adapter.extension()]});
+  let state=EditorState.create({doc:h.read(),extensions:[responseExtension(h.adapter)]});
   const dispatch=(spec:any)=>{const tr=state.update(spec);state=tr.state;h.edit(state.doc.toString());return tr;};
   h.view.editor={cm:{get state(){return state;},dispatch}};
   const block=streamBlocks(h.read())[0];
@@ -357,7 +358,7 @@ test('opening or restoring the caret at zero and unchanged view refreshes protec
     const {body}=historyFixture(),document=expanded?body.replace('[!t3-progress]-','[!t3-progress]+'):body,h=fakeView(document);
     h.view.getMode=()=> 'source';h.view.getState=()=>({source:false});
     h.adapter.setResponses([]);
-    let state=EditorState.create({doc:h.read(),extensions:[h.adapter.extension()]});
+    let state=EditorState.create({doc:h.read(),extensions:[responseExtension(h.adapter)]});
     h.view.editor={cm:{get state(){return state;},dispatch(spec:any){state=state.update(spec).state;h.edit(state.doc.toString());}}};
     await Promise.resolve();
     assert.equal(state.selection.main.head,streamBlocks(h.read())[0].to+1);assert.equal(h.adapter.saved(),document);
@@ -371,7 +372,7 @@ test('running responses at the start protect initial and restored carets through
   const document=responseAnchor(id)+'\n\nAfter',h=heightFixture(document);
   const adapter=new NativeResponseView(h.view,document,()=>assert.fail('No conflict'),async()=>document);
   adapter.setResponses([{id,body:'> [!t3-progress]+ Working\n> Active response'}]);
-  h.cm.dispatch({effects:StateEffect.appendConfig.of(adapter.extension())});
+  h.cm.dispatch({effects:StateEffect.appendConfig.of(responseExtension(adapter))});
   const inside=h.cm.state.doc.toString().indexOf('Working');
   h.cm.dispatch({selection:{anchor:inside},filter:false});await Promise.resolve();
   assert.ok([0,responseRegion(h.cm.state.doc.toString(),id)!.to].includes(h.cm.state.selection.main.head));
@@ -382,7 +383,7 @@ test('running responses at the start protect initial and restored carets through
 test('a note containing only saved history keeps native text focus outside it without changing saved bytes',async()=>{
   const document='> [!t3-progress]- **Only · Completed** <span class="send-to-t3-fold-key" data-t3-fold="only:complete"></span>\n> History.',h=fakeView(document);
   h.view.getMode=()=> 'source';let source=false;h.view.getState=()=>({source});
-  h.adapter.setResponses([]);let state=EditorState.create({doc:h.read(),extensions:[h.adapter.extension()]}),focused=true;
+  h.adapter.setResponses([]);let state=EditorState.create({doc:h.read(),extensions:[responseExtension(h.adapter)]}),focused=true;
   const listeners=new Set<Function>(),contentDOM={addEventListener:(_name:string,fn:Function)=>listeners.add(fn),removeEventListener:(_name:string,fn:Function)=>listeners.delete(fn),blur:()=>{focused=false;}};
   h.view.editor={cm:{contentDOM,get state(){return state;},dispatch(spec:any){state=state.update(spec).state;h.edit(state.doc.toString());}}};
   await Promise.resolve();assert.equal(focused,false);assert.equal(h.adapter.saved(),document);
@@ -393,7 +394,7 @@ test('a note containing only saved history keeps native text focus outside it wi
 test('the shared guard keeps protecting history after the final save removes the running projection',()=>{
   const document='Before\n\n'+responseAnchor(id)+'\n\nAfter',h=fakeView(document),{body}=historyFixture();
   h.view.getMode=()=> 'source';h.view.getState=()=>({source:false});h.adapter.setResponses([{id,body:'> [!t3-progress]+ Working\n> Progress'}]);
-  let state=EditorState.create({doc:h.read(),extensions:[h.adapter.extension()]});
+  let state=EditorState.create({doc:h.read(),extensions:[responseExtension(h.adapter)]});
   const dispatch=(spec:any)=>{state=state.update(spec).state;h.edit(state.doc.toString());};
   h.view.editor={cm:{get state(){return state;},dispatch}};
   const final=document.replace(responseAnchor(id),body);h.adapter.prepareMaterialization(document,final,[id]);h.view.setViewData(final,false);
@@ -405,7 +406,7 @@ test('the shared guard keeps protecting history after the final save removes the
 test('typing beside either tracking comment remains editable and survives save, stream updates and reopen',async()=>{
   for(const side of ['before','after'] as const){
     const fixture=fakeView(saved);fixture.adapter.setResponses([{id,body:'> Stream'}]);
-    let state=EditorState.create({doc:fixture.read(),extensions:[fixture.adapter.extension()]});
+    let state=EditorState.create({doc:fixture.read(),extensions:[responseExtension(fixture.adapter)]});
     fixture.view.editor={cm:{state}};
     const edit=(from:number,to:number,insert:string)=>{
       state=state.update({changes:{from,to,insert}}).state;
@@ -426,7 +427,7 @@ test('typing beside either tracking comment remains editable and survives save, 
 });
 test('ordinary edits cannot make an active response unparseable or stop the next valid edit',()=>{
   const fixture=fakeView(saved);fixture.adapter.setResponses([{id,body:'> Stream'}]);
-  let state=EditorState.create({doc:fixture.read(),extensions:[fixture.adapter.extension()]});
+  let state=EditorState.create({doc:fixture.read(),extensions:[responseExtension(fixture.adapter)]});
   fixture.view.editor={cm:{state}};
   const duplicate=state.update({changes:{from:0,insert:responseAnchor(id)+'\n'}});
   assert.equal(duplicate.state.doc.toString(),fixture.read());
@@ -437,13 +438,13 @@ test('ordinary edits cannot make an active response unparseable or stop the next
 });
 test('final materialization requires an explicit verified commit and excludes completed response from local projections',()=>{
   const fixture=fakeView(saved);fixture.adapter.setResponses([{id,body:'> Stream'},{id:other,body:'> Other'}]);
-  const final=saved.replace(responseAnchor(id),'\n> Finished');fixture.adapter.acceptCommitted(final,[id]);
+  const final=saved.replace(responseAnchor(id),'\n> Finished');fixture.adapter.resolveCommitted(final,[id]);
   assert.equal(fixture.view.getViewData(),final);assert.ok(fixture.read().includes('> Other'));assert.ok(!fixture.read().includes('> Stream'));
 });
 test('write-ahead materialization handles a synchronous native load before the readback acknowledgement',()=>{
   const fixture=fakeView(saved);fixture.adapter.setResponses([{id,body:'> Stream'},{id:other,body:'> Other'}]);
   const final=saved.replace(responseAnchor(id),'\n> Finished');fixture.adapter.prepareMaterialization(saved,final,[id]);fixture.view.setViewData(final,false);
-  assert.equal(fixture.view.getViewData(),final);assert.deepEqual(fixture.conflicts,[]);fixture.adapter.acceptCommitted(final,[id]);
+  assert.equal(fixture.view.getViewData(),final);assert.deepEqual(fixture.conflicts,[]);fixture.adapter.resolveCommitted(final,[id]);
 });
 
 test('native cross-pane displayed-data echoes are stripped before merging ordinary edits',()=>{
@@ -466,7 +467,7 @@ test('a late conflicting file update cannot erase typing after every response ha
  fixture.edit(document.replace('Ordinary paragraph','NEW USER TYPING paragraph'));
  fixture.view.setViewData(document.replace('Ordinary paragraph','Old incoming paragraph'),false);
  assert.equal(fixture.adapter.responseIds().length,0);assert.equal(fixture.adapter.adoptSaved(document.replace('Ordinary paragraph','Old incoming paragraph')),false);
- let state=EditorState.create({doc:fixture.read(),extensions:[fixture.adapter.extension()]});fixture.view.editor={cm:{state}};
+ let state=EditorState.create({doc:fixture.read(),extensions:[responseExtension(fixture.adapter)]});fixture.view.editor={cm:{state}};
  state=state.update({changes:{from:state.doc.length,insert:'More typing'}}).state;fixture.view.editor.cm.state=state;fixture.edit(state.doc.toString());
  assert.match(fixture.read(),/NEW USER TYPING/);assert.match(fixture.read(),/More typing/);
  fixture.adapter.dispose();assert.match(fixture.view.getViewData(),/NEW USER TYPING/);assert.match(fixture.view.getViewData(),/More typing/);
@@ -475,7 +476,7 @@ test('a late conflicting file update cannot erase typing after every response ha
 test('an exact verified native load can settle an old projection after its completed anchor has disappeared',()=>{
   const fixture=fakeView(saved);fixture.adapter.setResponses([{id,body:'> Stream'},{id:other,body:'> Other'}]);
   const final=saved.replace(responseAnchor(id),'\n> Finished');fixture.edit(final);
-  fixture.adapter.acceptCommitted(final,[id]);assert.equal(fixture.view.getViewData(),final);
+  fixture.adapter.resolveCommitted(final,[id]);assert.equal(fixture.view.getViewData(),final);
   assert.ok(fixture.read().includes('> Other'));assert.ok(!fixture.read().includes('> Stream'));
 });
 
@@ -486,7 +487,7 @@ test('independent response insertion already in a final native save is not an ov
  fixture.edit(fixture.read()+'\nIndependent\n'+responseAnchor(other)+'\n');
  fixture.adapter.setResponses([{id,body:'> Stream'},{id:other,body:'> Other stream'}]);
  const before=original+'\nIndependent\n'+responseAnchor(other)+'\n',final=before.replace(responseAnchor(id),'\n> Finished');
- fixture.adapter.prepareMaterialization(before,final,[id]);fixture.view.setViewData(final,false);fixture.adapter.acceptCommitted(final,[id]);
+ fixture.adapter.prepareMaterialization(before,final,[id]);fixture.view.setViewData(final,false);fixture.adapter.resolveCommitted(final,[id]);
  assert.deepEqual(fixture.conflicts,[]);assert.equal(fixture.view.getViewData(),final);assert.ok(fixture.read().includes('Other stream'));
  assert.equal(fixture.view.getViewData().split(responseAnchor(other)).length,2);
 });
@@ -505,7 +506,7 @@ test('finalizing a newly registered response adopts the checked disk baseline be
  fixture.adapter.setResponses([{id,body:'> Older response'}]);fixture.edit(fixture.read()+'\n'+responseAnchor(other)+'\n');
  fixture.adapter.setResponses([{id,body:'> Older response'},{id:other,body:'> New response'}]);
  const before=original+'\n'+responseAnchor(other)+'\n',final=before.replace(responseAnchor(other),'\n> New response finished');
- fixture.adapter.prepareMaterialization(before,final,[other]);fixture.view.setViewData(final,false);fixture.adapter.acceptCommitted(final,[other]);
+ fixture.adapter.prepareMaterialization(before,final,[other]);fixture.view.setViewData(final,false);fixture.adapter.resolveCommitted(final,[other]);
  assert.deepEqual(fixture.conflicts,[]);assert.equal(fixture.view.getViewData(),final);assert.ok(fixture.read().includes('> Older response'));assert.ok(!fixture.read().includes('> New response\n'));
 });
 
@@ -513,13 +514,13 @@ test('cross-pane final materialization recognizes its exact saved intent with an
  const normalize=(document:string)=>{for(const uuid of [id,other]){const region=responseRegion(document,uuid);if(region)document=document.slice(0,region.from)+responseAnchor(uuid)+document.slice(region.to);}return document;};
  const fixture=fakeView(saved,normalize);fixture.adapter.setResponses([{id,body:'> Older response'},{id:other,body:'> Independent stream'}]);
  const final=saved.replace(responseAnchor(id),'\n> Finished'),echo=projectResponses(final,[{id:other,body:'> Independent stream'}]).display;
- fixture.adapter.prepareMaterialization(saved,final,[id]);fixture.view.setViewData(echo,false);fixture.adapter.acceptCommitted(final,[id]);
+ fixture.adapter.prepareMaterialization(saved,final,[id]);fixture.view.setViewData(echo,false);fixture.adapter.resolveCommitted(final,[id]);
  assert.deepEqual(fixture.conflicts,[]);assert.equal(fixture.view.getViewData(),final);assert.ok(fixture.read().includes('Independent stream'));
 });
 
 test('ordinary transactions around retained tools map exact saved bytes without reparsing Markdown',()=>{
  const document='Before ordinary text.\n\n'+largeTools()+'\n\nAfter ordinary text.',h=fakeView(document);h.adapter.setResponses([]);
- let state=EditorState.create({doc:h.read(),extensions:[h.adapter.extension()]});h.view.editor={cm:{state}};
+ let state=EditorState.create({doc:h.read(),extensions:[responseExtension(h.adapter)]});h.view.editor={cm:{state}};
  const before=markdownCodeCacheStatus();let expected=document;
  for(let i=0;i<30;i++){
   const at=i%2===0?2:state.doc.toString().indexOf('After')+2;

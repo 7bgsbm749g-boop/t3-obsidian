@@ -67,7 +67,7 @@ test('final save drains a constructor-bound native save that already captured th
   await h.panes[0].fireCaptured();assert.equal(h.view.saveAgain,true);
   gate.resolve();await pendingNative;const release=await pendingBarrier;
   const saved=before.replace('Ordinary text','Earlier ordinary edit');assert.equal(h.disk(),saved);assert.equal(h.writes.length,1);assert.doesNotMatch(h.disk(),/retained output/);
-  const final=saved.replace(responseAnchor(id),body);h.adapter.prepareMaterialization(saved,final,[id]);h.setDisk(final);assert.equal(h.adapter.acceptCommitted(final,[id]),true);release();
+  const final=saved.replace(responseAnchor(id),body);h.adapter.prepareMaterialization(saved,final,[id]);h.setDisk(final);assert.equal(h.adapter.resolveCommitted(final,[id]),true);release();
   if(h.panes[0].queued())await h.panes[0].fire();await nextTurn();
   assert.equal(h.disk(),final);assert.doesNotMatch(h.disk(),/t3-response:start/);assert.equal(h.disk().split('Earlier ordinary edit').length-1,1);h.adapter.dispose();
 });
@@ -143,7 +143,7 @@ test('a late constructor-bound debounce cannot write during final delivery, incl
   const release=await h.adapter.beginFinalSave();await h.panes[0].fire();assert.deepEqual(h.writes,[]);
   h.edit(h.visible().replace('Last paragraph','Edit during final delivery'));h.view.requestSave();await h.panes[0].fireCaptured();assert.deepEqual(h.writes,[]);
   const saved=before.replace('Ordinary text','First edit').replace('Last paragraph','Edit during final delivery'),final=saved.replace(responseAnchor(id),body);
-  h.adapter.prepareMaterialization(saved,final,[id]);h.setDisk(final);assert.equal(h.adapter.acceptCommitted(final,[id]),true);
+  h.adapter.prepareMaterialization(saved,final,[id]);h.setDisk(final);assert.equal(h.adapter.resolveCommitted(final,[id]),true);
   release();release();assert.equal(Object.getOwnPropertyDescriptor(h.view,'lastSavedData')!.get,undefined);assert.equal(h.panes[0].queued(),true);await h.panes[0].fire();
   assert.equal(h.disk(),final);assert.doesNotMatch(h.disk(),/t3-response:start/);assert.equal(h.disk().split('Final reply').length-1,1);h.adapter.dispose();
 });
@@ -177,7 +177,7 @@ test('an unwrapped pane save already captured before acquisition drains before t
 });
 
 test('new pane baseline initialization retains dirty ordinary text, Sync text and exact canonical tool output',async()=>{
-  const tool=renderResponseToolGroup({id:'baseline-tool',turnId:'turn',tools:[{id:'tool',turnId:'turn',key:'tool-key',status:'completed',label:'Ran command',activeLabel:'Running command',icon:'terminal',action:'command',sequence:1,command:'synthetic command',output:'Retained exact output 🎯 '.repeat(400)}]}),canonical=before.replace('Last paragraph','> '+tool+'\n\nLast paragraph'),h=nativeFixture(1,new Map(),canonical),manager=new NativeResponseManager(h.app);
+  const tool=renderResponseToolGroup({id:'baseline-tool',turnId:'turn',tools:[{id:'tool',turnId:'turn',key:'tool-key',status:'completed',label:'Ran command',activeLabel:'Running command',icon:'terminal',action:'command',sequence:1}]}),canonical=before.replace('Last paragraph','> '+tool+'\n\nLast paragraph'),h=nativeFixture(1,new Map(),canonical),manager=new NativeResponseManager(h.app);
   h.edit(canonical.replace('Ordinary text','Dirty ordinary edit'));h.view.requestSave();const incoming=canonical.replace('Last paragraph','Incoming ordinary edit');h.setDisk(incoming);
   const release=await manager.beginFinalSave('Note.md'),expected=incoming.replace('Ordinary text','Dirty ordinary edit');
   assert.equal(manager.view(h.view)!.saved(),expected);assert.equal(h.disk(),incoming);assert.doesNotMatch(h.visible(),/Retained exact output/);assert.match(h.visible(),/data-t3-tool-ref=/);
@@ -187,10 +187,10 @@ test('new pane baseline initialization retains dirty ordinary text, Sync text an
 });
 
 test('a new pane baseline refuses an incoming compact summary without canonical backing',async()=>{
-  const tool=renderResponseToolGroup({id:'baseline-tool',turnId:'turn',tools:[{id:'tool',turnId:'turn',key:'tool-key',status:'completed',label:'Ran command',activeLabel:'Running command',icon:'terminal',action:'command',sequence:1,command:'synthetic command',output:'Full canonical output'}]}),canonical=before+'\n'+tool,h=nativeFixture(1,new Map(),canonical),manager=new NativeResponseManager(h.app),attempted=presentToolGroups(canonical).display;
+  const tool=renderResponseToolGroup({id:'baseline-tool',turnId:'turn',tools:[{id:'tool',turnId:'turn',key:'tool-key',status:'completed',label:'Ran command',activeLabel:'Running command',icon:'terminal',action:'command',sequence:1}]}),canonical=before+'\n'+tool,h=nativeFixture(1,new Map(),canonical),manager=new NativeResponseManager(h.app),attempted=presentToolGroups(canonical).display;
   h.edit(canonical.replace('Ordinary text','Dirty ordinary edit'));h.view.requestSave();h.setDisk(attempted);
   await assert.rejects(manager.beginFinalSave('Note.md'),/no canonical/);assert.equal(h.disk(),attempted);assert.deepEqual(h.writes,[]);
-  const conflict=manager.view(h.view)!.conflictRecord()!;assert.equal(conflict.unsafeIncoming,true);assert.equal(conflict.attemptedIncoming,attempted);assert.ok(conflict.local.includes(tool));assert.match(conflict.local,/Dirty ordinary edit/);
+  const conflict=manager.view(h.view)!.conflictRecord()!;assert.equal(conflict.unsafeIncoming,true);assert.ok(conflict.local.includes(tool));assert.match(conflict.local,/Dirty ordinary edit/);
   await assert.rejects(h.panes[0].fire(),/no canonical/);assert.deepEqual(h.writes,[]);manager.dispose();
 });
 

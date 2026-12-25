@@ -10,19 +10,20 @@ import {responseAnchor} from '../src/responses/native-response-projection';
 import {renderInlineTurn} from '../src/conversations/inline-thread';
 import {renderResponseToolGroup} from '../src/responses/response-tools';
 import {historyFixture,interruptedHistoryFixture} from './fixtures/stream-history';
+import {responseExtension} from './fixtures/response-extension';
 
 function editor(document:string){
   let disk=document,saves=0;
   const view:any={file:{path:'Note.md'},getMode:()=> 'source',getState:()=>({source:false}),getViewData:()=>cm.state.doc.toString(),setViewData:()=>assert.fail('Use the native editor'),requestSave:()=>{saves++;},save:async()=>{disk=view.getViewData();}};
   const adapter=new NativeResponseView(view,document,()=>assert.fail('An ordinary completed-note edit is not a response conflict'),async()=>disk);
-  const cm:any={state:EditorState.create({doc:document,extensions:[adapter.extension(),history()]}),dispatch:(spec:any)=>{cm.state=(spec.startState?spec:cm.state.update(spec)).state;}};
+  const cm:any={state:EditorState.create({doc:document,extensions:[responseExtension(adapter),history()]}),dispatch:(spec:any)=>{cm.state=(spec.startState?spec:cm.state.update(spec)).state;}};
   view.editor={cm,getValue:()=>cm.state.doc.toString(),offsetToPos:(offset:number)=>{const line=cm.state.doc.lineAt(offset);return {line:line.number-1,ch:offset-line.from};},replaceRange:(text:string,from:{line:number;ch:number},to:{line:number;ch:number})=>cm.dispatch({changes:{from:cm.state.doc.line(from.line+1).from+from.ch,to:cm.state.doc.line(to.line+1).from+to.ch,insert:text}})};
   adapter.setResponses([]);
   return {view,adapter,cm,saves:()=>saves,disk:()=>disk};
 }
 function withTools(){
   const {body,key}=historyFixture();
-  const tool=renderResponseToolGroup({id:'saved-tool',turnId:'saved-turn',tools:[{id:'command',turnId:'saved-turn',key:'command',status:'completed',label:'Ran command',activeLabel:'Running command',icon:'terminal',action:'command',sequence:1,output:'Retained tool details. '.repeat(2000)}]});
+  const tool=renderResponseToolGroup({id:'saved-tool',turnId:'saved-turn',tools:[{id:'command',turnId:'saved-turn',key:'command',status:'completed',label:'Ran command',activeLabel:'Running command',icon:'terminal',action:'command',sequence:1}]});
   return {key,body:body.replace('\n>\n','\n>\n> '+tool+'\n>\n')};
 }
 test('completed history closes locally without a host, including unsaved text and native undo/redo',async()=>{

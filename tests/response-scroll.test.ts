@@ -33,7 +33,7 @@ function fixture(state?:ResponseScrollState){
   return {scroll,view,event,update,flush,effects,frames,handlers,scroller,notifications,connection:(paused:boolean)=>{responses=responses.map(response=>({...response,followPaused:paused}));projection=projectResponses(saved,responses);scroll.updated();},observed:()=>observed,terminal:()=>{responses=responses.map(response=>response.id===id?{...response,followable:false}:response);projection=projectResponses(saved,responses);scroll.updated();},collapse:(index=0,value=true)=>{folds[index].collapsed=value;mutations?.([{type:'attributes',attributeName:'class',target:folds[index]}]);},mode:(value:string)=>{mode=value;},selected:(value:boolean)=>{selected=value;},rendered:(value:boolean)=>{rendered=value;},reduced:(value:boolean)=>{reduced=value;},grow:(pixels:number)=>{tail+=pixels;scroll.updated();},remove:()=>{projection=projectResponses(saved,[]);scroll.updated();}};
 }
 test('interruption cancels a pending follow frame even when its active key and preview text are unchanged',()=>{
- const state:ResponseScrollState={positions:new Map()},h=fixture(state);h.reduced(false);h.scroll.toggle(key);assert.ok(h.frames.size);
+ const state:ResponseScrollState={},h=fixture(state);h.reduced(false);h.scroll.toggle(key);assert.ok(h.frames.size);
  h.terminal();assert.equal(h.scroll.control(key),undefined);assert.equal(state.following,undefined);assert.equal(h.frames.size,0);
  h.scroll.toggle(key);h.grow(100);h.flush();assert.equal(h.scroller.scrollTop,200);assert.ok(h.scroll.control(otherKey));h.scroll.dispose();
 });
@@ -57,7 +57,7 @@ test('follow belongs to the reply whose own fold has the key, not to a reply tha
   h.scroll.toggle(otherKey);h.flush();assert.equal(h.scroll.control(otherKey)?.active,true);h.scroll.dispose();
 });
 test('stream updates and text or synthetic clicks never enable follow',()=>{
-  const h=fixture();h.update();h.event('click');h.event('click','follow',{isTrusted:false});h.flush();assert.equal(h.scroller.scrollTop,200);assert.deepEqual(h.scroll.control(key),{active:false,position:'bottom',moving:false});h.scroll.dispose();
+  const h=fixture();h.update();h.event('click');h.event('click','follow',{isTrusted:false});h.flush();assert.equal(h.scroller.scrollTop,200);assert.deepEqual(h.scroll.control(key),{active:false});h.scroll.dispose();
 });
 test('inactive scroll helpers never force layout during native viewport mutations',()=>{
  const h=fixture();
@@ -67,7 +67,7 @@ test('inactive scroll helpers never force layout during native viewport mutation
  assert.equal(h.frames.size,0);assert.equal(h.scroller.scrollTop,200);h.scroll.dispose();
 });
 test('explicit activation aligns immediately without waiting for another response update or changing editor state',()=>{
-  const h=fixture(),before=h.view.editor.cm.state;h.scroll.toggle(key);h.flush();assert.equal(h.scroller.scrollTop,608);assert.equal(h.view.editor.cm.state,before);assert.equal(h.effects.length,0);assert.deepEqual(h.scroll.control(key),{active:true,position:'bottom',moving:false});h.scroll.dispose();
+  const h=fixture(),before=h.view.editor.cm.state;h.scroll.toggle(key);h.flush();assert.equal(h.scroller.scrollTop,608);assert.equal(h.view.editor.cm.state,before);assert.equal(h.effects.length,0);assert.deepEqual(h.scroll.control(key),{active:true});h.scroll.dispose();
 });
 test('a visible stream grows into spare space before follow scrolls, and shrinkage never pulls the reader up',()=>{
   const h=fixture();h.grow(-600);h.scroll.toggle(key);h.flush();assert.equal(h.scroller.scrollTop,200);
@@ -79,11 +79,11 @@ test('a visible stream grows into spare space before follow scrolls, and shrinka
 test('activation animates to the current target, including growth during the trip',()=>{
   const h=fixture();h.reduced(false);h.scroll.toggle(key);h.flush(0);assert.equal(h.scroller.scrollTop,200);h.flush(210);assert.ok(h.scroller.scrollTop>200&&h.scroller.scrollTop<608);h.grow(500);h.flush(420);assert.equal(h.scroller.scrollTop,1108);assert.equal(h.frames.size,0);h.scroll.dispose();
 });
-test('explicit off retains the bottom position and preserves the current viewport through further growth',()=>{
+test('explicit off preserves the current viewport through further growth',()=>{
   const h=fixture();
   for(let cycle=0;cycle<3;cycle++){
-    h.scroll.toggle(key);h.flush();assert.deepEqual(h.scroll.control(key),{active:true,position:'bottom',moving:false});
-    const top=h.scroller.scrollTop;h.scroll.toggle(key);assert.deepEqual(h.scroll.control(key),{active:false,position:'bottom',moving:false});
+    h.scroll.toggle(key);h.flush();assert.deepEqual(h.scroll.control(key),{active:true});
+    const top=h.scroller.scrollTop;h.scroll.toggle(key);assert.deepEqual(h.scroll.control(key),{active:false});
     h.grow(800);h.flush();assert.equal(h.scroller.scrollTop,top);
   }
   h.scroll.dispose();
@@ -92,21 +92,21 @@ test('collapsing cancels pending follow and keeps the footer button inactive whe
   for(const mode of ['source','preview']){
     const h=fixture();h.mode(mode);h.reduced(false);h.scroll.toggle(key);h.flush(0);
     assert.equal(h.observed()?.attributes,true);assert.deepEqual(h.observed()?.attributeFilter,['class']);
-    h.collapse();h.flush();assert.equal(h.frames.size,0);assert.deepEqual(h.scroll.control(key),{active:false,position:'bottom',moving:false});
+    h.collapse();h.flush();assert.equal(h.frames.size,0);assert.deepEqual(h.scroll.control(key),{active:false});
     const top=h.scroller.scrollTop;h.collapse(0,false);h.grow(800);h.flush();
-    assert.equal(h.scroller.scrollTop,top);assert.deepEqual(h.scroll.control(key),{active:false,position:'bottom',moving:false});h.scroll.dispose();
+    assert.equal(h.scroller.scrollTop,top);assert.deepEqual(h.scroll.control(key),{active:false});h.scroll.dispose();
   }
 });
 test('collapsing another response leaves the active response following',()=>{
   const h=fixture();h.scroll.toggle(key);h.flush();h.event('wheel');
-  assert.deepEqual(h.scroll.control(key),{active:false,position:'bottom',moving:false});
+  assert.deepEqual(h.scroll.control(key),{active:false});
   h.scroll.toggle(otherKey);h.flush();const top=h.scroller.scrollTop,notifications=h.notifications.length;
-  h.collapse();h.flush();assert.equal(h.notifications.length,notifications);assert.deepEqual(h.scroll.control(key),{active:false,position:'bottom',moving:false});
-  assert.deepEqual(h.scroll.control(otherKey),{active:true,position:'bottom',moving:false});
-  h.collapse(0,false);h.flush();assert.equal(h.scroller.scrollTop,top);assert.equal(h.scroll.control(key)?.position,'bottom');h.scroll.dispose();
+  h.collapse();h.flush();assert.equal(h.notifications.length,notifications);assert.deepEqual(h.scroll.control(key),{active:false});
+  assert.deepEqual(h.scroll.control(otherKey),{active:true});
+  h.collapse(0,false);h.flush();assert.equal(h.scroller.scrollTop,top);assert.ok(h.scroll.control(key));h.scroll.dispose();
 });
-test('wheel and touch scroll cancel pending follow and preserve its button position',()=>{
-  for(const type of ['wheel','touchmove']){const h=fixture();h.scroll.toggle(key);h.event(type);h.flush();assert.equal(h.scroller.scrollTop,200);assert.deepEqual(h.scroll.control(key),{active:false,position:'bottom',moving:false});h.grow(800);h.flush();assert.equal(h.scroller.scrollTop,200);h.scroll.dispose();}
+test('wheel and touch scroll cancel pending follow and keep its button',()=>{
+  for(const type of ['wheel','touchmove']){const h=fixture();h.scroll.toggle(key);h.event(type);h.flush();assert.equal(h.scroller.scrollTop,200);assert.deepEqual(h.scroll.control(key),{active:false});h.grow(800);h.flush();assert.equal(h.scroller.scrollTop,200);h.scroll.dispose();}
 });
 test('app clicks, pointer input, typing and text selection retain follow',()=>{
   for(const type of ['click','pointerdown','keydown','beforeinput','selectionchange'])for(const kind of ['response','outside'] as const){
@@ -119,17 +119,17 @@ test('native scroll events from follow keep it active; scrollbar or keyboard scr
   assert.equal(h.scroll.control(key)?.active,true);
   h.scroller.scrollTop-=100;h.event('scroll','response',{target:h.scroller});assert.equal(h.scroll.control(key)?.active,true);
   h.event('pointerdown','response',{target:h.scroller,clientX:710});
-  assert.deepEqual(h.scroll.control(key),{active:false,position:'bottom',moving:false});const top=h.scroller.scrollTop;
+  assert.deepEqual(h.scroll.control(key),{active:false});const top=h.scroller.scrollTop;
   h.grow(800);h.flush();assert.equal(h.scroller.scrollTop,top);h.scroll.dispose();
 });
 test('note navigation retains active follow and restores it with a fresh controller',()=>{
-  const state:ResponseScrollState={positions:new Map()},h=fixture(state);h.scroll.toggle(key);h.flush();
+  const state:ResponseScrollState={},h=fixture(state);h.scroll.toggle(key);h.flush();
   h.view.file={path:'Another note.md'};h.scroll.updated();h.event('wheel');h.scroll.dispose();
   assert.equal(h.frames.size,0);assert.equal(state.following?.key,key);
   const returned=fixture(state);returned.scroll.updated();returned.flush();
-  assert.deepEqual(returned.scroll.control(key),{active:true,position:'bottom',moving:false});assert.equal(returned.scroller.scrollTop,608);
+  assert.deepEqual(returned.scroll.control(key),{active:true});assert.equal(returned.scroller.scrollTop,608);
   returned.collapse();returned.flush();returned.scroll.dispose();
-  const reopened=fixture(state);reopened.scroll.updated();reopened.flush();assert.deepEqual(reopened.scroll.control(key),{active:false,position:'bottom',moving:false});assert.equal(reopened.scroller.scrollTop,200);reopened.scroll.dispose();
+  const reopened=fixture(state);reopened.scroll.updated();reopened.flush();assert.deepEqual(reopened.scroll.control(key),{active:false});assert.equal(reopened.scroller.scrollTop,200);reopened.scroll.dispose();
 });
 test('an editor detached during a pending frame pauses without losing follow intent',()=>{
   const h=fixture();h.scroll.toggle(key);h.view.contentEl.isConnected=false;h.flush();

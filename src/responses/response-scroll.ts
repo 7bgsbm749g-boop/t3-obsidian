@@ -1,4 +1,5 @@
-import {editorCM} from '../shared/native-editor';
+import {editorCM,viewMode} from '../shared/native-editor';
+import {PROGRESS_FOLD} from '../ui/dom-changes';
 import type {MarkdownView} from 'obsidian';
 import type {ResponseProjection} from './native-response-projection';
 import {ownFoldKey} from './stream-block';
@@ -6,8 +7,7 @@ import {ResponseHeightGuard} from './response-height';
 import type {ChangeDesc} from '@codemirror/state';
 import {logEvent} from '../app/diagnostics';
 
-export type ScrollControl={active:boolean;position:'top'|'bottom';moving:boolean};
-export type ResponseScrollState={following?:{id:string;key:string;mode?:string};positions:Map<string,'top'|'bottom'>};
+export type ResponseScrollState={following?:{id:string;key:string;mode:string}};
 export const responseScrollChanged='send-to-t3-scroll-changed';
 const duration=420,inset=8;
 let scrollControllers=0;
@@ -16,7 +16,6 @@ let scrollControllers=0;
  * line at the end of a large native widget, determines the visible bottom. */
 export class ResponseScroll {
   private following?:{id:string;key:string;mode:string;started?:number;progress?:number};
-  private get positions(){return this.state.positions;}
   private file:MarkdownView['file'];
   private disposed=false;
   private frame?:number;
@@ -27,7 +26,7 @@ export class ResponseScroll {
   private height:ResponseHeightGuard;
   private diagnosticId=`follow-${++scrollControllers}`;
   private diagnosticState:'off'|'following'|'paused'='off';
-  constructor(private view:MarkdownView,private projection:()=>ResponseProjection,private state:ResponseScrollState={positions:new Map()}){
+  constructor(private view:MarkdownView,private projection:()=>ResponseProjection,private state:ResponseScrollState={}){
     this.file=view.file;
     this.height=new ResponseHeightGuard(view,()=>this.updated());
     const window=view.contentEl?.ownerDocument.defaultView;if(!window)return;
@@ -76,13 +75,12 @@ export class ResponseScroll {
       this.observer=new window.MutationObserver(records=>{
         const content=records.some(record=>record.type==='childList');
         if(content)this.height.changed();
-        if(content||records.some(record=>record.type==='attributes'&&(record.target as Element).matches('.callout[data-callout="t3-progress"]')))this.updated();
+        if(content||records.some(record=>record.type==='attributes'&&(record.target as Element).matches(PROGRESS_FOLD)))this.updated();
       });
       this.observer.observe(view.contentEl,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
     }
     if(window.ResizeObserver)this.resize=new window.ResizeObserver(this.updated);
   }
-  private mode(){return this.view.getMode()+':'+!!this.view.contentEl?.querySelector('.markdown-source-view.is-live-preview');}
   private scroller(){return this.view.getMode()==='preview'?this.view.contentEl?.querySelector<HTMLElement>('.markdown-preview-view'):editorCM(this.view.editor)?.scrollDOM;}
   private ranges(key:string){
     const {display,ranges}=this.projection();
@@ -102,21 +100,21 @@ export class ResponseScroll {
     if(this.diagnosticState===to)return;const from=this.diagnosticState;this.diagnosticState=to;
     logEvent('response.follow.changed',{controllerId:this.diagnosticId,bindingId:choice?.id,foldKey:choice?.key,from,to,reason,retained:!!this.state.following,mode:this.view.getMode(),visibility:this.view.contentEl?.ownerDocument.visibilityState});
   }
-  control(key:string):ScrollControl|undefined {
+  control(key:string):{active:boolean}|undefined {
     const range=this.range(key);if(!range)return;
-    return {active:this.state.following?.key===key&&this.state.following.id===range.id,position:'bottom',moving:!range.followPaused&&this.following?.key===key&&this.following.progress!==1};
+    return {active:this.state.following?.key===key&&this.state.following.id===range.id};
   }
   /** Called only by the running block's explicit button, including keyboard
    * activation. Rendering, cursor placement and text clicks never enable it. */
   toggle(key:string){
     if(this.state.following?.key===key){this.stop('button-off');return;}
     const range=this.range(key);if(!range)return;
-    this.stop('another-response');this.positions.set(key,'bottom');
-    const mode=this.mode();this.state.following={id:range.id,key,mode};this.following={...this.state.following,mode};this.reportFollow('following','button-on');this.notify();this.updated();
+    this.stop('another-response');
+    const mode=viewMode(this.view);this.state.following={id:range.id,key,mode};this.following={...this.state.following};this.reportFollow('following','button-on');this.notify();this.updated();
   }
   private notify(){const window=this.view.contentEl?.ownerDocument.defaultView;if(window)this.view.contentEl.dispatchEvent(new window.Event(responseScrollChanged,{bubbles:true}));}
   private stop(reason:string){
-    const choice=this.state.following;this.state.following=undefined;this.positions.clear();this.pause(reason);if(choice){this.reportFollow('off',reason,choice);this.notify();}
+    const choice=this.state.following;this.state.following=undefined;this.pause(reason);if(choice){this.reportFollow('off',reason,choice);this.notify();}
   }
   private pause(reason:string){
     if(this.state.following)this.reportFollow('paused',reason);
@@ -136,17 +134,15 @@ export class ResponseScroll {
     if(retainedFollow&&retainedRange?.id!==retainedFollow.id)this.stop(this.rangeLossReason(retainedFollow));
     // Static retained history has no follow intent or guarded height. Avoid
     // forcing layout on every native viewport mutation in that common case.
-    if(!this.following&&!this.state.following&&!this.positions.size&&!this.height.isActive())return;
+    if(!this.following&&!this.state.following&&!this.height.isActive())return;
     // Native note switches replace the adapter. Keep intent in its pane/note
     // state, while detached or hidden editors must not run scroll jobs.
     if(this.view.file!==this.file||this.view.contentEl?.getClientRects?.().length===0){this.pause('view-hidden-or-switched');return;}
     this.height.updated();
-    if(retainedFollow?.mode!==undefined&&retainedFollow.mode!==this.mode()){this.stop('mode-changed');return;}
+    if(retainedFollow&&retainedFollow.mode!==viewMode(this.view)){this.stop('mode-changed');return;}
     const retained=this.state.following;
-    if(!this.following&&retained&&this.range(retained.key)?.id===retained.id)this.following={...retained,mode:this.mode()};
+    if(!this.following&&retained)this.following={...retained};
     const following=this.following;if(!following)return;
-    if(this.mode()!==following.mode){this.stop('mode-changed');return;}
-    if(this.range(following.key)?.id!==following.id){this.stop(this.rangeLossReason(following));return;}
     const window=this.view.contentEl?.ownerDocument.defaultView;
     if(!window||this.frame!==undefined)return;
     this.frame=window.requestAnimationFrame(time=>{
@@ -155,7 +151,7 @@ export class ResponseScroll {
       const range=this.range(following.key);if(!range){this.stop(this.rangeLossReason(following));return;}
       const scroller=this.scroller();
       if(!scroller)return;
-      const fold=Array.from(scroller.querySelectorAll<HTMLElement>('.callout[data-callout="t3-progress"]')).find(fold=>fold.querySelector<HTMLElement>(':scope > .callout-title .send-to-t3-fold-key')?.dataset.t3Fold===following.key);
+      const fold=Array.from(scroller.querySelectorAll<HTMLElement>(PROGRESS_FOLD)).find(fold=>fold.querySelector<HTMLElement>(':scope > .callout-title .send-to-t3-fold-key')?.dataset.t3Fold===following.key);
       if(!fold){
         if(range.followPaused){this.pause('reconnecting');return;}
         // A parser estimate is not the box's bottom. Scrolling to that source
@@ -188,7 +184,7 @@ export class ResponseScroll {
       const previous=following.progress??0;
       if(delta<=0.5){following.progress=1;if(previous!==1)this.notify();return;}
       if(following.started===undefined)following.started=time;
-      const progress=previous===1||window.matchMedia?.('(prefers-reduced-motion: reduce)').matches?1:Math.min(1,(time-following.started)/duration);
+      const progress=previous===1||window.matchMedia('(prefers-reduced-motion: reduce)').matches?1:Math.min(1,(time-following.started)/duration);
       // Re-measure the remaining distance every frame: streaming can change
       // the target during the trip. There is no competing smooth-scroll job.
       const ease=(t:number)=>1-Math.pow(1-t,3);

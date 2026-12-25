@@ -2,7 +2,7 @@ import {clockForDocument} from '../shared/clock';
 import type {InlineThreadState} from '../conversations/inline-thread';
 import {reconcileResponseDOM} from './response-dom';
 import {setupDuration} from '../projects/worktree-setup';
-import {observeDocumentChanges,pluginMarkupIn,isProgressFold,isThoughtFold,type DomBatch,type ElementTest} from '../ui/dom-changes';
+import {observeDocumentChanges,pluginMarkupIn,PROGRESS_FOLD,isProgressFold,isThoughtFold,type DomBatch,type ElementTest} from '../ui/dom-changes';
 
 const has=(element:Element,name:string)=>element.classList.contains(name);
 // Each selector below has an equivalent test for scoped passes, which
@@ -10,7 +10,7 @@ const has=(element:Element,name:string)=>element.classList.contains(name);
 const LEGACY_TOOL:[string,ElementTest]=['details.send-to-t3-tool',element=>element.tagName==='DETAILS'&&has(element,'send-to-t3-tool')];
 const TIMERS:[string,ElementTest]=['[data-t3-setup-start], .send-to-t3-run-timer[data-t3-start]',element=>element.hasAttribute('data-t3-setup-start')||has(element,'send-to-t3-run-timer')&&element.hasAttribute('data-t3-start')];
 const TIMES:[string,ElementTest]=['.send-to-t3-thought-time[data-t3-thought-at], .send-to-t3-notification-time[data-t3-notification-at]',element=>has(element,'send-to-t3-thought-time')&&element.hasAttribute('data-t3-thought-at')||has(element,'send-to-t3-notification-time')&&element.hasAttribute('data-t3-notification-at')];
-const FOLDS:Array<[string,ElementTest]>=[['.callout[data-callout="t3-progress"]',isProgressFold],['.callout[data-callout="t3-thought"]',isThoughtFold]];
+const FOLDS:Array<[string,ElementTest]>=[[PROGRESS_FOLD,isProgressFold],['.callout[data-callout="t3-thought"]',isThoughtFold]];
 const GROUPS:[string,ElementTest]=['details[data-t3-tool-group], details[data-t3-answer-id], details[data-t3-tasks-id], details[data-t3-plan-id], div[data-t3-worktree-setup]',element=>element.tagName==='DETAILS'&&(element.hasAttribute('data-t3-tool-group')||element.hasAttribute('data-t3-answer-id')||element.hasAttribute('data-t3-tasks-id')||element.hasAttribute('data-t3-plan-id'))||element.tagName==='DIV'&&element.hasAttribute('data-t3-worktree-setup')];
 const ICONS:[string,ElementTest]=['[data-t3-tool-icon]',element=>element.hasAttribute('data-t3-tool-icon')];
 const foldOrThought:ElementTest=element=>isProgressFold(element)||isThoughtFold(element);
@@ -70,7 +70,7 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
   // A rendered element stays in its pane; recheck containment, not selectors.
   const owners=new WeakMap<Element,Element>();
   const owner=(element:Element)=>{
-    const cached=owners.get(element);if(cached&&cached!==root.documentElement&&cached.contains?.(element))return cached;
+    const cached=owners.get(element);if(cached?.contains(element))return cached;
     const found=element.closest('.workspace-leaf-content')??root.documentElement;
     if(found!==root.documentElement)owners.set(element,found);else owners.delete(element);
     return found;
@@ -150,7 +150,7 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
       const thought=id?.startsWith('thought:');
       // Reconcile before the next paint. Only active responses retain ordinary
       // Markdown nodes; native embeds keep their fresh render children.
-      if(id?.endsWith(':active')&&fold.isConnected&&typeof fold.replaceWith==='function'){
+      if(id?.endsWith(':active')&&fold.isConnected){
         const surface=fold.closest('.cm-content, .markdown-preview-view')??container;
         let cache=retained.get(surface);if(!cache){cache=new Map();retained.set(surface,cache);}
         const previous=cache.get(id);
@@ -242,11 +242,11 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
   const remember=(event:Event)=>{
     if(restoring)return;
     const target=event.target instanceof Element?event.target.closest('.callout-title'):null;
-    const fold=target?.closest('.callout[data-callout="t3-thought"]')??target?.closest('.callout[data-callout="t3-progress"]');if(!fold||target!==title(fold))return;
+    const fold=target?.closest('.callout[data-callout="t3-thought"]')??target?.closest(PROGRESS_FOLD);if(!fold||target!==title(fold))return;
     const id=key(fold);if(!id)return;
     const container=owner(fold);let saved=choices.get(container);if(!saved){saved=new Map();choices.set(container,saved);}
     const expanded=fold.classList.contains('is-collapsed');saved.set(id,expanded);
-    if((id.endsWith(':active')||id.startsWith('thought:'))&&typeof fold.classList.toggle==='function'){
+    if(id.endsWith(':active')||id.startsWith('thought:')){
       // A retained title no longer belongs to the discarded native render
       // child. Handle its toggle directly, without a transient close animation.
       event.preventDefault();event.stopImmediatePropagation();
@@ -264,7 +264,7 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
   };
   const rememberTool=(event:Event)=>{
     const detail=event.target as HTMLElement;
-    if(!detail.matches?.(detailSelector)||!detail.isConnected)return;
+    if(!detail.matches(detailSelector)||!detail.isConnected)return;
     const id=detailId(detail);if(!id)return;
     const container=owner(detail);let saved=toolChoices.get(container);if(!saved){saved=new Map();toolChoices.set(container,saved);}
     saved.set(id,detail.hasAttribute('open'));

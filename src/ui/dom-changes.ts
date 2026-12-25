@@ -28,6 +28,7 @@ export function closestWhere(element:Element|null|undefined,test:ElementTest):El
   for(let current=element??null;current;current=current.parentElement)if(test(current))return current;
   return null;
 }
+export const PROGRESS_FOLD='.callout[data-callout="t3-progress"]';
 export const isProgressFold:ElementTest=element=>hasClass(element,'callout')&&element.getAttribute('data-callout')==='t3-progress';
 export const isThoughtFold:ElementTest=element=>hasClass(element,'callout')&&element.getAttribute('data-callout')==='t3-thought';
 export const isEmbedBlock:ElementTest=element=>hasClass(element,'cm-embed-block');

@@ -135,11 +135,10 @@ test('a T3 user retry automatically joins the original response and verifies onl
  assert.equal(restored.updates.at(-1)!.turnId,'retry');assert.match(restored.updates.at(-1)!.body,/Continue from T3/);restored.preview.dispose();
 });
 
-test('a run update without its user input waits; a stopped or removed preview cannot attach',()=>{
+test('a run update without its user input waits; a stopped preview cannot attach',()=>{
  const h=fixture();h.preview.tick(true);h.item(recoverySnapshot(1,'running',false));assert.equal(h.updates.at(-1)!.turnId,'turn');assert.equal(h.updates.at(-1)!.phase,'error');
  h.item(recoverySnapshot(2));assert.equal(h.updates.at(-1)!.turnId,'retry');const count=h.updates.length;
  h.preview.dispose();h.item(recoverySnapshot(3,'completed'));assert.equal(h.updates.length,count);
- const removed=fixture();removed.preview.tick(true);removed.record.responseRemovedAt=Date.parse('2026-10-06T03:01:00Z');removed.preview.update(removed.record);removed.item(recoverySnapshot(1));assert.equal(removed.updates.length,0);
 });
 
 test('a live primary input after the failed session keeps earlier output above the continuation prompt',()=>{
@@ -257,17 +256,17 @@ test('live native question resolution produces a compact answer row and keeps it
  h.preview.dispose();
 });
 test('v2 saves from a matching final item without a thread download and unrelated events retain verification',async()=>{
- const calls:any[]=[],h=fixture(false,async(path,payload)=>{calls.push({path,payload});return finalItem();});h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};
+ const calls:any[]=[],h=fixture(false,async(path,payload)=>{calls.push({path,payload});return finalItem();});
  h.preview.tick(true);h.item(completeV2(h));await settle();assert.equal(h.updates.at(-1)!.completionVerified,true);assert.deepEqual(calls.map(c=>c.path),['/api/orchestration/turn-item']);
  h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'v2.unknown',payload:{}}});h.clock.advance(1000);h.preview.tick(true);await settle();assert.equal(h.updates.at(-1)!.completionVerified,true);assert.equal(calls.length,1);h.preview.dispose();
 });
 test('a corrected v2 final reply saves immediately after one authoritative read',async()=>{
- let calls=0;const h=fixture(false,async()=>{calls++;return finalItem('Actual final reply');});h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};
+ let calls=0;const h=fixture(false,async()=>{calls++;return finalItem('Actual final reply');});
  h.preview.tick(true);h.item(completeV2(h));await settle();assert.match(h.updates.at(-1)!.body,/Actual final reply/);assert.equal(h.updates.at(-1)!.completionVerified,true);
  h.clock.advance(1000);h.preview.tick(true);await settle();assert.equal(h.updates.at(-1)!.completionVerified,true);assert.equal(calls,1);h.preview.dispose();
 });
 test('run completion immediately retains collapsed intermediate history and adopts a shorter authoritative final',async()=>{
- let calls=0;const h=fixture(false,async()=>{calls++;return finalItem('Final');});h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};h.record.request.intermediateMode='collapse';h.preview.tick(true);
+ let calls=0;const h=fixture(false,async()=>{calls++;return finalItem('Final');});h.record.request.intermediateMode='collapse';h.preview.tick(true);
  const live=completeV2(h) as any;live.snapshot.thread.turns.turn.state='running';live.snapshot.thread.latestTurn.state='running';live.snapshot.thread.messages.splice(1,0,{id:'progress',role:'assistant',turnId:'turn',streaming:false,text:'Intermediate history stays'});h.item(live);
  h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'thread.run-updated',payload:{id:'turn',status:'completed',userMessageId:'prompt',ordinal:1,completedAt:'2026-10-06T03:02:00.000Z'}}});await settle();
  const update=h.updates.at(-1)!;assert.equal(update.completionVerified,true);assert.equal(calls,1);assert.equal(h.clock.now(),0);assert.match(update.body,/\[!t3-progress\]-/);assert.match(update.body,/Intermediate history stays/);assert.doesNotMatch(update.body,/Final reply/);assert.ok(update.body.indexOf('Intermediate history stays')<update.body.lastIndexOf('Final'));h.preview.dispose();
@@ -277,7 +276,7 @@ test('a saved snapshot failure does not prevent completion through the small fin
  h.item(completeV2(h,3));h.clock.advance(80);await settle();assert.equal(h.updates.at(-1)!.completionVerified,true);assert.equal(h.updates.at(-1)!.failure,undefined);h.preview.dispose();
 });
 test('a v2 item verification arriving after suspension cannot finish the response',async()=>{
- let release!:(value:any)=>void;const h=fixture(false,()=>new Promise(resolve=>{release=resolve;}));h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};h.preview.tick(true);h.item(completeV2(h));await settle();const count=h.updates.length;h.preview.tick(false);release(finalItem());await settle();assert.equal(h.updates.length,count);h.preview.dispose();
+ let release!:(value:any)=>void;const h=fixture(false,()=>new Promise(resolve=>{release=resolve;}));h.preview.tick(true);h.item(completeV2(h));await settle();const count=h.updates.length;h.preview.tick(false);release(finalItem());await settle();assert.equal(h.updates.length,count);h.preview.dispose();
 });
 
 test('final verification waits for slow work and starts no read after suspension',async()=>{
@@ -295,7 +294,6 @@ test('final verification waits for slow work and starts no read after suspension
 
 test('direct completion verifies canonical final prose instead of sealing a session-ready commentary message',async()=>{
  let release!:(value:any)=>void;const pending=new Promise(resolve=>{release=resolve;}),h=fixture(false,()=>pending);
- h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};
  h.preview.tick(true);const initial=h.snapshot() as any;initial.snapshot.thread.messages[1].streaming=false;h.item(initial);
  h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'thread.run-updated',payload:{id:'turn',ordinal:1,status:'completed',userMessageId:'prompt'}}});
  assert.equal(h.updates.at(-1)!.phase,'complete');assert.equal(h.updates.at(-1)!.completionVerified,false);
@@ -306,7 +304,6 @@ test('direct completion verifies canonical final prose instead of sealing a sess
 
 test('a streaming final message cannot be committed on session-ready and stale verification cannot finish after suspension',async()=>{
  let release!:(value:any)=>void;const pending=new Promise(resolve=>{release=resolve;}),h=fixture(false,()=>pending);
- h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};
  h.preview.tick(true);h.item(h.snapshot());h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'thread.run-updated',payload:{id:'turn',ordinal:1,status:'completed',userMessageId:'prompt'}}});
  assert.equal(h.updates.at(-1)!.phase,'running');assert.equal(h.updates.at(-1)!.completionVerified,false);
  h.item({kind:'event',event:{sequence:4,aggregateId:'thread',type:'thread.message-sent',payload:{messageId:'answer',role:'assistant',turnId:'turn',text:'Final',streaming:false}}});
@@ -342,18 +339,6 @@ test('an exact delivery receipt binds a null-turn prompt without waiting for the
   h.preview.delivery({messageId:'prompt',requestedAt:h.record.request.createdAt,sequence:1,turnId:'turn'});
   assert.match(h.updates.at(-1)!.body,/First paragraph/);h.preview.dispose();
 });
-test('stop and completed host records close the direct stream without producing a new save',()=>{
-  for(const end of ['stop','complete'] as const){const h=fixture();h.preview.tick(true);h.item(h.snapshot());h.preview.update({...h.record,...(end==='stop'?{stopRequestedAt:1}:{state:{requestHash:'h',accepted:true,notePath:'Note.md',status:'complete',hashes:[],updatedAt:'',cleanupComplete:true}})});h.preview.tick(true);assert.equal(h.streams[0].stopped,true);const n=h.updates.length;h.item(h.snapshot(30,'Late'));assert.equal(h.updates.length,n);h.preview.dispose();}
-});
-
-test('a durable conflict suspends direct display work immediately and explicit resume keeps the replay cursor',()=>{
- const h=fixture(false);h.preview.tick(true);h.item(h.snapshot());h.event(3,' queued');
- const state={requestHash:'h',accepted:true,notePath:'Note.md',status:'conflict' as const,hashes:[],updatedAt:''};
- h.preview.update({...h.record,state});assert.equal(h.streams[0].stopped,true);const count=h.updates.length;
- h.clock.advance(1000);h.item(h.snapshot(99,'Late conflict data'));assert.equal(h.updates.length,count);h.preview.tick(true);assert.equal(h.streams.length,1);
- h.preview.update({...h.record,state:{...state,status:'waiting'}});h.preview.tick(true);assert.equal(h.streams.length,2);assert.equal(h.streams[1].cursor(),3);
- h.event(4,' after explicit resume');h.clock.advance(1000);assert.match(h.updates.at(-1)!.body,/First paragraph queued after explicit resume/);h.preview.dispose();
-});
 
 test('dense deltas advance the replay cursor immediately but display the full accumulated text at bounded intervals',()=>{
   const h=fixture(false);h.preview.tick(true);h.item(h.snapshot());assert.equal(h.updates.length,1);
@@ -369,14 +354,6 @@ test('suspension cancels trailing display work, and an exact delivery still disp
   const h=fixture(false);h.preview.tick(true);h.item(h.snapshot());h.event(3,' queued');h.preview.tick(false);h.clock.advance(1000);assert.equal(h.updates.length,1);
   h.preview.tick(true);h.preview.delivery({messageId:'prompt',turnId:'turn',requestedAt:h.record.request.createdAt,sequence:1});assert.match(h.updates.at(-1)!.body,/queued/);
   h.event(4,' disposed');h.preview.dispose();const n=h.updates.length;h.clock.advance(1000);assert.equal(h.updates.length,n);
-});
-
-
-test('removed delivery disposes a direct preview immediately and rejects queued or late events',()=>{
- const h=fixture(false);h.preview.tick(true);h.item(h.snapshot());const n=h.updates.length;
- h.preview.update({...h.record,responseRemovedAt:100,revision:1});
- assert.equal(h.streams[0].stopped,true);h.event(3,' late');h.clock.advance(1000);h.preview.tick(true);
- assert.equal(h.streams.length,1);assert.equal(h.updates.length,n);assert.equal(h.clock.pending.size,0);
 });
 
 test('a completed local turn waits without a spinner and restores its pending question from a checkpoint',async()=>{

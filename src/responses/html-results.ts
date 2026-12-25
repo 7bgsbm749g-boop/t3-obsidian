@@ -3,12 +3,12 @@ import {contentHash} from './completion';
 import type {InlineActivity} from '../conversations/inline-thread';
 
 /** Wire compatibility with T3's html_render result, not arbitrary response HTML. */
-export interface HtmlRenderReference {attachmentId:string;title:string;height:number;heights?:Array<[number,number]>}
+interface HtmlRenderReference {attachmentId:string;title:string;height:number;heights?:Array<[number,number]>}
 export interface HtmlResultReference extends HtmlRenderReference {version:1;environmentId:string;threadId:string;runId:string;itemId:string;revision?:string}
 export const HTML_RESULT_LANGUAGE='t3-html';
 export const HTML_RESULT_MAX_BYTES=25*1024*1024;
-const id=(value:unknown,max=1024):value is string=>typeof value==='string'&&value.length>0&&value.length<=max&&!hasControlCharacters(value);
-export const htmlResultHeight=(height:number)=>Math.max(80,Math.ceil(height));
+export const id=(value:unknown,max=1024):value is string=>typeof value==='string'&&value.length>0&&value.length<=max&&!hasControlCharacters(value);
+const htmlResultHeight=(height:number)=>Math.max(80,Math.ceil(height));
 
 export function readHtmlRenderReference(value:unknown):HtmlRenderReference|undefined {
   if(!record(value)||!id(value.attachmentId,256)||!/^[a-z0-9_-]+$/i.test(value.attachmentId)||typeof value.title!=='string'||typeof value.height!=='number'||!Number.isFinite(value.height))return;
@@ -76,6 +76,6 @@ export function htmlResultFrameHeight(reference:HtmlRenderReference,width:number
   if(reported!==undefined&&Number.isFinite(reported)&&reported>0)return htmlResultHeight(reported);
   const rows=reference.heights;
   if(!rows?.length)return htmlResultHeight(reference.height);
-  const measured=(width:number)=>{const above=rows.findIndex(row=>row[0]>=width),high=above<0?rows.length-1:above,low=rows[high][0]===width?high:Math.max(0,high-1);return Math.max(rows[low][1],rows[high][1]);};
-  return htmlResultHeight(measured(width));
+  const above=rows.findIndex(row=>row[0]>=width),high=above<0?rows.length-1:above,low=rows[high][0]===width?high:Math.max(0,high-1);
+  return htmlResultHeight(Math.max(rows[low][1],rows[high][1]));
 }

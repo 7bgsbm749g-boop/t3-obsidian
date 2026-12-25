@@ -1,7 +1,6 @@
 import {type FolderLink} from './folder-link';
 import {type NoteIndicator} from '../responses/explorer-responses';
-import {activeResponseFolders,setActiveTitle} from '../ui/activity-titles';
-import {unreadCompletionFolders} from '../responses/completion-glow';
+import {noteFolders,setActiveTitle} from '../ui/activity-titles';
 
 const LINKED_FOLDER_BADGE_CLASS='send-to-t3-linked-folder-badge';
 const NOTE_INDICATOR_CLASS='send-to-t3-note-indicator';
@@ -30,8 +29,8 @@ export function decorateLinkedFolders(root:ParentNode,links:FolderLink[]):void{
   }
 }
 export function decorateNoteIndicators(root:ParentNode,notes:Map<string,NoteIndicator>,folderNote:(title:HTMLElement)=>string|undefined=()=>undefined):void {
-  const folders=activeResponseFolders(notes);
-  const unreadFolders=unreadCompletionFolders(notes);
+  const folders=noteFolders(notes,'active');
+  const unreadFolders=noteFolders(notes,'unread');
   for(const title of Array.from(root.querySelectorAll<HTMLElement>('.nav-file-title[data-path], .nav-folder-title[data-path]'))){
     const folder=title.classList.contains('nav-folder-title');
     const path=folder?folderNote(title):title.getAttribute('data-path')??'';

@@ -1,17 +1,16 @@
-import {isRecord,records,parseJson} from '../shared/values';
+import {escapeHtml as html,isRecord,records,parseJson} from '../shared/values';
 import type {InlineActivity,InlineMessage,InlineThreadState} from '../conversations/inline-thread';
 import {resolveT3McpToolDefinition} from './t3-tool-catalogue';
 import {micromark} from 'micromark';
 import {thoughtPresentation} from './response-thought';
-export type ToolAction='command'|'edit'|'read'|'browser'|'device'|'search'|'code-search'|'thread'|'link-pr'|'unlink-pr'|'list-prs'|'other';
-export interface ResponseTool {id:string;turnId:string;key:string;status:string;label:string;activeLabel:string;icon:string;action:ToolAction;createdAt?:string;startedAt?:string;sequence:number;command?:string;cwd?:string;output?:string;exitCode?:number;durationMs?:number;files?:string[];sourceName?:string;sourceIcon?:string;threadTitle?:string;threadUrl?:string}
+type ToolAction='command'|'edit'|'read'|'browser'|'device'|'search'|'code-search'|'thread'|'link-pr'|'unlink-pr'|'list-prs'|'other';
+export interface ResponseTool {id:string;turnId:string;key:string;status:string;label:string;activeLabel:string;icon:string;action:ToolAction;createdAt?:string;startedAt?:string;sequence:number;files?:string[];sourceName?:string;sourceIcon?:string;threadUrl?:string}
 export interface ResponseToolGroup {id:string;turnId:string;createdAt?:string;sequence?:number;tools:ResponseTool[];thoughts?:InlineMessage[]}
 const object=(value:unknown):Record<string,unknown>=>isRecord(value)?value:{};
 const string=(value:unknown)=>typeof value==='string'?value.trim():'';
 const compact=(value:string)=>value.replace(/\s+/g,' ').slice(0,160);
-const html=(value:string)=>value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\r\n?|\n/g,'&#10;');
 const done=(status:string)=>['completed','failed','declined','stopped'].includes(status);
-/** Unwrap shell launchers for the label; keep the exact command in details. */
+/** Unwrap shell launchers for the label. */
 export function commandProgram(command:string):string {
   let value=command.trim();
   for(let n=0;n<4;n++){
@@ -21,11 +20,6 @@ export function commandProgram(command:string):string {
   value=value.replace(/^(?:cd\s+[^;&]+\s*&&\s*|(?:[A-Za-z_][\w]*=\S+\s+)+)/,'');
   const program=/^(?:sudo\s+|env\s+)?([^\s;&|]+)/.exec(value)?.[1]?.replace(/^['"]|['"]$/g,'').split(/[\\/]/).at(-1);
   return program&&/^[\w.+-]+$/.test(program)?program:'command';
-}
-function content(value:unknown):string {
-  if(typeof value==='string')return value;
-  if(Array.isArray(value))return records(value).map(item=>typeof item.text==='string'?item.text:'').filter(Boolean).join('\n');
-  return '';
 }
 function changedFiles(value:unknown,depth=0,result=new Set<string>()):Set<string> {
   if(depth>4)return result;
@@ -42,20 +36,18 @@ function fields(activity:InlineActivity){
   const rawInput=item.input??data.input;let structuredInput=object(rawInput);
   if(typeof rawInput==='string'){try{structuredInput=object(parseJson(rawInput));}catch{/* Provider summaries may be plain text. */}}
   const path=string(input.path??input.file_path??data.path??item.path);
-  const rawOutput=content(item.aggregatedOutput)||content(result.content)||content(data.content)||content(item.content)||content(result.output)||content(data.output)||string(p.detail);
-  const exitCode=item.exitCode??result.exitCode??data.exitCode,durationMs=item.durationMs??result.durationMs??data.durationMs;
+  const exitCode=item.exitCode??result.exitCode??data.exitCode;
   const status=string(p.status)||(activity.kind==='tool.completed'?'completed':'inProgress');
   const files=changedFiles(data),allFiles:unknown[]=[...(Array.isArray(p.files)?p.files as unknown[]:[]),...(Array.isArray(data.files)?data.files as unknown[]:[])];for(const file of allFiles){const path=typeof file==='string'?file:object(file).path;if(string(path))files.add(string(path));}
   const query=string(structuredInput.query??structuredInput.q??records(structuredInput.search_query)[0]?.q);
-  const threadId=string(structuredInput.threadId)||(/['"]threadId['"]\s*:\s*['"]([\w:-]+)['"]/.exec(typeof rawInput==='string'?rawInput:'')?.[1]??'');
   const source=object(data.toolSource),icon=object(data.toolIcon??source.icon);
   const safeImage=(value:unknown)=>typeof value==='string'&&/^https:\/\//.test(value)?value:undefined;
   let target=object(result.thread??result),threadLink=string(result.link??result.url);
   for(const value of [data.output,...records(data.output).map(row=>row.text),...records(object(data.output).content).map(row=>row.text)])if(typeof value==='string'&&value.length<100000){try{const parsed=object(parseJson(value));if(parsed.thread||parsed.title){target=object(parsed.thread??parsed);threadLink=string(parsed.link??parsed.url)||threadLink;}}catch{/* Plain text outputs are not metadata. */}}
   const threadTitle=string(target.title),threadUrl=string(target.link??target.url)||threadLink;
-  return {sourceName:string(source.name)||undefined,sourceIcon:safeImage(icon.faviconUrl??icon.logoUrl),input:structuredInput,threadTitle:threadTitle||undefined,threadUrl:threadUrl.startsWith('t3-thread://')?threadUrl:undefined,status,name:/^(?:Tool|Tool updated)$/i.test(name)?undefined:name||undefined,path:path||undefined,kind:data.kind,itemType:p.itemType,requestKind:p.requestKind,query:query||undefined,threadId:threadId||undefined,
-    command:command||undefined,cwd:string(item.cwd??input.workdir??data.cwd)||undefined,output:rawOutput&&rawOutput!==command?rawOutput:undefined,
-    exitCode:typeof exitCode==='number'?exitCode:undefined,durationMs:typeof durationMs==='number'?durationMs:undefined,
+  return {sourceName:string(source.name)||undefined,sourceIcon:safeImage(icon.faviconUrl??icon.logoUrl),input:structuredInput,threadTitle:threadTitle||undefined,threadUrl:threadUrl.startsWith('t3-thread://')?threadUrl:undefined,status,name:/^(?:Tool|Tool updated)$/i.test(name)?undefined:name||undefined,path:path||undefined,kind:data.kind,itemType:p.itemType,requestKind:p.requestKind,query:query||undefined,
+    command:command||undefined,
+    exitCode:typeof exitCode==='number'?exitCode:undefined,
     files:files.size?[...files]:undefined};
 }
 function toolAction(info:ReturnType<typeof fields>):ToolAction {
@@ -85,7 +77,6 @@ function presentation(info:ReturnType<typeof fields>){
   const clean=name.replace(/^mcp__t3_code__|^mcp__[^_]+__|^functions[._]/,'').split('.').at(-1)??name;
   let target=command?commandProgram(command):compact(clean).replace(/_/g,' '),icon=command?'terminal':'wrench',action='run';
   if(info.itemType==='web_search'||/^(?:web[._]run|mcp__web__run)$/.test(name)){action='search';target=info.query?`“${compact(info.query)}”`:'web';icon='search';}
-  else if(/^(?:mcp__t3_code__|mcp__t3-code__|t3-code[.]|t3_code[.])t3_thread_read$/.test(name)){action='read';target=info.threadId?`thread ${info.threadId.slice(0,8)}`:'thread';icon='messages-square';}
   else if(/view.?image|image.?view/i.test(clean)){action='view';target=path?.split(/[\\/]/).at(-1)||'image';icon='image';}
   else if(/read.?file|^read$|^reading file$|file.?read/i.test(clean)||info.kind==='read'){action='read';target=path?.split(/[\\/]/).at(-1)||'file';icon='file-text';}
   else if(/search|^rg$|^grep$/.test(command?target:clean)){action='search';icon='search';}
@@ -123,11 +114,12 @@ export function responseTools(state:InlineThreadState,turns:string[]):ResponseTo
   }).sort((a,b)=>(Number.isFinite(Date.parse(a.createdAt??''))&&Number.isFinite(Date.parse(b.createdAt??''))?Date.parse(a.createdAt!)-Date.parse(b.createdAt!):0)||a.sequence-b.sequence);
 }
 
+const boundaryKinds=['user-input.requested','approval.requested','context-compaction','response.plan','response.proposed-plan','response.notification','response.subagent','response.html','response.image'];
 /** Thoughts and tools are peers in one batch. Only intervening public content
  * or a turn boundary splits the batch. Canonical ordinals resolve tied times. */
 export function responseToolGroups(state:InlineThreadState,turns:string[]):ResponseToolGroup[] {
   const boundaries=[...state.messages.filter(m=>m.role!=='reasoning'&&m.text.trim()).map(m=>({turnId:m.turnId,createdAt:m.createdAt,sequence:m.sequence??0})),
-    ...state.activities.filter(a=>['user-input.requested','approval.requested','context-compaction','response.plan','response.proposed-plan','response.notification','response.subagent','response.html','response.image'].includes(a.kind)).map(a=>({turnId:a.turnId,createdAt:a.createdAt,sequence:a.sequence??0})),
+    ...state.activities.filter(a=>boundaryKinds.includes(a.kind)).map(a=>({turnId:a.turnId,createdAt:a.createdAt,sequence:a.sequence??0})),
     ...Object.values(state.subagents??{}).filter(child=>child.createdAt||child.startedAt).map(child=>({turnId:child.runId,createdAt:child.createdAt??child.startedAt??undefined,sequence:0}))].sort(timelineOrder);
   const entries=[...responseTools(state,turns).map(tool=>({tool,thought:undefined,turnId:tool.turnId,createdAt:tool.createdAt,sequence:tool.sequence})),
     ...state.messages.filter(m=>m.role==='reasoning'&&turns.includes(m.turnId??'')&&m.text.trim()).map(thought=>({tool:undefined,thought,turnId:thought.turnId!,createdAt:thought.createdAt,sequence:thought.sequence??0}))].sort(timelineOrder);
@@ -157,24 +149,24 @@ const thoughtKey=(thought:InlineMessage)=>JSON.stringify([thought.turnId,'though
 
 /** The latest successful call keeps the activity row live while the turn runs.
  * Actual results remain completed. A new timeline entry replaces that label. */
-export function currentResponseToolGroup(state:InlineThreadState,turnId:string,groups=responseToolGroups(state,[turnId])):{group:ResponseToolGroup;tool:ResponseTool;active:boolean}|undefined {
+export function currentResponseToolGroup(state:InlineThreadState,turnId:string,groups=responseToolGroups(state,[turnId])):{tool:ResponseTool;active:boolean}|undefined {
   const group=groups.filter(g=>g.turnId===turnId).at(-1);if(!group)return;
   const latest=group.tools.at(-1);if(!latest)return;
   const at=Date.parse(latest.createdAt??'');
-  if(Number.isFinite(at)&&(state.messages.some(m=>(m.turnId===turnId||m.turnId===null)&&m.text.trim()&&timelineOrder({createdAt:m.createdAt,sequence:m.sequence??0},latest)>0)||state.activities.some(a=>a.turnId===turnId&&['user-input.requested','approval.requested','context-compaction','response.plan','response.proposed-plan','response.notification','response.subagent','response.html','response.image'].includes(a.kind)&&timelineOrder({createdAt:a.createdAt,sequence:a.sequence??0},latest)>0)))return;
+  if(Number.isFinite(at)&&(state.messages.some(m=>(m.turnId===turnId||m.turnId===null)&&m.text.trim()&&timelineOrder({createdAt:m.createdAt,sequence:m.sequence??0},latest)>0)||state.activities.some(a=>a.turnId===turnId&&boundaryKinds.includes(a.kind)&&timelineOrder({createdAt:a.createdAt,sequence:a.sequence??0},latest)>0)))return;
   const tool=group.tools.filter(t=>t.status==='inProgress').at(-1)??latest;
   if(tool.status==='failed')return;
-  return {group,tool,active:tool.status==='inProgress'||tool.status==='completed'};
+  return {tool,active:tool.status==='inProgress'||tool.status==='completed'};
 }
 
-export function renderResponseToolGroup(group:ResponseToolGroup,current?:{tool:ResponseTool;active:boolean}):string {
+export function renderResponseToolGroup(group:ResponseToolGroup):string {
   const stopped=group.tools.filter(t=>t.status==='stopped'||t.status==='declined').length;
   const thoughts=group.thoughts??[],count=thoughts.length;
   const batch=[summarizeResponseTools(group.tools),count?(count===1?'Thought':`Thought (×${count})`):''].filter(Boolean).join(' · ');
-  const label=current?(current.active?current.tool.activeLabel:current.tool.label):`${batch}${stopped?` · ${stopped} stopped or declined`:''}`;
-  const summary=`<span data-t3-tool-icon="${html(current?.tool.icon??(group.tools.length?new Set(group.tools.map(tool=>tool.icon)).size===1?group.tools[0].icon:'wrench':'brain'))}" aria-hidden="true"></span><span>${html(label)}</span>`+(current?.active?' <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>':'');
+  const label=`${batch}${stopped?` · ${stopped} stopped or declined`:''}`;
+  const summary=`<span data-t3-tool-icon="${html(group.tools.length?new Set(group.tools.map(tool=>tool.icon)).size===1?group.tools[0].icon:'wrench':'brain')}" aria-hidden="true"></span><span>${html(label)}</span>`;
   const entries=[...group.tools.map(tool=>({createdAt:tool.createdAt,sequence:tool.sequence,body:renderResponseTool(tool)})),...thoughts.map(thought=>({createdAt:thought.createdAt,sequence:thought.sequence??0,body:renderResponseThought(thought)}))].sort(timelineOrder);
-  return `<details class="${current?'send-to-t3-response-activity':'send-to-t3-tool-group'}" data-t3-tool-group="${html(group.id)}" data-t3-tool-summary="${html(batch)}"${current?' data-t3-live-tool="true"':''}><summary>${summary}</summary><div class="send-to-t3-tool-group-content">${entries.map(entry=>entry.body).join('')}</div></details>`;
+  return `<details class="send-to-t3-tool-group" data-t3-tool-group="${html(group.id)}" data-t3-tool-summary="${html(batch)}"><summary>${summary}</summary><div class="send-to-t3-tool-group-content">${entries.map(entry=>entry.body).join('')}</div></details>`;
 }
 
 function renderResponseThought(thought:InlineMessage):string {
@@ -196,7 +188,7 @@ export function summarizeResponseTools(tools:ResponseTool[]):string {
   for(const tool of tools){const entries=actions.get(tool.action)??[];entries.push(tool);actions.set(tool.action,entries);}
   const labels=[...actions].map(([action,entries])=>{
     const count=action==='edit'?new Set(entries.flatMap(t=>t.files??[])).size+entries.filter(t=>!t.files?.length).length:entries.length;
-    const plural=(singular:string,plural=singular+'s')=>count===1?singular:plural;
+    const plural=(word:string)=>count===1?word:word+'s';
     switch(action){
       case 'command':return `Ran ${count} ${plural('command')}`;
       case 'edit':return `Changed ${count} ${plural('file')}`;

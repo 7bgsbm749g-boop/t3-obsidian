@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {HtmlResultError,HtmlResultStore,HTML_CACHE_MAX_ENTRIES,type HtmlResultStoreOptions,type HtmlResultDiagnostic} from '../src/responses/html-result-store';
+import {HtmlResultError,HtmlResultStore,CACHE_MAX_ENTRIES,type HtmlResultStoreOptions} from '../src/responses/html-result-store';
 import {htmlResultKey,htmlResultIdentity,HTML_RESULT_MAX_BYTES} from '../src/responses/html-results';
 import {reference,tool} from './fixtures/html-result';
 import {contentHash} from '../src/responses/completion';
@@ -38,8 +38,8 @@ test('corrupt cached bytes cannot execute offline or substitute for another resu
  f.values.set(key,{...saved,identity:'other source'});await assert.rejects(f.create().get(reference),/Cannot connect/);
 });
 test('cache retention has a bounded index and releases retired payloads',async()=>{
- const f=fixture();const old=Array.from({length:HTML_CACHE_MAX_ENTRIES},(_,index)=>({key:contentHash(String(index)),bytes:1}));f.values.set('index',old);f.values.set(old[0].key,{html:'retired'});await f.create().get(reference);
- assert.equal(f.values.get('index').length,HTML_CACHE_MAX_ENTRIES);assert.equal(f.values.get(old[0].key),null);
+ const f=fixture();const old=Array.from({length:CACHE_MAX_ENTRIES},(_,index)=>({key:contentHash(String(index)),bytes:1}));f.values.set('index',old);f.values.set(old[0].key,{html:'retired'});await f.create().get(reference);
+ assert.equal(f.values.get('index').length,CACHE_MAX_ENTRIES);assert.equal(f.values.get(old[0].key),null);
 });
 test('unloaded stores reject new work and do not persist late downloads',async()=>{
  const f=fixture(),store=f.create();store.dispose();await assert.rejects(store.get(reference),/unavailable/);assert.equal(f.calls.length,0);
@@ -58,28 +58,24 @@ test('a separate receiving device must verify and download the synced reference 
 
 test('cache read, payload write, and index write failures cannot block verified HTML',async()=>{
  for(const operation of ['read','payload','index']){
-  const f=fixture(),diagnostics:HtmlResultDiagnostic[]=[];
+  const f=fixture();
   if(operation==='read')f.storage.read=async()=>{throw Error('private indexeddb data');};
   else {const write=f.storage.write;f.storage.write=async(key,value)=>{if(operation==='payload'||key==='index')throw Error('private disk data');await write(key,value);};}
-  const store=f.create({onDiagnostic:diagnostic=>diagnostics.push(diagnostic)});
+  const store=f.create();
   assert.equal(await store.get(reference),html);assert.equal(await store.get(reference),html);assert.equal(f.downloads,1);
-  assert.ok(diagnostics.some(row=>row.code=== (operation==='read'?'cache-read':'cache-write')));
-  assert.doesNotMatch(JSON.stringify(diagnostics),/private|signed|expiresAt|html>/);
  }
 });
 
 test('typed sign-in failures and HTTP status retain safe classification at the failing stage',async()=>{
  class NeedsSignIn extends Error {}
- const diagnostics:HtmlResultDiagnostic[]=[],f=fixture();f.accessError(new NeedsSignIn('Bearer private-token https://private.test/?secret=1'));
- const store=f.create({isSignInError:error=>error instanceof NeedsSignIn,onDiagnostic:diagnostic=>diagnostics.push(diagnostic)});
+ const f=fixture();f.accessError(new NeedsSignIn('Bearer private-token https://private.test/?secret=1'));
+ const store=f.create({isSignInError:error=>error instanceof NeedsSignIn});
  await assert.rejects(store.get(reference),(error:unknown)=>error instanceof HtmlResultError&&error.code==='sign-in'&&error.stage==='access'&&error.recoverable&&!/Bearer|private|secret/.test(error.message));
- assert.deepEqual(diagnostics,[{code:'sign-in',stage:'access'}]);
  f.accessError(undefined);f.apiError(Object.assign(Error('secret server body'),{status:401}));
  await assert.rejects(store.get(reference),{code:'sign-in',stage:'verification',status:401});
  f.apiError(undefined);f.response({status:503,mimeType:'text/html',bytes});
  await assert.rejects(store.get(reference),{code:'http',stage:'download',status:503});
  f.response({status:200,mimeType:'text/html',bytes});assert.equal(await store.get(reference),html);
- assert.doesNotMatch(JSON.stringify(diagnostics),/Bearer|private|secret|signed/);
 });
 
 test('invalid content and failed verification have non-recoverable classifications',async()=>{

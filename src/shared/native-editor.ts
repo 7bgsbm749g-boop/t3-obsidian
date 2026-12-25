@@ -8,3 +8,5 @@ export function nativeMarkdownView(view:MarkdownView):NativeMarkdownView{return 
 export function editorCM(editor:Editor|undefined):EditorView|undefined{
   const view:unknown=editor?Reflect.get(editor,'cm'):undefined;return view as EditorView|undefined;
 }
+/** Reading view, source mode or Live Preview. */
+export function viewMode(view:MarkdownView):string{return view.getMode()+':'+!!view.contentEl?.querySelector('.markdown-source-view.is-live-preview');}

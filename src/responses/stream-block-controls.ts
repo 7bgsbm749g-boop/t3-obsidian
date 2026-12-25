@@ -1,21 +1,22 @@
 import {responseControlsChanged} from './response-controls-event';
 import type {App,MarkdownView} from 'obsidian';
 import {nativeResponses} from './native-response-manager';
-import {streamBlock,streamBlockIndex} from './stream-block';
+import {streamBlockIndex} from './stream-block';
 import {removeStreamBlockFromEditor} from './stream-block-edit';
 import {responseScrollChanged} from './response-scroll';
 import {installResponseDrag} from './response-drag';
 import {installStreamStopControls} from './stream-stop-control';
 import {editorCM} from '../shared/native-editor';
-import {observeDocumentChanges,closestWhere,isEmbedBlock,isProgressFold,isReadingView,type DomBatch} from '../ui/dom-changes';
+import {observeDocumentChanges,closestWhere,isEmbedBlock,PROGRESS_FOLD,isProgressFold,isReadingView,type DomBatch} from '../ui/dom-changes';
 
-const PROGRESS='.callout[data-callout="t3-progress"]';
+const SPACING=['--send-to-t3-stream-actions-space','--send-to-t3-stream-actions-footer','--send-to-t3-stream-footer-space'];
+type Controls={close:HTMLElement;follow:HTMLElement;signIn:HTMLButtonElement;reading:boolean;fold:HTMLElement;footer?:HTMLElement};
 
 /** Keep Live Preview's source cursor outside generated history, while native
  * browser selection, links, dropdowns and copy controls continue to work. */
 export function installStreamBlockControls(app:App,root:Document,icon:(element:HTMLElement,name:string)=>void,onError:(error:unknown)=>void,onSignIn:()=>void=()=>{},onStop?:(id:string,view:MarkdownView)=>Promise<void>):()=>void {
   const stopDrag=installResponseDrag(app,root,icon,onError);
-  const owned=new Map<HTMLElement,{close:HTMLElement;follow:HTMLElement;signIn:HTMLButtonElement;reading:boolean;fold:HTMLElement;footer?:HTMLElement}>();
+  const owned=new Map<HTMLElement,Controls>();
   const watched=new Map<Element,HTMLElement>();
   const layouts=new WeakMap<HTMLElement,{fold:HTMLElement;heading:HTMLElement;footer?:HTMLElement;bottom:boolean;collapsed:boolean;buttons:number}>();
   const setPx=(element:HTMLElement,property:string,value:number)=>{
@@ -52,15 +53,23 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
   type Measure={actions:HTMLElement;fold:HTMLElement;heading:HTMLElement;footer?:HTMLElement;bottom:boolean};
   const awaitingLayout=new Set<HTMLElement>();
   const release=(actions:HTMLElement)=>{for(const element of observedBy.get(actions)??[]){resize?.unobserve(element);watched.delete(element);}observedBy.delete(actions);awaitingLayout.delete(actions);};
+  const clearFold=(controls:Controls)=>{controls.footer?.classList.remove('send-to-t3-stream-footer');for(const name of SPACING)controls.fold.style.removeProperty(name);};
+  const detach=(actions:HTMLElement,controls:Controls)=>{
+    release(actions);controls.close.remove();controls.follow.remove();controls.signIn.remove();clearFold(controls);
+    actions.classList.remove('send-to-t3-stream-actions','send-to-t3-stream-actions-bottom','send-to-t3-stream-auth-required');
+    if(controls.reading){actions.parentElement?.classList.remove('send-to-t3-has-reading-actions');actions.remove();}
+    actions.closest('.cm-embed-block')?.classList.remove('send-to-t3-stream-collapsed');
+    owned.delete(actions);layouts.delete(actions);
+  };
   const refresh=()=>{
     queued=false;if(disposed)return;
-    const everything=full,candidates=everything?Array.from(root.querySelectorAll<HTMLElement>(PROGRESS)):[...pending].filter(fold=>fold.isConnected),changedActions=new Set(touched);
+    const everything=full,candidates=everything?Array.from(root.querySelectorAll<HTMLElement>(PROGRESS_FOLD)):[...pending].filter(fold=>fold.isConnected),changedActions=new Set(touched);
     full=false;pending.clear();touched.clear();
     const live=new Set<HTMLElement>();
     const measure:Measure[]=[];
     const indexes=new Map<MarkdownView,ReturnType<typeof streamBlockIndex>>();let rescan=false;
     const indexFor=(view:MarkdownView)=>{
-      const doc=editorCM(view.editor)?.state?.doc;
+      const doc=editorCM(view.editor)?.state.doc;
       let index=doc?documentIndexes.get(doc):indexes.get(view);
       if(!index){
         const text=view.editor.getValue();
@@ -78,11 +87,11 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
       const existing=reading?fold.querySelector<HTMLElement>(':scope > .send-to-t3-reading-actions'):block!.querySelector<HTMLElement>(':scope > .embed-actions');
       if(existing)changedActions.add(existing);
       if(!generated(fold))continue;
-      let actions=reading?fold.querySelector<HTMLElement>(':scope > .send-to-t3-reading-actions'):block!.querySelector<HTMLElement>(':scope > .embed-actions');
+      let actions=existing;
       if(reading)fold.classList.add('send-to-t3-has-reading-actions');
       block?.classList.toggle('send-to-t3-stream-collapsed',fold.classList.contains('is-collapsed'));
       if(reading&&!actions){actions=root.win.createDiv();actions.className='send-to-t3-reading-actions';fold.appendChild(actions);}
-      const native=actions?.querySelector<HTMLElement>('.edit-block-button:not(.send-to-t3-stream-close):not(.send-to-t3-stream-follow):not(.send-to-t3-stream-sign-in)');
+      const native=actions?.querySelector<HTMLElement>('.edit-block-button:not(.send-to-t3-stream-close):not(.send-to-t3-stream-follow)');
       if(!actions||!reading&&!native)continue;
       live.add(actions);actions.classList.add('send-to-t3-stream-actions');
       let controls=owned.get(actions);
@@ -95,17 +104,13 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
         signIn.addEventListener('click',event=>{event.preventDefault();event.stopImmediatePropagation();onSignIn();});
         controls={close:button,follow,signIn,reading,fold};owned.set(actions,controls);
         const run=()=>{
-          if(button.getAttribute('aria-disabled')==='true')return;
           try{
             const current=actions.closest('.cm-embed-block')?.querySelector('.callout'),id=current&&key(current),view=current&&viewFor(current);
-            if(!id||!view?.file)return;
-            const found=streamBlock(saved(view),id);if(!found?.complete||found.tracked)return;
-            button.setAttribute('aria-disabled','true');
-            removeStreamBlockFromEditor(view,id,saved(view));
-          }catch(error){onError(error);}finally{button.removeAttribute('aria-disabled');schedule();}
+            if(id&&view)removeStreamBlockFromEditor(view,id,saved(view));
+          }catch(error){onError(error);}finally{schedule();}
         };
-        button.addEventListener('click',event=>{event.preventDefault();event.stopImmediatePropagation();void run();});
-        button.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopImmediatePropagation();void run();}});
+        button.addEventListener('click',event=>{event.preventDefault();event.stopImmediatePropagation();run();});
+        button.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopImmediatePropagation();run();}});
         const toggle=(event:Event)=>{
           event.preventDefault();event.stopImmediatePropagation();if(!event.isTrusted)return;
           const current=reading?actions.parentElement:actions.closest('.cm-embed-block')?.querySelector('.callout'),id=current&&key(current),view=current&&viewFor(current);
@@ -115,7 +120,7 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
         follow.addEventListener('click',toggle);
         follow.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' ')toggle(event);});
       }
-      if(controls.fold!==fold){controls.footer?.classList.remove('send-to-t3-stream-footer');controls.fold.style.removeProperty('--send-to-t3-stream-footer-space');controls.fold.style.removeProperty('--send-to-t3-stream-actions-space');controls.fold.style.removeProperty('--send-to-t3-stream-actions-footer');controls.fold=fold;}
+      if(controls.fold!==fold){clearFold(controls);controls.fold=fold;}
       const id=key(fold),view=viewFor(fold);
       // This is only a visibility hint. Use the compact native document for
       // it; the click handler above rechecks canonical saved bytes before any
@@ -124,7 +129,7 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
       let ready=false;try{const found=id&&view&&!reading&&view.getMode()==='source'?indexFor(view).get(id):undefined;ready=!replies.length&&!!found?.complete&&!found.tracked;}catch{/* An unparseable saved block exposes no destructive action. */}
       const needsSignIn=!!response&&nativeResponses(app).connectionIssue(response)?.kind==='sign-in-required';
       controls.signIn.hidden=!needsSignIn;actions.classList.toggle('send-to-t3-stream-auth-required',needsSignIn);
-      controls.close.hidden=!ready||reading||needsSignIn;
+      controls.close.hidden=!ready||needsSignIn;
       const state=id&&view?nativeResponses(app).view(view)?.scrollControl(id):undefined;
       controls.follow.hidden=!state||needsSignIn||fold.classList.contains('is-collapsed');
       const label=state?.active?'Stop following response':'Follow response';
@@ -138,7 +143,6 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
       if(controls.footer!==footer){controls.footer?.classList.remove('send-to-t3-stream-footer');controls.footer=footer;}
       footer?.classList.add('send-to-t3-stream-footer');
       actions.classList.toggle('send-to-t3-stream-actions-bottom',bottom);
-      actions.classList.toggle('send-to-t3-stream-actions-active',!!state?.active);
       const heading=fold.querySelector<HTMLElement>(':scope > .callout-title');
       if(!heading)continue;
       const targets:Element[]=[actions,fold,heading,...footer?[footer]:[]],previousTargets=observedBy.get(actions)??[];
@@ -156,9 +160,8 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
     }
     // A scoped pass releases controls whose block left, lost its fold, or
     // was processed without becoming a generated stream again.
-    for(const [actions,controls] of owned)if(!live.has(actions)&&(everything||!actions.isConnected||!controls.fold.isConnected||changedActions.has(actions))){release(actions);controls.close.remove();controls.follow.remove();controls.signIn.remove();controls.footer?.classList.remove('send-to-t3-stream-footer');controls.fold.style.removeProperty('--send-to-t3-stream-footer-space');controls.fold.style.removeProperty('--send-to-t3-stream-actions-space');controls.fold.style.removeProperty('--send-to-t3-stream-actions-footer');actions.classList.remove('send-to-t3-stream-actions','send-to-t3-stream-actions-bottom','send-to-t3-stream-actions-active','send-to-t3-stream-actions-moving','send-to-t3-stream-auth-required');if(controls.reading){actions.parentElement?.classList.remove('send-to-t3-has-reading-actions');actions.remove();}actions.closest('.cm-embed-block')?.classList.remove('send-to-t3-stream-collapsed');owned.delete(actions);layouts.delete(actions);}
+    for(const [actions,controls] of owned)if(!live.has(actions)&&(everything||!actions.isConnected||!controls.fold.isConnected||changedActions.has(actions)))detach(actions,controls);
 
-    if(everything)for(const actions of [...observedBy.keys()])if(!owned.has(actions))release(actions);
     if(rescan)schedule();
     if(resize){
       // Measure after the browser's own layout, in the resize callback, rather
@@ -171,15 +174,16 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
     }
     measureNow(measure);
   };
+  const reserve=({fold,footer,bottom}:Measure,toolbar:DOMRect)=>{
+    setPx(fold,'--send-to-t3-stream-actions-space',!bottom&&toolbar.width>0?toolbar.width+8:0);
+    setPx(fold,'--send-to-t3-stream-actions-footer',bottom&&!footer?toolbar.height+8:0);
+    setPx(fold,'--send-to-t3-stream-footer-space',bottom?toolbar.width+8:0);
+  };
   const measureNow=(measure:Measure[])=>{
     // Apply spacing across the affected toolbars before measuring wrapped
     // headings or footer rows. Keep each group of reads free of style writes.
     const sizes=measure.map(item=>({...item,toolbar:item.actions.getBoundingClientRect()}));
-    for(const {fold,footer,bottom,toolbar} of sizes){
-      setPx(fold,'--send-to-t3-stream-actions-space',!bottom&&toolbar.width>0?toolbar.width+8:0);
-      setPx(fold,'--send-to-t3-stream-actions-footer',bottom&&!footer?toolbar.height+8:0);
-      setPx(fold,'--send-to-t3-stream-footer-space',bottom?toolbar.width+8:0);
-    }
+    for(const item of sizes)reserve(item,item.toolbar);
     const centers=sizes.map(({actions,fold,heading,footer,bottom,toolbar})=>{
       const parent=(actions.offsetParent as HTMLElement|null)??fold;
       const header=heading.getBoundingClientRect(),box=fold.getBoundingClientRect();
@@ -192,8 +196,8 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
       setPx(actions,'--send-to-t3-stream-bottom-center',bottom);
     }
   };
-  const schedule=()=>{full=true;if(!queued&&!disposed){queued=true;queueMicrotask(refresh);}};
   const scheduleScoped=()=>{if(!queued&&!disposed){queued=true;queueMicrotask(refresh);}};
+  const schedule=()=>{full=true;scheduleScoped();};
   // Runs after layout. Read every affected toolbar and header first, then
   // write. A write that rewraps a title or resizes the fold resizes an observed
   // element, so the browser delivers another notification before painting.
@@ -202,13 +206,11 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
       const parent=(item.actions.offsetParent as HTMLElement|null)??item.fold;
       return {...item,parent,toolbar:item.actions.getBoundingClientRect(),header:item.heading.getBoundingClientRect(),box:item.fold.getBoundingClientRect(),container:parent.getBoundingClientRect(),clientTop:parent.clientTop,row:item.footer?.getBoundingClientRect()};
     });
-    const spacing=(fold:HTMLElement)=>['--send-to-t3-stream-actions-space','--send-to-t3-stream-actions-footer','--send-to-t3-stream-footer-space'].map(name=>fold.style.getPropertyValue(name)).join();
+    const spacing=(fold:HTMLElement)=>SPACING.map(name=>fold.style.getPropertyValue(name)).join();
     const refit:Measure[]=[];
     for(const item of read){
       const {actions,fold,heading,footer,bottom,toolbar,header,box,container,clientTop,row}=item,before=spacing(fold);
-      setPx(fold,'--send-to-t3-stream-actions-space',!bottom&&toolbar.width>0?toolbar.width+8:0);
-      setPx(fold,'--send-to-t3-stream-actions-footer',bottom&&!footer?toolbar.height+8:0);
-      setPx(fold,'--send-to-t3-stream-footer-space',bottom?toolbar.width+8:0);
+      reserve(item,toolbar);
       // A bottom toolbar without a status row sits on the fold's own edge,
       // which its new footer padding moves. Remeasure only that case.
       if(bottom&&!footer&&spacing(fold)!==before){refit.push({actions,fold,heading,footer,bottom});continue;}
@@ -246,7 +248,7 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
     const before=pending.size+touched.size;
     for(const record of batch.attributes()){
       const target=record.target as Element;
-      if(target.classList?.contains('callout')&&target.getAttribute('data-callout')==='t3-progress'&&((record.oldValue??'').split(/\s+/).includes('is-collapsed')!==target.classList.contains('is-collapsed')))pending.add(target as HTMLElement);
+      if(target.classList.contains('callout')&&target.getAttribute('data-callout')==='t3-progress'&&((record.oldValue??'').split(/\s+/).includes('is-collapsed')!==target.classList.contains('is-collapsed')))pending.add(target as HTMLElement);
     }
     if(batch.childList){
       for(const fold of batch.within(isProgressFold))pending.add(fold as HTMLElement);
@@ -259,7 +261,7 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
   };
   const target=(event:Event)=>{
     const element=event.target instanceof Element?event.target:(event.target as Node)?.parentElement;
-    const fold=element?.closest('.callout[data-callout="t3-progress"]')??(element?.closest('.send-to-t3-stream-actions')?.closest('.cm-embed-block')?.querySelector('.callout[data-callout="t3-progress"]'));
+    const fold=element?.closest(PROGRESS_FOLD)??element?.closest('.send-to-t3-stream-actions')?.closest('.cm-embed-block')?.querySelector(PROGRESS_FOLD);
     return fold&&generated(fold)&&fold.closest('.markdown-source-view.is-live-preview')?{element,fold}:undefined;
   };
   const pointer=(event:Event)=>{if(target(event))event.stopImmediatePropagation();};
@@ -274,5 +276,5 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
   const stopChanges=observeDocumentChanges(root,changed);
   root.addEventListener(responseControlsChanged,schedule);
   refresh();
-  return ()=>{disposed=true;root.removeEventListener(responseControlsChanged,schedule);stopControls();stopDrag();stopChanges();resize?.disconnect();root.removeEventListener(responseScrollChanged,schedule);root.removeEventListener('pointerdown',pointer,true);root.removeEventListener('mousedown',pointer,true);root.removeEventListener('click',click,true);for(const [actions,controls] of owned){controls.close.remove();controls.follow.remove();controls.signIn.remove();controls.footer?.classList.remove('send-to-t3-stream-footer');controls.fold.style.removeProperty('--send-to-t3-stream-footer-space');controls.fold.style.removeProperty('--send-to-t3-stream-actions-space');controls.fold.style.removeProperty('--send-to-t3-stream-actions-footer');actions.classList.remove('send-to-t3-stream-actions','send-to-t3-stream-actions-bottom','send-to-t3-stream-actions-active','send-to-t3-stream-actions-moving','send-to-t3-stream-auth-required');if(controls.reading){actions.parentElement?.classList.remove('send-to-t3-has-reading-actions');actions.remove();}actions.closest('.cm-embed-block')?.classList.remove('send-to-t3-stream-collapsed');}owned.clear();};
+  return ()=>{disposed=true;root.removeEventListener(responseControlsChanged,schedule);stopControls();stopDrag();stopChanges();resize?.disconnect();root.removeEventListener(responseScrollChanged,schedule);root.removeEventListener('pointerdown',pointer,true);root.removeEventListener('mousedown',pointer,true);root.removeEventListener('click',click,true);for(const [actions,controls] of owned)detach(actions,controls);};
 }

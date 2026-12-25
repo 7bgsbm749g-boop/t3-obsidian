@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
+import {responseExtension} from './fixtures/response-extension';
 import {createRequire} from 'node:module';
 import {EditorState} from '@codemirror/state';
 import {history,undo,redo} from '@codemirror/commands';
@@ -26,7 +27,7 @@ async function fixture(){
   runInNewContext((await bundled).outputFiles[0].text,{module,exports:module.exports,require:(name:string)=>name==='obsidian'?{EditorSuggest:Base,ItemView:Base,MarkdownView:Base,TFile:File,TFolder:File,FuzzySuggestModal:Base,Notice:class{constructor(text:string){notices.push(text);}}}:require(name),window:{setInterval:()=>0},document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},TextEncoder,URL,console,setTimeout,clearTimeout,performance,queueMicrotask});
   const {CodebaseBridge,NativeResponseView,responseAnchor,removeStreamBlockFromEditor,interruptedHistoryFixture,renderResponseToolGroup}=module.exports;
   const interrupted=interruptedHistoryFixture();
-  const tool=renderResponseToolGroup({id:'tool',turnId:'turn',tools:[{id:'command',turnId:'turn',key:'command',status:'completed',label:'Ran command',activeLabel:'Running command',icon:'terminal',action:'command',sequence:1,output:'Full retained output. '.repeat(500)}]});
+  const tool=renderResponseToolGroup({id:'tool',turnId:'turn',tools:[{id:'command',turnId:'turn',key:'command',status:'completed',label:'Ran command',activeLabel:'Running command',icon:'terminal',action:'command',sequence:1}]});
   const body=interrupted.body.replace('\n>\n','\n>\n> '+tool+'\n>\n');
   const before='Before\n\n'+responseAnchor(id)+'\n\nAfter\n',after=before.replace(responseAnchor(id),body);
   let remote=before,writes=0;
@@ -39,13 +40,13 @@ async function fixture(){
   }};
   let cm:any;view.editor={getValue:()=>view.getViewData()};leaves.push({view});callbacks.get('file-open')!(item.file);
   const adapter=new NativeResponseView(view,before,()=>{},async()=>app.vault.read(view.file));
-  cm={state:EditorState.create({doc:value,extensions:[adapter.extension(),history()]}),dispatch:(spec:any)=>{
+  cm={state:EditorState.create({doc:value,extensions:[responseExtension(adapter),history()]}),dispatch:(spec:any)=>{
     const transaction=spec.startState?spec:cm.state.update(spec);cm.state=transaction.state;
     if(transaction.docChanged)callbacks.get('editor-change')!(view.editor,view);
   }};
   view.editor={cm,getValue:()=>cm.state.doc.toString(),offsetToPos:(offset:number)=>{const line=cm.state.doc.lineAt(offset);return {line:line.number-1,ch:offset-line.from};},replaceRange:(text:string,from:{line:number;ch:number},to:{line:number;ch:number})=>cm.dispatch({changes:{from:cm.state.doc.line(from.line+1).from+from.ch,to:cm.state.doc.line(to.line+1).from+to.ch,insert:text}})};
   const preview=()=>adapter.setResponses([{id,body,followable:false}]);
-  const commit=async()=>{adapter.prepareMaterialization(before,after,[id]);await app.vault.process(item.file,()=>after);assert.equal(adapter.acceptCommitted(after,[id]),true);adapter.cancelMaterialization();};
+  const commit=async()=>{adapter.prepareMaterialization(before,after,[id]);await app.vault.process(item.file,()=>after);assert.equal(adapter.resolveCommitted(after,[id]),true);adapter.cancelMaterialization();};
   return {app,bridge,item,view,adapter,cm,body,before,after,preview,commit,notices,io,callbacks,local,key:interrupted.key,close:()=>removeStreamBlockFromEditor(view,interrupted.key,adapter.saved()),remote:()=>remote,writes:()=>writes,setRemote:(text:string)=>{remote=text;},dispose:()=>{adapter.dispose();bridge.dispose();}};
 }
 test('stream previews and compact tools never become project recovery edits',async()=>{

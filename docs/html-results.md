@@ -21,9 +21,9 @@ when that budget is exceeded. Warm text has a separate sixteen-page/32-million-
 character limit, and concurrent requests for one result share a fill. Unload
 closes frames and object URLs and prevents late downloads from publishing bytes.
 Attachment downloads do not delay final reply saves.
-Cache read/write and connection-cleanup failures are nonfatal after a verified
-download. The current viewer and its warm cache still receive the unchanged page;
-a later offline reopen requires a successful persistent save.
+Cache read/write failures are nonfatal after a verified download. The current
+viewer and its warm cache still receive the unchanged page; a later offline
+reopen requires a successful persistent save.
 
 Offline playback means a cached, self-contained page remains interactive without
 T3. It does not include uncached remote libraries, fonts, images or live APIs.
@@ -37,11 +37,9 @@ and invalid attachment content. No vault attachment directory is created.
 ### Errors and recovery
 
 Rejections are `HtmlResultError` with fixed public messages, `code`, `stage` and an
-optional numeric `status`. HTTP 401 counts as sign-in-required. Diagnostics use only
-those three fields, including nonfatal `cache-read` and `cache-write` events.
-Raw server text, causes, credentials and signed URLs are never copied into errors,
-diagnostics or viewer text. Only a sign-in-required card has a **Sign in** button,
-which opens the account settings.
+optional numeric `status`. HTTP 401 counts as sign-in-required. Raw server text,
+causes, credentials and signed URLs are never copied into errors or viewer text. Only
+a sign-in-required card has a **Sign in** button, which opens the account settings.
 
 `HtmlResultViews.recover(environmentId)` runs once per successful connection or
 sign-in transition and when the device comes online; without an ID it covers all
@@ -69,8 +67,7 @@ excludes file and Obsidian protocols. The original HTML remains cached unchanged
 the render copy adds this policy and Escape handling from a fixed, source-visible
 HTML bootstrap. Both documents are parsed while inert, then serialized together
 into the sandboxed blob. The host creates no script element in a running document
-and fetches no bridge code. The fixed bridge also reports readiness after fonts
-load and two animation frames; authored page scripts remain inside the sandbox.
+and fetches no bridge code. Authored page scripts remain inside the sandbox.
 
 T3's existing bootstrap receives the Obsidian theme before first paint through
 the `t3-theme` fragment, then follows CSS changes through its normal host-context

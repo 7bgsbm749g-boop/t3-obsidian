@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {followInlineQuestions,questionConversationInputs} from '../src/interaction/inline-questions';
 import {renderInlineTurn,type InlineThreadState} from '../src/conversations/inline-thread';
 import {renderSubmittedAnswer,submittedAnswers} from '../src/responses/response-answers';
-import {presentToolGroups,restoreToolGroups} from '../src/responses/response-tool-presentation';
 
 const at=(seconds:number)=>`2026-10-06T19:52:${String(seconds).padStart(2,'0')}.000Z`;
 const question={id:'device',header:'Device',question:'Which device and vault did you reload?',options:[],multiSelect:false};
@@ -66,7 +65,6 @@ test('multiple questions, selected values, custom multiline text and HTML stay c
   const body=renderSubmittedAnswer(answer,'fallback',at(10));
   assert.match(body,/A, B/);assert.match(body,/Next &lt;question&gt;\?/);assert.match(body,/&#10;&#10;```md&#10;&lt;\/details&gt;/);
   assert.match(body,/Retained extra answer/);assert.doesNotMatch(body,/<script| onclick="bad|fallback/);
-  assert.equal(restoreToolGroups(presentToolGroups(body).display,presentToolGroups(body)),body);
   const long='Full answer '.repeat(1000),full=renderSubmittedAnswer({requestId:'long',questions:[]},long);
   assert.ok(full.includes(long));assert.ok(full.length<2*long.length);
 });

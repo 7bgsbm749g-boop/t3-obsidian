@@ -1,7 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ImageResultStore,IMAGE_CACHE_MAX_ENTRIES} from '../src/responses/image-result-store';
-import {MAX_IMAGE_BYTES,imageResultKey,type ImageResultReference} from '../src/responses/image-results';
+import {ImageResultStore} from '../src/responses/image-result-store';
+import {CACHE_MAX_ENTRIES} from '../src/responses/html-result-store';
+import {MAX_IMAGE_BYTES} from '../src/notes/images';
+import {imageResultKey,type ImageResultReference} from '../src/responses/image-results';
 
 const reference:ImageResultReference={version:1,environmentId:'env',threadId:'thread',runId:'run',itemId:'tool',revision:'revision',source:{kind:'output',index:0,mimeType:'image/png'}};
 const png=Uint8Array.from([137,80,78,71,13,10,26,10,1]).buffer;
@@ -47,8 +49,8 @@ test('bad MIME, signatures, HTTP errors and oversized images are never cached',a
 });
 test('corrupt cache entries are rejected and cache eviction bounds retained images',async()=>{
  const f=fixture();await f.create().get(reference);const key=imageResultKey(reference);f.values.get(key).hash='corrupt';f.offline();await assert.rejects(f.create().get(reference));
- const g=fixture();const old=Array.from({length:IMAGE_CACHE_MAX_ENTRIES},(_,index)=>({key:index.toString(16).padStart(64,'0'),bytes:1}));g.values.set('index',old);g.values.set(old[0].key,{old:true});await g.create().get(reference);
- assert.equal(g.values.get('index').length,IMAGE_CACHE_MAX_ENTRIES);assert.equal(g.values.get(old[0].key),null);
+ const g=fixture();const old=Array.from({length:CACHE_MAX_ENTRIES},(_,index)=>({key:index.toString(16).padStart(64,'0'),bytes:1}));g.values.set('index',old);g.values.set(old[0].key,{old:true});await g.create().get(reference);
+ assert.equal(g.values.get('index').length,CACHE_MAX_ENTRIES);assert.equal(g.values.get(old[0].key),null);
 });
 test('dispose prevents downloads and late cache writes',async()=>{
  const f=fixture(),store=f.create();store.dispose();await assert.rejects(store.get(reference),/invalid/);assert.equal(f.downloads,0);
