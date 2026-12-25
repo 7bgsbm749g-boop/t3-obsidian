@@ -137,7 +137,7 @@ import {folderNotePath,type FolderNotesSettings} from '../projects/folder-note-a
 import {installFolderIndicators,type FolderIndicatorController} from '../projects/folder-indicator';
 import {observeDocumentChanges,PROGRESS_FOLD,isProgressFold} from '../ui/dom-changes';
 import {connectVaultRemote,loadVaultLocations,vaultIdentity,vaultRegistration,waitForVaultNote,type VaultLocation,type VaultRegistration} from '../connection/vault-connection';
-import {loadProjectCreationLocations,rememberProjectCreationLocation,projectCreationDefaults,workspaceParentPath,type ProjectCreationLocation} from '../projects/workspace-picker';
+import {loadProjectCreationLocations,rememberProjectCreationLocation,projectCreationDefaults,joinWorkspacePath,workspaceParentPath,type ProjectCreationLocation} from '../projects/workspace-picker';
 import {ProjectCreateModal,ProjectCreationCancelled,workspaceInsideVault,NEW_FOLDER_PROJECT,isNewProjectKey,newProjectKey,newProjectMachine,type ProjectLocation} from '../projects/project-create-ui';
 import {VaultSetupModal,VaultSetupCancelled,type VaultMachine} from '../connection/vault-setup-ui';
 import {threadIsActive,responseOwnsActiveTurn} from '../conversations/thread-target';
@@ -1156,8 +1156,7 @@ export default class SendToT3 extends Plugin {
         const remote=await connectVaultRemote(connection,await this.sessionFor(paired.id));
         try{
           if(!await remote.matches(root.workspaceRoot,`${this.app.vault.configDir}/plugins/${this.manifest?.id||'send-to-t3-code'}/data.json`,this.settings.vaultId))throw Error('The destination vault no longer matches the requested vault.');
-          const separator=root.workspaceRoot.includes('\\')&&!root.workspaceRoot.includes('/')?'\\':'/';
-          workspaceRoot=command.folderPath==='/'?root.workspaceRoot:root.workspaceRoot.replace(/[\\/]+$/,'')+separator+command.folderPath.replace(/\//g,separator);
+          workspaceRoot=command.folderPath==='/'?root.workspaceRoot:joinWorkspacePath(root.workspaceRoot,command.folderPath);
           if(!sameWorkspacePath((await remote.browse(workspaceRoot)).parentPath,workspaceRoot))throw Error('The folder has not reached the vault connection machine. Let Sync finish before retrying.');
         }finally{remote.close();}
       }
@@ -1292,8 +1291,7 @@ export default class SendToT3 extends Plugin {
   }
   private localVaultPath(path=''){
     const adapter=this.app.vault.adapter;if(Platform.isMobile||!(adapter instanceof FileSystemAdapter))return;
-    const root=adapter.getBasePath(),separator=root.includes('\\')&&!root.includes('/')?'\\':'/';
-    return root.replace(/[\\/]+$/,'')+(path?separator+path.replace(/[\\/]+/g,separator):'');
+    const root=adapter.getBasePath();return path?joinWorkspacePath(root,path):root.replace(/[\\/]+$/,'');
   }
   private noteContext(file:TFile):{path:string;absolutePath?:string} {
     const absolutePath=this.localVaultPath(file.path);return {path:file.path,...(absolutePath?{absolutePath}:{})};

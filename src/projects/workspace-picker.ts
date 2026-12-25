@@ -35,10 +35,13 @@ export function projectCreationDefaults(locations:ProjectCreationLocation[],mach
   return {machineId:machineId??machines[0]?.id??'',parentPath:'~'};
 }
 
+export function joinWorkspacePath(root:string,path:string):string {
+  const separator=root.includes('\\')&&!root.includes('/')?'\\':'/';
+  return root.replace(/[\\/]+$/,'')+separator+path.replace(/[\\/]+/g,separator);
+}
 export function workspaceChildPath(parentPath:string,name:string):string {
   if(!parentPath.trim()||parentPath==='~')throw Error('Browse to a parent folder first.');
   if(!name||name!==name.trim()||name==='.'||name==='..'||(/[\\/<>:"|?*]/.test(name)||hasControlCharacters(name,true))||/[. ]$/.test(name))throw Error('Enter a valid folder name without path separators.');
   if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name))throw Error('Choose a folder name that is not reserved by Windows.');
-  const separator=parentPath.includes('\\')&&!parentPath.includes('/')?'\\':'/';
-  return parentPath.replace(/[\\/]+$/,'')+separator+name;
+  return joinWorkspacePath(parentPath,name);
 }
