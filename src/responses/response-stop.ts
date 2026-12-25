@@ -91,7 +91,7 @@ export async function interruptStoppedResponse(accessFor:()=>Promise<ThreadAcces
         turn=latest.turns?.[turnId]??(latest.latestTurn?.turnId===turnId?latest.latestTurn:undefined);
         if(!turn||turn.state==='queued')throw Error('T3 did not confirm cancellation of the worktree continuation. Retry Stop.');
       }
-      if(turn&&['completed','interrupted','cancelled','error'].includes(turn.state)||state.checkpoints?.some(checkpoint=>checkpoint.turnId===turnId&&checkpoint.status==='ready'&&!!checkpoint.completedAt))return;
+      if(turn&&['completed','interrupted','cancelled','error'].includes(turn.state))return;
       if(turn?.state!=='running'&&state.session?.activeTurnId&&state.session.activeTurnId!==turnId)throw Error('The response turn is no longer active; its final state is waiting for confirmation.');
 
       const handedOff=Object.values(state.worktreeHandoffs??{}).some(handoff=>handoff.turnId===turnId);
@@ -101,7 +101,7 @@ export async function interruptStoppedResponse(accessFor:()=>Promise<ThreadAcces
         // outcome with a read; never replay the interrupt or touch a newer run.
         const latest=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:await readInlineSnapshot(access,threadId,projectId,{messageIds:messageId?[messageId]:[],turnIds:[turnId]})}).state;
         const finished=latest.turns?.[turnId]??(latest.latestTurn?.turnId===turnId?latest.latestTurn:undefined);
-        if(finished&&['completed','interrupted','cancelled','error'].includes(finished.state)||latest.checkpoints?.some(checkpoint=>checkpoint.turnId===turnId&&checkpoint.status==='ready'&&!!checkpoint.completedAt))return;
+        if(finished&&['completed','interrupted','cancelled','error'].includes(finished.state))return;
         throw error;
       }
     }finally{close('stop-complete');}

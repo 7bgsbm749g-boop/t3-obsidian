@@ -34,7 +34,7 @@ export function sidebarRunning(state:InlineThreadState){
  * response reservations, or stream registrations. */
 export class SidebarThreadTransport {
   constructor(private access:(environmentId:string)=>Promise<ThreadAccess>,private uuid:()=>string){}
-  private async use<T>(target:{environmentId:string},work:(access:ThreadAccess)=>Promise<T>):Promise<T>{const access=await this.access(target.environmentId);try{return await work(access);}finally{await access.close?.();}}
+  private async use<T>(target:{environmentId:string},work:(access:ThreadAccess)=>Promise<T>):Promise<T>{return work(await this.access(target.environmentId));}
   private async read(access:ThreadAccess,target:ThreadTarget){
     const snapshot=await readInlineSnapshot(access,target.threadId,target.projectId);
     if(snapshot.thread.archivedAt||snapshot.thread.deletedAt)throw Error('This thread is no longer available.');

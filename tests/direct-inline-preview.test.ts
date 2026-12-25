@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {DirectInlinePreview,type DirectInlineUpdate,type PreviewClock} from '../src/responses/direct-inline-preview';
 import type {ResponseRecord} from '../src/responses/response-record';
-import {readInlineSnapshot,type InlineHistoryTargets,type ThreadStreamCallbacks,type ThreadStreamItem,type watchThread} from '../src/conversations/thread-stream';
+import {readInlineSnapshot,type InlineHistoryTargets,type ThreadStreamCallbacks,type watchThread} from '../src/conversations/thread-stream';
+import type {ThreadStreamItem} from '../src/connection/thread-events';
 import {T3ResponseTooLargeError} from '../src/connection/t3-response-limits';
 import {normalizeV2StreamItem,normalizeV2Snapshot} from '../src/connection/orchestration-v2';
 import {handoffProjection,handoffSource,handoffRun,handoffMessage,handoffItem} from './fixtures/worktree-handoff';
@@ -242,13 +243,14 @@ test('a local source awaiting final save follows its exact late question answer 
 });
 test('live native question resolution produces a compact answer row and keeps it through subsequent stream text',()=>{
  const h=fixture();h.preview.tick(true);h.item(h.snapshot(2,'Before input.\n\n'));
- const event=(sequence:number,activity:any)=>h.item({kind:'event',event:{sequence,aggregateId:'thread',type:'thread.activity-appended',payload:{activity}}});
- event(3,{id:'question',kind:'user-input.requested',turnId:'turn',summary:'Question',createdAt:'2026-10-06T03:00:10Z',payload:{requestId:'request',questions:[{id:'device',header:'Device',question:'Which device and vault?',options:[]}]}});
+ const request=(sequence:number,change:any)=>h.item({kind:'event',event:{sequence,aggregateId:'thread',type:'v2.runtime-request.updated',payload:{id:'request',kind:'user_input',status:'pending',responseCapability:{type:'live'},...change}}});
+ h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'v2.turn-item.updated',payload:{id:'question',type:'user_input_request',runId:'turn',requestId:'request',ordinal:1,status:'pending',startedAt:'2026-10-06T03:00:10Z',questions:[{id:'device',header:'Device',question:'Which device and vault?',options:[]}]} as any}});
+ request(4,{});
  assert.match(h.updates.at(-1)!.body,/t3-question:/);
- event(4,{id:'resolved',kind:'user-input.resolved',turnId:'turn',summary:'Resolved',createdAt:'2026-10-06T03:00:20Z',payload:{requestId:'request',answers:{device:'laptop QLO2'}}});
+ request(5,{status:'resolved',resolvedAt:'2026-10-06T03:00:20Z',answers:{device:'laptop QLO2'}});
  h.clock.advance(1000);
  assert.match(h.updates.at(-1)!.body,/data-t3-answer-id="request"/);assert.doesNotMatch(h.updates.at(-1)!.body,/t3-question:/);
- h.event(5,'After input.');h.clock.advance(1000);
+ h.event(6,'After input.');h.clock.advance(1000);
  const body=h.updates.at(-1)!.body;
  assert.equal(body.match(/data-t3-answer-id="request"/g)?.length,1);
  assert.ok(body.indexOf('Before input.')<body.indexOf('data-t3-answer-id='));assert.ok(body.indexOf('data-t3-answer-id=')<body.indexOf('After input.'));
@@ -301,7 +303,7 @@ test('direct completion verifies canonical final prose instead of sealing a sess
  let release!:(value:any)=>void;const pending=new Promise(resolve=>{release=resolve;}),h=fixture(false,()=>pending);
  h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};
  h.preview.tick(true);const initial=h.snapshot() as any;initial.snapshot.thread.messages[1].streaming=false;h.item(initial);
- h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'thread.session-set',payload:{session:{status:'ready',activeTurnId:null}}}});
+ h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'thread.run-updated',payload:{id:'turn',ordinal:1,status:'completed',userMessageId:'prompt'}}});
  assert.equal(h.updates.at(-1)!.phase,'complete');assert.equal(h.updates.at(-1)!.completionVerified,false);
  const canonical=h.snapshot(4,'Actual final response') as any;canonical.snapshot.thread.messages[1].streaming=false;canonical.snapshot.thread.latestTurn.state='completed';canonical.snapshot.thread.latestTurn.assistantMessageId='answer';canonical.snapshot.thread.session={status:'ready',activeTurnId:null};release(canonical.snapshot);
  for(let n=0;n<5;n++)await new Promise(resolve=>setImmediate(resolve));
@@ -311,7 +313,7 @@ test('direct completion verifies canonical final prose instead of sealing a sess
 test('a streaming final message cannot be committed on session-ready and stale verification cannot finish after suspension',async()=>{
  let release!:(value:any)=>void;const pending=new Promise(resolve=>{release=resolve;}),h=fixture(false,()=>pending);
  h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};
- h.preview.tick(true);h.item(h.snapshot());h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'thread.session-set',payload:{session:{status:'ready',activeTurnId:null}}}});
+ h.preview.tick(true);h.item(h.snapshot());h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'thread.run-updated',payload:{id:'turn',ordinal:1,status:'completed',userMessageId:'prompt'}}});
  assert.equal(h.updates.at(-1)!.phase,'running');assert.equal(h.updates.at(-1)!.completionVerified,false);
  h.item({kind:'event',event:{sequence:4,aggregateId:'thread',type:'thread.message-sent',payload:{messageId:'answer',role:'assistant',turnId:'turn',text:'Final',streaming:false}}});
  const count=h.updates.length;h.preview.tick(false);const canonical=h.snapshot(5,'Late verification') as any;canonical.snapshot.thread.messages[1].streaming=false;canonical.snapshot.thread.latestTurn.state='completed';release(canonical.snapshot);
@@ -365,7 +367,7 @@ test('dense deltas advance the replay cursor immediately but display the full ac
   assert.equal(h.streams[0].cursor(),102);assert.equal(h.updates.length,6);
   assert.match(h.updates.at(-1)!.body,new RegExp('First paragraph'+'x'.repeat(100)));
   h.event(103,' pending');assert.equal(h.updates.length,6);
-  h.item({kind:'event',event:{sequence:104,type:'thread.session-set',payload:{session:{status:'ready',activeTurnId:null}}}});
+  h.item({kind:'event',event:{sequence:104,type:'thread.run-updated',payload:{id:'turn',ordinal:1,status:'completed',userMessageId:'prompt'}}});
   assert.equal(h.updates.length,7);assert.match(h.updates.at(-1)!.body,/pending/);
   h.clock.advance(1000);assert.equal(h.updates.length,7);h.preview.dispose();
 });

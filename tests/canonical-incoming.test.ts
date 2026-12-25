@@ -10,8 +10,7 @@ const state=():InlineThreadState=>({messages:[assistant('First.\n\nPartial')],ac
 const event=(s:InlineThreadState,n:number,type:string,payload:any)=>applyThreadItem(s,{kind:'event',event:{sequence:n,type,payload}}).state;
 
 test('external steer captures live paragraph boundary, structured context and exact binding through reload',()=>{
- let s=state();s=event(s,1,'thread.turn-start-requested',{messageId:'external',createdAt:at(10)});
- s=event(s,2,'thread.message-sent',{messageId:'external',role:'user',text:'Change direction',streaming:false,createdAt:at(10),context:sender});
+ let s=state();s=event(s,2,'thread.message-sent',{messageId:'external',role:'user',text:'Change direction',streaming:false,createdAt:at(10),context:sender});
  assert.deepEqual(s.messages.at(-1)?.context,sender);
  // Display the confirmed input immediately without inventing an execution binding.
  assert.equal(s.bindings?.external,undefined);assert.equal(observeIncoming(s,['turn']).length,1);
@@ -24,13 +23,13 @@ test('external steer captures live paragraph boundary, structured context and ex
  incoming=observeIncoming(event(s,3,'thread.message-sent',{messageId:'external',role:'user',text:'Change direction'}),['turn'],incoming);
  assert.equal(incoming.length,1);assert.equal(incoming[0].before[0].text,'First.\n\n');
  assert.deepEqual(steeringSegments([assistant('First.\n\nPartial finished.\n\nFinal.')],incoming).map(x=>x.text.trim()),['First.','Change direction','Partial finished.\n\nFinal.']);
- assert.doesNotMatch(renderInlineTurn(s,'turn','thread','running',true,undefined,{messages:s.messages.filter(m=>m.role==='assistant'),steering:incoming}),/Recovered/);
+ assert.doesNotMatch(renderInlineTurn(s,'turn','thread','running','keep',undefined,{messages:s.messages.filter(m=>m.role==='assistant'),steering:incoming}),/Recovered/);
 });
 
 test('recovered inputs show only their sender label and exclude unrelated later turns',()=>{
  const s=state();s.messages.push({id:'native',role:'user',turnId:'turn',text:'Native T3 input',streaming:false,createdAt:at(10)},{id:'other',role:'user',turnId:'later',text:'Unrelated input',streaming:false});
  const incoming=observeIncoming(s,['turn'],[],[],['primary']);assert.equal(incoming.length,1);assert.equal(incoming[0].label,'User');assert.equal(incoming[0].position,'recovered');
- const rendered=renderInlineTurn(s,'turn','thread','complete',true,undefined,{messages:[assistant('First.')],steering:incoming});
+ const rendered=renderInlineTurn(s,'turn','thread','complete','keep',undefined,{messages:[assistant('First.')],steering:incoming});
  assert.match(rendered,/\[!t3-steering\] User\n/);assert.doesNotMatch(rendered,/Recovered|approximate/);
  assert.equal(observeIncoming({...s,bindings:{native:{turnId:'later',kind:'explicit'}},messages:s.messages.map(m=>m.id==='native'?{...m,turnId:'later'}:m)},['turn'],incoming).length,0);
 });
@@ -97,11 +96,11 @@ test('plain prose, invalid or conflicting sender records stay neutral; titles ca
  assert.equal(incomingLabel(msg),'User');assert.equal(incomingLabel({...msg,context:{version:1,records:[{...sender.records[0],payload:{kind:'agent',title:'Imposter'}}]}}),'User');
  assert.equal(incomingLabel({...msg,context:{version:1,records:[sender.records[0],sender.records[0]]}}),'User');
  const incoming=observeIncoming({...state(),messages:[{...msg,context:{...sender,records:[{...sender.records[0],payload:{...sender.records[0].payload,title:'Bad\n> [!danger]'}}]}}]},['turn']);
- const rendered=renderInlineTurn(state(),'turn','thread','running',true,undefined,{messages:[],steering:incoming});assert.doesNotMatch(rendered,/\n> \[!danger\]/);
+ const rendered=renderInlineTurn(state(),'turn','thread','running','keep',undefined,{messages:[],steering:incoming});assert.doesNotMatch(rendered,/\n> \[!danger\]/);
  const native={...msg,createdBy:'agent',senderThreadId:sender.records[0].payload.threadId,senderThreadTitle:'Native\n> [!danger]',context:sender};
  assert.equal(incomingLabel(native),'Agent · Native\n> [!danger]');
  const nativeInput=observeIncoming({...state(),messages:[native]},['turn']);
- assert.doesNotMatch(renderInlineTurn(state(),'turn','thread','running',true,undefined,{messages:[],steering:nativeInput}),/\n> \[!danger\]/);
+ assert.doesNotMatch(renderInlineTurn(state(),'turn','thread','running','keep',undefined,{messages:[],steering:nativeInput}),/\n> \[!danger\]/);
 });
 
 test('recovery requires a dated canonical lifecycle before associating an unbound input',()=>{
@@ -116,7 +115,6 @@ test('installed detail feed omits starts but still displays canonical agent and 
  let s:InlineThreadState=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{thread:fixture.initial}}).state;
  let incoming:InlineSteering[]=[];
  for(const e of fixture.events){
-  assert.notEqual(e.type,'thread.turn-start-requested');
   s=event(s,e.sequence,e.type,e.payload);
   incoming=observeIncoming(s,[fixture.turnId],incoming,[],[fixture.primary]);
  }

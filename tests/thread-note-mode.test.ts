@@ -15,21 +15,19 @@ test('migration defaults to Free and mode projections preserve the complete grap
   const entries=[pair(),pair('A.md','two','2026-10-30T13:00:00.000Z'),pair('B.md','two','2026-10-30T14:00:00.000Z')],before=JSON.stringify(entries);
   assert.deepEqual(oneToOneNoteThreads(entries).map(entry=>[entry.notePath,entry.threadId]),[['B.md','two'],['A.md','one']]);
   assert.deepEqual(oneToOneNoteThreads([...entries].reverse()),oneToOneNoteThreads(entries));assert.equal(JSON.stringify(entries),before);
-  assert.doesNotThrow(()=>assertThreadNoteMode('free',entries,'A.md',target,['A.md','B.md']));
 });
 
 test('1:1 refuses thread changes, thread reuse, and source/destination splits; Free restores them',()=>{
   const entries=[pair()];
-  assert.doesNotThrow(()=>assertThreadNoteMode('one-to-one',entries,'A.md',target,['A.md']));
-  for(const mode of ['one-to-one','free'] as const)for(const [path,threadId,destinations] of [
+  assert.doesNotThrow(()=>assertThreadNoteMode(entries,'A.md',target,['A.md']));
+  for(const [path,threadId,destinations] of [
     ['A.md',undefined,[]],['A.md','two',[]],['B.md','one',['B.md']],['A.md','one',['B.md']],['A.md','one',['A.md','B.md']],
   ] as Array<[string,string|undefined,string[]]>){
-    const action=()=>assertThreadNoteMode(mode,entries,path,{...target,threadId},destinations);
-    if(mode==='free')assert.doesNotThrow(action);else assert.throws(action,/1:1 mode/);
+    assert.throws(()=>assertThreadNoteMode(entries,path,{...target,threadId},destinations),/1:1 mode/);
   }
-  assert.doesNotThrow(()=>assertThreadNoteMode('one-to-one',entries,'B.md',{...target,threadId:'two'},['B.md']));
-  assert.doesNotThrow(()=>assertThreadNoteMode('one-to-one',entries,'B.md',{...target,threadId:undefined}));
-  assert.doesNotThrow(()=>assertThreadNoteMode('one-to-one',entries,undefined,target));
+  assert.doesNotThrow(()=>assertThreadNoteMode(entries,'B.md',{...target,threadId:'two'},['B.md']));
+  assert.doesNotThrow(()=>assertThreadNoteMode(entries,'B.md',{...target,threadId:undefined}));
+  assert.doesNotThrow(()=>assertThreadNoteMode(entries,undefined,target));
 });
 
 test('pairs stay stable across equal timestamps, independent environments, moves, deletion, and stale replicas',()=>{
@@ -73,7 +71,7 @@ test('real Send, Ask, import, attachment and dispatch boundaries reject conflict
 test('legacy background streams wait in 1:1 and resume without destroying their history in Free',async()=>{
   const entries=[pair()],display:ThreadDisplay={...target,id:'10000000-0000-4000-8000-000000000000',scope:'thread',enabled:true,createdAt:pair().selectedAt,boundary:[],destinations:[{id:'a',path:'A.md'},{id:'b',path:'B.md'}],bindings:[]};
   let mode:'free'|'one-to-one'='one-to-one',reads=0;
-  const host:DisplayHost={validateRelation:async(source,paths)=>assertThreadNoteMode(mode,entries,undefined,source,paths),readThread:async()=>{reads++;return {historyComplete:true,messages:[],activities:[]};},validateDestination:async()=>{},responseBindings:async()=>[],prepareDisplay:async()=>{throw Error('no response');},attachDisplay:async()=>{},save:async()=>{}};
+  const host:DisplayHost={validateRelation:async(source,paths)=>{if(mode==='one-to-one')assertThreadNoteMode(entries,undefined,source,paths);},readThread:async()=>{reads++;return {historyComplete:true,messages:[],activities:[]};},validateDestination:async()=>{},responseBindings:async()=>[],prepareDisplay:async()=>{throw Error('no response');},attachDisplay:async()=>{},save:async()=>{}};
   const before=JSON.stringify(display);
   await assert.rejects(tickDisplay(display,host),/1:1 mode/);assert.equal(reads,0);assert.equal(JSON.stringify(display),before);
   await assert.rejects(displayCommand([], {version:1,id:display.id,kind:'stream-thread',scope:'thread',source:target,destinations:['B.md']},host,0),/1:1 mode/);

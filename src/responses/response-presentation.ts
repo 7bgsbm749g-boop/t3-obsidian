@@ -41,7 +41,7 @@ export function runTimer(timing:RunTiming):string {
 }
 export function completionTime(state:InlineThreadState,turnId:string):string {
   const turn=state.latestTurn?.turnId===turnId?state.latestTurn:state.turns?.[turnId];
-  const completedAt=turn?.completedAt??state.checkpoints?.find(item=>item.turnId===turnId&&item.status==='ready')?.completedAt;
+  const completedAt=turn?.completedAt;
   return completedAt&&Number.isFinite(Date.parse(completedAt))?completedAt:new Date().toISOString();
 }
 

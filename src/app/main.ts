@@ -24,7 +24,7 @@ import {connectAgentFiles,connectCommandFiles,connectDiagnosticFiles} from '../n
 import {CheckedNoteEdits,isNoteEditCommand,checkedStageDraft,checkMoveSource,type EditSnapshot} from '../notes/checked-note-edits';
 import {acquireT3UnaryRpc,connectT3Rpc,T3RpcError,T3UnaryRpcOwner,type T3Api} from '../connection/t3-rpc';
 import {ThreadDisplays,isThreadCommand,type ThreadDisplayResult} from '../conversations/thread-displays';
-import type {ThreadTarget as EventTarget} from '../conversations/thread-display';
+import type {ThreadTarget} from '../conversations/thread-display';
 import {readPrivateStorageRoute} from '../storage/private-storage';
 import {DesktopClientMaintenance} from './client-maintenance-desktop';
 import * as cmState from '@codemirror/state';
@@ -80,7 +80,7 @@ import {resolveJobOptions,type ResolvedJobOptions} from '../conversations/job-op
 import {intermediateMode,installResponsePresentation,finalAnswerFormat,type FinalAnswerFormat,type IntermediateMode} from '../responses/response-presentation';
 import {installActivityShine} from '../ui/activity-shine';
 import {activityLeafPath,decorateActivityTabs,decorateMobileActivityTabs,type ActivityLeaf} from '../ui/activity-titles';
-import {applyThreadItem,quoteResponse} from '../conversations/inline-thread';
+import {snapshotState,quoteResponse} from '../conversations/inline-thread';
 import {readInlineSnapshot,watchThread,type ThreadAccess} from '../conversations/thread-stream';
 import {isRecoveryCommand} from '../responses/recovery-command';
 import {abortableRead,requestAborted} from '../connection/t3-api';
@@ -836,7 +836,7 @@ export default class SendToT3 extends Plugin {
     this.app.workspace.onLayoutReady(()=>{
       if(this.stopped)return;
       this.refreshProjectsInBackground(true);
-      this.settlementEvents=new ThreadSettlementEvents(async job=>this.inlineThreadAccess(job.connection.environmentId??await this.localInlineEnvironment()),job=>this.monitorSettlement(job),()=>this.stopped||this.busy,error=>logFailure('thread.settlement.failed',error));
+      this.settlementEvents=new ThreadSettlementEvents(async job=>this.inlineThreadAccess(job.connection.environmentId??await this.localInlineEnvironment()),job=>this.monitorSettlement(job),()=>this.stopped||this.busy);
       this.syncSettlementEvents();void this.syncThreadVisibility(true);
       const recover=()=>{if(!this.stopped){this.commandRetries.clear();this.prepareConnectionRenewal();this.settlementEvents?.reconnect();void this.syncThreadVisibility(true);}};
       if(typeof document.addEventListener==='function')this.registerDomEvent(document,'visibilitychange',()=>{if(!document.hidden)recover();});
@@ -1074,10 +1074,10 @@ export default class SendToT3 extends Plugin {
     }catch{/* Notes, authentication, and Sync are retried on the next refresh. */}finally{this.refreshingQuestions=false;}
   }
 
-  private async eventThread(target:EventTarget){
+  private async eventThread(target:ThreadTarget){
     return (await this.eventThreadSnapshot(target)).thread;
   }
-  private async eventThreadSnapshot(target:EventTarget){
+  private async eventThreadSnapshot(target:ThreadTarget){
     const access=await this.inlineThreadAccess(target.environmentId);
     try{
       const snapshot=await readInlineSnapshot(access,target.threadId,target.projectId,undefined,true),thread=snapshot.thread;
@@ -1087,7 +1087,7 @@ export default class SendToT3 extends Plugin {
   }
 
 
-  private async displayResponseBindings(target:EventTarget){
+  private async displayResponseBindings(target:ThreadTarget){
     return responseBindingRequests(this.settings.responseBindings??{}).filter(request=>request.threadId===target.threadId&&request.projectId===target.projectId&&request.threadEnvironmentId===target.environmentId).map(request=>({
       id:request.id,path:request.notePath,messageIds:requestMessageIds(request),
       turnIds:[...(request.importTurn?[request.importTurn.turnId]:[]),...this.deviceInline?.cachedResponse(request.id)?.record.state?.turnIds??[]]
@@ -1209,7 +1209,6 @@ export default class SendToT3 extends Plugin {
     const folder=this.app.vault.getAbstractFileByPath(gesture.path);
     return folder instanceof TFolder?folder:file;
   }
-  paletteChatStatus(){return this.paletteChat?.status??'unavailable';}
   private inboxNotes(){
     const responses=this.deviceInline?.explorerResponses()??[],known=new Set(responses.map(response=>response.id));
     return inboxNotes(responseBindingRequests(this.settings.responseBindings??{}),[...responses,...(this.inlineChat?.explorerResponses()??[]).filter(response=>!known.has(response.id))],this.inboxIndicators,this.settings.noteInbox??{},this.settings.vaultId,path=>this.app.vault.getAbstractFileByPath(path) instanceof TFile);
@@ -1354,9 +1353,9 @@ export default class SendToT3 extends Plugin {
   private async assertNoteMode(notePath:string|undefined,target:ModeThread,destinations:string[]=[]){
     if(threadNoteMode(this.settings.threadNoteMode)!=='one-to-one')return;
     if(!target.environmentId&&!target.connectionId)target={...target,environmentId:await this.localInlineEnvironment()};
-    assertThreadNoteMode('one-to-one',this.modeRelations(!target.connectionId?target.environmentId:undefined),notePath,target,destinations);
+    assertThreadNoteMode(this.modeRelations(!target.connectionId?target.environmentId:undefined),notePath,target,destinations);
   }
-  private async confirmModeRelation(target:EventTarget,paths:string[]){
+  private async confirmModeRelation(target:ThreadTarget,paths:string[]){
     if(threadNoteMode(this.settings.threadNoteMode)!=='one-to-one'||!paths.length)return;
     await this.assertNoteMode(undefined,target,paths);
     if(paths.every(path=>this.noteThread(path)))return;
@@ -1379,7 +1378,7 @@ export default class SendToT3 extends Plugin {
     if(threadNoteMode(this.settings.threadNoteMode)!=='one-to-one')return threads;
     const connection=this.connection(project);
     if(!connection.environmentId&&!connection.connectionId)connection.environmentId=await this.localInlineEnvironment();
-    return threads.filter(thread=>{try{assertThreadNoteMode('one-to-one',this.modeRelations(),path,{...connection,projectId:project.id,threadId:thread.id});return true;}catch{return false;}});
+    return threads.filter(thread=>{try{assertThreadNoteMode(this.modeRelations(),path,{...connection,projectId:project.id,threadId:thread.id});return true;}catch{return false;}});
   }
   /** Retain provenance before native note IO. Publish it with the completion
    * receipt, or on the existing settings tick if that final write is refused. */
@@ -1461,7 +1460,7 @@ export default class SendToT3 extends Plugin {
         const staged=loadSmartSend({version:1,notes:this.smartData().notes});
         await readImportAccess(()=>this.inlineThreadAccess(source.environment),async access=>{
           const snapshot=await readInlineSnapshot(access,source.thread,source.project,undefined,true,false,undefined,signal);
-          const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
+          const state=snapshotState(snapshot);
           for(const message of state.messages){
             requestAborted(signal);
             if(message.role!=='assistant'||message.streaming||!message.text.trim())continue;
@@ -1807,7 +1806,7 @@ export default class SendToT3 extends Plugin {
       if(typeof turn?.messageId==='string'?turn.messageId!==messageId:!snapshot.thread.messages.some(message=>message.id===messageId&&message.role==='user'&&message.turnId===selected.turnId))throw Error('The selected run no longer belongs to this source prompt.');
     }finally{await access.close?.();}
     if(snapshot.thread.deletedAt||snapshot.thread.archivedAt)throw Error('This source thread is no longer available.');
-    const selectedState=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
+    const selectedState=snapshotState(snapshot);
     return {source,snapshot,...importHistoryState(index,selectedState,messageId),title:String(snapshot.thread.title??'T3 response').slice(0,200)};
   }
   /** Attach without sending input, then use the imported thread for later sends. */
@@ -1831,7 +1830,7 @@ export default class SendToT3 extends Plugin {
       const id=previous?.bindingId??importBindingId(history.source,messageId,notePath),host=await this.localResponseTarget({project,connection:this.connection(project)} as Request);
       const policy=resolveJobOptions(this.settings.inlineStreaming).inline;
       const prompt=history.state.messages.find(message=>message.id===messageId)!;
-      const request:ResponseRequest={version:4,id,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath,threadId,messageId,projectId:project.id,threadEnvironmentId:history.source.environmentId,createdAt:run.createdAt,threadTitle:history.title,independent:true,importTurn:run.turn,initialInput:isT3MessageId(messageId)?{messageId,text:prompt.text,label:incomingLabel(prompt)}:undefined,initialHash:initialRegion(id).bodyHash,keepIntermediate:policy.intermediateMode!=='remove',intermediateMode:policy.intermediateMode,finalAnswerFormat:policy.finalAnswerFormat};
+      const request:ResponseRequest={version:4,id,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath,threadId,messageId,projectId:project.id,threadEnvironmentId:history.source.environmentId,createdAt:run.createdAt,threadTitle:history.title,independent:true,importTurn:run.turn,initialInput:isT3MessageId(messageId)?{messageId,text:prompt.text,label:incomingLabel(prompt)}:undefined,initialHash:initialRegion(id).bodyHash,keepIntermediate:true,intermediateMode:policy.intermediateMode,finalAnswerFormat:policy.finalAnswerFormat};
       const io=deviceNoteIO(this.app),receipt=runImportReceipt({version:1,bindingId:id,...history.source,messageId,runId:run.turnId});
       const inserted=await editorStream(request,notePath,{...io,updateNote:(path,change,allowed)=>io.updateNote(path,current=>{const next=change(current);return findRunImport(next,history.source,messageId)?next:next+(next.endsWith('\n')?'':'\n')+receipt+'\n';},allowed)},()=>!this.stopped,id,insertion??undefined);
       await this.deviceInline.register(inserted,history.snapshot);
@@ -2549,7 +2548,7 @@ export default class SendToT3 extends Plugin {
       validateRelation:(target,paths)=>this.assertNoteMode(undefined,target,paths),confirmRelation:(target,paths)=>this.confirmModeRelation(target,paths),
       validateDestination:async path=>{const text=await deviceNoteIO(this.app).readNote(path);if(text===undefined)throw Error('Destination note unavailable.');endInsertionOffset(text);},
       responseBindings:target=>this.displayResponseBindings(target),
-      readThread:async target=>{const snapshot=await this.eventThreadSnapshot(target);return applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;},
+      readThread:async target=>snapshotState(await this.eventThreadSnapshot(target)),
       prepareDisplay:async(display,destination,input)=>{const host=await this.inlineHostTarget(),id=commandId(display.id,`response:${input.id}:${destination.id}`);return {localOnly:true,nativeProjection:true,responseContainer:true,destinationSection:destination.section,version:4,finalAnswerFormat:finalAnswerFormat(this.settings.inlineStreaming.finalAnswerFormat),independent:true,id,initialInput:{messageId:input.id,text:input.text,label:incomingLabel(input)},initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath:destination.path,threadId:display.threadId,messageId:input.id,projectId:display.projectId,threadEnvironmentId:display.environmentId,initialHash:initialRegion(id,{messageId:input.id,text:input.text,label:incomingLabel(input)},undefined,'collapse',{startedAt:input.createdAt??display.createdAt}).bodyHash,createdAt:input.createdAt??display.createdAt,keepIntermediate:true,intermediateMode:'collapse'};},
       attachDisplay:async(request,path)=>{
         if(this.stopped||!this.deviceInline)throw Error('The reply client is unavailable.');
@@ -3509,7 +3508,7 @@ export default class SendToT3 extends Plugin {
     const policy=request.jobOptions?.inline??resolveJobOptions(this.settings.inlineStreaming).inline;
     const io=deviceNoteIO(this.app),host=await this.localResponseTarget(request);
     for(const path of destinations){const document=await io.readNote(path);if(document===undefined)throw Error(`Destination note unavailable: ${path}`);if(insertion&&path===sourcePath&&!destinationSection)resolveCursorInsertion(document,insertion);else endInsertionOffset(document);}
-    const source:ResponseRequest={destinationSection,localOnly:true,nativeProjection:true,responseContainer:true,version:4,finalAnswerFormat:policy.finalAnswerFormat,independent:true,threadTitle:request.title,id:request.id,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath:destinations[0],threadId:request.threadId??commandId(request.id,'thread'),messageId:commandId(request.id,'message'),projectId:request.project.id,threadEnvironmentId:request.connection.environmentId??await this.localInlineEnvironment(),initialHash:initialRegion(request.id).bodyHash,createdAt:startedAt??new Date().toISOString(),keepIntermediate:policy.intermediateMode!=='remove',intermediateMode:policy.intermediateMode};
+    const source:ResponseRequest={destinationSection,localOnly:true,nativeProjection:true,responseContainer:true,version:4,finalAnswerFormat:policy.finalAnswerFormat,independent:true,threadTitle:request.title,id:request.id,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath:destinations[0],threadId:request.threadId??commandId(request.id,'thread'),messageId:commandId(request.id,'message'),projectId:request.project.id,threadEnvironmentId:request.connection.environmentId??await this.localInlineEnvironment(),initialHash:initialRegion(request.id).bodyHash,createdAt:startedAt??new Date().toISOString(),keepIntermediate:true,intermediateMode:policy.intermediateMode};
     request.inlineBindings=[];
     const fresh:string[]=[];
     for(const path of destinations)if(input===undefined||!await this.prepareNoteSteering(request,path,input,undefined,undefined,path===sourcePath?steeringSource:undefined))fresh.push(path);
@@ -3593,7 +3592,7 @@ export default class SendToT3 extends Plugin {
     const inlineJobId=request.inlineSteering?.jobId??request.inlineFollow?.jobId??(request.inlineHost||this.inlineChat?.find(request.id)?request.id:undefined);
     const inlineHost=request.inlineSteering?.host??request.inlineFollow?.host??request.inlineHost?.host;
     this.settings.settlementJobs.push({requestId:request.id,messageId:commandId(request.id,'message'),threadId,projectId:request.project.id,connection:{...request.connection},
-      ...(request.inlineHost?.localOnly?{inlineLocal:true as const,inlineNotePath:request.inlineHost.notePath}:{}),...(inlineJobId?{inlineJobId:request.inlineHost?.id??inlineJobId}:{}),...(request.inlineBindings?{inlineBindings:request.inlineBindings.map(binding=>({id:binding.id,host:binding.host,notePath:binding.notePath}))}:{}),...(inlineHost?{inlineHost,inlineVersion:(request.inlineHost?.version??2) as 1|2|3}:{})});
+      ...(request.inlineHost?.localOnly?{inlineLocal:true as const,inlineNotePath:request.inlineHost.notePath}:{}),...(inlineJobId?{inlineJobId:request.inlineHost?.id??inlineJobId}:{}),...(request.inlineBindings?{inlineBindings:request.inlineBindings.map(binding=>({id:binding.id,host:binding.host,notePath:binding.notePath}))}:{}),...(inlineHost?{inlineHost}:{})});
   }
   rememberStarted(request:Request,threadId:string) {
     if(request.smartSend){

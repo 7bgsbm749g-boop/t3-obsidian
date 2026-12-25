@@ -1,6 +1,6 @@
 import {readThreadList} from '../connection/wire-readers';
 import {abortableRead,requestAborted} from '../connection/t3-api';
-import {applyThreadItem,inlineTurnMessages,type InlineThreadState} from './inline-thread';
+import {snapshotState,inlineTurnMessages,type InlineThreadState} from './inline-thread';
 import {readInlineSnapshot,type ThreadAccess} from './thread-stream';
 import type {ThreadSnapshot} from '../connection/wire-types';
 import {availableImportRun,importRuns,importRunPreview,type ImportRun} from './run-import';
@@ -55,7 +55,7 @@ export async function readImportRuns(access:ThreadAccess,threadId:string,project
  const publish=progress?(snapshot:ThreadSnapshot)=>{
   requestAborted(signal);
   if(snapshot.thread.id!==threadId||snapshot.thread.projectId!==projectId)throw Error('Waiting for the requested T3 thread.');
-  const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
+  const state=snapshotState(snapshot);
   // The partial tail may expose exact recent roots whose persisted run state
   // is known. Missing older lifecycle evidence must wait for complete history.
   const runs=importRuns({...state,historyComplete:true}).filter(run=>availableImportRun(run)&&state.turns?.[run.turnId!]?.messageId===run.messageId&&(run.status==='Running'||inlineTurnMessages(state,run.turnId!).length>0));
@@ -64,7 +64,7 @@ export async function readImportRuns(access:ThreadAccess,threadId:string,project
   progress(runs);
  }:undefined;
  const snapshot=await readHistory(access,threadId,projectId,signal,true,undefined,publish);
- const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
+ const state=snapshotState(snapshot);
  const runs=importRuns(state).filter(availableImportRun).map(run=>{histories.set(run,{snapshot,state});return run;});
  if(identity&&revision&&access.api.importCacheIdentity===identity)indexes.remember(identity,threadId,projectId,revision,runs,snapshot);
  return runs;
@@ -86,7 +86,7 @@ export async function readImportRun(access:ThreadAccess,threadId:string,projectI
     messages:cached.snapshot.thread.messages.filter(message=>message.id===selected.messageId||answerIds!.has(message.id)),
     activities:cached.snapshot.thread.activities.filter(activity=>activity.turnId===runId)}}
   : await readHistory(access,threadId,projectId,signal,preview||firstPageOnly,preview||firstPageOnly?undefined:runId);
- let state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
+ let state=snapshotState(snapshot);
  // Older pages carry exact message/run bindings but may omit the recent-run
  // table entry. Preserve the lifecycle proved by the complete conversation;
  // the deliberately partial registration still cannot authorize a save.

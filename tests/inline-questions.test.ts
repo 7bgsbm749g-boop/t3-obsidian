@@ -56,10 +56,10 @@ test('a completed same-turn async answer repairs an old running checkpoint and s
   assert.equal(restarted.waiting,false);assert.equal(inlineQuestionPhase(state,'turn',restarted.follows),'complete');
 });
 
-test('same-turn answer recovery uses the source completion checkpoint while unrelated work is running',()=>{
+test('same-turn answer recovery uses the completed source turn while unrelated work is running',()=>{
   const state=steeredQuestion();
   state.latestTurn={turnId:'unrelated',state:'running'};state.session={status:'running',activeTurnId:'unrelated'};
-  state.checkpoints=[{turnId:'turn',status:'ready',checkpointRef:'refs/t3/checkpoints/thread/turn/1',assistantMessageId:'after',completedAt:at(30)}];
+  state.turns={turn:{turnId:'turn',state:'completed',requestedAt:at(0),completedAt:at(30),assistantMessageId:'after'}};
   const followed=followInlineQuestions(state,['turn']);
   assert.equal(followed.follows[0].replyTurnId,'turn');assert.deepEqual(followed.turnIds,['turn']);assert.equal(followed.waiting,false);
 });

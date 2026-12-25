@@ -5,7 +5,8 @@ import {applyThreadItem,inlineBindingCheckpoint,inlineTurnMessages,restoreInline
 import {followInlineQuestions,inlineQuestionPhase,questionConversationInputs} from '../interaction/inline-questions';
 import {mergeProse,observeIncoming,steeringBoundary} from '../conversations/inline-steering';
 import {completionTime,finalAnswerFormat,intermediateMode} from './response-presentation';
-import {watchThread,readInlineSnapshot,PendingThreadError,type ThreadAccess,type ThreadStreamItem,type ThreadWatch} from '../conversations/thread-stream';
+import {watchThread,readInlineSnapshot,PendingThreadError,type ThreadAccess,type ThreadWatch} from '../conversations/thread-stream';
+import type {ThreadStreamItem} from '../connection/thread-events';
 import {logEvent,logFailure,diagnosticEnabled} from '../app/diagnostics';
 import {streamMemory} from '../app/stream-memory-diagnostics';
 import {checkFinalResponse,finalResponseKey} from './final-response';
@@ -175,7 +176,7 @@ export class DirectInlinePreview {
     if(!bound&&turnForMessage(this.state,this.messageId()))this.recoveryVersion++;
     if(this.unsentMessageId&&turnForMessage(this.state,this.unsentMessageId))this.unsentMessageId=undefined;
     if(this.pendingDelivery&&turnForMessage(this.state,this.pendingDelivery))this.pendingDelivery=undefined;
-    this.schedule(urgent||item.kind==='event'&&((item.event?.type==='thread.run-updated'&&['completed','interrupted'].includes(item.event.payload?.status))||(item.event?.type==='thread.session-set'&&item.event.payload?.session?.status!=='running')||(item.event?.type==='thread.message-sent'&&item.event.payload?.streaming===false)));
+    this.schedule(urgent||item.kind==='event'&&((item.event?.type==='thread.run-updated'&&['completed','interrupted'].includes(item.event.payload?.status))||(item.event?.type==='thread.message-sent'&&item.event.payload?.streaming===false)));
   }
   private schedule(urgent=false){
     const elapsed=this.clock.now()-this.lastRender;

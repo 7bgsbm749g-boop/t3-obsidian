@@ -1,15 +1,16 @@
 import {errorText,isRecord,jsonClone} from '../shared/values';
+import type {ThreadStreamItem} from '../connection/thread-events';
 import {applyThreadItem,type InlineThreadState} from './inline-thread';
 import {turnsFor} from './inline-delegation';
 import {STREAM_COMMANDS,validateDisplayCommand,validateResponseReservation,displayCommand,tickDisplay,reserveThreadResponse,reservedResponseBindings,renameDisplays,renameResponseReservations,type ThreadTarget,type ThreadDisplay,type ThreadDisplayCommand,type ThreadResponseReservation,type ThreadResponseReservationCommand,type DisplayHost} from './thread-display';
 
 export type ThreadCommand=ThreadDisplayCommand|ThreadResponseReservationCommand;
-export interface ThreadDisplayResult {id:string;ok:boolean;display?:ThreadDisplay;displays?:ThreadDisplay[];subscriptionId?:string;monitoring?:boolean;error?:string}
+export interface ThreadDisplayResult {id:string;ok:boolean;display?:ThreadDisplay;displays?:ThreadDisplay[];subscriptionId?:string;monitoring?:boolean}
 interface State {version:1;displays:ThreadDisplay[];responseReservations:ThreadResponseReservation[];commands:Record<string,{input:string;result:ThreadDisplayResult}>}
 interface Host {
   load():Promise<unknown>;save(state:State):Promise<void>;now():number;
   displayHost:Omit<DisplayHost,'save'>;
-  watchThread?(target:ThreadTarget,item:(value:unknown)=>void,sequence:()=>number|undefined,reconnecting:()=>void):{stop():void};
+  watchThread(target:ThreadTarget,item:(value:ThreadStreamItem)=>void,sequence:()=>number|undefined,reconnecting:()=>void):{stop():void};
 }
 export function isThreadCommand(input:unknown):input is ThreadCommand{return isRecord(input)&&(input.kind==='reserve-thread-response'||(STREAM_COMMANDS as readonly string[]).includes(String(input.kind)));}
 export function validateThreadCommand(input:unknown):ThreadCommand{return isRecord(input)&&input.kind==='reserve-thread-response'?validateResponseReservation(input):validateDisplayCommand(input);}
@@ -17,7 +18,7 @@ export function validateThreadCommand(input:unknown):ThreadCommand{return isReco
 function compactObservedThread(state:InlineThreadState):InlineThreadState {
   if(state.protocolVersion!==2)return state;
   const {inputBoundaries:_boundaries,...rest}=state;
-  const lifecycle=new Set(['approval.requested','approval.resolved','user-input.requested','user-input.resolved','provider.turn.start.failed','runtime.error']);
+  const lifecycle=new Set(['approval.requested','approval.resolved','user-input.requested','user-input.resolved']);
   const controls=Object.fromEntries(Object.entries(state.v2Controls??{}).map(([id,c])=>[id,{id:c.id,ordinal:c.ordinal,type:c.type,requestId:c.requestId,runId:c.runId,status:c.status,startedAt:c.startedAt,updatedAt:c.updatedAt,completedAt:c.completedAt,responseMode:c.responseMode}]));
   const requests=Object.fromEntries(Object.entries(state.v2Requests??{}).map(([id,r])=>[id,{id:r.id,kind:r.kind,status:r.status,resolvedAt:r.resolvedAt,responseCapability:r.responseCapability?{type:r.responseCapability.type}:undefined,answers:r.answers?{}:undefined}]));
   return {...rest,messages:state.messages.filter(m=>m.role==='user'||m.role==='assistant').map(m=>m.role==='user'?{id:m.id,role:m.role,text:m.text,turnId:m.turnId,streaming:m.streaming,createdAt:m.createdAt,createdBy:m.createdBy,creationSource:m.creationSource,senderThreadId:m.senderThreadId,senderThreadTitle:m.senderThreadTitle,delegatedCompletion:m.delegatedCompletion}:{id:m.id,role:m.role,text:'',turnId:m.turnId,streaming:m.streaming,createdAt:m.createdAt}),
@@ -25,8 +26,6 @@ function compactObservedThread(state:InlineThreadState):InlineThreadState {
     ...(state.v2Controls?{v2Controls:controls}:{}),...(state.v2Requests?{v2Requests:requests}:{})};
 }
 
-/** Reply following only. No note/property/job subscriptions, notification
- * prompts, feedback suppression, filesystem host, or event-emission state. */
 export class ThreadDisplays {
   private state:State={version:1,displays:[],responseReservations:[],commands:{}};
   private serial:Promise<void>=Promise.resolve();private ticking?:Promise<void>;private stopped=false;
@@ -34,7 +33,6 @@ export class ThreadDisplays {
   private monitors=new Map<string,{stop():void}>();
   constructor(private host:Host){}
   get active(){return this.state.displays.some(display=>display.enabled&&!display.cancelled);}
-  get snapshot(){return jsonClone(this.state);}
   private key(target:ThreadTarget){return JSON.stringify([target.environmentId,target.projectId,target.threadId]);}
   private run<T>(action:()=>Promise<T>):Promise<T>{const work=this.serial.catch(()=>{}).then(async()=>{if(this.stopped)throw Error('Reply following is stopped.');try{return await action();}finally{this.syncMonitors();}});this.serial=work.then(()=>{},()=>{});return work;}
   private save(){return this.host.save(this.state);}
@@ -69,12 +67,11 @@ export class ThreadDisplays {
   tick(){if(this.ticking)return this.ticking;const work=this.run(async()=>{for(const display of this.state.displays.filter(value=>value.enabled&&!value.cancelled)){try{await tickDisplay(display,this.displayIO());if(display.error){delete display.error;await this.save();}}catch(error){const message=errorText(error);if(display.error!==message){display.error=message;await this.save();}}}});this.ticking=work;void work.finally(()=>{if(this.ticking===work)this.ticking=undefined;}).catch(()=>{});return work;}
   rename(before:string,after:string){return this.run(async()=>{renameDisplays(this.state.displays,before,after);renameResponseReservations(this.state.responseReservations,before,after);await this.save();});}
   private syncMonitors(){
-    if(this.stopped||!this.host.watchThread)return;
+    if(this.stopped)return;
     const targets=new Map(this.state.displays.filter(value=>value.enabled&&!value.cancelled).map(value=>[this.key(value),value]));
     for(const [key,monitor] of this.monitors)if(!targets.has(key)){monitor.stop();this.monitors.delete(key);this.threads.delete(key);}
     for(const [key,target] of targets)if(!this.monitors.has(key))this.monitors.set(key,this.host.watchThread(target,item=>{
-      if(!isRecord(item))return;
-      void this.run(async()=>{const previous:{state:InlineThreadState;canonicalUntil:number;sequence?:number}=this.threads.get(key)??{state:{messages:[],activities:[]},canonicalUntil:0};if(item.kind==='event'&&isRecord(item.event)&&typeof item.event.sequence==='number'&&item.event.sequence<=(previous.sequence??-1))return;
+      void this.run(async()=>{const previous:{state:InlineThreadState;canonicalUntil:number;sequence?:number}=this.threads.get(key)??{state:{messages:[],activities:[]},canonicalUntil:0};if(item.kind==='event'&&typeof item.event.sequence==='number'&&item.event.sequence<=(previous.sequence??-1))return;
         const next=applyThreadItem(previous.state,item),sequence=item.kind==='snapshot'&&previous.sequence!==undefined?previous.sequence:next.sequence??previous.sequence;
         this.threads.set(key,{state:compactObservedThread(next.state),sequence,canonicalUntil:previous.canonicalUntil});}).catch(()=>{});
     },()=>this.threads.get(key)?.sequence,()=>{const cached=this.threads.get(key);if(cached)cached.canonicalUntil=0;}));

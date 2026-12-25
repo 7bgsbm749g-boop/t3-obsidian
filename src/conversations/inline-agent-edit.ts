@@ -4,7 +4,8 @@ import type {Editor} from 'obsidian';
 import {errorText} from '../shared/values';
 import {responseIds} from '../responses/response-container';
 import {applyThreadItem,turnForMessage,turnPhase,type InlineThreadState} from './inline-thread';
-import type {ThreadStreamItem,ThreadWatch} from './thread-stream';
+import type {ThreadStreamItem} from '../connection/thread-events';
+import type {ThreadWatch} from './thread-stream';
 
 export interface ComposerActivity {status:string;lines:string[];running:boolean;requestKey?:string}
 

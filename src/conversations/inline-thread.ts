@@ -1,11 +1,11 @@
 import {readThreadStreamItem} from '../connection/thread-events';
 import {isRecord} from '../shared/values';
-import type {WireRuntimeRequest,WireTurnItem} from '../connection/wire-types';
+import type {ThreadSnapshot,WireRuntimeRequest,WireTurnItem} from '../connection/wire-types';
 import {escapeReplyHtml,markdownCodeRanges} from '../responses/reply-html';
 import {contentHash} from '../responses/completion';
 import {pendingQuestions,renderQuestion} from '../interaction/questions';
 import {interactiveApproval,pendingApprovals,renderApproval} from '../interaction/approvals';
-import {intermediateMode,runTimer,type IntermediateMode,type RunTiming,type FinalAnswerFormat} from '../responses/response-presentation';
+import {runTimer,type IntermediateMode,type RunTiming,type FinalAnswerFormat} from '../responses/response-presentation';
 import {completeBlocksEnd,selectionRange,steeringSegments,type InlineSteering} from './inline-steering';
 import {responseActivityLabel,responseActivityRow} from '../responses/response-activity';
 import {visibleInlineInput} from '../responses/input-presentation';
@@ -29,7 +29,7 @@ export interface InlineSubagent {childThreadId?:string|null;remoteChild?:unknown
 export interface InlineStartRequest {messageId:string;requestedAt:string;sequence:number;activeTurnId?:string;turnId?:string;failed?:boolean}
 interface InlineBinding {turnId:string;kind:'explicit'|'timestamp'|'start'|'steer';sequence?:number}
 export interface InlineBindingCheckpoint {failedContinuations?:Record<string,FailedContinuation>;worktreeSetup?:WorktreeSetup;protocolVersion?:2;bindings?:Record<string,InlineBinding>;starts?:Record<string,InlineStartRequest>;turns?:Record<string,InlineTurn>;subagents?:Record<string,InlineSubagent>;worktreeHandoffs?:Record<string,InlineWorktreeHandoff>;sequence?:number;inputBoundaries?:Record<string,InlineMessage[]>;inputTurns?:Record<string,string>;session?:{status:string;activeTurnId:string|null;lastError?:string|null};latestTurn?:InlineTurn;htmlResults?:InlineActivity[];imageResults?:InlineActivity[]}
-export interface InlineThreadState extends InlineBindingCheckpoint {modelSelection?:import('./model-defaults').ModelSelection;runtimeMode?:string;interactionMode?:'default'|'plan';title?:string;messages:InlineMessage[];activities:InlineActivity[];historyComplete?:boolean;legacyMessageIds?:string[];v2Requests?:Record<string,WireRuntimeRequest>;v2Controls?:Record<string,WireTurnItem>;checkpoints?:Array<{turnId:string;status:string;checkpointRef:string;assistantMessageId?:string|null;completedAt?:string}>}
+export interface InlineThreadState extends InlineBindingCheckpoint {modelSelection?:import('./model-defaults').ModelSelection;runtimeMode?:string;interactionMode?:'default'|'plan';title?:string;messages:InlineMessage[];activities:InlineActivity[];historyComplete?:boolean;legacyMessageIds?:string[];v2Requests?:Record<string,WireRuntimeRequest>;v2Controls?:Record<string,WireTurnItem>}
 
 export function selectionAnchor(document:string,text:string,start:number,end:number):SelectionAnchor {
   if(!text.trim()||document.slice(start,end)!==text)throw Error('The selected text changed. Select it again before asking T3.');
@@ -236,7 +236,7 @@ export function applyThreadItem(previous:InlineThreadState,input:unknown):{state
     const messages=legacyMessages({...state,messages:thread.messages.filter(validMessage),legacyMessageIds:thread.legacyMessageIds},turns,state.bindings);
     const currentActivities:InlineActivity[]=Array.isArray(thread.activities)?thread.activities.filter(validActivity):[];
     const activities=item.snapshot.page?.hasMore?[...state.activities.filter(activity=>['response.html','response.image'].includes(activity.kind)&&!resultActivitySuperseded(activity,currentActivities)),...currentActivities]:currentActivities;
-    return finish({...state,protocolVersion:thread.protocolVersion,legacyMessageIds:thread.legacyMessageIds,title:typeof thread.title==='string'?thread.title:state.title,messages,activities,session:thread.session??undefined,latestTurn,turns,subagents:{...state.subagents,...thread.subagents},worktreeHandoffs:mergeWorktreeHandoffs(state.worktreeHandoffs,thread.worktreeHandoffs),v2Requests:thread.v2Requests,v2Controls:thread.v2Controls,historyComplete:!item.snapshot.page?.hasMore,checkpoints:Array.isArray(thread.checkpoints)?thread.checkpoints:[]});
+    return finish({...state,protocolVersion:thread.protocolVersion,legacyMessageIds:thread.legacyMessageIds,title:typeof thread.title==='string'?thread.title:state.title,messages,activities,session:thread.session??undefined,latestTurn,turns,subagents:{...state.subagents,...thread.subagents},worktreeHandoffs:mergeWorktreeHandoffs(state.worktreeHandoffs,thread.worktreeHandoffs),v2Requests:thread.v2Requests,v2Controls:thread.v2Controls,historyComplete:!item.snapshot.page?.hasMore});
   }
   if(item.kind!=='event')return {state:previous};
   const event=item.event;
@@ -257,12 +257,6 @@ export function applyThreadItem(previous:InlineThreadState,input:unknown):{state
   }
   if(type==='v2.turn-item.updated'||type==='v2.runtime-request.updated'||type==='v2.subagent.updated')return finish(applyV2ControlEvent(state,event));
   if(type==='thread.metadata-updated'&&typeof p.title==='string')return finish({...state,title:p.title});
-  if(type==='thread.turn-start-requested'&&typeof p.messageId==='string'&&typeof p.createdAt==='string'){
-    const existing=state.starts?.[p.messageId];
-    if(existing)return finish(state);
-    const activeTurnId=state.session?.status==='running'?state.session.activeTurnId??undefined:undefined;
-    return finish({...state,starts:{...state.starts,[p.messageId]:{messageId:p.messageId,requestedAt:p.createdAt,sequence:event.sequence,activeTurnId}}});
-  }
   if(type==='thread.message-sent'&&typeof p.messageId==='string'&&typeof p.text==='string'&&typeof p.role==='string'){
     const old=state.messages.find(m=>m.id===p.messageId);
     const senderThreadId=p.senderThreadId!==undefined?p.senderThreadId:old?.senderThreadId;
@@ -289,46 +283,9 @@ export function applyThreadItem(previous:InlineThreadState,input:unknown):{state
     const inputTurns=p.role==='user'&&!old&&state.session?.status==='running'&&state.session.activeTurnId?{...state.inputTurns,[message.id]:state.session.activeTurnId}:state.inputTurns;
     return finish({...state,inputTurns,inputBoundaries,starts,latestTurn,messages:old?state.messages.map(m=>m.id===message.id?message:m):[...state.messages,message]});
   }
-  if(type==='thread.activity-appended'&&validActivity(p.activity)){
-    const activity=p.activity,activities=state.activities.some(a=>a.id===activity.id)?state.activities:[...state.activities,activity];
-    const starts={...state.starts},bindings={...state.bindings};
-    const failedId=activity.kind==='provider.turn.start.failed'?activity.payload?.requestId:undefined;
-    if(typeof failedId==='string'&&starts[failedId]){starts[failedId]={...starts[failedId],failed:true};delete bindings[failedId];}
-    return finish({...state,activities,starts,bindings});
-  }
-  if(type==='thread.session-set'&&p.session&&typeof p.session.status==='string'){
-    const session=p.session,starts={...state.starts},turns={...state.turns};
-    let latestTurn=state.latestTurn;
-    if(session.status==='running'&&typeof session.activeTurnId==='string'){
-      const id=session.activeTurnId,saved=turns[id]??(latestTurn?.turnId===id?latestTurn:undefined);
-      latestTurn={...saved,turnId:id,state:'running',completedAt:null};
-      const pending=Object.values(starts).filter(r=>!r.failed&&!r.turnId&&r.sequence<event.sequence);
-      // Multiple outstanding starts are ambiguous. An old active run cannot
-      // accept a new primary request just because a status event arrived late.
-      if(pending.length===1){
-        const request=pending[0],same=request.activeTurnId===id;
-        const newPrimary=!saved&&!request.activeTurnId;
-        const racedPrimary=!saved&&request.activeTurnId!==id&&state.session?.activeTurnId!==id;
-        if((same||newPrimary||racedPrimary)&&Date.parse(session.updatedAt??event.occurredAt??'')>=Date.parse(request.requestedAt)){
-          starts[request.messageId]={...request,turnId:id};
-          if(!same)latestTurn={...latestTurn,messageId:request.messageId,requestedAt:request.requestedAt};
-        }
-      }
-    }else if(latestTurn?.state==='running'&&['ready','stopped','interrupted','error'].includes(session.status)){
-      latestTurn={...latestTurn,state:session.status==='error'?'error':session.status==='interrupted'||session.status==='stopped'?'interrupted':'completed',completedAt:session.updatedAt??event.occurredAt};
-      // A start that never acquired a provider turn remains unavailable. Do
-      // not let a later unrelated session resurrect that interrupted request.
-      for(const [id,r] of Object.entries(starts))if(!r.turnId&&!r.activeTurnId)starts[id]={...r,failed:true};
-    }else if(['stopped','interrupted','error'].includes(session.status)){
-      for(const [id,r] of Object.entries(starts))if(!r.turnId)starts[id]={...r,failed:true};
-    }
-    if(state.latestTurn)turns[state.latestTurn.turnId]=state.latestTurn;
-    if(latestTurn)turns[latestTurn.turnId]=latestTurn;
-    return finish({...state,session,latestTurn,turns,starts});
-  }
-  if(type==='thread.turn-diff-completed'&&typeof p.turnId==='string')return finish({...state,checkpoints:[...(state.checkpoints??[]).filter(c=>c.turnId!==p.turnId),p]});
   return finish(state);
 }
+export function snapshotState(snapshot:ThreadSnapshot):InlineThreadState{return applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;}
 function validMessage(value:unknown):value is InlineMessage{return isRecord(value)&&typeof value.id==='string'&&typeof value.role==='string'&&typeof value.text==='string'&&typeof value.streaming==='boolean';}
 function validActivity(value:unknown):value is InlineActivity{return isRecord(value)&&typeof value.id==='string'&&typeof value.kind==='string'&&typeof value.summary==='string';}
 
@@ -467,13 +424,13 @@ function quoteStreamingResponse(text:string):string {
 /** Select the completed turn's prose consistently for rendering and assets. */
 export function inlineTurnMessages(state:InlineThreadState,turnId:string,keepIntermediate=false):InlineMessage[] {
   const messages=state.messages.filter(m=>m.turnId===turnId&&m.role==='assistant');
-  const finalId=state.latestTurn?.turnId===turnId?state.latestTurn.assistantMessageId:state.checkpoints?.find(c=>c.turnId===turnId&&c.checkpointRef?.startsWith('refs/t3/checkpoints/'))?.assistantMessageId??state.turns?.[turnId]?.assistantMessageId;
+  const finalId=state.latestTurn?.turnId===turnId?state.latestTurn.assistantMessageId:state.turns?.[turnId]?.assistantMessageId;
   let final=messages.find(m=>m.id===finalId)??messages.at(-1);
   // Some providers seal a checkpoint against the last commentary paragraph
   // just before delivering final prose. Arrival order cannot repair that ID:
   // use only finalized messages created strictly later and before completion.
   const turn=state.latestTurn?.turnId===turnId?state.latestTurn:state.turns?.[turnId];
-  const completed=Date.parse(turn?.completedAt??state.checkpoints?.find(c=>c.turnId===turnId&&c.status==='ready')?.completedAt??'');
+  const completed=Date.parse(turn?.completedAt??'');
   let latest=Date.parse(final?.createdAt??'');
   if(Number.isFinite(completed)&&Number.isFinite(latest))for(const message of messages){
     const created=Date.parse(message.createdAt??'');
@@ -497,10 +454,10 @@ export function rememberInlineTurns(state:InlineThreadState,turnIds:string[],sav
   return result;
 }
 
-export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:string,phase:'sending'|'importing'|'running'|'reconnecting'|'complete'|'interrupted'|'error'|'cancelled'='running',keepIntermediate:boolean|IntermediateMode=false,environmentId?:string,conversation?:{messages:InlineMessage[];steering:InlineSteering[];preserveHistory?:boolean},initialInput?:InitialInlineInput,threadTitle?:string,timing?:RunTiming,format:FinalAnswerFormat='formatted'):string {
+export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:string,phase:'sending'|'importing'|'running'|'reconnecting'|'complete'|'interrupted'|'error'|'cancelled'='running',mode:IntermediateMode='remove',environmentId?:string,conversation?:{messages:InlineMessage[];steering:InlineSteering[];preserveHistory?:boolean},initialInput?:InitialInlineInput,threadTitle?:string,timing?:RunTiming,format:FinalAnswerFormat='formatted'):string {
   // Transport retries keep the normal live display and its last known activity.
   if(phase==='reconnecting')phase='running';
-  const mode=intermediateMode(keepIntermediate),retain=mode!=='remove';
+  const retain=mode!=='remove';
   const pending=environmentId?pendingQuestions(state.activities).filter(request=>request.turnId===turnId||request.turnId===null||conversation?.messages.some(m=>m.turnId===request.turnId)):[];
   // Completion and final-message delivery can arrive separately. Keep terminal
   // controls terminal, but close history only after the final text is present.
@@ -628,19 +585,9 @@ export function turnPhase(state:InlineThreadState,turnId:string):'running'|'comp
   if(state.latestTurn?.turnId===turnId&&['completed','interrupted','error'].includes(state.latestTurn.state))return state.latestTurn.state==='completed'?'complete':state.latestTurn.state as 'interrupted'|'error';
   if(state.session?.activeTurnId===turnId)return 'running';
   const messages=state.messages.filter(m=>m.turnId===turnId&&m.role==='assistant');
-  // Real completion checkpoints survive later turns; provider-diff placeholders
-  // can be emitted mid-turn and are deliberately excluded. Checkpoints also
-  // preserve the final message ID when later messages arrived out of order.
-  const checkpoint=state.checkpoints?.find(c=>c.turnId===turnId&&c.checkpointRef?.startsWith('refs/t3/checkpoints/'));
-  if(checkpoint&&state.latestTurn?.turnId!==turnId){
-    if(checkpoint.status==='error')return 'error';
-    if(checkpoint.status==='missing')return 'interrupted';
-    if(checkpoint.status==='ready')return messages.length&&messages.every(m=>!m.streaming)&&messages.some(m=>m.id===checkpoint.assistantMessageId)?'complete':'running';
-  }
   const known=state.turns?.[turnId];
   if(known&&['completed','interrupted','error'].includes(known.state))return known.state==='completed'?'complete':known.state as 'interrupted'|'error';
-  // Projects outside Git have no completion checkpoints. In a complete
-  // canonical transcript, a newer user-anchored primary turn establishes a
+  // In a complete canonical transcript, a newer user-anchored primary turn establishes a
   // boundary: finalized prose entirely before it is no longer streaming.
   // Require timestamps and the actual newer prompt; partial windows, fan-out
   // turns, pending blocking questions and late/streaming messages cannot seal it.
@@ -649,10 +596,7 @@ export function turnPhase(state:InlineThreadState,turnId:string):'running'|'comp
     state.messages.some(m=>m.role==='user'&&m.createdAt===boundary)&&messages.length&&
     messages.every(m=>!m.streaming&&m.createdAt&&Date.parse(m.createdAt)<newer)&&
     !pendingQuestions(state.activities).some(q=>q.turnId===turnId&&q.responseMode!=='message')){
-    const lastMessage=Math.max(...messages.map(m=>Date.parse(m.createdAt!)));
-    const errors=state.activities.filter(a=>a.turnId===turnId&&a.kind==='runtime.error');
-    if(errors.some(a=>!a.createdAt))return 'running';
-    return errors.some(a=>Date.parse(a.createdAt!)>=lastMessage)?'error':'complete';
+    return 'complete';
   }
   // A newer session's error/ready status says nothing about this older turn.
   if(state.latestTurn&&state.latestTurn.turnId!==turnId)return 'running';

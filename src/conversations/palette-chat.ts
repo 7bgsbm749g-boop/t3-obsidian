@@ -3,7 +3,6 @@ import {isRecord,toError} from '../shared/values';
  * The core command palette has no public extension point. Keep its instance-only
  * integration here; a normal plugin command remains available if it changes.
  */
-type PaletteChatStatus = 'active' | 'unavailable' | 'incompatible' | 'disposed';
 
 interface PaletteChatOptions<Context = unknown> {
   pluginId?: string;
@@ -15,9 +14,8 @@ interface PaletteChatOptions<Context = unknown> {
 }
 
 export interface PaletteChatController {
-  readonly status: PaletteChatStatus;
   /** Reattach after the core plugin is enabled again or replaces its modal. */
-  reconcile(): PaletteChatStatus;
+  reconcile(): void;
   dispose(): void;
 }
 
@@ -54,13 +52,8 @@ export function installPaletteChat<Context = unknown>(
   onSubmit: (query: string, selectedText: string, showSelector:boolean, context:Context|undefined) => void | Promise<void>,
   options: PaletteChatOptions<Context> = {},
 ): PaletteChatController {
-  let status: PaletteChatStatus = 'unavailable';
   let disposed = false;
   let attached: { modal: PaletteModal; restore: () => void } | undefined;
-  const setStatus = (next: PaletteChatStatus) => {
-    status = next;
-    return next;
-  };
 
   function attach(modal: PaletteModal): () => void {
     let active = true;
@@ -80,7 +73,7 @@ export function installPaletteChat<Context = unknown>(
         const suggestions: unknown = originals.getSuggestions.apply(this, args);
         if (!active || this !== modal) return suggestions;
         // Current core versions return an array. Leave a changed contract alone.
-        if (!Array.isArray(suggestions)) { setStatus('incompatible'); return suggestions; }
+        if (!Array.isArray(suggestions)) return suggestions;
         if (typeof args[0] !== 'string') return suggestions as unknown[];
         const selection=source?.selection??'';
         const name=query.trim()
@@ -100,7 +93,7 @@ export function installPaletteChat<Context = unknown>(
         const row = args[0];
         if (!row || typeof row !== 'object' || !rows.has(row)) return originals.renderSuggestion.apply(this, args);
         const element = args[1] as HTMLElement;
-        element.classList.add('mod-complex', 'send-to-t3-palette-suggestion');
+        element.classList.add('mod-complex');
         const content = element.ownerDocument.win.createDiv();
         content.className = 'suggestion-content';
         const title = element.ownerDocument.win.createDiv();
@@ -169,27 +162,23 @@ export function installPaletteChat<Context = unknown>(
   }
 
   const controller: PaletteChatController = {
-    get status() { return status; },
     reconcile() {
-      if (disposed) return status;
+      if (disposed) return;
       let candidate: unknown;
       try { candidate = findModal(app); }
       catch { candidate = undefined; }
-      if (attached?.modal === candidate) return status;
+      if (attached?.modal === candidate) return;
       attached?.restore();
       attached = undefined;
-      if (!candidate) return setStatus('unavailable');
-      if (!compatible(candidate)) return setStatus('incompatible');
+      if (!compatible(candidate)) return;
       try { attached = { modal: candidate, restore: attach(candidate) }; }
-      catch { return setStatus('incompatible'); }
-      return setStatus('active');
+      catch { /* An incompatible palette keeps its own methods. */ }
     },
     dispose() {
       if (disposed) return;
       disposed = true;
       attached?.restore();
       attached = undefined;
-      setStatus('disposed');
     },
   };
   controller.reconcile();

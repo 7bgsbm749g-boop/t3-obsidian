@@ -2,9 +2,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {resolveJobOptions} from '../src/conversations/job-options';
 test('explicit false wins and legacy retention normalizes only new resolved jobs',()=>{
-  const defaults={enabled:true,keepIntermediate:true};
+  const defaults={enabled:true};
   assert.deepEqual(resolveJobOptions(defaults,{inline:{enabled:false}}),{version:1,inline:{enabled:false,intermediateMode:'collapse',finalAnswerFormat:'formatted'}});
-  assert.deepEqual(defaults,{enabled:true,keepIntermediate:true});
+  assert.deepEqual(defaults,{enabled:true});
 });
 
 test('model selections are frozen with the resolved job without mutating the composer draft',()=>{

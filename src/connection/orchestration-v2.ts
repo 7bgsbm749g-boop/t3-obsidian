@@ -11,6 +11,10 @@ import {subagentDisplayFields} from '../responses/response-subagents';
 
 export const T3_PROTOCOL_VERSION=2;
 export const T3_PROTOCOL_HEADER='x-t3-orchestration-protocol';
+export function socketUrl(origin:string,ticket:string):string{
+  const url=new URL('/ws',origin);url.protocol=url.protocol==='https:'?'wss:':'ws:';
+  url.searchParams.set('wsTicket',ticket);url.searchParams.set('orchestrationProtocol',String(T3_PROTOCOL_VERSION));return url.href;
+}
 const array=<T>(value:readonly T[]|null|undefined):T[]=>Array.isArray(value)?value as T[]:[];
 /** Restore the public dedupeBodies wire format before reducers see it. Only
  * equal bodies are omitted by T3; missing source records remain an error. */
@@ -151,8 +155,7 @@ export function normalizeV2Snapshot(input:unknown):unknown{
       session:sessionFor(running??current,p.thread.runtimeMode,failure?.message),
       hasPendingApprovals:pending.some(i=>i.type==='approval_request'),hasPendingUserInput:pending.some(i=>i.type==='user_input_request'),backgroundLiveness,
       v2Requests:requests,v2Controls:Object.fromEntries(controls.map(i=>[i.id,i])),
-      legacyMessageIds:p.thread.historyOrigin==='v1_import'?p.messages.filter(m=>m.runId===null).map(m=>m.id):[],
-      checkpoints:[]}};
+      legacyMessageIds:p.thread.historyOrigin==='v1_import'?p.messages.filter(m=>m.runId===null).map(m=>m.id):[]}};
 }
 
 /** Normalize only wire envelopes and full-value events. Keep server sequence

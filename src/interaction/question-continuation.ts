@@ -1,6 +1,6 @@
 import {commandId} from '../connection/direct';
 import type {StreamNoteIO} from '../responses/editor-stream';
-import {applyThreadItem,inlineBindingCheckpoint,turnForMessage} from '../conversations/inline-thread';
+import {snapshotState,inlineBindingCheckpoint,turnForMessage} from '../conversations/inline-thread';
 import {responseAnchor} from '../responses/native-response-projection';
 import {markdownCodeRanges} from '../responses/reply-html';
 import {lateQuestionAnswer} from './inline-questions';
@@ -39,7 +39,7 @@ export async function continueQuestionAnswer(target:QuestionTarget,follow:Questi
   let snapshot:Awaited<ReturnType<typeof readInlineSnapshot>>;
   try{snapshot=await readInlineSnapshot(access,target.threadId,undefined,{messageIds:[messageId,...related.map(binding=>binding.localMessageId??binding.messageId)],turnIds:request.turnId?[request.turnId]:[]});}finally{await access.close?.();}
   if(!io.allowed())return false;
-  const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
+  const state=snapshotState(snapshot);
   const reply=state.messages.find(message=>message.id===messageId&&message.role==='user');
   if(!reply)return false; // Acceptance can precede projection of the answer/run.
   const late=lateQuestionAnswer(state,request.turnId,reply);

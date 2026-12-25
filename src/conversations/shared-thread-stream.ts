@@ -30,7 +30,7 @@ function threadFingerprint(state:ReturnType<typeof replayState>){
 
 type Watch=typeof watchThread;
 type Reader={callbacks:ThreadStreamCallbacks;targets?:()=>InlineHistoryTargets;replay?:Parameters<Watch>[5];completed:boolean;priority:()=>number};
-type Source={acknowledgement?:string;key:string;threadId:string;access:Parameters<Watch>[1];readers:Set<Reader>;watch?:ReturnType<Watch>;snapshot?:ThreadStreamItem;events:ThreadStreamItem[];characters:number;comparison?:string;comparisonDirty?:boolean;slot?:()=>void;refresh?:Promise<void>;started:boolean;retry?:ReturnType<typeof scheduleTimeout>;attempt?:number;refreshAgain?:boolean;controller?:AbortController;freshAt:number;sequence:number;retryAt:number;readAt?:number;refreshWanted?:boolean;recovery?:boolean;fatal?:boolean};
+type Source={acknowledgement?:string;threadId:string;access:Parameters<Watch>[1];readers:Set<Reader>;watch?:ReturnType<Watch>;snapshot?:ThreadStreamItem;events:ThreadStreamItem[];characters:number;comparison?:string;comparisonDirty?:boolean;slot?:()=>void;refresh?:Promise<void>;started:boolean;retry?:ReturnType<typeof scheduleTimeout>;attempt?:number;refreshAgain?:boolean;controller?:AbortController;freshAt:number;sequence:number;retryAt:number;readAt?:number;refreshWanted?:boolean;recovery?:boolean;fatal?:boolean};
 
 /** One source connection per authenticated environment/project/thread. Each
  * consumer still owns its exact run binding, projection and final save. */
@@ -64,7 +64,7 @@ export class SharedThreadStreams {
     return (threadId,access,callbacks,_socket,targets,replay)=>{
       if(this.stopped)return {stop(){}};
       let source=this.sources.get(key);
-      if(!source){source={key,threadId,access,readers:new Set(),events:[],characters:0,started:false,freshAt:this.now(),sequence:0,retryAt:0};this.sources.set(key,source);}
+      if(!source){source={threadId,access,readers:new Set(),events:[],characters:0,started:false,freshAt:this.now(),sequence:0,retryAt:0};this.sources.set(key,source);}
       const current=source,reader:Reader={callbacks,targets,replay,completed,priority};current.readers.add(reader);this.memory('start',current);
       logEvent('response.source.readers',{threadId,sourceKey:key,readers:current.readers.size,sources:this.sources.size});
       if(current.started&&!current.watch&&!completed){current.slot?.();if(current.retry)cancelTimeout(current.retry);current.retry=undefined;current.started=false;}
@@ -177,10 +177,8 @@ export class SharedThreadStreams {
     const recovery=source.recovery;source.recovery=false;
     const controller=source.controller=new AbortController();
     const read=source.access().then(async access=>{
-      try{
-        if(controller.signal.aborted)throw Error('T3 response recovery read was cancelled.');
-        return await readInlineSnapshot({...access,api:(path,payload,options)=>access.api(path,payload,{...options,signal:controller.signal})},source.threadId,undefined,()=>this.targets(source));
-      }finally{await access.close?.();}
+      if(controller.signal.aborted)throw Error('T3 response recovery read was cancelled.');
+      return readInlineSnapshot({...access,api:(path,payload,options)=>access.api(path,payload,{...options,signal:controller.signal})},source.threadId,undefined,()=>this.targets(source));
     });
     const work=read.then(snapshot=>{
       if(controller.signal.aborted)throw Error('T3 response recovery read was cancelled.');

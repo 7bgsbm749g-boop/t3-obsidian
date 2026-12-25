@@ -4,15 +4,15 @@ import assert from 'node:assert/strict';
 import {contentHash} from '../src/responses/completion';
 import {activeInlineIds,applyThreadItem,endInsertionOffset,failedInlineIds,finalizeRegion,initialRegion,insertionOffset,inlineSteeringTarget,selectionOverlapsInlineResponse,regionBody,renderInlineTurn,replaceRegion,selectionAnchor,turnForMessage,turnPhase} from '../src/conversations/inline-thread';
 
-test('async-answer replay requires message-mode resolution and exact timestamp, and refuses competing starts',()=>{
+test('async-answer replay requires a message-mode resolution and its exact timestamp',()=>{
  const at='2026-10-03T14:40:50Z';
- for(const variant of ['native','mismatch','missing','competing']){
-  let state:any={messages:[],activities:[],session:{status:'ready',activeTurnId:null}};
-  if(variant!=='missing')state=applyThreadItem(state,{kind:'event',event:{sequence:1,type:'thread.activity-appended',payload:{activity:{id:'resolved',kind:'user-input.resolved',summary:'Resolved',turnId:'old',createdAt:variant==='mismatch'?'2026-10-03T14:40:49Z':at,payload:{requestId:'answer',responseMode:variant==='native'?'native':'message',answers:{choice:'Yes'}}}}}}).state;
+ for(const variant of ['exact','native','mismatch','missing']){
+  let state:any={messages:[],activities:[],session:{status:'running',activeTurnId:'source'}};
+  if(variant!=='missing')state.activities=[{id:'resolved',kind:'user-input.resolved',summary:'Resolved',turnId:'source',createdAt:variant==='mismatch'?'2026-10-03T14:40:49Z':at,payload:{requestId:'answer',responseMode:variant==='native'?'native':'message',answers:{choice:'Yes'}}}];
   state=applyThreadItem(state,{kind:'event',event:{sequence:2,type:'thread.message-sent',payload:{messageId:'async-answer:answer',role:'user',text:'Yes',createdAt:at}}}).state;
-  if(variant==='competing')state=applyThreadItem(state,{kind:'event',event:{sequence:3,type:'thread.turn-start-requested',payload:{messageId:'other',createdAt:at}}}).state;
-  state=applyThreadItem(state,{kind:'event',event:{sequence:4,type:'thread.session-set',payload:{session:{status:'running',activeTurnId:'newer',updatedAt:at}}}}).state;
   assert.equal(turnForMessage(state,'async-answer:answer'),undefined,variant);
+  state=applyThreadItem(state,{kind:'event',event:{sequence:3,type:'thread.message-sent',payload:{messageId:'after',role:'assistant',turnId:'source',text:'Continuing',createdAt:'2026-10-03T14:40:55Z'}}}).state;
+  assert.equal(turnForMessage(state,'async-answer:answer'),variant==='exact'?'source':undefined,variant);
  }
 });
 
@@ -105,11 +105,11 @@ test('stream deltas, final replacement, snapshots, status, and fence balancing r
   assert.match(renderInlineTurn(state,'turn','thread'),/stream-tail">Here is&#10;```ts&#10;const x = 1;<\/span>/);
   state=applyThreadItem(state,event(3,'Here is ```ts\nconst x = 2;\n```',false)).state;
   assert.equal(state.messages[0].text,'Here is ```ts\nconst x = 2;\n```');
-  state=applyThreadItem(state,{kind:'event',event:{sequence:4,type:'thread.activity-appended',payload:{activity:{id:'a1',kind:'approval.requested',summary:'Review the command',turnId:'turn',payload:{requestId:'approval'}}}}}).state;
+  state={...state,activities:[{id:'a1',kind:'approval.requested',summary:'Review the command',turnId:'turn',payload:{requestId:'approval'}}]};
   assert.match(renderInlineTurn(state,'turn','thread'),/Action needed in T3: Review the command/);
-  state=applyThreadItem(state,{kind:'event',event:{sequence:5,type:'thread.activity-appended',payload:{activity:{id:'a2',kind:'tool.started',summary:'Ran command started',turnId:'turn'}}}}).state;
+  state={...state,activities:[...state.activities,{id:'a2',kind:'tool.started',summary:'Ran command started',turnId:'turn'}]};
   assert.doesNotMatch(renderInlineTurn(state,'turn','thread'),/Ran command/);
-  state=applyThreadItem(state,{kind:'event',event:{sequence:6,type:'thread.session-set',payload:{session:{status:'ready',activeTurnId:null}}}}).state;
+  state=applyThreadItem(state,{kind:'event',event:{sequence:6,type:'thread.run-updated',payload:{id:'turn',ordinal:1,status:'completed'}}}).state;
   assert.equal(turnPhase(state,'turn'),'complete');
   assert.doesNotMatch(renderInlineTurn(state,'turn','thread','complete'),/Action needed/);
   const snapshot={kind:'snapshot',snapshot:{snapshotSequence:20,thread:{messages:[{id:'m1',role:'assistant',text:'Canonical answer',streaming:false,turnId:'turn'}],activities:[],latestTurn:{turnId:'turn',state:'completed'},session:{status:'ready',activeTurnId:null}}}};
@@ -170,13 +170,13 @@ test('completed turn keeps only its final message and separates the quote from t
   assert.doesNotMatch(updated,/>\s*\n<!-- t3-inline:end:final -->/);
 });
 
-test('live assistant events retain the final message ID through session updates',()=>{
+test('live assistant events retain the final message ID through run updates',()=>{
   const start={messages:[],activities:[],latestTurn:{turnId:'turn',state:'running',requestedAt:'now'}} as any;
   const message=applyThreadItem(start,{kind:'event',event:{sequence:1,type:'thread.message-sent',payload:{messageId:'final',role:'assistant',turnId:'turn',text:'Answer',streaming:false}}}).state;
-  const running=applyThreadItem(message,{kind:'event',event:{sequence:2,type:'thread.session-set',payload:{session:{status:'running',activeTurnId:'turn'}}}}).state;
+  const running=applyThreadItem(message,{kind:'event',event:{sequence:2,type:'thread.run-updated',payload:{id:'turn',ordinal:1,status:'running',requestedAt:'now'}}}).state;
   assert.equal(running.latestTurn?.assistantMessageId,'final');
   assert.equal(running.latestTurn?.requestedAt,'now');
-  const complete=applyThreadItem(running,{kind:'event',event:{sequence:3,type:'thread.session-set',payload:{session:{status:'ready',activeTurnId:null}}}}).state;
+  const complete=applyThreadItem(running,{kind:'event',event:{sequence:3,type:'thread.run-updated',payload:{id:'turn',ordinal:1,status:'completed',requestedAt:'now'}}}).state;
   assert.equal(renderInlineTurn(complete,'turn','thread','complete'),'> Answer\n');
 });
 
@@ -228,10 +228,10 @@ test('keeping intermediate responses retains only assistant prose for the select
     {id:'empty',role:'assistant',turnId:'turn',text:'',streaming:false},
     {id:'final',role:'assistant',turnId:'turn',text:'Final answer.',streaming:false},
   ],activities:[{id:'tool',kind:'tool.started',summary:'Tool details',turnId:'turn'}],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'final'}};
-  assert.equal(renderInlineTurn(state,'turn','thread','complete',true),'> I will inspect it.\n>\n> Final answer.\n');
-  assert.equal(renderInlineTurn(state,'turn','thread','complete',false),'> Final answer.\n');
+  assert.equal(renderInlineTurn(state,'turn','thread','complete','keep'),'> I will inspect it.\n>\n> Final answer.\n');
+  assert.equal(renderInlineTurn(state,'turn','thread','complete','remove'),'> Final answer.\n');
   assert.equal(renderInlineTurn(state,'turn','thread','complete'),'> Final answer.\n');
-  assert.equal(renderInlineTurn(state,'turn','thread','running',true),renderInlineTurn(state,'turn','thread','running',false));
+  assert.equal(renderInlineTurn(state,'turn','thread','running','keep'),renderInlineTurn(state,'turn','thread','running','remove'));
 });
 
 test('initial question stays first through streaming, final-only completion, errors and steering',()=>{
@@ -240,12 +240,12 @@ test('initial question stays first through streaming, final-only completion, err
   assert.deepEqual(activeInlineIds(initial.text),[id]);
   assert.deepEqual(failedInlineIds(initial.text),[],'quoted user text cannot impersonate status');
   const state={messages:[{id:'progress',role:'assistant' as const,text:'Progress.',turnId:'turn',streaming:false},{id:'final',role:'assistant' as const,text:'Final.',turnId:'turn',streaming:false}],activities:[],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'final'}};
-  const final=renderInlineTurn(state,'turn','thread','complete',false,undefined,undefined,input);
+  const final=renderInlineTurn(state,'turn','thread','complete','remove',undefined,undefined,input);
   assert.match(final,/^> \[!t3-steering\] You[\s\S]*> Final\./);
   assert.doesNotMatch(final,/Progress\.|T3 · Working/);
-  const error=renderInlineTurn(state,'turn','thread','error',false,undefined,undefined,input);
+  const error=renderInlineTurn(state,'turn','thread','error','remove',undefined,undefined,input);
   assert.deepEqual(failedInlineIds(initial.text.replace(regionBody(initial.text,id)!.body,error)),[id]);
-  const steered=renderInlineTurn(state,'turn','thread','complete',false,undefined,{messages:state.messages,steering:[{messageId:'steer',text:'More detail.',before:[state.messages[0]],confirmed:true}]},input);
+  const steered=renderInlineTurn(state,'turn','thread','complete','remove',undefined,{messages:state.messages,steering:[{messageId:'steer',text:'More detail.',before:[state.messages[0]],confirmed:true}]},input);
   assert.match(steered,/> Why\?[\s\S]*> Progress\.[\s\S]*> More detail\.[\s\S]*> Final\./);
 });
 
@@ -259,9 +259,9 @@ test('canonical thread names label active replies and disappear on completion',(
   assert.deepEqual(activeInlineIds(document),[id]);
   assert.equal(renderInlineTurn(state,'turn','thread','complete'),'');
   state.messages=[{id:'final',role:'assistant',text:'Final answer.',turnId:'turn',streaming:false}];
-  for(const keepIntermediate of [false,true]){
-    assert.equal(renderInlineTurn(state,'turn','thread','complete',keepIntermediate),'> Final answer.\n');
-    assert.equal(renderInlineTurn(state,'turn','thread','complete',keepIntermediate,undefined,undefined,{messageId:'question',text:'Question?'},'Prepared title'),'> [!t3-steering] You\n> Question?\n\n> Final answer.\n');
+  for(const mode of ['remove','keep'] as const){
+    assert.equal(renderInlineTurn(state,'turn','thread','complete',mode),'> Final answer.\n');
+    assert.equal(renderInlineTurn(state,'turn','thread','complete',mode,undefined,undefined,{messageId:'question',text:'Question?'},'Prepared title'),'> [!t3-steering] You\n> Question?\n\n> Final answer.\n');
   }
   const updated=applyThreadItem(state,{kind:'snapshot',snapshot:{thread:{title:'Beta',messages:[],activities:[]}}}).state;
   assert.match(renderInlineTurn(updated,'turn','thread'),/^\*\*Beta · Working/);

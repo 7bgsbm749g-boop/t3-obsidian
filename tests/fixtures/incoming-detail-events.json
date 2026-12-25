@@ -216,20 +216,16 @@
     },
     {
       "sequence": 167334,
-      "type": "thread.session-set",
+      "type": "thread.run-updated",
       "occurredAt": "2026-10-02T21:16:34.349Z",
       "payload": {
-        "threadId": "328f0359-9131-51eb-bf0e-caa958b1620b",
-        "session": {
-          "threadId": "328f0359-9131-51eb-bf0e-caa958b1620b",
-          "status": "ready",
-          "providerName": "codex",
-          "providerInstanceId": "codex",
-          "runtimeMode": "full-access",
-          "activeTurnId": null,
-          "lastError": null,
-          "updatedAt": "2026-10-02T21:16:34.349Z"
-        }
+        "id": "01a0fe77-e17b-7e22-80d5-e7b935e759ab",
+        "ordinal": 1,
+        "status": "completed",
+        "userMessageId": "5d5f33a6-9239-54c9-a05d-3209e4e599c0",
+        "requestedAt": "2026-10-02T21:14:24.326Z",
+        "startedAt": "2026-10-02T21:14:24.326Z",
+        "completedAt": "2026-10-02T21:16:34.349Z"
       }
     }
   ]

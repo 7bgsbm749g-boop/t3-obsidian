@@ -12,8 +12,8 @@ const user=(id:string,createdAt:string,turnId:string|null=null)=>({id,role:'user
 const output=(id:string,turnId:string,createdAt:string)=>({id,role:'assistant',text:id,streaming:false,turnId,createdAt});
 const snapshot=(state:InlineThreadState,sequence:number,thread:any)=>applyThreadItem(state,{kind:'snapshot',snapshot:{snapshotSequence:sequence,thread}}).state;
 
-test('observed null-ID prompt binds at the first provider session and streams/finalizes without a second prompt',()=>{
-  assert.equal(turnForMessage(replay(2),prompt),undefined,'request alone is not a provider turn');
+test('observed null-ID prompt binds at its first run and streams/finalizes without a second prompt',()=>{
+  assert.equal(turnForMessage(replay(1),prompt),undefined,'a message alone is not a run');
   const running=replay(4);
   assert.equal(turnForMessage(running,prompt),turn);
   assert.equal(running.latestTurn?.requestedAt,stamp);
@@ -54,38 +54,23 @@ test('a saved binding survives a cold reload after latestTurn advances and a rec
   assert.equal(state.turns?.[turn]?.requestedAt,stamp);
 });
 
-test('start-event-only evidence survives a checkpoint and later canonical provider metadata',()=>{
+test('queued-run evidence survives a checkpoint and later canonical provider metadata',()=>{
   const saved=inlineBindingCheckpoint(replay(2));
   const state=snapshot(restoreInlineBindings(empty(),saved),162100,{messages:[user(prompt,stamp),output('answer',turn,stamp)],latestTurn:{turnId:turn,state:'completed',requestedAt:stamp}});
   assert.equal(turnForMessage(state,prompt),turn);
 });
 
-test('interrupted or failed starts cannot borrow a later unrelated session',()=>{
-  let state=replay(2);
-  state=event(state,162082,'thread.session-set',{session:{status:'interrupted',activeTurnId:null,updatedAt:stamp}});
-  state=event(state,162083,'thread.session-set',{session:{status:'running',activeTurnId:'other',updatedAt:later}});
-  assert.equal(turnForMessage(state,prompt),undefined);
-  state=replay(2);
-  state=event(state,162082,'thread.activity-appended',{activity:{id:'failure',kind:'provider.turn.start.failed',summary:'Failed',turnId:null,payload:{requestId:prompt}}});
-  state=event(state,162083,'thread.session-set',{session:{status:'running',activeTurnId:'other',updatedAt:later}});
-  assert.equal(turnForMessage(state,prompt),undefined);
-});
-
-test('two pending starts and late output from a prior run do not supply a primary binding',()=>{
-  let state=replay(2);
-  state=event(state,162082,'thread.message-sent',{messageId:'next',role:'user',text:'Next',createdAt:later});
-  state=event(state,162083,'thread.turn-start-requested',{messageId:'next',createdAt:later});
-  state=event(state,162084,'thread.session-set',{session:{status:'running',activeTurnId:'other',updatedAt:later}});
-  assert.equal(turnForMessage(state,prompt),undefined);assert.equal(turnForMessage(state,'next'),undefined);
-  state=replay(2);
-  state=event(state,162082,'thread.session-set',{session:{status:'running',activeTurnId:'prior',updatedAt:'2026-10-02T17:55:17.000Z'}});
-  assert.equal(turnForMessage(state,prompt),undefined);
+test('a run of another message does not supply a binding for an earlier prompt',()=>{
+  let state=replay(1);
+  state=event(state,162081,'thread.message-sent',{messageId:'next',role:'user',text:'Next',createdAt:later});
+  state=event(state,162082,'thread.run-updated',{id:'other',ordinal:2,status:'running',userMessageId:'next',requestedAt:later});
+  assert.equal(turnForMessage(state,prompt),undefined);assert.equal(turnForMessage(state,'next'),'other');
 });
 
 test('ordinary mid-run request follows confirmed T3 delivery and subsequent existing-run output, including cold recovery',()=>{
   let state=replay(5);
   state=event(state,162086,'thread.message-sent',{messageId:'steer',role:'user',text:'Steer',createdAt:'2026-10-02T17:55:25.000Z'});
-  state=event(state,162087,'thread.turn-start-requested',{messageId:'steer',createdAt:'2026-10-02T17:55:25.000Z'});
+  state=restoreInlineBindings(state,{starts:{steer:{messageId:'steer',requestedAt:'2026-10-02T17:55:25.000Z',sequence:162087,activeTurnId:turn}}});
   assert.equal(turnForMessage(state,'steer'),undefined,'bare delivery waits for existing-run evidence');
   const saved=inlineBindingCheckpoint(state);
   state=event(state,162088,'thread.message-sent',{messageId:'late',role:'assistant',turnId:turn,text:'Old',streaming:false,createdAt:'2026-10-02T17:55:24.000Z'});
@@ -99,17 +84,16 @@ test('ordinary mid-run request follows confirmed T3 delivery and subsequent exis
 test('a completion-race request adopts its exact new primary, never the completed run',()=>{
   let state=replay(5);
   state=event(state,162086,'thread.message-sent',{messageId:'race',role:'user',text:'Race',createdAt:later});
-  state=event(state,162087,'thread.turn-start-requested',{messageId:'race',createdAt:later});
-  state=event(state,162088,'thread.session-set',{session:{status:'ready',activeTurnId:null,updatedAt:'2026-10-02T17:55:30.000Z'}});
+  state=event(state,162088,'thread.run-updated',{id:turn,ordinal:1,status:'completed',userMessageId:prompt,requestedAt:stamp,completedAt:'2026-10-02T17:55:30.000Z'});
   assert.equal(turnForMessage(state,'race'),undefined);
-  state=event(state,162089,'thread.session-set',{session:{status:'running',activeTurnId:'new',updatedAt:later}});
+  state=event(state,162089,'thread.run-updated',{id:'new',ordinal:2,status:'running',userMessageId:'race',requestedAt:later});
   assert.equal(turnForMessage(state,'race'),'new');assert.equal(state.latestTurn?.requestedAt,later);
 });
 
 test('a newer exact primary corrects a provisional same-run steering association',()=>{
   let state=replay(5);
   state=event(state,162086,'thread.message-sent',{messageId:'race',role:'user',text:'Race',createdAt:'2026-10-02T17:55:25.000Z'});
-  state=event(state,162087,'thread.turn-start-requested',{messageId:'race',createdAt:'2026-10-02T17:55:25.000Z'});
+  state=restoreInlineBindings(state,{starts:{race:{messageId:'race',requestedAt:'2026-10-02T17:55:25.000Z',sequence:162087,activeTurnId:turn}}});
   state=event(state,162088,'thread.message-sent',{messageId:'after',role:'assistant',turnId:turn,text:'After',streaming:false,createdAt:'2026-10-02T17:55:26.000Z'});
   assert.equal(turnForMessage(state,'race'),turn);
   state=snapshot(state,162100,{messages:[...state.messages,output('new answer','new','2026-10-02T17:55:27.000Z')],latestTurn:{turnId:'new',state:'running',requestedAt:'2026-10-02T17:55:25.000Z'},session:{status:'running',activeTurnId:'new'}});
