@@ -52,7 +52,7 @@ export class LocalResponseManager {
   private finalWaiters=new Map<Runtime,()=>void>();
   private noteVersions=new Map<string,number>();
   private noteWrites=new Map<string,Promise<unknown>>();
-  constructor(private actor:string,private vaultId:string,private io:DeviceResponseIO,private notes:LocalFinalNoteIO,private now=()=>Date.now(),private makePreview=(record:ResponseRecord,access:()=>ReturnType<DeviceResponseIO['access']>,receive:(update:DirectInlineUpdate)=>void,connection:(issue?:ResponseConnectionIssue)=>void)=>new DirectInlinePreview(record,access,receive,this.sources.forSource(JSON.stringify([record.request.threadEnvironmentId,record.request.projectId,record.request.threadId]),this.io.knownCompleted?.(record.request),()=>this.explicitMessages.get(record.request.id)===(record.request.localMessageId??record.request.messageId)?3:this.io.isVisible?.(record.request.notePath)?2:this.io.isOpen(record.request.notePath)?1:0),undefined,connection)){this.sources=io.threadSources??new SharedThreadStreams();this.stoppedIds=new Set(io.loadStops?.());}
+  constructor(private vaultId:string,private io:DeviceResponseIO,private notes:LocalFinalNoteIO,private now=()=>Date.now(),private makePreview=(record:ResponseRecord,access:()=>ReturnType<DeviceResponseIO['access']>,receive:(update:DirectInlineUpdate)=>void,connection:(issue?:ResponseConnectionIssue)=>void)=>new DirectInlinePreview(record,access,receive,this.sources.forSource(JSON.stringify([record.request.threadEnvironmentId,record.request.projectId,record.request.threadId]),this.io.knownCompleted?.(record.request),()=>this.explicitMessages.get(record.request.id)===(record.request.localMessageId??record.request.messageId)?3:this.io.isVisible?.(record.request.notePath)?2:this.io.isOpen(record.request.notePath)?1:0),undefined,connection)){this.sources=io.threadSources??new SharedThreadStreams();this.stoppedIds=new Set(io.loadStops?.());}
   record(id:string){return this.jobs.get(id)?.record;}
   private stored(){return this.io.localBindings?.()??[];}
   private range(document:string,id:string){return localResponseRange(document,id,this.stored());}
@@ -69,7 +69,7 @@ export class LocalResponseManager {
     const retained=this.jobs.get(request.id);
     if(retained?.done){if(localFinalIdentity(retained.request)===localFinalIdentity(request))return retained;retained.preview.dispose();this.jobs.delete(request.id);}
     const old=this.jobs.get(request.id);if(old){
-      old.preview.pendingSend?.(this.unsentMessages.get(request.id));
+      old.preview.pendingSend(this.unsentMessages.get(request.id));
       old.detached=false;
       if(JSON.stringify(compactResponseBinding(old.request))!==JSON.stringify(compactResponseBinding(request))){
         const changed=localFinalIdentity(old.request)!==localFinalIdentity(request);
@@ -97,7 +97,7 @@ export class LocalResponseManager {
         this.finish(runtime);
       }
     },issue=>{if(!this.closed&&!runtime.done&&!runtime.stopped)this.io.localConnection?.(request.id,issue);});
-    runtime.preview.pendingSend?.(this.unsentMessages.get(request.id));
+    runtime.preview.pendingSend(this.unsentMessages.get(request.id));
     this.jobs.set(request.id,runtime);
     if(diagnosticEnabled('response.recovery.adopted'))logEvent('response.recovery.adopted',{bindingId:request.id,noteAlias:contentHash(request.notePath),environmentId:request.threadEnvironmentId,projectId:request.projectId,threadId:request.threadId,messageId:request.localMessageId??request.messageId,open:this.io.isOpen(request.notePath)});
     void Promise.resolve(this.io.receiveCoordinated?.(record)).catch(()=>{});
@@ -115,7 +115,7 @@ export class LocalResponseManager {
       if(receipt&&!this.closed&&!runtime.stopped){this.explicitMessages.delete(request.id);runtime.done=true;runtime.saved=receipt.saved;runtime.preview.dispose();this.io.localCompleted?.(request.id,request.notePath);logEvent('response.recovery.retired',{bindingId:request.id,saved:receipt.saved});return;}
       if(!update||this.closed||runtime.done||runtime.stopped)return;
       if(!runtime.update){runtime.update={...update,request:runtime.record.request};runtime.record.state={...runtime.record.state!,...update.resume,body:update.body,bindingCheckpoint:update.checkpoint};runtime.preview.update(runtime.record);this.io.receiveDirect?.(runtime.update);}
-      runtime.preview.restore?.(update.resume);
+      runtime.preview.restore(update.resume);
     }).catch(()=>{}).finally(()=>{runtime.restoring=false;if(runtime.watchWanted)this.watch(runtime);this.finish(runtime);});
     return runtime;
   }
@@ -144,13 +144,13 @@ export class LocalResponseManager {
     }
     if(this.closed||this.stoppedIds.has(request.id))throw Error('This response was stopped before registration completed.');
     this.documents.set(request.notePath,[{document:after,bindings:localResponseBindings(after,this.stored()),references:new Map(responseIds(after).map(id=>[id,storedBindingIndex(this.stored()).get(id)]))}]);
-    const runtime=this.adopt(request);if(importedSnapshot)runtime.preview.seedImport?.(importedSnapshot);this.watch(runtime);this.sources.priorityChanged();
+    const runtime=this.adopt(request);if(importedSnapshot)runtime.preview.seedImport(importedSnapshot);this.watch(runtime);this.sources.priorityChanged();
     }catch(error){this.explicitMessages.delete(request.id);this.attempted(request.id);throw error;}finally{this.freshRegistrations.delete(request.id);}
   }
   attempted(id:string){
     this.unsentMessages.delete(id);
     const waiting=this.pendingThreadCreation.delete(id),runtime=this.jobs.get(id);
-    runtime?.preview.pendingSend?.();
+    runtime?.preview.pendingSend();
     if(waiting&&runtime&&runtime.watchWanted)this.watch(runtime);
   }
   delivered(id:string,delivery:InlineStartRequest){if(this.unsentMessages.get(id)===delivery.messageId)this.unsentMessages.delete(id);this.jobs.get(id)?.preview.delivery(delivery);}
@@ -487,7 +487,7 @@ export class LocalResponseManager {
     if(!validSteeringInput(input))throw Error('Invalid response steering input.');
     const existing=this.jobs.get(id)?.request.localSteering?.find(item=>item.messageId===input.messageId);
     if(existing){if(existing.text!==input.text||JSON.stringify([existing.selection,existing.selections,existing.sourceResponseId])!==JSON.stringify([input.selection,input.selections,input.sourceResponseId]))throw Error('This steering ID already belongs to another message.');return Promise.resolve();}
-    return this.changeBinding(id,request=>({...request,localSteering:[...request.localSteering??[],{...input,confirmed:false,before:this.jobs.get(id)?.preview.steeringProse?.()??[]}]}));
+    return this.changeBinding(id,request=>({...request,localSteering:[...request.localSteering??[],{...input,confirmed:false,before:this.jobs.get(id)?.preview.steeringProse()??[]}]}));
   }
   private async discardInput(id:string,change:(request:ResponseRequest)=>ResponseRequest){
     if(this.closed)throw Error('Failed send cleanup is waiting for Obsidian to reopen.');

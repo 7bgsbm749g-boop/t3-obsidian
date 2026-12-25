@@ -51,8 +51,8 @@ export class DeviceResponseManager {
   private local?:LocalResponseManager;
   private stopped=false;
   private stops:Set<string>;
-  constructor(readonly actor:string,private vaultId:string,private io:DeviceResponseIO){this.stops=new Set(io.loadStops?.());}
-  private manager(){if(!this.local){if(!this.io.localFinalNotes)throw Error('Local reply saving is unavailable.');this.local=new LocalResponseManager(this.actor,this.vaultId,this.io,this.io.localFinalNotes);}return this.local;}
+  constructor(private vaultId:string,private io:DeviceResponseIO){this.stops=new Set(io.loadStops?.());}
+  private manager(){if(!this.local){if(!this.io.localFinalNotes)throw Error('Local reply saving is unavailable.');this.local=new LocalResponseManager(this.vaultId,this.io,this.io.localFinalNotes);}return this.local;}
   register(request:ResponseRequest,importedSnapshot?:ThreadSnapshot,unsentMessageId?:string,freshIdentity=false,pendingThreadCreation=false){if(this.stopped||!request.localOnly)throw Error('Legacy reply creation was retired.');return this.manager().register(request,false,importedSnapshot,unsentMessageId,{freshIdentity,explicitSend:true,pendingThreadCreation});}
   attempted(id:string){this.local?.attempted(id);}
   accepted(id:string,messageId:string){this.local?.accepted(id,messageId);}

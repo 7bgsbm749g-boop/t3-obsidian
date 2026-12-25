@@ -99,7 +99,7 @@ test('an accepted answer remains recoverable through missing projection, reload,
 test('local final saving of the follow-up replaces the original container once',async()=>{
  const h=fixture(),callbacks=new Map<string,(update:DirectInlineUpdate)=>void>(),register=h.io.register;
  const managerIO:any={...h.io,localBindings:h.io.bindings,saveLocalBinding:register,openedNotes:()=>[...h.documents].map(([path,document])=>({path,document})),isOpen:()=>true};
- const manager=new LocalResponseManager(randomUUID(),'vault',managerIO,{read:h.io.readNote,compareAndSet:async(path,before,after,guard)=>{if(h.documents.get(path)!==before||guard?.()===false)return false;h.documents.set(path,after);return true;}},()=>0,(record,_access,receive)=>{callbacks.set(record.request.id,receive);return {tick(){},update(){},delivery(){},reconnect(){},suspend(){},dispose(){}} as any;});
+ const manager=new LocalResponseManager('vault',managerIO,{read:h.io.readNote,compareAndSet:async(path,before,after,guard)=>{if(h.documents.get(path)!==before||guard?.()===false)return false;h.documents.set(path,after);return true;}},()=>0,(record,_access,receive)=>{callbacks.set(record.request.id,receive);return {pendingSend(){},restore(){},tick(){},update(){},delivery(){},reconnect(){},suspend(){},dispose(){}} as any;});
  h.io.register=request=>manager.register(request);
  await continueQuestionAnswer(h.target,h.follow,h.io);const binding=h.registered[0];
  callbacks.get(binding.id)!({request:binding,messageId:binding.messageId,sequence:20,body:'New follow-up final.',turnId:'answer-run',phase:'complete',completionVerified:true});await drain();

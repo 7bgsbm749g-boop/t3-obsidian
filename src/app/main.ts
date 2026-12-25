@@ -594,7 +594,7 @@ export default class SendToT3 extends Plugin {
     } satisfies SidebarHost);
     this.sidebarThreads.install();
     }
-    this.deviceInline=new DeviceResponseManager(this.inlineActor,this.settings.vaultId,{
+    this.deviceInline=new DeviceResponseManager(this.settings.vaultId,{
       threadSources:this.conversationSources,
       ...deviceNoteIO(this.app),
       localFinalNotes:deviceFinalNoteIO(this.app,()=>!this.stopped),

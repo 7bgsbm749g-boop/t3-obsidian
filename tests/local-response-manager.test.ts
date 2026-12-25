@@ -28,7 +28,7 @@ function fixture(binding=request(),initial?:string,records:ResponseBindingData={
   };
   io.loadStops=()=>stops;
   const notes={read:async(_path?:string):Promise<string|undefined>=>document,missing:async(_path:string)=>false,compareAndSet:async(_path:string,before:string,after:string,guard?:()=>boolean,checkBinding?:()=>Promise<boolean>)=>{if(checkBinding&&!await checkBinding()||hold||document!==before||guard?.()===false)return false;document=after;writes++;return true;}};
-  const manager=new LocalResponseManager(randomUUID(),'vault',io,notes,()=>now,(record,_access,receive)=>{callbacks.set(record.request.id,receive);return {tick:()=>{},update:()=>{},delivery:()=>{},reconnect:()=>{},suspend:()=>{},dispose:()=>{}} as any;});
+  const manager=new LocalResponseManager('vault',io,notes,()=>now,(record,_access,receive)=>{callbacks.set(record.request.id,receive);return {pendingSend:()=>{},restore:()=>{},steeringProse:()=>[],tick:()=>{},update:()=>{},delivery:()=>{},reconnect:()=>{},suspend:()=>{},dispose:()=>{}} as any;});
   return {binding,manager,io,notes,records:()=>records,receiveRecords:(value:ResponseBindingData)=>records=value,callbacks,registered,errors,finished,read:()=>document,write:(text:string)=>document=text,open:(value:boolean)=>open=value,hold:(value:boolean)=>{hold=value;if(!value)manager.changed(binding.notePath);},advance:()=>now+=1100,writes:()=>writes,emit:(body='Final answer',verified=true,messageId=binding.messageId)=>callbacks.get(binding.id)!({request:binding,messageId,sequence:5,body,turnId:'exact-turn',phase:'complete',completionVerified:verified})};
 }
 const adopted=(h:ReturnType<typeof fixture>,id:string):ResponseRequest|undefined=>(h.manager as any).jobs.get(id)?.request;
@@ -175,7 +175,7 @@ test('an explicit reconnect restarts one shared source for all of its readers',a
   let starts=0,stops=0;
   const pool=new SharedThreadStreams(()=>{starts++;return {stop:()=>{stops++;}};});
   h.io.access=async()=>({origin:'https://synthetic.invalid',api:async()=>({thread:{id:first.threadId,projectId:first.projectId,messages:[]},snapshotSequence:1})});
-  const manager=new LocalResponseManager(randomUUID(),'vault',h.io,h.notes);(manager as any).sources=pool;
+  const manager=new LocalResponseManager('vault',h.io,h.notes);(manager as any).sources=pool;
   await manager.register(first);await manager.register(second);await drain();assert.equal(starts,1);assert.equal(pool.status().readers,2);
   manager.reconnect();await drain();assert.equal(stops,1);assert.equal(starts,2);assert.equal(pool.status().readers,2);
   manager.dispose();h.manager.dispose();
@@ -183,7 +183,7 @@ test('an explicit reconnect restarts one shared source for all of its readers',a
 test('reconnect waits for local retirement recovery before opening any source',async()=>{
   const h=fixture();let resolve!:(value:{saved:boolean})=>void,starts=0;
   h.io.loadLocalCompletion=()=>new Promise(done=>resolve=done);
-  const manager=new LocalResponseManager(randomUUID(),'vault',h.io,h.notes);
+  const manager=new LocalResponseManager('vault',h.io,h.notes);
   (manager as any).sources=new SharedThreadStreams(()=>{starts++;return {stop:()=>{}};});
   await manager.register(h.binding);manager.reconnect();await drain();assert.equal(starts,0);
   resolve({saved:true});await drain();assert.equal(starts,0);assert.equal(manager.status(h.binding.id)?.finalSaved,true);
@@ -196,7 +196,7 @@ test('note and sidebar readers share the supplied source without disposing each 
   h.io.threadSources=pool;h.io.access=async()=>({origin:'https://synthetic.invalid',api:async()=>({thread:{id:h.binding.threadId,projectId:h.binding.projectId,messages:[]},snapshotSequence:1})});
   const key=JSON.stringify([h.binding.threadEnvironmentId,h.binding.projectId,h.binding.threadId]);
   const sidebar=pool.forSource(key,false,()=>3)(h.binding.threadId,()=>h.io.access(),{item(){},reconnecting(){}});
-  const manager=new LocalResponseManager(randomUUID(),'vault',h.io,h.notes);
+  const manager=new LocalResponseManager('vault',h.io,h.notes);
   await manager.register(h.binding);await drain();assert.equal(starts,1);assert.equal(pool.status().readers,2);
   manager.dispose();assert.equal(stops,0);assert.equal(pool.status().readers,1);
   sidebar.stop();assert.equal(stops,1);assert.equal(pool.status().readers,0);pool.dispose();h.manager.dispose();
@@ -216,9 +216,9 @@ test('an imported answer seed waits for local recovery and reaches the first pre
   let restore!:(value:undefined)=>void;
   h.io.loadLocalCompletion=()=>new Promise(resolve=>restore=resolve);
   const snapshot={thread:{id:h.binding.threadId,projectId:h.binding.projectId,messages:[],activities:[]},snapshotSequence:1};
-  const manager=new LocalResponseManager('test','vault',h.io,h.notes,undefined,()=>({
+  const manager=new LocalResponseManager('vault',h.io,h.notes,undefined,()=>({
     seedImport:(value:unknown)=>{assert.equal(value,snapshot);events.push('seed');},tick:()=>events.push('tick'),
-    update:()=>{},delivery:()=>{},reconnect:()=>{},suspend:()=>{},dispose:()=>{},
+    pendingSend:()=>{},update:()=>{},delivery:()=>{},reconnect:()=>{},suspend:()=>{},dispose:()=>{},
   }) as any);
   await manager.register(h.binding,false,snapshot);assert.deepEqual(events,['seed']);
   restore(undefined);await drain();assert.deepEqual(events,['seed','tick']);manager.dispose();h.manager.dispose();
@@ -705,7 +705,7 @@ test('an immediate checked retry queued while the previous worker exits cannot b
 
 test('unsent evidence reaches adoption before a settings notification and is never persisted',async()=>{
  const h=fixture(),hints:Array<string|undefined>=[];let ticks=0,reconnects=0;
- const manager=new LocalResponseManager('test','vault',h.io,h.notes,undefined,()=>({
+ const manager=new LocalResponseManager('vault',h.io,h.notes,undefined,()=>({
   pendingSend:(id?:string)=>hints.push(id),tick:()=>{ticks++;},update:()=>{},delivery:()=>{},reconnect:()=>{reconnects++;},suspend:()=>{},dispose:()=>{},
  }) as any);
  const save=h.io.saveLocalBinding;h.io.saveLocalBinding=async(request:ResponseRequest)=>{await save(request);manager.resume();};
@@ -763,7 +763,7 @@ test('explicit priority survives Sending and unknown updates, then ends at the e
 test('saved or uncertain registrations never enable pending-creation suppression',async()=>{
  for(const unsent of [undefined,'wrong-message']){
   const h=fixture(),sending:string[]=[],hints:Array<string|undefined>=[];
-  const manager=new LocalResponseManager('test','vault',h.io,h.notes,undefined,()=>({
+  const manager=new LocalResponseManager('vault',h.io,h.notes,undefined,()=>({
    sending:(id:string)=>sending.push(id),pendingSend:(id?:string)=>hints.push(id),tick:()=>{},update:()=>{},delivery:()=>{},reconnect:()=>{},suspend:()=>{},dispose:()=>{},
   }) as any);
   try{
