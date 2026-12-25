@@ -7,8 +7,6 @@ import {pluginMarkupIn} from '../src/ui/dom-changes';
 class Element {
   attrs=new Map<string,string>();properties=new Map<string,string>();textContent='';isConnected=true;
   previousElementSibling:Element|null=null;
-  activityContainer=false;
-  closest(){return this.activityContainer?this:null;}
   style={setProperty:(key:string,value:string)=>this.properties.set(key,value),removeProperty:(key:string)=>this.properties.delete(key)};
   constructor(public tag='span',public timer=false){}
   matches(selector:string){return selector==='.send-to-t3-run-timer'?this.timer:selector.split(', ').includes(this.tag);}
@@ -36,26 +34,23 @@ test('shine pauses when offscreen, hidden or reduced, survives native reconcilia
   class Observer {constructor(callback:Function){mutate=callback;}observe(){}disconnect(){disconnected=true;}}
   class Intersection {constructor(callback:Function){intersect=callback;}observe(){}unobserve(){unobserved++;}disconnect(){}}
   globalThis.MutationObserver=Observer as any;
-  const label=new Element();label.setAttribute('data-t3-active-title','true');label.setAttribute('data-t3-circle','true');let targets=[label];
+  const label=new Element();label.setAttribute('data-t3-active-title','true');let targets=[label];
   const root={body:{},visibilityState:'visible',defaultView:{IntersectionObserver:Intersection,matchMedia:()=>motion},
     querySelectorAll:(selector:string)=>selector.includes('active-title')?targets:[],
     addEventListener:(name:string,fn:Function)=>events.set(name,fn),removeEventListener:(name:string)=>events.delete(name)};
   try{
     const dispose=installActivityShine(root as any);
-    assert.equal(label.hasAttribute('data-t3-circle'),false);
     const state=()=>label.properties.get('--send-to-t3-shine-state');
     assert.equal(state(),'paused');intersect([{target:label,isIntersecting:true}]);assert.equal(state(),'running');
     root.visibilityState='hidden';events.get('visibilitychange')!();assert.equal(state(),'paused');
     root.visibilityState='visible';events.get('visibilitychange')!();assert.equal(state(),'running');
     motion.matches=true;mediaEvents.get('change')!();assert.equal(state(),'paused');
     motion.matches=false;mediaEvents.get('change')!();assert.equal(state(),'running');
-    label.removeAttribute('data-t3-shine');label.setAttribute('data-t3-circle','true');label.properties.clear();mutate([{type:'attributes'}]);await Promise.resolve();
+    label.removeAttribute('data-t3-shine');label.properties.clear();mutate([{type:'attributes'}]);await Promise.resolve();
     assert.equal(label.getAttribute('data-t3-shine'),'true');assert.equal(state(),'running');
-    assert.equal(label.hasAttribute('data-t3-circle'),false);
     intersect([{target:label,isIntersecting:false}]);assert.equal(state(),'paused');
-    targets=[];mutate([{type:'childList',addedNodes:[],removedNodes:[{nodeType:1}]}]);await Promise.resolve();
+    targets=[];mutate([{type:'childList',target:root.body,addedNodes:[],removedNodes:[{nodeType:1}]}]);await Promise.resolve();
     assert.equal(label.hasAttribute('data-t3-shine'),false);assert.equal(state(),undefined);assert.equal(unobserved,1);
-    assert.equal(label.hasAttribute('data-t3-circle'),false);
     dispose();assert.equal(disconnected,true);assert.equal(events.size,0);assert.equal(mediaEvents.size,0);
   }finally{globalThis.MutationObserver=previous;}
 });
@@ -94,13 +89,12 @@ test('tool status and transient loading labels refresh shine without new loading
   const root=loadingDocument(),tool=root.getElementById('tool')!,notice=root.getElementById('notice')!,run=root.getElementById('run-status')!;
   const labels=['tool-label','notice','run-label'].map(id=>root.getElementById(id)!);
   Object.defineProperty(root,'visibilityState',{value:'visible'});
-  for(const label of labels)label.setAttribute('data-t3-circle','true');
   try{
     const dispose=installActivityShine(root);
     assert.ok(options?.attributeFilter?.includes('data-t3-tool-status'));
     assert.ok(options?.attributeFilter?.includes('data-status'));
     assert.ok(options?.attributeFilter?.includes('class'));
-    for(const label of labels){assert.equal(label.getAttribute('data-t3-shine'),'true');assert.equal(label.hasAttribute('data-t3-circle'),false);}
+    for(const label of labels)assert.equal(label.getAttribute('data-t3-shine'),'true');
     tool.setAttribute('data-t3-tool-status','completed');run.setAttribute('data-status','Completed');notice.classList.remove('send-to-t3-file-opening');
     mutate([{type:'attributes',target:tool,attributeName:'data-t3-tool-status'},{type:'attributes',target:run,attributeName:'data-status'},{type:'attributes',target:notice,attributeName:'class'}]);await Promise.resolve();
     assert.deepEqual([...activityShineTargets(root)].map(label=>label.id),['active-title']);

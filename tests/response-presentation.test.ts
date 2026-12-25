@@ -259,20 +259,22 @@ test('native fold transitions finish, hidden clones do not cause repeated clicks
   const {installResponsePresentation}=await import('../src/responses/response-presentation');
   const savedElement=(globalThis as any).Element,savedObserver=(globalThis as any).MutationObserver;
   let observed:(records:any[])=>void=()=>{},clicks=0;
-  const owner={};
+  const owner={},changed=(fold:any)=>observed([{type:'childList',target:fold,addedNodes:[fold.content],removedNodes:[]}]);
   class NativeElement {
     constructor(readonly fold?:any){}
     closest(selector:string){return selector==='.workspace-leaf-content'?owner:selector==='.callout-title'?this:selector==='.callout[data-callout="t3-progress"]'?this.fold:null;}
   }
   class NativeFold extends NativeElement {
-    collapsed=true;key='stable-response:0';heading:any;content:any;
-    classList={contains:()=>this.collapsed};
+    collapsed=true;key='stable-response:0';heading:any;content:any;isConnected=true;
+    classList={contains:(name:string)=>name==='callout'||name==='is-collapsed'&&this.collapsed};
+    getAttribute(name:string){return name==='data-callout'?'t3-progress':null;}
+    hasAttribute(){return false;}
     constructor(readonly hidden=false){super();this.content={nodeType:1};this.heading=new NativeElement(this);this.heading.setAttribute=()=>{};this.heading.click=()=>{
       clicks++;
       // Hidden source clones may have no native handler. A visible callout
       // changes class immediately and finishes its transition on a timer.
       if(!this.hidden){root.fire('click',{target:this.heading});this.collapsed=!this.collapsed;}
-      observed([{addedNodes:[this.content],removedNodes:[]}]);
+      changed(this);
     };}
     querySelector(selector:string){return selector==='.send-to-t3-fold-key'?{dataset:{t3Fold:this.key}}:this.heading;}
   }
@@ -289,14 +291,14 @@ test('native fold transitions finish, hidden clones do not cause repeated clicks
     // Its native click must not record or change the outer fold's choice.
     const nestedTitle=new NativeElement(visible);
     root.fire('click',{target:nestedTitle,preventDefault:()=>assert.fail('nested click intercepted'),stopImmediatePropagation:()=>assert.fail('nested click intercepted')});
-    const fresh=new NativeFold();root.folds=[fresh];observed([{addedNodes:[fresh.content],removedNodes:[]}]);
+    const fresh=new NativeFold();root.folds=[fresh];changed(fresh);
     await new Promise(resolve=>setTimeout(resolve,20));
     assert.equal(fresh.collapsed,false,'replacement retains the explicit expansion');assert.equal(clicks,2,'restoration runs once despite transition mutations');
-    fresh.key='stable-response:0:complete';observed([{addedNodes:[fresh.content],removedNodes:[]}]);
+    fresh.key='stable-response:0:complete';changed(fresh);
     await new Promise(resolve=>setTimeout(resolve,20));
     assert.equal(fresh.collapsed,true,'completion closes a retained native callout');
     fresh.heading.click();await new Promise(resolve=>setTimeout(resolve,20));
-    const completed=new NativeFold();completed.key=fresh.key;root.folds=[completed];observed([{addedNodes:[completed.content],removedNodes:[]}]);
+    const completed=new NativeFold();completed.key=fresh.key;root.folds=[completed];changed(completed);
     await new Promise(resolve=>setTimeout(resolve,20));
     assert.equal(completed.collapsed,false,'manual reopening after completion survives rerenders');
   }finally{dispose();(globalThis as any).Element=savedElement;(globalThis as any).MutationObserver=savedObserver;}

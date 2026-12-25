@@ -473,7 +473,7 @@ export default class SendToT3 extends Plugin {
       };
       const closedHistory='details.send-to-t3-response-history[data-t3-tool-ref]:not([open])';
       const isClosedHistory=(element:Element)=>element.tagName==='DETAILS'&&element.classList.contains('send-to-t3-response-history')&&element.hasAttribute('data-t3-tool-ref')&&!element.hasAttribute('open');
-      const openHistories=(candidates:Iterable<HTMLDetailsElement>=Array.from(root.querySelectorAll<HTMLDetailsElement>(closedHistory)))=>{
+      const openHistories=(candidates:Iterable<HTMLDetailsElement>)=>{
         if(this.stopped)return;
         for(const details of candidates){
           const fold=details.closest('.callout[data-callout="t3-progress"]');if(fold&&!fold.classList.contains('is-collapsed'))details.open=true;
@@ -483,9 +483,8 @@ export default class SendToT3 extends Plugin {
       const stopChanges=observeDocumentChanges(root,batch=>{
         if(batch.removed)for(const [details,rendering] of this.toolRenderings)if(!details.isConnected){rendering.dispose();this.removeChild(rendering.child);this.toolRenderings.delete(details);}
         // Only newly mounted histories and expanded progress folds can open.
-        if(batch.opaque){openHistories();return;}
         const expanded=new Set<Element>();
-        for(const {target} of batch.attributes()){const fold=target as Element;if(fold.classList&&isProgressFold(fold)&&!fold.classList.contains('is-collapsed'))expanded.add(fold);}
+        for(const {target} of batch.attributes()){const fold=target as Element;if(isProgressFold(fold)&&!fold.classList.contains('is-collapsed'))expanded.add(fold);}
         const candidates=new Set<HTMLDetailsElement>(batch.within(isClosedHistory) as HTMLDetailsElement[]);
         for(const fold of expanded)for(const details of Array.from(fold.querySelectorAll<HTMLDetailsElement>(closedHistory)))candidates.add(details);
         if(candidates.size)openHistories(candidates);
@@ -716,7 +715,7 @@ export default class SendToT3 extends Plugin {
     let dismissalRevision=this.questions.dismissalRevision;
     this.questions.subscribe(()=>{if(dismissalRevision===this.questions!.dismissalRevision)return;dismissalRevision=this.questions!.dismissalRevision;void this.cleanDismissedQuestions();});
     if(typeof MutationObserver!=='undefined')this.register(watchWorkspaceDocuments(this.app,root=>installQuestionLinks(root,this.questions!,(target,button)=>{const view=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.containerEl.contains(button));this.openQuestion(target,view?.file?.path);})));
-    if(typeof window!=='undefined'&&typeof window.addEventListener==='function')this.registerDomEvent(window,'pagehide',()=>{try{this.questions?.flushDrafts();}catch(error){logFailure('question.draft.flush',error);}});
+    if(typeof window!=='undefined'&&typeof window.addEventListener==='function')this.registerDomEvent(window,'pagehide',()=>{try{this.questions?.flushDrafts();}catch{/* The page can close without this save. */}});
     if(typeof this.registerEditorExtension==='function'){this.registerEditorExtension(hiddenInlineMarkerExtension());this.registerEditorExtension(questionEditorExtension(this.questions,(target,path)=>this.openQuestion(target,path)));this.registerEditorExtension(approvalEditorExtension(this.approvals));}
     if(typeof this.registerMarkdownPostProcessor==='function')this.registerMarkdownPostProcessor((element,ctx)=>{
       hideResponseContainerBoundaries(element,ctx);

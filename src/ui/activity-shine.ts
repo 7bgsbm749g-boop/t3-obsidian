@@ -32,7 +32,7 @@ export function activityShineTargetsAmong(elements:Iterable<Element>):Set<HTMLEl
 }
 
 /** Whether a connected element is still a shine target in place. */
-export function isActivityShineTarget(element:HTMLElement):boolean {
+function isActivityShineTarget(element:HTMLElement):boolean {
   if(element.matches(SHINE_SELECTOR))return true;
   let next=element.nextElementSibling;
   while(next?.matches('.send-to-t3-run-timer'))next=next.nextElementSibling;
@@ -52,7 +52,7 @@ export function installActivityShine(root:Document):()=>void {
       watched.set(entry.target as HTMLElement,entry.isIntersecting);update(entry.target as HTMLElement);
     }
   }):undefined;
-  const clear=(element:HTMLElement)=>{intersection?.unobserve(element);element.removeAttribute('data-t3-shine');element.removeAttribute('data-t3-circle');element.style.removeProperty('--send-to-t3-shine-state');watched.delete(element);};
+  const clear=(element:HTMLElement)=>{intersection?.unobserve(element);element.removeAttribute('data-t3-shine');element.style.removeProperty('--send-to-t3-shine-state');watched.delete(element);};
   // Added subtrees can only add targets. A removal can end a current target,
   // so it rechecks those; attribute changes rescan the document.
   let full=true,recheck=false;const scoped=new Set<Element>();
@@ -70,15 +70,13 @@ export function installActivityShine(root:Document):()=>void {
     for(const element of targets){
       if(!watched.has(element)){watched.set(element,!intersection);intersection?.observe(element);}
       if(element.getAttribute('data-t3-shine')!=='true')element.setAttribute('data-t3-shine','true');
-      // Discard decoration left by older clients; loading is text-only now.
-      element.removeAttribute('data-t3-circle');
       update(element);
     }
   };
   const schedule=(everything=true)=>{if(everything)full=true;if(!queued&&!disposed){queued=true;queueMicrotask(refresh);}};
   const changed=(batch:DomBatch)=>{
-    const attributes=batch.attributes().some(record=>{const target=record.target as Element;return record.attributeName!=='class'||!!target.classList?.contains('send-to-t3-file-opening')||!!target.hasAttribute?.('data-t3-shine');});
-    if(attributes||batch.opaque){schedule();return;}
+    const attributes=batch.attributes().some(record=>{const target=record.target as Element;return record.attributeName!=='class'||target.classList.contains('send-to-t3-file-opening')||target.hasAttribute('data-t3-shine');});
+    if(attributes){schedule();return;}
     if(batch.removed&&watched.size)recheck=true;
     for(const element of batch.markup())scoped.add(element);
     // A label added inside an existing in-progress tool summary.

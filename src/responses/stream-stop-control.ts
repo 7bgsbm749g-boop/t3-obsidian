@@ -51,7 +51,6 @@ export function installStreamStopControls(root:Document,resolve:(fold:HTMLElemen
   };
   const schedule=()=>{fullPending=true;if(!queued&&!disposed){queued=true;queueMicrotask(flush);}};
   const changed=(batch:DomBatch)=>{
-    if(batch.opaque){schedule();return;}
     if(!batch.childList)return;
     const before=pendingFolds.size;
     for(const fold of batch.within(isProgressFold))pendingFolds.add(fold as HTMLElement);
