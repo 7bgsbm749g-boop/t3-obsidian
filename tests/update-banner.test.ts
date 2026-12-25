@@ -27,7 +27,7 @@ test('actions and status remain separate from the heading and notes during updat
  for(const [busy,message] of [[true,'Updating…'],[false,'Update failed. Try again.']] as const){
   f.banner.render({...f.state,busy,message});assert.equal(f.root.querySelectorAll('.t3-update-banner').length,1);assert.equal(f.root.querySelector('.t3-update-banner-title')!.textContent,updateTitle('0.0.451'));assert.equal(f.root.querySelector('[role="status"]')!.textContent,message);assert.ok(f.buttons().every(button=>button.disabled===busy));assert.equal(f.root.querySelectorAll('li').length,2);
  }
- f.banner.dispose();assert.equal(f.root.textContent,'Existing note');
+ f.banner.render(null);assert.equal(f.root.textContent,'Existing note');
 });
 test('missing notes have a clear fallback; long release descriptions retain every item',async()=>{
  const f=await fixture('   ');f.banner.render(f.state);assert.match(f.root.textContent!,/No release notes were provided/);assert.equal(f.sanitized(),0);

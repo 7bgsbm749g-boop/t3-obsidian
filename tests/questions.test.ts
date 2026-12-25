@@ -52,7 +52,7 @@ function harness(){
     if(payload){order.push('dispatch');dispatches.push(structuredClone(payload));assert.equal(saved[0].command?.commandId,payload.commandId);if(resolveDispatch)activities.push(resolved());if(throwDispatch)throw Error('Lost acknowledgement');return {};}
     reads++;if(failReads)throw Error('History read must not block submission');
     assert.equal(path,'/api/orchestration/threads/original-thread?controlOnly=true');return {thread:{id:target.threadId,activities}};
-  },close:()=>{}};};
+  }};};
   const create=()=>new QuestionController(access,store,()=>`command-${++id}`,()=> '2026-09-30T01:00:00Z');
   return {create,dispatches,accesses,order,activities,get saved(){return saved;},get reads(){return reads;},offline:(v:boolean)=>{offline=v;},throwDispatch:(v:boolean)=>{throwDispatch=v;},resolveDispatch:(v:boolean)=>{resolveDispatch=v;},failSave:(v:boolean)=>{failSave=v;},failReads:(v:boolean)=>{failReads=v;}};
 }

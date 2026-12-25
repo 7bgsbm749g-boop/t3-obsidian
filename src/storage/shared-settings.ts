@@ -1,4 +1,4 @@
-const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+export const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 import {isRecord as object} from '../shared/values';
 /** Three-way leaf merge. Concurrent edits to the same leaf prefer disk;
  * arrays are atomic. Relation collections have their own merge protocols. */

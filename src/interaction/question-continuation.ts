@@ -36,8 +36,7 @@ export async function continueQuestionAnswer(target:QuestionTarget,follow:Questi
   if(request.responseMode!=='message'||request.requestId!==target.requestId||command.type!=='thread.user-input.respond'||command.requestId!==target.requestId||command.threadId!==target.threadId)throw Error('The saved question answer target changed.');
   const related=io.bindings().filter(binding=>binding.threadEnvironmentId===target.environmentId&&binding.threadId===target.threadId);
   const messageId=`async-answer:${target.requestId}`,access=await io.access(target.environmentId);
-  let snapshot:Awaited<ReturnType<typeof readInlineSnapshot>>;
-  try{snapshot=await readInlineSnapshot(access,target.threadId,undefined,{messageIds:[messageId,...related.map(binding=>binding.localMessageId??binding.messageId)],turnIds:request.turnId?[request.turnId]:[]});}finally{await access.close?.();}
+  const snapshot=await readInlineSnapshot(access,target.threadId,undefined,{messageIds:[messageId,...related.map(binding=>binding.localMessageId??binding.messageId)],turnIds:request.turnId?[request.turnId]:[]});
   if(!io.allowed())return false;
   const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
   const reply=state.messages.find(message=>message.id===messageId&&message.role==='user');

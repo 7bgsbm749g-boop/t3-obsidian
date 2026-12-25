@@ -90,10 +90,10 @@ test('a manual check after the second save blocks preserves the native reload re
  f.app.plugins.installPlugin=async()=>{installs++;f.files.set('plugins/t-three-code/manifest.json',JSON.stringify(f.next));};
  f.app.plugins.disablePlugin=async()=>{};f.app.plugins.loadManifests=async()=>{};
  f.app.plugins.enablePlugin=async()=>{f.app.plugins.plugins['t-three-code'].manifest={...f.next};};
- const updates=new PluginUpdates({installed:()=>f.module.exports.installedVersion(f.module.exports.updateStorage(f.app,f.manifest),f.manifest.id),running:()=>f.app.plugins.plugins['t-three-code'].manifest.version,latest:async()=>f.release,dismissed:()=>null,dismiss:()=>{},render:state=>states.push(state),report:message=>notices.push(message),install:release=>f.module.exports.updatePlugin(f.app,f.manifest,release,async()=>{if(++prepares===2)throw Error('Save pending');},()=>true,f.request)});
+ const updates=new PluginUpdates({installed:()=>f.module.exports.installedVersion(f.app,f.manifest),running:()=>f.app.plugins.plugins['t-three-code'].manifest.version,latest:async()=>f.release,dismissed:()=>null,dismiss:()=>{},render:state=>states.push(state),report:message=>notices.push(message),install:release=>f.module.exports.updatePlugin(f.app,f.manifest,release,async()=>{if(++prepares===2)throw Error('Save pending');},()=>true,f.request)});
  await updates.check();await updates.update();assert.match(states.at(-1)!.message,/Save pending/);
  assert.equal(f.app.plugins.plugins['t-three-code'].manifest.version,'0.0.450');
- assert.equal(await f.module.exports.installedVersion(f.module.exports.updateStorage(f.app,f.manifest),f.manifest.id),f.release.version);
+ assert.equal(await f.module.exports.installedVersion(f.app,f.manifest),f.release.version);
  await updates.check(true);assert.equal(states.at(-1)?.release.version,f.release.version);assert.equal(notices.length,0);
  await updates.update();assert.equal(states.at(-1),null);assert.equal(installs,1);assert.deepEqual(f.events,['download manifest.json']);
  await updates.check(true);assert.match(notices.at(-1)!,/up to date/);

@@ -17,7 +17,7 @@ export interface Project { id: string; title: string; workspaceRoot: string; con
 export function projectKey(project:Project){return project.connectionId?`${project.connectionId}:${project.id}`:project.id;}
 export function projectLabel(project:Project){return project.title+(project.connectionName?` · ${project.connectionName}`:'');}
 export interface Connection { executable: string; host: string; transport?: 'desktop'|'https'|'direct'; url?: string; baseDir?:string;connectionId?:string;environmentId?:string }
-export interface Request {inlineAgentPath?:string;cleanupOnly?:true;hideObsidianThread?:boolean;smartSend?:SmartCapture;acceptedThreadId?:string;jobOptions?:ResolvedJobOptions;agentCommand?:NoteCommand; id: string; project: Project; title: string; prompt: string; connection: Connection; threadId?:string; folderLinkIntent?:FolderLink; attachments?: (ImageAttachment|NoteFileAttachment)[]; context?: OutgoingContext; completion?: NoteCompletion; noteThread?:Omit<NoteThread,'threadId'|'selectedAt'>;/** Legacy saved request field; only read when resuming old requests. */noteLink?:Omit<NoteThread,'threadId'|'selectedAt'>;directPlan?:DirectPlan;inlineHost?:ResponseRequest;inlineBindings?:ResponseRequest[];inlineSteering?:{activeTurnId?:string;jobId:string;host?:ResponseRequest['host'];input:SteeringInput;targets?:Array<{jobId:string;host?:ResponseRequest['host'];notePath:string}>};inlineFollow?:{jobId:string;host?:ResponseRequest['host'];notePath?:string;previousMessageId:string;messageId:string} }
+export interface Request {inlineAgentPath?:string;cleanupOnly?:true;hideObsidianThread?:boolean;smartSend?:SmartCapture;acceptedThreadId?:string;jobOptions?:ResolvedJobOptions;agentCommand?:NoteCommand; id: string; project: Project; title: string; prompt: string; connection: Connection; threadId?:string; folderLinkIntent?:FolderLink; attachments?: (ImageAttachment|NoteFileAttachment)[]; context?: OutgoingContext; completion?: NoteCompletion; noteThread?:Omit<NoteThread,'threadId'|'selectedAt'>;directPlan?:DirectPlan;inlineHost?:ResponseRequest;inlineBindings?:ResponseRequest[];inlineSteering?:{activeTurnId?:string;jobId:string;host?:ResponseRequest['host'];input:SteeringInput;targets?:Array<{jobId:string;host?:ResponseRequest['host'];notePath:string}>};inlineFollow?:{jobId:string;host?:ResponseRequest['host'];notePath?:string;previousMessageId:string;messageId:string} }
 /** A receipt/started plan proves acceptance even if a later local save fails. */
 export function acceptedRequestThread(request?:Request):string|undefined{return request?.acceptedThreadId??(request?.directPlan?.phase==='started'?request.directPlan.turn.threadId:undefined);}
 export class RequestDeliveryError extends Error {
@@ -34,20 +34,18 @@ export function parseProjects(value: unknown): Project[] {
 interface Runtime {beforeThreadCreate?:(request:Request)=>void|Promise<void>;access?:(environmentId:string)=>Promise<ThreadAccess>;pairedSession?:(id:string)=>PairedSession|undefined|Promise<PairedSession|undefined>;saveRequest?:(request:Request)=>Promise<void>}
 let runtime:Runtime|undefined;
 export function configureBridge(value:Runtime) {runtime=value;}
-// The retired value remains readable only to reject old persisted work safely.
+// Old persisted work stays readable only to reject it safely.
 export function retiredConnection(c:Connection){return c.transport!=='direct';}
 export async function runBridge(connection:Connection,args:string[],options:DirectReadOptions={}):Promise<unknown> {
   requestAborted(options.signal);
   if(connection.transport!=='direct')throw Error('Reconnect this saved request through T3 Connect. Check its existing thread before sending again.');
   const access=connection.environmentId&&runtime?.access?await abortableRead(runtime.access(connection.environmentId),options.signal):undefined;
-  try{return await readDirect(connection,args,access?undefined:await abortableRead(Promise.resolve(runtime?.pairedSession?.(connection.connectionId??'')),options.signal),undefined,{...options,access});}finally{await access?.close?.();}
+  return readDirect(connection,args,access?undefined:await abortableRead(Promise.resolve(runtime?.pairedSession?.(connection.connectionId??'')),options.signal),undefined,{...options,access});
 }
 export function prepareSend(connection:Connection,project:Project,threadId:string|undefined,parallelHead:boolean){
   const open=runtime?.access;
   if(threadId||connection.transport!=='direct'||!connection.environmentId||!open)return;
-  const work=open(connection.environmentId).then(async access=>{
-    try{return await prepareNewThreadSend(project,access.api,access.origin,parallelHead);}finally{await access.close?.();}
-  });
+  const work=open(connection.environmentId).then(access=>prepareNewThreadSend(project,access.api,access.origin,parallelHead));
   // Preparation can outlive a locally rejected or empty send.
   void work.catch(()=>{});
   return work;
@@ -56,7 +54,7 @@ export async function sendRequest(request: Request,preparing?:ReturnType<typeof 
   if(request.connection.transport==='direct'){
     if(!runtime?.saveRequest)throw Error('Direct request storage is unavailable.');
     const access=request.connection.environmentId&&runtime.access?await abortableRead(runtime.access(request.connection.environmentId),signal):undefined;
-    try{return await sendDirect(request,access?undefined:await runtime.pairedSession?.(request.connection.connectionId??''),()=>runtime!.saveRequest!(request),undefined,access,request.hideObsidianThread?()=>runtime!.beforeThreadCreate?.(request):undefined,preparing,{sendTransmission,signal});}finally{await access?.close?.();}
+    return sendDirect(request,access?undefined:await runtime.pairedSession?.(request.connection.connectionId??''),()=>runtime!.saveRequest!(request),undefined,access,request.hideObsidianThread?()=>runtime!.beforeThreadCreate?.(request):undefined,preparing,{sendTransmission,signal});
   }
   throw Error('Reconnect this request through T3 Connect before sending.');
 }

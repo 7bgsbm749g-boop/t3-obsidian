@@ -1,8 +1,8 @@
 import {diagnosticEnabled,logEvent} from './diagnostics';
 
-export const MEMORY_SAMPLE_INTERVAL_MS=5000;
+const MEMORY_SAMPLE_INTERVAL_MS=5000;
 export const MEMORY_CHECKPOINTS_PER_INTERVAL=8;
-export type MemoryCheckpoint='sample'|'start'|'end'|'view-open'|'view-close'|'save'|'dispose'|'manual'|'enabled';
+type MemoryCheckpoint='sample'|'start'|'end'|'view-open'|'view-close'|'save'|'dispose'|'manual'|'enabled';
 type Fields=Record<string,unknown>;
 /** Numeric metadata only. Never retain a supplier, editor, note or stream. */
 export class StreamMemoryDiagnostics {
@@ -27,7 +27,7 @@ export class StreamMemoryDiagnostics {
       // Explicit checkpoints also satisfy the next periodic sample.
       this.sampledAt=now;
       const counters=fields();
-      this.emit({checkpoint,...safeMemoryFields(counters),heap:this.heap(),processRSS:'unsupported',cgroupCharge:'unsupported',skippedCheckpoints:this.skipped});this.skipped=0;
+      this.emit({checkpoint,...safeMemoryFields(counters),heap:this.heap(),skippedCheckpoints:this.skipped});this.skipped=0;
       return true;
     }catch{return false;}
   }
@@ -49,7 +49,7 @@ export function readJSHeap():Fields {
     if(!memory||typeof memory!=='object')return {status:'unsupported'};
     const used:unknown=Reflect.get(memory,'usedJSHeapSize'),total:unknown=Reflect.get(memory,'totalJSHeapSize'),limit:unknown=Reflect.get(memory,'jsHeapSizeLimit');
     if(![used,total,limit].every(value=>typeof value==='number'&&Number.isFinite(value)&&value>0))return {status:'unsupported'};
-    return {status:'supported',usedBytes:used,totalBytes:total,limitBytes:limit,scope:'renderer-js-heap',precision:'browser-reported'};
+    return {status:'supported',usedBytes:used,totalBytes:total,limitBytes:limit};
   }catch{return {status:'unsupported'};}
 }
 export const streamMemory=new StreamMemoryDiagnostics();

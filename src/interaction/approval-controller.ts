@@ -52,9 +52,8 @@ export class ApprovalController {
     }));
   }
   private async read(targets:ApprovalTarget[]){
-    let access:ThreadAccess|undefined;
     try{
-      const first=targets[0];access=await this.access(first.environmentId);
+      const first=targets[0],access=await this.access(first.environmentId);
       const snapshot=readControlsSnapshot(await access.api(`/api/orchestration/threads/${encodeURIComponent(first.threadId)}`));
       if(snapshot?.thread?.id!==first.threadId||!Array.isArray(snapshot.thread.activities))throw Error('T3 returned an invalid approval snapshot.');
       if(this.stopped)return;
@@ -70,7 +69,7 @@ export class ApprovalController {
       }
       this.persist();
     }catch(error){if(!this.stopped)for(const target of targets){const old=this.view(target);if(old.status!=='resolved')this.views.set(approvalKey(target),{...old,status:'error',fresh:false,detail:error instanceof Error?error.message:'Cannot refresh T3 approvals.'});}}
-    finally{await access?.close?.();this.notify();}
+    finally{this.notify();}
   }
   submit(target:ApprovalTarget,decision:ApprovalDecision):Promise<void>{
     const key=approvalKey(target),old=this.sends.get(key);if(old)return old;
@@ -87,9 +86,8 @@ export class ApprovalController {
     if(record.command&&record.command.decision!==decision)throw Error('Retry the saved decision before choosing a different response.');
     if(record.command&&!record.uncertain)return;
     if(!record.command){
-      let access:ThreadAccess|undefined;
       try{
-        access=await this.access(target.environmentId);
+        const access=await this.access(target.environmentId);
         const snapshot=readControlsSnapshot(await access.api(`/api/orchestration/threads/${encodeURIComponent(target.threadId)}`));
         if(snapshot?.thread?.id!==target.threadId||!Array.isArray(snapshot.thread.activities))throw Error('T3 returned an invalid approval snapshot.');
         const activities:InlineActivity[]=snapshot.thread.activities;
@@ -102,13 +100,11 @@ export class ApprovalController {
         record.failureIds=activities.filter(a=>a.kind==='provider.approval.respond.failed'&&a.payload?.requestId===target.requestId).map(a=>a.id);
         this.persist();
       }catch(error){delete record.command;delete record.failureIds;delete record.uncertain;throw error;}
-      finally{await access?.close?.();}
     }
     if(this.stopped)return;
     this.views.set(approvalKey(target),{request:view.request,status:'submitting'});this.notify();
-    let access:ThreadAccess|undefined;
     try{
-      access=await this.access(target.environmentId);
+      const access=await this.access(target.environmentId);
       // A refresh may resolve the request while access is being established.
       if(this.stopped||record.resolved||!record.command)return;
       const command=record.command;
@@ -117,7 +113,6 @@ export class ApprovalController {
       if(record.command===command&&!record.resolved){delete record.uncertain;this.persist();}
     }
     catch(error){if(record.resolved)return;logFailure('approval.submit.failed',error,{...target,commandId:record.command?.commandId});record.uncertain=true;try{this.persist();}catch{/* Preserve the exact command in memory. */}this.views.set(approvalKey(target),{request:view.request,status:'error',detail:`${error instanceof Error?error.message:'Submission failed.'} Retry the saved decision.`});this.notify();throw error;}
-    finally{await access?.close?.();}
     await this.refresh([target]);
   }
 }

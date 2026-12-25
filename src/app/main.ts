@@ -2,7 +2,7 @@ import {SharedThreadStreams} from '../conversations/shared-thread-stream';
 import {subscribeToReleases} from './release-stream';
 import {PluginUpdates,latestRelease} from './plugin-updates';
 import {UpdateBanner} from './update-banner';
-import {installedVersion,requestRelease,updatePlugin,updateStorage} from './update-install';
+import {installedVersion,requestRelease,updatePlugin} from './update-install';
 import {nativeMarkdownView} from '../shared/native-editor';
 import {pendingQuestions} from '../interaction/questions';
 import {pendingApprovals,approvalOptions} from '../interaction/approvals';
@@ -26,7 +26,6 @@ import {acquireT3UnaryRpc,connectT3Rpc,T3RpcError,T3UnaryRpcOwner,type T3Api} fr
 import {ThreadDisplays,isThreadCommand,type ThreadDisplayResult} from '../conversations/thread-displays';
 import type {ThreadTarget as EventTarget} from '../conversations/thread-display';
 import {readPrivateStorageRoute} from '../storage/private-storage';
-import {DesktopClientMaintenance} from './client-maintenance-desktop';
 import * as cmState from '@codemirror/state';
 import {loadQuestionRecords} from '../interaction/question-controller';
 import {loadApprovalRecords} from '../interaction/approval-controller';
@@ -293,7 +292,7 @@ export default class SendToT3 extends Plugin {
   private noteEdits?:CheckedNoteEdits;
   private threadDisplays?:ThreadDisplays;
   private threadDisplayOpening?:Promise<void>;
-  private clientMaintenance?:DesktopClientMaintenance;
+  private client={instanceId:randomId(),loadedVersion:pluginManifest.version};
   private saving = Promise.resolve();
   private sharedBaseline='';
   private smartPreparationSettingsRevision=0;
@@ -436,7 +435,7 @@ export default class SendToT3 extends Plugin {
     const banner=new UpdateBanner(this.app.workspace.containerEl,()=>void this.pluginUpdates?.update(),()=>this.pluginUpdates?.dismiss());
     const dismissalKey=`t3-dismissed-update:${this.settings.vaultId}:${this.deviceId}`;
     this.pluginUpdates=new PluginUpdates({
-      installed:()=>installedVersion(updateStorage(this.app,this.manifest),this.manifest.id),running:()=>pluginManifest.version,latest:()=>latestRelease(requestRelease),
+      installed:()=>installedVersion(this.app,this.manifest),running:()=>pluginManifest.version,latest:()=>latestRelease(requestRelease),
       dismissed:()=>{const value:unknown=this.app.loadLocalStorage(dismissalKey);return value;},dismiss:version=>this.app.saveLocalStorage(dismissalKey,version),
       render:state=>banner.render(state),report:text=>{new Notice(text,10000);},
       install:async release=>{
@@ -452,7 +451,7 @@ export default class SendToT3 extends Plugin {
         },()=>!this.stopped);}finally{this.busy=false;}
       }
     });
-    const updates=this.pluginUpdates;this.register(()=>{updates.dispose();banner.dispose();});
+    const updates=this.pluginUpdates;this.register(()=>updates.dispose());
     this.register(subscribeToReleases(version=>updates.announced(version),()=>void updates.check()));
   }
   async onload() {
@@ -500,7 +499,6 @@ export default class SendToT3 extends Plugin {
     this.compactNoteCommandReceipts();
     const state=await deviceState<Partial<Pick<Settings,'pending'|'completionJobs'|'settlementJobs'>>&{queued?:Array<Request&{threadId:string;superseded?:boolean}>}>(this.deviceId);
     const defaults:Connection={executable:'',host:'direct',transport:'direct'};
-    this.clientMaintenance=new DesktopClientMaintenance(pluginManifest.version);
     this.mode='direct';
     this.connectionMethod=['connect','local','https','ssh'].includes(local?.connectionMethod??'')?local!.connectionMethod!:'connect';
     this.routeOrder=Array.isArray(local?.routeOrder)?local.routeOrder.filter((id):id is string=>typeof id==='string'):[];
@@ -1115,15 +1113,15 @@ export default class SendToT3 extends Plugin {
       return {id:input.id,ok:true,status:result.saved?'saved':'pending',...result};
     }
     if(isClientCommand(input)){
-      if(!this.clientMaintenance||this.stopped)throw Error('Client maintenance is unavailable.');
-      const result=await this.clientMaintenance.execute(input);
+      if(this.stopped)throw Error('Client maintenance is unavailable.');
+      const result={id:input.id,ok:true,client:this.client};
       if(input.kind==='diagnostic-settings'){
         const previous={...this.diagnosticLogging};
         for(const [category,enabled] of Object.entries(input.diagnosticPreferences??{}))this.setDiagnosticLogging(category as DiagnosticCategory,enabled);
         return {...result,diagnosticSettings:{previous,enabled:{...this.diagnosticLogging}},diagnosticLog:this.diagnosticArchive?.status()};
       }
       if(input.kind==='send-failure-log')return {...result,failureLog:this.diagnosticLog(input.since)};
-      return input.kind==='client-status'?{...result,diagnosticLog:this.diagnosticArchive?.status(),commandServer:{transport:'t3-connect',connected:this.commandHosts.size},codeRangeCache:markdownCodeCacheStatus(),responseHealth:this.deviceInline?.health(),syncEvidence:localSyncEvidence(this.app)}:result;
+      return {...result,diagnosticLog:this.diagnosticArchive?.status(),commandServer:{transport:'t3-connect',connected:this.commandHosts.size},codeRangeCache:markdownCodeCacheStatus(),responseHealth:this.deviceInline?.health(),syncEvidence:localSyncEvidence(this.app)};
     }
     if(isResponseCommand(input)){
       const command=validateResponseCommand(input);
@@ -1378,7 +1376,7 @@ export default class SendToT3 extends Plugin {
       ...(request.inlineSteering?.targets??[]).map(target=>target.notePath),
       ...(request.inlineFollow?.notePath?[request.inlineFollow.notePath]:[]),
     ])];
-    await this.assertNoteMode(request.noteThread?.notePath??request.noteLink?.notePath,{...request.connection,projectId:request.project.id,threadId:request.threadId},destinations);
+    await this.assertNoteMode(request.noteThread?.notePath,{...request.connection,projectId:request.project.id,threadId:request.threadId},destinations);
   }
   private async availableModeThreads(path:string|undefined,project:Project,threads:ThreadChoice[]){
     if(threadNoteMode(this.settings.threadNoteMode)!=='one-to-one')return threads;
@@ -2444,7 +2442,7 @@ export default class SendToT3 extends Plugin {
     try{
       const access=await this.inlineThreadAccess(environmentId),project=await this.commandProject(environmentId);rpc=await connectT3Rpc(access.api,access.origin);
       const route={environmentId,workspaceRoot:project.workspaceRoot,base:commandBase(this.settings.vaultId,this.deviceId)},files=connectCommandFiles(rpc,project.workspaceRoot);
-      host=new ConnectCommandHost({files,route,identity:{vaultId:this.settings.vaultId,vaultName:this.app.vault.getName(),vaultPath:this.localVaultPath(),clientId:this.deviceId,instanceId:this.clientMaintenance!.client.instanceId,loadedVersion:pluginManifest.version},
+      host=new ConnectCommandHost({files,route,identity:{vaultId:this.settings.vaultId,vaultName:this.app.vault.getName(),vaultPath:this.localVaultPath(),clientId:this.deviceId,instanceId:this.client.instanceId,loadedVersion:pluginManifest.version},
         serialize:action=>this.serializeCommand(action),
         validate:command=>{validateAgentCommand(command);},
         load:id=>deviceState(`connect-receipt:${this.settings.vaultId}:${this.deviceId}:${id}`),
@@ -3617,8 +3615,7 @@ export default class SendToT3 extends Plugin {
       confirmSmartSend(this.smartData(),request.id,smartDestination(request.connection.environmentId??request.connection.connectionId??'local',request.project.id,threadId),request.smartSend,bindings);
     }
     if(request.folderLinkIntent&&!this.settings.folderLinks.some(link=>link.folderPath===request.folderLinkIntent!.folderPath))this.settings.folderLinks=upsertFolderLink(this.settings.folderLinks,request.folderLinkIntent);
-    const remembered=request.noteThread??request.noteLink; // Resume requests saved before the terminology change.
-    if(remembered)this.rememberNoteThread(remembered,threadId);
+    if(request.noteThread)this.rememberNoteThread(request.noteThread,threadId);
     this.rememberSettlement(request,threadId);
   }
   private async captureNoteContext(request:Request){
