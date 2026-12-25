@@ -1,83 +1,82 @@
 # Checked agent note edits
 
-Community-library installations include the optional agent setup under
-Settings → T3 Code → Connection, below the connected computers. Connecting a
-computer and agent setup are one flow: **Verify and connect**, **Refresh
-connections** and **Pair and discover projects** set up agent tools after the
-connection succeeds. **Set up agent tools** in the status retries. Setup uploads the reviewed stdlib-only Python
-MCP server, checked transport and skill through T3's existing file APIs. It
-requires Python 3.10 or later on each connected T3 machine. No repository clone, package
-download, incoming endpoint, or plugin-side program execution is involved.
+## Agent setup
 
-Setup checks every connected machine and enabled, installed agent. It
-skips current setups and configures missing or outdated ones, with at most two
-machines active at once. One failure does not block the other machines.
-Codex uses a per-instance MCP override; Claude Code uses an extra MCP config;
-Cursor loads a plugin directory; OpenCode uses an additional OPENCODE_CONFIG
-layer. All share the same stdio server and skill. T3 receives a narrow
-provider-instance mutation, without replacing the provider map. Explicit setup
-requests settings:write and providers:manage in addition to the normal scopes.
-Managed account sessions renew those permissions when needed; a restricted
-manual pairing must be renewed. Background detection and automatic reconnects never change settings; only a user's connection or setup action does. The status names each computer and agent that needs attention. A computer that cannot be checked, such as an offline one, is listed without marking working setups on other computers as broken. Existing options, other instances and
-credential-redaction markers are preserved. Conflicting custom MCP launch
-options and changed setup receipts stop installation rather than overwrite user
-configuration. Source files are checked after upload and kept under immutable
-content hashes in `.t3-obsidian/agent-tools/`. A prepared receipt supports an
-interrupted setup; removal restores the recorded launch arguments only while
-they still match. It does not delete files a running agent may use.
+The optional agent setup is in Settings → T3 Code → Connection, below the connected
+computers. **Verify and connect**, **Refresh connections** and **Pair and discover
+projects** set up the agent tools after the connection succeeds. **Set up agent
+tools** in the status tries again. Setup uploads the Python MCP server, its
+transport and the skill through T3's file APIs. It needs Python 3.10 or later on
+each connected T3 machine, and no repository clone, package download or incoming
+port. The plugin runs no program.
 
-The agent runtime starts the stdio server in a new session. The server supplies
-the maintained skill in its initialize instructions, resource, prompt and
-`instructions` tool, so no separate skill installation is needed. Setup reports
-configuration separately from a verified MCP initialize handshake. Existing
-agent sessions need a new session to load the tools. There is no claim of a
-working runtime merely because configuration was written. Other harnesses remain visible in the status details. The collapsed
-Advanced agent setup → Manual setup section provides a standard server definition for each
-machine, prepared by agent setup. Remove agent tools removes only owned integration
-settings; it keeps immutable tool files for existing sessions and does not
-disconnect T3 accounts. Neither action uses ACP.
+Setup checks each connected machine and each enabled, installed agent, with two
+machines at a time. It skips current setups and configures missing or outdated
+ones. One failure does not block the others. Codex uses a per-instance MCP
+override, Claude Code an extra MCP config, Cursor a plugin directory, and OpenCode
+an additional `OPENCODE_CONFIG` layer. All use the same stdio server and skill. T3
+receives a change of the provider instance only; other instances, existing options
+and redacted credentials stay.
 
-Agents exchange data with the running Obsidian plugin through the existing T3
-Connect file APIs. The plugin makes outbound authenticated connections; it
-opens no incoming command port and executes no local program. No T3 server
-change, Obsidian CLI, or local-edit-plus-Sync fallback is used. Saved vault
-folders are read-only.
+Setup needs `settings:write` and `providers:manage` in addition to the normal
+permissions. Account sessions renew them; a restricted manual pairing must be
+renewed by the user. Background checks and automatic reconnects never change
+settings. The status names each computer and agent that needs attention, and lists
+an offline computer without an error for the others.
 
-Each connected client registers under
-`.t3-obsidian/clients/VAULT_UUID/CLIENT_UUID/` in T3's No project workspace,
-outside the vault. The registration identifies the environment, workspace,
-vault, device, current instance and loaded version. Its capability token is
-private. Registrations refresh every ten seconds and expire after thirty. Up to sixteen
-configured environments have independent command channels; at most four new
-channels open at once. Offline peers do not block polling of ready clients.
-The agent helper selects one exact client and never broadcasts a mutation.
+A conflicting custom MCP option or a changed setup receipt stops the setup, so
+user configuration is not overwritten. The uploaded files are checked and kept
+under content hashes in `.t3-obsidian/agent-tools/`. A receipt lets an interrupted
+setup continue. **Remove agent tools** restores the recorded launch arguments while
+they still match; it keeps the files, because a running agent can use them.
 
-Requests carry a stable UUID, exact client and instance, token and expiry. A
-checksum marker uploaded last binds the complete request bytes. Payloads over
-24 KB use immutable checksum-addressed chunks, up to 2 MB. The host rejects
-truncation, wrong identities, stale tokens and changed input. It writes a private
-execution receipt before dispatch and a result before acknowledging reload.
-Interrupted execution remains ambiguous; it cannot automatically dispatch again.
-Explicit retries can repeat a confirmed failure only. Completed receipts remain
-for 24 hours. Never reuse request IDs for new work.
+The agent starts the stdio server in a new session. The server supplies the skill
+in its initialize instructions, a resource, a prompt and the `instructions` tool,
+so no separate skill installation is needed. Written configuration is reported
+separately from a verified MCP handshake. **Advanced agent setup → Manual setup**
+gives a standard server definition for each machine and other agents.
 
-The agent-side `scripts/obsidian-command.py` helper reads and writes only this
-transport workspace. It removes its exact request/result files after the host's
-consumption marker. Unconfirmed files remain for inspection with the same ID.
-T3's current API does not provide `projects.deleteEntry`; the plugin does not
-rely on that unsupported operation. Private receipt and edit indexes have
-transactional count/byte limits. Pending edits and ambiguous commands survive
-normal expiry and are never evicted to make room for new work.
+## Transport
 
-A sent note also travels with its message as a T3 file attachment named after
-the note (`src/connection/note-attachment.ts`). The upload starts when a
-whole-note composer opens, to the composer's default destination, and the send
-reuses it while the text is unchanged. If the send goes to another machine,
-carries changed text or goes without the note, the plugin deletes the early
-copy from T3 at once (`attachments.delete`). If T3 or the network refuses the
-upload, or it takes more than 20 seconds, the message is sent without it. A message to a running thread does
-not carry the file, because some providers restart a running turn for files. Agents read the
-attached file on the T3 computer and use `read_note` only as a fallback.
+Agents exchange data with the running plugin through T3's file APIs. The plugin
+makes outbound authenticated connections, opens no port and runs no local program.
+There is no fallback through the Obsidian CLI or through a local edit plus Sync.
+Saved vault folders are read-only.
+
+Each connected client registers under `.t3-obsidian/clients/VAULT_UUID/CLIENT_UUID/`
+in T3's No project workspace, outside the vault. The registration names the
+environment, workspace, vault, device, instance and loaded version, and holds a
+private capability token. It is refreshed every ten seconds and expires after
+thirty. Up to 16 environments have their own command channel; at most four new
+channels open at once. Offline machines do not block the others. The agent helper
+selects one exact client and never broadcasts a change.
+
+A request carries a stable UUID, the exact client and instance, the token and an
+expiry. A checksum marker, uploaded last, binds the complete bytes. Payloads over
+24 KB use immutable chunks named by checksum, up to 2 MB. The plugin rejects
+truncated or changed input, wrong identities and stale tokens. It saves a private
+receipt before it executes, and the result before it marks the request as consumed.
+An interrupted execution is reported as ambiguous and never runs again by itself;
+an explicit retry can repeat a confirmed failure only. Completed receipts stay for
+24 hours. Never reuse a request ID for new work.
+
+`scripts/obsidian-command.py` is the agent-side helper. It uses only this transport
+workspace and removes its request and result files after the consumed marker.
+Unconfirmed files stay for inspection. T3's API has no `projects.deleteEntry`; the
+plugin does not use one. The private indexes have count and byte limits. Pending
+edits and ambiguous commands are never removed to make room for new work.
+
+## Sent note attachment
+
+A sent note also travels with its message as a T3 file attachment with the name of
+the note (`src/connection/note-attachment.ts`). The upload starts when a whole-note
+composer opens, to its default destination, and the send reuses it while the text
+is unchanged. If the send goes to another machine, has changed text or goes without
+the note, the early copy is deleted from T3 at once (`attachments.delete`). If the
+upload is refused or takes more than 20 seconds, the message is sent without it. A
+message to a running thread does not carry the file, because some providers restart
+a running turn for files. Agents read the attached file on the T3 computer and use
+`read_note` only as a fallback.
 
 ## Saved vault folders
 
@@ -163,45 +162,27 @@ server then reads through `prepare-note-edit` and says that the plugin is old.
 `note-context` returns the send record, not the note. When several sends of one
 note match, it returns `ok: false` with up to ten `candidates`, newest first.
 
-`prepare-note-edit` captures the current canonical note through Obsidian and
-returns an edit ID, original content and checksum. Active editor streams reserve the destination note for writes only. During a stream, `prepare_note_edit` returns the current note as a read-only result (`readOnly: true`, no edit ID), so an agent can read its source note while its reply streams there. Submit operations refuse the note until the stream finishes. Proposals already attached by older clients retain their checked final-save and cancellation paths.
+`prepare-note-edit` captures the current note through Obsidian and returns an edit
+ID, the original content and its checksum. A running editor stream reserves the note
+for writes only: `prepare_note_edit` then returns the note as a read-only result
+(`readOnly: true`, no edit ID), and a submit is refused until the stream ends.
+Proposals that older clients attached keep their checked save and cancellation.
 
-Ordinary notes use the existing native compare-and-set write immediately.
-`create-note` uses `Vault.create` and refuses an existing path. `rename-note`
-checks the current checksum, refuses an existing destination and uses
-`FileManager.renameFile`, preserving native link updates. Parent folders must
-exist. Prepare content proposals after a planned rename. No raw vault writes
-or vault-wide searches are part of these plugin operations.
+An ordinary note is written at once with a compare-and-set. `create-note` uses
+`Vault.create` and refuses an existing path. `rename-note` checks the current
+checksum, refuses an existing destination and uses `FileManager.renameFile`, which
+keeps links up to date. Parent folders must exist. Prepare content edits after a
+planned rename. These operations do no raw file writes and no search of the vault.
 
-Reply following, imports, response reservations, native streaming, questions,
-Codebase, safe final saves and normal note Sync remain. Existing reply-following
-registrations are read through T3 APIs from their prior private storage when
-available, then retained in device storage. Old event notification/subscription
-fields are discarded. Note/property/folder/job emissions, old attachment cleanup,
-copy controls, custom link suggestions and vault-wide recovery scans are removed.
-Known paths, observed renames and explicit recovery still protect active replies.
-Native indexed settings require Obsidian 1.13.0; the legacy renderer is removed.
-
-Release checks use the same connected transport for status, reload and exact
-loaded-client proof. The external maintainer helper retains the old maintenance
-endpoint solely to reload an older installed client during upgrade. It cannot
-send notes or apply edits through that old endpoint. The laptop helper tries its
-connected registration on the release machine, then its existing private remote
-helper route; note Sync is not used as a command queue.
-
-A conflicting proposal can be withdrawn with `cancel-note-edit --edit-id EDIT_ID
---hash CURRENT_HASH`. Read `note-edit-status` first to obtain the current note
-checksum. This removes only the pending proposal; it does not undo saved text.
-To save a retained frozen reply, use `response-recovery-info --binding-id ID`,
-then `retry-response-save --binding-id ID --hash CURRENT_HASH`. The same checked
-writer runs again without sending input or another remote Stop. Conflicting
-text must be reviewed; these commands never force an overwrite.
+`cancel-note-edit --edit-id EDIT_ID --hash CURRENT_HASH` withdraws a conflicting
+proposal; read `note-edit-status` first for the checksum. It does not undo saved
+text. To save a kept frozen reply, use `response-recovery-info --binding-id ID` and
+then `retry-response-save --binding-id ID --hash CURRENT_HASH`. This runs the same
+checked writer again, without input and without another Stop. Conflicting text needs
+a review; no command forces an overwrite.
 
 If another device saved the reply while a local checked write was refused, the
-local lifecycle can confirm the existing save without replacing note text. It
-requires the exact binding completion receipt and its checksum-verified retained
-output, present once in the same destination with no reply anchor. A missing
-anchor or a completion hint alone is insufficient. Pending checked note
-proposals are excluded because an output receipt does not prove their edits
-were saved. Compatible surrounding user edits and durable frozen replies remain
-available. Reviewed recovery uses the current note checksum and the same proof.
+plugin can confirm that save without a change of the note. It needs the exact
+completion receipt and its checksum-verified output, present once in the same note
+without a reply anchor. A missing anchor alone is not sufficient. Pending note
+proposals are excluded, because an output receipt does not prove their edits.
