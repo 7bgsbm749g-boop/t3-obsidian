@@ -28,7 +28,7 @@ test('a cold receiving device pauses for sign-in, then reads and verifies the ex
   close(){this.onclose?.();}
  }
  globalThis.WebSocket=Socket as any;
- const io:any={localBindings:()=>records,openedNotes:()=>[{path:request.notePath,document}],isOpen:()=>true,syncReady:()=>true,readNote:async()=>document,localConnection:(_id:string,issue?:ResponseConnectionIssue)=>issues.push(issue),receiveDirect:()=>{},access:async()=>{
+ const io:any={localBindings:()=>records,openedNotes:()=>[{path:request.notePath,document}],isOpen:()=>true,readNote:async()=>document,localConnection:(_id:string,issue?:ResponseConnectionIssue)=>issues.push(issue),receiveDirect:()=>{},access:async()=>{
   accesses++;if(!authenticated)throw new SignInRequiredError();
   return {origin:'https://synthetic',api:async(path:string)=>{reads.push(path);if(path==='/api/auth/websocket-ticket')return {ticket:'synthetic'};if(path==='/api/orchestration/turn-item')return {id:'final-item',threadId:'thread',runId:'run',messageId:'answer',type:'assistant_message',text:'Canonical final answer',streaming:false,status:'completed',updatedAt:'2026-10-19T00:01:00Z'};return snapshot;}};
  }};

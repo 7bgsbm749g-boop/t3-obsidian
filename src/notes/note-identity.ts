@@ -9,11 +9,6 @@ export function noteIdentityRanges(document:string){
   return candidates.filter(match=>!code.some(([from,to])=>match.index>=from&&match.index<to)&&!insideResponse(document,match.index))
     .map(match=>({id:match[1],from:match.index,to:match.index+match[0].length}));
 }
-export function noteIdentity(document:string){
-  const markers=noteIdentityRanges(document);
-  if(markers.length>1)throw Error('This note has several T3 note IDs. Keep one note ID before sending.');
-  return markers[0]?.id;
-}
 /** Compatibility cleanup only. New identities live in the synced registry. */
 export function withoutNoteIdentity(document:string){
   const ranges=noteIdentityRanges(document);let result=document;

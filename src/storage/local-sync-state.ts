@@ -1,7 +1,4 @@
 import {isRecord as object,callMember} from '../shared/values';
-/** Compatibility for older adapters. Sync never grants or denies a local
- * write; the native note IO performs the actual compare-and-set checks. */
-export function localSyncReady(_app:unknown,_path?:string):boolean {return true;}
 
 /** Sync status is diagnostic evidence only, never final-save permission. */
 export function localSyncEvidence(app:unknown,_path?:string){

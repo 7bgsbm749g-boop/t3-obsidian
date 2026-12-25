@@ -1,5 +1,5 @@
 import {isRecord} from '../shared/values';
-import {type WireSnapshot,type WireShell,type WireHistory,type WireThread} from './wire-types';
+import {type WireSnapshot,type WireHistory,type WireThread} from './wire-types';
 
 /** Preserve the legacy normalized shape used by saved displays and adapters;
  * live v2 projections must have their canonical identities and collections. */
@@ -9,11 +9,6 @@ export function readRawSnapshot(value:unknown):WireSnapshot|MetadataSnapshot{
   const projection=value.projection;
   if(!isRecord(projection)||!isRecord(projection.thread)||typeof projection.thread.id!=='string'||typeof projection.thread.projectId!=='string'||!Array.isArray(projection.messages)||!Array.isArray(projection.runs))throw Error('T3 returned an invalid v2 thread projection.');
   return value as unknown as WireSnapshot;
-}
-
-export function readWireShell(value:unknown):WireShell{
-  if(!isRecord(value)||!Array.isArray(value.projects)||!Array.isArray(value.threads))throw Error('T3 returned an invalid project catalog.');
-  return value as unknown as WireShell;
 }
 
 export function readThreadList(value:unknown):WireThread[]{

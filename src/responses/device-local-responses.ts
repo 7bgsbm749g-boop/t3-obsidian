@@ -20,8 +20,6 @@ export interface DeviceResponseIO {
   rewriteLocalBinding?(id:string,change:(request:ResponseRequest)=>ResponseRequest):Promise<ResponseRequest|undefined>;
   openedNotes?():Array<{path:string;document:string}>;
   saveLocalNote?(path:string):Promise<void>;
-  /** Legacy adapter hint, ignored: native note IO owns local write safety. */
-  syncReady?(path:string):boolean;
   localCompleted?(id:string,path:string):void;
   localEditSaved?(request:ResponseRequest,document:string):Promise<void>;
   localConnection?(id:string,issue?:ResponseConnectionIssue):void;

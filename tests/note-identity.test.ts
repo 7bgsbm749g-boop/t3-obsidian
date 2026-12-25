@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {runInNewContext} from './obsidian-context';
 import {webcrypto} from 'node:crypto';
-import {noteIdentity,withoutNoteIdentity} from '../src/notes/note-identity';
+import {noteIdentityRanges,withoutNoteIdentity} from '../src/notes/note-identity';
 import {loadSmartSend,smartNote,moveSmartNotes,mergeSmartSend,prepareSmartSend} from '../src/notes/smart-send';
 import {bindNoteThreadIds,lastUsedNoteThread,mergeNoteThreads,mutateNoteThreads,resolveNoteThreadPaths,type NoteThread} from '../src/notes/note-threads';
 
@@ -12,12 +12,11 @@ const withNoteIdentity=(document:string,id:string)=>document+(document.endsWith(
 const old='Original/Note.md',moved='Renamed/Subfolder/Moved.md';
 const link=(noteId?:string):NoteThread=>({notePath:old,noteId,threadId:'thread',projectId:'project',connectionId:'',environmentId:'machine',workspaceRoot:'/project',selectedAt:'2026-10-30T00:00:00.000Z'});
 
-test('note IDs survive editing, exclude literal examples and cannot have two owners in one note',async()=>{
+test('note IDs survive editing and exclude literal examples',async()=>{
   const id='a'.repeat(64),marker=noteIdentityMarker(id),document=withNoteIdentity('# User text\n',id);
-  assert.equal(noteIdentity(document),id);
-  assert.equal(noteIdentity('```md\n'+marker+'\n```'),undefined);
-  assert.equal(noteIdentity('> '+marker),undefined);
-  assert.throws(()=>noteIdentity(marker+'\n'+marker),/several T3 note IDs/);
+  assert.deepEqual(noteIdentityRanges(document).map(range=>range.id),[id]);
+  assert.deepEqual(noteIdentityRanges('```md\n'+marker+'\n```'),[]);
+  assert.deepEqual(noteIdentityRanges('> '+marker),[]);
   const data=loadSmartSend(undefined);
   assert.equal((await prepareSmartSend(data,old,'destination',document)).text.trim(),'# User text');
   assert.match((await prepareSmartSend(data,old,'destination','```md\n'+marker+'\n```')).text,/t3-note-id/,'Literal examples remain user source');
@@ -65,7 +64,7 @@ test('a copy gets independent source and cannot take its original thread',async(
  const h=await fixture(),text=withNoteIdentity('Same source.',h.id);h.put(old,text);h.put(moved,text);
  assert.equal(h.p.noteThread(moved),undefined);assert.equal(h.p.noteThread(old).threadId,'thread');
  const copy=smartNote(h.p.smartData(),moved);assert.notEqual(copy,h.id);await h.p.ensureNoteIdentity(moved,copy);
- assert.equal(noteIdentity(h.files.get(moved)!.text),undefined);assert.equal(noteIdentity(h.files.get(old)!.text),h.id);
+ assert.deepEqual(noteIdentityRanges(h.files.get(moved)!.text),[]);assert.equal(noteIdentityRanges(h.files.get(old)!.text)[0]?.id,h.id);
  assert.equal(h.p.smartData().notes[copy].path,moved);
 });
 
@@ -73,7 +72,7 @@ test('an unobserved move asks for a destination without taking another path or w
  const h=await fixture(),text=withNoteIdentity('User text and saved output.',h.id);h.put(moved,text);
  assert.equal(await h.p.noteNeedsRelink(moved),true);assert.equal(await h.p.noteNeedsRelink(old),false);
  const fresh=smartNote(h.p.smartData(),moved);await h.p.ensureNoteIdentity(moved,fresh);
- assert.notEqual(fresh,h.id);assert.equal(h.p.noteThread(moved),undefined);assert.equal(noteIdentity(h.files.get(moved)!.text),undefined);assert.equal(h.files.get(moved)!.text,withoutNoteIdentity(text));
+ assert.notEqual(fresh,h.id);assert.equal(h.p.noteThread(moved),undefined);assert.deepEqual(noteIdentityRanges(h.files.get(moved)!.text),[]);assert.equal(h.files.get(moved)!.text,withoutNoteIdentity(text));
  const before=h.files.get(moved)!.text;await h.p.ensureNoteIdentity(moved,'f'.repeat(64));assert.equal(h.files.get(moved)!.text,before);assert.equal(h.p.smartData().notes[fresh].path,moved);
 });
 

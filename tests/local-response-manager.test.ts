@@ -6,7 +6,6 @@ import {completeResponseBinding,updateResponseBindingData,responseBindingRequest
 import {savedResponseProof} from '../src/responses/saved-response-proof';
 import {LocalResponseManager} from '../src/responses/local-response-manager';
 import {localResponseBindings,localResponseRange,withLocalResponseBinding} from '../src/responses/local-response-binding';
-import {localSyncReady} from '../src/storage/local-sync-state';
 import {responseAnchor} from '../src/responses/native-response-projection';
 import {NativeResponseView} from '../src/responses/native-response-view';
 import {checkedStageDraft,editPath} from '../src/notes/checked-note-edits';
@@ -18,9 +17,9 @@ import {SharedThreadStreams} from '../src/conversations/shared-thread-stream';
 
 function request():ResponseRequest{return {version:4,localOnly:true,nativeProjection:true,responseContainer:true,independent:true,id:randomUUID(),initialOwner:randomUUID(),vaultId:'vault',host:{environmentId:'env',workspaceRoot:'/synthetic',directory:'.obsidian/t3-code/inline/v1'},notePath:'Test.md',threadId:randomUUID(),projectId:randomUUID(),messageId:randomUUID(),threadEnvironmentId:'env',initialHash:contentHash(''),createdAt:'2026-10-14T00:00:00Z'};}
 function fixture(binding=request(),initial?:string,records:ResponseBindingData={},stops?:unknown){
-  let document=initial??`Before\n\n${responseAnchor(binding.id)}\n\nAfter`,open=true,ready=true,hold=false,now=0,writes=0;
+  let document=initial??`Before\n\n${responseAnchor(binding.id)}\n\nAfter`,open=true,hold=false,now=0,writes=0;
   const callbacks=new Map<string,(update:DirectInlineUpdate)=>void>(),registered:any[]=[],errors:any[]=[],finished:string[]=[];
-  const io:any={localBindings:()=>responseBindingRequests(records),saveLocalBinding:async(request:ResponseRequest)=>{records=updateResponseBindingData(records,request,'test');},openedNotes:()=>open?[{path:binding.notePath,document}]:[],readNote:async()=>document,updateNote:async(_path:string,change:(text:string)=>string)=>document=change(document),saveLocalNote:async()=>{},syncReady:()=>ready,isOpen:()=>open,access:async()=>{throw Error('No host or T3 access needed by this replay.');},receiveCoordinated:(record:any)=>registered.push(record),receiveDirect:()=>{},localCompleted:(id:string)=>finished.push(id),completionFailed:(error:any)=>errors.push(error)};
+  const io:any={localBindings:()=>responseBindingRequests(records),saveLocalBinding:async(request:ResponseRequest)=>{records=updateResponseBindingData(records,request,'test');},openedNotes:()=>open?[{path:binding.notePath,document}]:[],readNote:async()=>document,updateNote:async(_path:string,change:(text:string)=>string)=>document=change(document),saveLocalNote:async()=>{},isOpen:()=>open,access:async()=>{throw Error('No host or T3 access needed by this replay.');},receiveCoordinated:(record:any)=>registered.push(record),receiveDirect:()=>{},localCompleted:(id:string)=>finished.push(id),completionFailed:(error:any)=>errors.push(error)};
   io.rewriteLocalBinding=async(id:string,change:(value:ResponseRequest)=>ResponseRequest)=>{
     const before=records[id]?.request;
     if(before)records=updateResponseBindingData(records,change(before),'test');
@@ -29,7 +28,7 @@ function fixture(binding=request(),initial?:string,records:ResponseBindingData={
   io.loadStops=()=>stops;
   const notes={read:async(_path?:string):Promise<string|undefined>=>document,missing:async(_path:string)=>false,compareAndSet:async(_path:string,before:string,after:string,guard?:()=>boolean,checkBinding?:()=>Promise<boolean>)=>{if(checkBinding&&!await checkBinding()||hold||document!==before||guard?.()===false)return false;document=after;writes++;return true;}};
   const manager=new LocalResponseManager(randomUUID(),'vault',io,notes,()=>now,(record,_access,receive)=>{callbacks.set(record.request.id,receive);return {tick:()=>{},update:()=>{},delivery:()=>{},reconnect:()=>{},suspend:()=>{},dispose:()=>{}} as any;});
-  return {binding,manager,io,notes,records:()=>records,receiveRecords:(value:ResponseBindingData)=>records=value,callbacks,registered,errors,finished,read:()=>document,write:(text:string)=>document=text,open:(value:boolean)=>open=value,ready:(value:boolean)=>ready=value,hold:(value:boolean)=>{hold=value;if(!value)manager.changed(binding.notePath);},advance:()=>now+=1100,writes:()=>writes,emit:(body='Final answer',verified=true,messageId=binding.messageId)=>callbacks.get(binding.id)!({request:binding,messageId,sequence:5,body,turnId:'exact-turn',phase:'complete',completionVerified:verified})};
+  return {binding,manager,io,notes,records:()=>records,receiveRecords:(value:ResponseBindingData)=>records=value,callbacks,registered,errors,finished,read:()=>document,write:(text:string)=>document=text,open:(value:boolean)=>open=value,hold:(value:boolean)=>{hold=value;if(!value)manager.changed(binding.notePath);},advance:()=>now+=1100,writes:()=>writes,emit:(body='Final answer',verified=true,messageId=binding.messageId)=>callbacks.get(binding.id)!({request:binding,messageId,sequence:5,body,turnId:'exact-turn',phase:'complete',completionVerified:verified})};
 }
 const drain=async()=>{for(let n=0;n<8;n++)await new Promise(resolve=>setImmediate(resolve));};
 const recover=async(h:ReturnType<typeof fixture>)=>{h.manager.resume();await (h.manager as any).recoveryWork;await drain();};
@@ -352,14 +351,6 @@ test('two independent devices produce exactly identical final notes',async()=>{
   a.emit();b.emit();await drain();assert.equal(a.read(),b.read());assert.equal(a.writes(),1);assert.equal(b.writes(),1);
   assert.equal(localResponseBindings(a.read()).length,0);a.manager.dispose();b.manager.dispose();
 });
-test('completion saves while legacy Sync hints remain busy',async()=>{
-  const h=fixture();await h.manager.register(h.binding);h.ready(false);h.emit();await drain();
-  assert.equal(h.writes(),1);assert.deepEqual(await h.manager.waitForSave(h.binding.id),{saved:true});h.manager.dispose();
-});
-test('final saving never reads legacy Sync permission hints',async()=>{
-  const h=fixture();await h.manager.register(h.binding);h.io.syncReady=()=>assert.fail('Sync must not gate local writes');
-  h.emit();await drain();assert.equal(h.writes(),1);h.manager.dispose();
-});
 test('an actual note update at the write boundary prevents an obsolete final save',async()=>{
   const h=fixture();await h.manager.register(h.binding);const compare=h.notes.compareAndSet;
   h.notes.compareAndSet=async(...args)=>{h.write(h.read().replace('Before','Incoming ordinary edit'));return compare(...args);};
@@ -385,11 +376,6 @@ test('an imported completed run saves through checked note IO after its tab clos
   await h.manager.register(h.binding);h.open(false);h.emit('Imported final');await drain();
   assert.equal(h.writes(),1);assert.match(h.read(),/Imported final/);assert.doesNotMatch(h.read(),/:::send-to-t3-response/);
   assert.deepEqual(await h.manager.waitForSave(h.binding.id,0),{saved:true});h.manager.dispose();
-});
-test('a closed imported response saves without waiting for Sync',async()=>{
-  const h=fixture();h.binding.importTurn={turnId:'exact-turn',messageId:h.binding.messageId,state:'completed',requestedAt:h.binding.createdAt,completedAt:h.binding.createdAt};
-  await h.manager.register(h.binding);h.open(false);h.ready(false);h.emit();await drain();
-  assert.equal(h.writes(),1);assert.deepEqual(await h.manager.waitForSave(h.binding.id),{saved:true});h.manager.dispose();
 });
 test('import completion reports missing verification and waits for a checked write without a deadline',async()=>{
   const h=fixture();await h.manager.register(h.binding);
@@ -459,10 +445,6 @@ test('a copied, malformed, foreign-vault, or fenced binding cannot start a respo
   assert.equal(localResponseBindings(document+'\n'+responseAnchor(binding.id)).length,0);
   assert.equal(localResponseBindings(document.replace(binding.id,randomUUID())).length,0);
   const h=fixture({...binding,vaultId:'other'},document.replace(encodeURIComponent('"vaultId":"vault"'),encodeURIComponent('"vaultId":"other"')));h.manager.resume();assert.equal(h.registered.length,0);h.manager.dispose();
-});
-test('all Sync states permit the independent checked local save path',()=>{
-  assert.equal(localSyncReady({}),true);
-  for(const status of ['synced','syncing','paused','error','disconnected'])assert.equal(localSyncReady({internalPlugins:{getEnabledPluginById:()=>({vaultId:'remote',getStatus:()=>status})}}),true);
 });
 test('a synced local final answer is adopted without host evidence and keeps an unrelated editor edit',()=>{
   const binding=request(),document=`Before\n\n${responseAnchor(binding.id)}\n\nAfter`;

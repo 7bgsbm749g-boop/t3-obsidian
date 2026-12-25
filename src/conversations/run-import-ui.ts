@@ -7,7 +7,7 @@ import {availableImportRun,runImportResultMessage,type ImportRun,type RunImportR
 import type {ThreadDisplay} from './thread-display';
 import type {CatchUpThread} from './response-catch-up';
 
-export interface RunImportHost {
+interface RunImportHost {
   projects():Project[];projectLabel(project:Project):string;machineKey?(project:Project):string;
   threads(project:Project,signal?:AbortSignal):Promise<ThreadChoice[]>;
   watchThreads?(project:Project,changed:(threads:ThreadChoice[])=>void):()=>void;
@@ -19,7 +19,7 @@ export interface RunImportHost {
   attachAll?(project:Project,thread:ThreadChoice,runs:ImportRun[],follow:boolean):Promise<RunImportResult>;
   preview?(project:Project,thread:ThreadChoice,run:ImportRun,element:HTMLElement,component:Component,signal:AbortSignal):Promise<void>;
 }
-export const RUN_PREVIEW_DELAY=150;
+const RUN_PREVIEW_DELAY=150;
 export const IMPORT_THREAD_READ_TIMEOUT=15_000;
 /** The native fuzzy picker keeps its search, selection and Enter behavior.
  * Only its run rows and the owned preview have a custom presentation. */

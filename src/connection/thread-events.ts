@@ -21,7 +21,7 @@ export type ThreadEvent={ [K in keyof Payloads]:{type:K;payload:Payloads[K];sequ
 const names=new Set<string>(['thread.run-updated','v2.turn-item.updated','v2.runtime-request.updated','v2.subagent.updated','thread.metadata-updated','thread.turn-start-requested','thread.message-sent','thread.activity-appended','thread.session-set','thread.turn-diff-completed','thread.worktree-setup','v2.unknown']);
 /** The versioned event envelope selects its DTO. Consumers retain their field
  * guards; an unknown event still advances the server cursor. */
-export function readThreadEvent(value:unknown):ThreadEvent{
+function readThreadEvent(value:unknown):ThreadEvent{
   if(!isRecord(value)||typeof value.type!=='string')throw Error('T3 returned an invalid thread event.');
   if(!names.has(value.type))return {type:'v2.unknown',payload:{},sequence:value.sequence as number};
   if(!isRecord(value.payload))throw Error('T3 returned an invalid thread event payload.');
