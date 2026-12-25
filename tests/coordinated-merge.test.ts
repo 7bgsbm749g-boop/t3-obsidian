@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {changedInterval,mergeSavedEdits,applySavedEdits} from '../src/responses/coordinated-merge';
+import {mergeSavedEdits,applySavedEdits} from '../src/responses/coordinated-merge';
+import {changedInterval} from '../src/shared/changed-interval';
 test('conservative three-way merge preserves compatible edits before and after a staged patch',()=>{
   const original='Head\n\n| 20kg |\n\nTail',staged=original.replace('20kg','25kg'),edit=changedInterval(original,staged)!;
   for(const latest of [original.replace('Head','User head'),original.replace('Tail','User tail')]){

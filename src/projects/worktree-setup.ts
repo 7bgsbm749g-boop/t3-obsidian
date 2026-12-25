@@ -1,16 +1,15 @@
-import {isRecord,optionalString} from '../shared/values';
+import {escapeHtml as escape,isRecord,optionalString} from '../shared/values';
 import type {InlineActivity} from '../conversations/inline-thread';
 
-export interface WorktreeSetupStage {id:'fetch'|'checkout'|'submodules'|'setup-script'|'agent';status:'pending'|'running'|'done'|'skipped'|'warning'|'failed';startedAt:string|null;endedAt:string|null;percent:number|null;detail:string|null;tail:string[]}
+interface WorktreeSetupStage {id:'fetch'|'checkout'|'submodules'|'setup-script'|'agent';status:'pending'|'running'|'done'|'skipped'|'warning'|'failed';startedAt:string|null;endedAt:string|null;percent:number|null;detail:string|null;tail:string[]}
 export interface WorktreeSetup {threadId:string;phase:'running'|'done'|'failed'|'cancelled';startedAt:string;endedAt:string|null;branch:string|null;baseRef:string|null;worktreePath:string|null;setupScript:{name:string;command:string;terminalId:string}|null;stages:WorktreeSetupStage[];error:string|null;sequence:number}
 const labels={fetch:'Fetch base branch',checkout:'Check out files',submodules:'Init submodules','setup-script':'Run setup script',agent:'Start agent'};
-const escape=(text:string)=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\r\n?|\n/g,'&#10;');
 const date=(value:unknown)=>typeof value==='string'&&Number.isFinite(Date.parse(value));
 /** The setup stream has its own sequence, independent of transcript events. */
 export function readWorktreeSetup(input:unknown,threadId:string):WorktreeSetup|undefined {
   if(!isRecord(input))return;
   const value=input as unknown as WorktreeSetup;
-  if(!value||value.threadId!==threadId||!['running','done','failed','cancelled'].includes(value.phase)||!date(value.startedAt)||!Number.isSafeInteger(value.sequence)||value.sequence<0||!Array.isArray(value.stages)||value.stages.length>5)return;
+  if(value.threadId!==threadId||!['running','done','failed','cancelled'].includes(value.phase)||!date(value.startedAt)||!Number.isSafeInteger(value.sequence)||value.sequence<0||!Array.isArray(value.stages)||value.stages.length>5)return;
   if(value.endedAt!==null&&!date(value.endedAt)||value.stages.some(stage=>!stage||!Object.hasOwn(labels,stage.id)||!['pending','running','done','skipped','warning','failed'].includes(stage.status)||stage.startedAt!==null&&!date(stage.startedAt)||stage.endedAt!==null&&!date(stage.endedAt)||stage.percent!==null&&(!Number.isFinite(stage.percent)||stage.percent<0||stage.percent>100)||stage.detail!==null&&typeof stage.detail!=='string'||!Array.isArray(stage.tail)||stage.tail.some(line=>typeof line!=='string')))return;
   if(new Set(value.stages.map(s=>s.id)).size!==value.stages.length)return;
   if((['branch','baseRef','worktreePath'] as const).some(key=>value[key]!==null&&typeof value[key]!=='string')||value.setupScript!==null&&(!value.setupScript||(['name','command','terminalId'] as const).some(key=>typeof value.setupScript![key]!=='string')))return;
@@ -51,7 +50,7 @@ export function renderWorktreeSetup(activity:InlineActivity,snapshot:WorktreeSet
   return `<div class="send-to-t3-worktree-setup" data-t3-worktree-setup="${escape(activity.id)}" data-worktree-setup-phase="${running?'running':phase==='running'?'cancelled':phase}" aria-label="Worktree setup"><div class="send-to-t3-setup-header">${labelSpan(label,running)}${timer(setup?.startedAt??activity.createdAt??null,setup?.endedAt??(running?null:optionalString(p.completedAt)??setup?.startedAt??activity.createdAt??null))}</div>${rows}${setup?.error?`<p class="send-to-t3-setup-error">${escape(setup.error)}</p>`:''}<details class="send-to-t3-setup-details" data-t3-tool-key="setup:${escape(activity.id)}"><summary>Details</summary>${details}</details></div>`;
 }
 
-export function stopWorktreeSetup(line:string,now=Date.now()):string {
+export function stopWorktreeSetup(line:string):string {
   if(!line.includes('class="send-to-t3-worktree-setup"')||!line.includes('data-worktree-setup-phase="running"'))return line;
-  return line.replace('data-worktree-setup-phase="running"','data-worktree-setup-phase="cancelled"').replaceAll('data-worktree-setup-status="running"','data-worktree-setup-status="stopped"').replace('Setting up worktree…','Worktree setup stopped').replaceAll(' <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>','').replace(/data-t3-setup-start="(\d+)"(?! data-t3-setup-end)/g,(_match,start)=>`data-t3-setup-start="${start}" data-t3-setup-end="${now}"`);
+  return line.replace('data-worktree-setup-phase="running"','data-worktree-setup-phase="cancelled"').replaceAll('data-worktree-setup-status="running"','data-worktree-setup-status="stopped"').replace('Setting up worktree…','Worktree setup stopped').replaceAll(' <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>','').replace(/data-t3-setup-start="(\d+)"(?! data-t3-setup-end)/g,(_match,start)=>`data-t3-setup-start="${start}" data-t3-setup-end="${Date.now()}"`);
 }

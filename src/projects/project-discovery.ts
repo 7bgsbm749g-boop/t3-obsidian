@@ -1,4 +1,4 @@
-import {sha256} from '@noble/hashes/sha2';
+import {contentHash} from '../responses/completion';
 import type {Project} from '../app/bridge';
 
 export interface ProjectSource {
@@ -8,14 +8,14 @@ export interface ProjectSource {
   read:()=>Promise<Project[]>;
 }
 export interface ProjectSnapshot {key:string;projects:Project[];fingerprint:string}
-export type ProjectAvailability='checking'|'available'|'offline'|'unverified';
+type ProjectAvailability='checking'|'available'|'offline'|'unverified';
 interface SourceState {source:ProjectSource;failures:number;nextAttempt:number;availability:ProjectAvailability;error?:string}
 export function projectFingerprint(projects:Project[]):string {
   // This suppresses unchanged writes/notifications, not network reads.
-  return Array.from(sha256(JSON.stringify([...projects].sort((a,b)=>a.id.localeCompare(b.id)).map(p=>[p.id,p.title,p.workspaceRoot,p.connectionId??'',p.connectionName??''])))).map(v=>v.toString(16).padStart(2,'0')).join('');
+  return contentHash(JSON.stringify([...projects].sort((a,b)=>a.id.localeCompare(b.id)).map(p=>[p.id,p.title,p.workspaceRoot,p.connectionId??'',p.connectionName??''])));
 }
 
-/** Device-local catalog and bounded, coalesced discovery. No sending or routing. */
+/** Device-local catalog and bounded, coalesced discovery. */
 export class ProjectDiscovery {
   private snapshots=new Map<string,ProjectSnapshot>();
   private sources=new Map<string,SourceState>();
@@ -23,7 +23,7 @@ export class ProjectDiscovery {
   private generation=0;
   private stopped=false;
   private saving=Promise.resolve();
-  constructor(private persist:(snapshots:ProjectSnapshot[])=>Promise<void>,private changed:()=>void,private now=()=>Date.now(),private concurrency=3){}
+  constructor(private persist:(snapshots:ProjectSnapshot[])=>Promise<void>,private changed:()=>void,private now=()=>Date.now()){}
   restore(saved:ProjectSnapshot[]){
     for(const snapshot of saved)if(snapshot&&typeof snapshot.key==='string'&&Array.isArray(snapshot.projects)){
       const projects=snapshot.projects.filter(p=>p&&typeof p.id==='string'&&typeof p.title==='string'&&typeof p.workspaceRoot==='string');
@@ -72,7 +72,7 @@ export class ProjectDiscovery {
         state.failures++;state.nextAttempt=this.now()+Math.min(300_000,15_000*2**Math.min(state.failures-1,5));state.availability='offline';state.error=error instanceof Error?error.message:String(error);if(previous!=='offline')this.changed();
       }
     }};
-    const work=Promise.all(Array.from({length:Math.min(this.concurrency,queue.length)},worker)).then(()=>{});
+    const work=Promise.all(Array.from({length:Math.min(3,queue.length)},worker)).then(()=>{});
     this.running=work;return work.finally(()=>{if(this.running===work)this.running=undefined;});
   }
   invalidate(){this.generation++;this.running=undefined;for(const state of this.sources.values()){state.nextAttempt=0;state.availability='unverified';}}

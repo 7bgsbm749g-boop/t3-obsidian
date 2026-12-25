@@ -1,10 +1,9 @@
 import {nativeHost} from '../shared/native-host';
 import {isRecord} from '../shared/values';
 import {ItemView,apiVersion,type App,type Plugin,type WorkspaceLeaf,type View} from 'obsidian';
-import {CODE_VIEW_TYPES,codeLanguage,nativeLanguageVersion,type CodeViewType} from './code-language';
+import {CODE_VIEW_TYPES,CodeGrammarCache,codeLanguage,nativeLanguageVersion,type CodeViewType} from './code-language';
 import type {LanguageSupport} from '@codemirror/language';
-import {CodeGrammarCache} from './code-language';
-/** Factories register synchronously; the native adapter and grammars stay lazy. */
+/** Grammars load on first use. */
 export class NativeLanguageViews {
   private factories=new Map<CodeViewType,(leaf:WorkspaceLeaf)=>View>();
   private stopped=false;

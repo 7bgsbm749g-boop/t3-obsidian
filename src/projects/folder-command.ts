@@ -1,5 +1,4 @@
-import {jsonClone} from '../shared/values';
-import {hasControlCharacters,isRecord} from '../shared/values';
+import {hasControlCharacters,isRecord,isUuid,jsonClone} from '../shared/values';
 import {folderLinkForPath,type FolderLink} from './folder-link';
 import type {Project} from '../app/bridge';
 import {validateReplyFolders,type ReplyFolders} from '../responses/reply-locations';
@@ -8,21 +7,21 @@ export type FolderCommand = {version:1;id:string;folderPath:string} & (
   {kind:'inspect-folder'|'unlink-folder'} |
   {kind:'link-folder';projectId:string;connectionId:string;environmentId:string;mode:'project'|'self';relink:boolean;replyFolders?:ReplyFolders}
 );
-export interface FolderCommandResult {
+interface FolderCommandResult {
   id:string;ok:boolean;vaultId:string;folderPath:string;directLink:FolderLink|null;effectiveLink:FolderLink|null;
   routing:'linked-project'|'no-project';
 }
 export function isFolderCommand(value:unknown):value is FolderCommand {
-  return isRecord(value)&&typeof value.kind==='string'&&['inspect-folder','link-folder','unlink-folder'].includes(value.kind??'');
+  return isRecord(value)&&typeof value.kind==='string'&&['inspect-folder','link-folder','unlink-folder'].includes(value.kind);
 }
-export function safeFolderPath(value:unknown):value is string {
+function safeFolderPath(value:unknown):value is string {
   return value==='/'||typeof value==='string'&&value.length>0&&value.length<=2000&&value===value.trim()&&!(hasControlCharacters(value,true)||/[\\:]/.test(value))&&value.split('/').every(part=>!!part&&part!=='.'&&part!=='..'&&!part.startsWith('.'));
 }
 export function validateFolderCommand(input:unknown):FolderCommand {
   if(!isRecord(input))throw Error('Invalid Obsidian folder command.');
   // The checks below establish this complete persisted command contract.
   const value=input as unknown as FolderCommand;
-  if(value?.version!==1||!isFolderCommand(value??{})||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.id??''))throw Error('Invalid Obsidian folder command.');
+  if(value.version!==1||!isFolderCommand(value)||!isUuid(value.id))throw Error('Invalid Obsidian folder command.');
   if(!safeFolderPath(value.folderPath))throw Error('Choose an existing vault-relative folder; / means the vault root.');
   const fields=['version','id','kind','folderPath',...(value.kind==='link-folder'?['projectId','connectionId','environmentId','mode','relink','replyFolders']:[])];
   if(Object.keys(value).some(key=>!fields.includes(key)))throw Error('Unexpected folder command arguments.');
@@ -39,9 +38,9 @@ export function inspectFolderLinks(id:string,vaultId:string,folderPath:string,li
   // A hypothetical child follows exactly the same nearest-ancestor rule as a note.
   const effectiveLink=folderLinkForPath(links,folderPath==='/'?'command-inspection.md':folderPath+'/command-inspection.md')??null;
   const routing=effectiveLink?'linked-project':'no-project';
-  return jsonClone({id,ok:true as const,vaultId,folderPath,directLink,effectiveLink,routing});
+  return jsonClone({id,ok:true,vaultId,folderPath,directLink,effectiveLink,routing});
 }
-interface Prepared {before:FolderLink|null;after:FolderLink|null;project?:Project;result:FolderCommandResult}
+interface Prepared {before:FolderLink|null;after:FolderLink|null;result:FolderCommandResult}
 export interface FolderCommandJournal {command:FolderCommand;prepared?:Prepared;result?:FolderCommandResult}
 export interface FolderCommandHost {
   vaultId:string;links():FolderLink[];validateFolder(path:string):void;
@@ -52,8 +51,7 @@ export interface FolderCommandHost {
 const same=(a:unknown,b:unknown)=>canonical(a)===canonical(b);
 function canonical(value:unknown):string|undefined {return value&&typeof value==='object'?JSON.stringify(Object.keys(value).sort().map(key=>[key,canonical(Reflect.get(value,key) as unknown)])):JSON.stringify(value);}
 /** Persist exact intent before mutation; recover a save whose acknowledgement was lost. */
-export async function executeFolderCommand(input:FolderCommand,host:FolderCommandHost):Promise<FolderCommandResult> {
-  const command=validateFolderCommand(input);
+export async function executeFolderCommand(command:FolderCommand,host:FolderCommandHost):Promise<FolderCommandResult> {
   let journal=await host.read(command.id);
   if(journal&&!same(journal.command,command))throw Error('This request ID already belongs to different input.');
   if(journal?.result)return journal.result;
@@ -82,7 +80,7 @@ export async function executeFolderCommand(input:FolderCommand,host:FolderComman
   if(journal.prepared&&!same(after,journal.prepared.after))throw Error('Verified project metadata changed since preparation. Inspect it and use a new request ID.');
   const links=host.links().filter(link=>link.folderPath!==command.folderPath);if(after)links.push(after);
   const result=inspectFolderLinks(command.id,host.vaultId,command.folderPath,links);
-  journal={command,prepared:{before,after,project,result}};await host.write(command.id,journal);
+  journal={command,prepared:{before,after,result}};await host.write(command.id,journal);
   if(after)await host.save(after,project!);else await host.unlink(command.folderPath);
   if(!same(current(),after))throw Error('A newer folder edit took precedence while saving. Inspect the current destination and use a new request ID.');
   await host.write(command.id,{...journal,result});return result;

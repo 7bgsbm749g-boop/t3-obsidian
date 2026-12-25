@@ -32,7 +32,7 @@ async function harness(){
   ]}}];
   const sent:any[]=[],saved:any[]=[];let dispatchError=false;
   const controller=new module.exports.QuestionController(async()=>({api:async(_path:string,payload?:any)=>{if(payload){sent.push(payload);if(dispatchError)throw Error('Connection lost');return {};}return {thread:{id:'thread',activities}};}}),{load:()=>[],save:(records:any)=>{saved.push(JSON.parse(JSON.stringify(records)));}},()=> 'command');
-  const modal=new module.exports.QuestionModal({},controller,target);modal.open();await controller.refresh([target]);
+  const modal=new module.exports.QuestionModal({workspace:{getLeavesOfType:()=>[],getActiveViewOfType:()=>null}},controller,target);modal.open();await controller.refresh([target]);
   return {modal,controller,sent,saved,activities,module,notices,failDispatch:()=>{dispatchError=true;}};
 }
 

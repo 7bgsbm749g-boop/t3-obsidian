@@ -6,7 +6,6 @@ import type {ThreadSnapshot} from '../connection/wire-types';
 import type {ThreadAccess,ThreadAccessCloseReason} from '../conversations/thread-stream';
 import type {InlineStartRequest} from '../conversations/inline-thread';
 import type {SteeringInput} from '../conversations/inline-steering';
-import type {ReplyReference} from './reply-assets';
 import type {T3ConnectionTimeoutError} from '../connection/t3-rpc';
 import type {ResponseStopReceipt} from './response-stop-receipt';
 import type {ResponseConnectionIssue} from '../connection/sign-in-state';
@@ -54,7 +53,6 @@ export interface DeviceResponseIO {
   isOpen(path:string):boolean;
   isSaved?(path:string,hash:string,proof?:{id:string;body:string;cleaned?:boolean}):Promise<boolean>;
   updateNote(path:string,change:(current:string)=>string,allowed:()=>boolean):Promise<string|undefined>;
-  resolveReplyReference?(reference:ReplyReference,request:ResponseRequest,access:ThreadAccess):Promise<string|undefined>;
 }
 /** Device-local replies only. Remote ownership, polling and migration are retired. */
 export class DeviceResponseManager {

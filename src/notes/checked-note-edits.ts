@@ -1,11 +1,10 @@
-import {isRecord} from '../shared/values';
+import {isRecord,isUuid as uuid} from '../shared/values';
 import {contentHash} from '../responses/completion';
 import {changedEdits,mergeSavedEdits} from '../responses/coordinated-merge';
 import {responseIds,responseFrame} from '../responses/response-container';
 import {safeNotePath,type ResponseRequest} from '../responses/response-model';
-import type {CommandFiles,CommandRoute} from './connect-command-host';
+import type {CommandFiles} from './connect-command-host';
 
-const uuid=(value:unknown):value is string=>typeof value==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 const hash=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 export interface NoteEditCommand {version:1;id:string;kind:'read-note'|'prepare-note-edit'|'submit-note-edit'|'note-edit-status'|'cancel-note-edit'|'create-note'|'rename-note';destination?:string;notePath?:string;bindingId?:string;editId?:string;originalHash?:string;hash?:string;proposed?:string}
 export interface EditSnapshot {editId:string;notePath:string;bindingId?:string;original:string;originalHash:string;createdAt:number;status:'prepared'|'submitted'|'saved'|'cancelled';proposedHash?:string}
@@ -13,11 +12,10 @@ export type CheckedStage=NonNullable<ResponseRequest['localStage']>;
 interface EditIO {
   load(id:string):Promise<EditSnapshot|undefined>;save(snapshot:EditSnapshot):Promise<void>;
   read(notePath:string):Promise<string|undefined>;binding(id:string):ResponseRequest|undefined;
-  detach?(binding:ResponseRequest,editId:string,expectedHash:string,detached:()=>Promise<void>):Promise<void>;
+  detach(binding:ResponseRequest,editId:string,expectedHash:string,detached:()=>Promise<void>):Promise<void>;
   commit(notePath:string,before:string,after:string):Promise<boolean>;
-  create?(notePath:string,content:string):Promise<void>;rename?(notePath:string,destination:string,expectedHash:string):Promise<void>;
-  remember?(notePath:string,id:string,before:string,after:string):Promise<void>;
-  now?():number;
+  create(notePath:string,content:string):Promise<void>;rename(notePath:string,destination:string,expectedHash:string):Promise<void>;
+  remember(notePath:string,id:string,before:string,after:string):Promise<void>;
 }
 export function isNoteEditCommand(input:unknown):input is NoteEditCommand{return isRecord(input)&&['read-note','prepare-note-edit','submit-note-edit','note-edit-status','cancel-note-edit','create-note','rename-note'].includes(String(input.kind));}
 export function validateNoteEditCommand(input:unknown):NoteEditCommand {
@@ -62,10 +60,9 @@ export async function checkedStageDraft(document:string,request:ResponseRequest,
  * apply them; this service never reads or writes a local file. */
 export class CheckedNoteEdits {
   constructor(private io:EditIO){}
-  async execute(input:unknown,_route:CommandRoute):Promise<Record<string,unknown>>{
-    const command=validateNoteEditCommand(input);
-    if(command.kind==='create-note'){if(!this.io.create)throw Error('This client cannot create notes.');await this.io.create(command.notePath!,command.proposed!);return {id:command.id,ok:true,notePath:command.notePath,status:'saved'};}
-    if(command.kind==='rename-note'){if(!this.io.rename)throw Error('This client cannot rename notes.');await this.io.rename(command.notePath!,command.destination!,command.originalHash!);return {id:command.id,ok:true,notePath:command.destination,status:'saved'};}
+  async execute(command:NoteEditCommand):Promise<Record<string,unknown>>{
+    if(command.kind==='create-note'){await this.io.create(command.notePath!,command.proposed!);return {id:command.id,ok:true,notePath:command.notePath,status:'saved'};}
+    if(command.kind==='rename-note'){await this.io.rename(command.notePath!,command.destination!,command.originalHash!);return {id:command.id,ok:true,notePath:command.destination,status:'saved'};}
     if(command.kind==='read-note'){
       // A plain read saves nothing and changes nothing, so an editor stream
       // never blocks it. Writes still go through prepare and submit. A refusal
@@ -84,8 +81,8 @@ export class CheckedNoteEdits {
       // agent whose reply streams into its source note can still see the note.
       // No edit is saved, so nothing can be submitted from this read.
       if(active.length||command.bindingId)return {id:command.id,ok:true,notePath,original:document,originalHash:contentHash(document),readOnly:true,protectedReplyIds:active,notice:'Read-only: an editor stream is writing to this note. If this is your reply, give any proposed text in your answer and finish the turn.'};
-      const snapshot:EditSnapshot={editId:command.id,notePath,...(command.bindingId?{bindingId:command.bindingId}:{}),original:document,originalHash:contentHash(document),createdAt:this.io.now?.()??Date.now(),status:'prepared'};
-      await this.io.save(snapshot);return {id:command.id,ok:true,...snapshot,protectedReplyIds:active};
+      const snapshot:EditSnapshot={editId:command.id,notePath,original:document,originalHash:contentHash(document),createdAt:Date.now(),status:'prepared'};
+      await this.io.save(snapshot);return {id:command.id,ok:true,...snapshot,protectedReplyIds:[]};
     }
     const snapshot=await this.io.load(command.editId!);if(!snapshot)throw Error('The prepared edit is unavailable on this client.');
     const binding=snapshot.bindingId?this.io.binding(snapshot.bindingId):undefined,notePath=binding?.notePath??snapshot.notePath;
@@ -96,7 +93,7 @@ export class CheckedNoteEdits {
       const current=await this.io.read(notePath);if(current===undefined||contentHash(current)!==command.hash)throw Error('The reviewed note changed.');
       const cancelled:EditSnapshot={...snapshot,status:'cancelled',notePath};
       if(snapshot.status==='submitted'){
-        if(!binding||binding.localStage?.editId!==snapshot.editId||!this.io.detach)throw Error('The reply no longer owns this pending proposal. Inspect its saved outcome.');
+        if(!binding||binding.localStage?.editId!==snapshot.editId)throw Error('The reply no longer owns this pending proposal. Inspect its saved outcome.');
         await this.io.detach(binding,snapshot.editId,command.hash,()=>this.io.save(cancelled));
       }else await this.io.save(cancelled);
       return {id:command.id,ok:true,editId:snapshot.editId,status:'cancelled'};
@@ -114,7 +111,7 @@ export class CheckedNoteEdits {
     const next=merged(snapshot.original,current,proposed);
     if(!await this.io.commit(snapshot.notePath,current,next))throw Error('The note changed before saving. The proposal was not applied.');
     snapshot.status='saved';snapshot.proposedHash=proposedHash;await this.io.save(snapshot);
-    await this.io.remember?.(snapshot.notePath,snapshot.editId,current,next);
+    await this.io.remember(snapshot.notePath,snapshot.editId,current,next);
     return {id:command.id,ok:true,editId:snapshot.editId,notePath:snapshot.notePath,status:snapshot.status};
   }
 }

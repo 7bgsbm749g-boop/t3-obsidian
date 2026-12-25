@@ -3,7 +3,7 @@ export type CodeViewType='typescript'|'javascript'|'json'|'css'|'python'|'c'|
   'cpp'|'java'|'csharp'|'visual-basic'|'sql'|'r'|'rust'|'go'|'php'|'ruby'|
   'kotlin'|'swift'|'dart'|'bash'|'powershell'|'lua'|'html'|'yaml'|'toml'|'xml'|'plaintext';
 export type CodeGrammar=Exclude<CodeViewType,'plaintext'>|'tsx'|'jsx';
-export interface CodeLanguage {type:CodeViewType;grammar?:CodeGrammar;extensions:readonly string[]}
+interface CodeLanguage {type:CodeViewType;grammar?:CodeGrammar;extensions:readonly string[]}
 export const CODE_LANGUAGES:readonly CodeLanguage[]=[
   {type:'typescript',grammar:'typescript',extensions:['ts','mts','cts']},
   {type:'typescript',grammar:'tsx',extensions:['tsx']},
@@ -37,14 +37,6 @@ export const CODE_LANGUAGES:readonly CodeLanguage[]=[
 ];
 export const CODE_VIEW_TYPES:readonly CodeViewType[]=[...new Set(CODE_LANGUAGES.map(profile=>profile.type))];
 export const MAX_CODE_PARSE_LENGTH=300_000;
-/** Diff raw UTF-16 text without normalizing line endings or indentation. */
-export function rawCodeChange(before:string,after:string):{from:number;to:number;insert:string}|undefined {
-  if(before===after)return undefined;
-  let from=0,to=before.length,end=after.length;
-  while(from<to&&from<end&&before.charCodeAt(from)===after.charCodeAt(from))from++;
-  while(to>from&&end>from&&before.charCodeAt(to-1)===after.charCodeAt(end-1)){to--;end--;}
-  return {from,to,insert:after.slice(from,end)};
-}
 export function codeTabSize(value:unknown):number {
   return typeof value==='number'&&Number.isInteger(value)&&value>=1&&value<=16?value:4;
 }
@@ -55,10 +47,6 @@ export function codeLanguage(extension:string):CodeLanguage|undefined {
 export function nativeLanguageVersion(version:string):boolean {
   const match=/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version);if(!match)return false;
   const major=Number(match[1]),minor=Number(match[2]),patch=Number(match[3]);return major===1&&(minor===13&&patch>=7||minor===14);
-}
-/** Presence matters: image/HTML-only transfers must not erase a selection. */
-export function plainTransfer(transfer:Pick<DataTransfer,'types'|'getData'>|null):string|undefined {
-  return transfer&&Array.from(transfer.types).includes('text/plain')?transfer.getData('text/plain'):undefined;
 }
 /** A linear scan avoids argument limits and handles hostile delimiter runs. */
 export function codeReadingFence(text:string,grammar?:string):string {

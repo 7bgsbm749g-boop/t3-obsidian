@@ -6,7 +6,6 @@ import remarkParse from 'remark-parse';
 import {renderInlineTurn,initialRegion,type InlineThreadState} from '../src/conversations/inline-thread';
 import {finalAnswerFormat,type IntermediateMode} from '../src/responses/response-presentation';
 import {validateResponseRequest,type ResponseRequest} from '../src/responses/response-model';
-import {rewriteReplyReferences} from '../src/responses/reply-assets';
 
 const state:InlineThreadState={messages:[
   {id:'progress',role:'assistant',turnId:'turn',text:'Checking the result.\n\nA second paragraph.',streaming:false,createdAt:'2026-10-02T10:00:00Z'},
@@ -54,15 +53,6 @@ test('earlier final joins collapsed history while expanded raw history and quest
     assert.match(text,/Proceed\?|t3-question:/);assert.match(text,/send-to-t3-response-activity/);
     assert.match(text,/stream-tail">```ts&#10;partial<\/span>/);
   }
-});
-
-test('raw final imports files and images in place with table escaping and code examples untouched',async()=>{
-  const sources:string[]=[];
-  const rewritten=await rewriteReplyReferences(state.messages[1].text,async reference=>{sources.push(reference.source);return `${reference.image?'!':''}[[Attachments/${reference.source.split('/').at(-1)}|${reference.label}]]`;});
-  const text=render({...state,messages:state.messages.map(message=>message.id==='final'?{...message,text:rewritten}:message)},'collapse');
-  assert.deepEqual(sources,['/tmp/report.txt','/tmp/plot.png']);
-  assert.match(text,/\| \[\[Attachments\/report.txt\\\|report\]\] \| !\[\[Attachments\/plot.png\\\|plot\]\] \|/);
-  assert.match(text,/!\[example\]\(\/tmp\/example.png\)/);assert.match(text,/\nFinal answer\.\n/);
 });
 
 test('legacy requests keep exact bytes; raw jobs require the new writer version',()=>{

@@ -3,9 +3,8 @@ import type {TFolder} from 'obsidian';
 /** Narrow capability boundary for Obsidian's existing file-explorer virtual
  * tree. A filtered native tree must also own selection and keyboard order. */
 export interface NativeTreeItem {
-  file?:{path:string;parent?:TFolder|null};el:HTMLElement;selfEl:HTMLElement;innerEl?:HTMLElement;coverEl?:HTMLElement;parent?:NativeTreeItem;
-  info:Record<string,unknown>&{height?:number;hidden?:boolean;computed?:boolean};selectable?:boolean;rendered?:boolean;
-  onRender?:()=>void;
+  file?:{path:string;parent?:TFolder|null};el:HTMLElement;selfEl:HTMLElement;parent?:NativeTreeItem;
+  info:Record<string,unknown>&{height?:number};
 }
 interface NativeRoot extends NativeTreeItem {vChildren:{children:NativeTreeItem[];setChildren(items:NativeTreeItem[]):void}}
 export interface NativeExplorerTree {
@@ -27,7 +26,7 @@ export class NativeInboxTree {
   private originalSorted:NativeExplorerTree['getSortedFolderItems'];private originalId:NativeExplorerTree['getNodeId'];private originalItem:NativeExplorerTree['isItem'];
   private sorted:NativeExplorerTree['getSortedFolderItems'];private nodeId:NativeExplorerTree['getNodeId'];private isItem:NativeExplorerTree['isItem'];
   private signature:unknown[]=[];
-  private originalFolds?:()=>void;private saveFolds?:()=>void;
+  private saveFolds?:()=>void;
   private originalRequestFolds?:NativeExplorerTree['tree']['requestSaveFolds'];private requestFolds?:NativeExplorerTree['tree']['requestSaveFolds'];
   private descriptors:Record<string,PropertyDescriptor|undefined>;
   constructor(private view:NativeExplorerTree){
@@ -43,7 +42,7 @@ export class NativeInboxTree {
     this.nodeId=(item)=>{const control=this.controls.get(item?.el);return control?.node===item?control.id:this.base('getNodeId',this.originalId).call(view,item);};
     this.isItem=(item)=>{return this.isControl(item)?false:this.base('isItem',this.originalItem).call(view,item);};
     view.getSortedFolderItems=this.sorted;view.getNodeId=this.nodeId;view.isItem=this.isItem;
-    if(view.tree.saveFolds){this.originalFolds=view.tree.saveFolds;this.saveFolds=()=>{if(!this.active)this.originalFolds?.call(view.tree);};view.tree.saveFolds=this.saveFolds;}
+    if(view.tree.saveFolds){const original=view.tree.saveFolds;this.saveFolds=()=>{if(!this.active)original.call(view.tree);};view.tree.saveFolds=this.saveFolds;}
     if(view.tree.requestSaveFolds){
       const original=this.originalRequestFolds=view.tree.requestSaveFolds;
       this.requestFolds=Object.assign(()=>{if(!this.active)original.call(view.tree);},{cancel:()=>original.cancel?.(),run:()=>{if(!this.active)return original.run?.();}});view.tree.requestSaveFolds=this.requestFolds;

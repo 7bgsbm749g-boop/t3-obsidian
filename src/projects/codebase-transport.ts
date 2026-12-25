@@ -7,17 +7,14 @@ import type {CodebaseIO,CodebaseScope,CodebaseEntry} from './codebase-core';
 import {relativeCodebasePath,catalogCodebases} from './codebase-core';
 import {validFilesystemScope} from './codebase-links';
 
-export interface CodebaseTiming {operation:string;milliseconds:number}
-export interface CodebaseTransport extends CodebaseIO {timings:CodebaseTiming[]}
 interface Options {connect?:typeof connectT3Rpc;now?:()=>number}
 /** One credential owner and multiplexed socket per machine. No file bytes persist. */
-export function codebaseTransport(createAccess:(environmentId:string,reason?:ThreadAccessCloseReason)=>Promise<ThreadAccess>,options:Options={}):CodebaseTransport {
+export function codebaseTransport(createAccess:(environmentId:string,reason?:ThreadAccessCloseReason)=>Promise<ThreadAccess>,options:Options={}):CodebaseIO {
   const now=options.now??Date.now,connect=options.connect??connectT3Rpc;
-  const access=new ThreadAccessCache(createAccess,now),timings:CodebaseTiming[]=[];
+  const access=new ThreadAccessCache(createAccess,now);
   type Rpc=Awaited<ReturnType<typeof connectT3Rpc>>;
   const sockets=new Map<string,{rpc:Rpc;origin:string;until:number}>(),opening=new Map<string,Promise<{rpc:Rpc;origin:string;until:number}>>();
   let stopped=false;
-  async function measured<T>(operation:string,work:()=>Promise<T>):Promise<T>{const start=now();try{return await work();}finally{timings.push({operation,milliseconds:now()-start});if(timings.filter(value=>value.operation===operation).length>200)timings.splice(timings.findIndex(value=>value.operation===operation),1);}}
   async function active<T>(work:Promise<T>,late?:(value:T)=>void):Promise<T>{
     const value=await work;if(stopped){late?.(value);throw Error('The project connection is stopped.');}return value;
   }
@@ -25,33 +22,33 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
     if(stopped)throw Error('The project connection is stopped.');
     const cached=sockets.get(environmentId);if(cached&&!cached.rpc.closed&&cached.until>now())return cached;
     const pending=opening.get(environmentId);if(pending)return pending;
-    const work=measured('connect',async()=>{
+    const work=(async()=>{
       cached?.rpc.close();sockets.delete(environmentId);
       const borrowed=await active(access.get(environmentId));
       const rpc=await active(connect((path,payload)=>active(borrowed.api(path,payload)),borrowed.origin),late=>late.close());
       if(stopped){rpc.close();throw Error('The project connection is stopped.');}
       const result={rpc,origin:borrowed.origin,until:now()+170000};sockets.set(environmentId,result);return result;
-    });
+    })();
     opening.set(environmentId,work);try{return await work;}finally{if(opening.get(environmentId)===work)opening.delete(environmentId);}
   }
   const worktree=(thread:Record<string,unknown>)=>typeof thread.worktreePath==='string'&&!thread.deletedAt?{id:thread.id,projectId:thread.projectId,title:thread.title,worktreePath:thread.worktreePath}:undefined;
   const lastCatalog=new Map<string,number>();
   const reads={
     /** Projects and recent threads. Also the whole list on an older server. */
-    recent:sharedRead(15_000,16,now,environmentId=>measured('catalog',async()=>{
+    recent:sharedRead(15_000,16,now,async environmentId=>{
       const borrowed=await active(access.get(environmentId)),at=now(),shell:unknown=await active(borrowed.api(RECENT_THREAD_LIST));
       if(!isRecord(shell))throw Error('T3 returned an invalid project catalog.');return {shell,at};
-    })),
+    }),
     /** Worktrees of every thread, including those that a recent list leaves out. */
-    worktrees:sharedRead(300_000,16,now,environmentId=>measured('worktrees',async()=>{
+    worktrees:sharedRead(300_000,16,now,async environmentId=>{
       const borrowed=await active(access.get(environmentId)),at=now(),value:unknown=await active(borrowed.api(FULL_THREAD_LIST));
       if(!isRecord(value))throw Error('T3 returned an invalid project catalog.');
       return {threads:new Map(records(value.threads).flatMap(thread=>{const found=worktree(thread);return found?[[found.id,found] as const]:[];})),at};
-    })),
-    exact:sharedRead(15_000,64,now,key=>measured('thread',async()=>{
+    }),
+    exact:sharedRead(15_000,64,now,async key=>{
       const [environmentId,threadId]=parseJson(key) as [string,string];
       return active(readThreadRows(await active(access.get(environmentId)),[threadId]));
-    }))
+    })
   };
   /** Every project and thread workspace. */
   async function catalog(environmentId:string,since?:number){
@@ -75,12 +72,12 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
     if(!scope.threadId||!omitsThreads(shell)||records(shell.threads).some(thread=>thread.id===scope.threadId))return shell;
     return {...shell,threads:await reads.exact.get(JSON.stringify([scope.environmentId,scope.threadId]),undefined,fresh?FRESH:undefined)};
   }
-  async function verify(scope:CodebaseScope,fresh=false,allowMissing=false){const shell=await located(scope,fresh),project=records(shell.projects).find(p=>p.id===scope.projectId&&!p.deletedAt),thread=scope.threadId?records(shell.threads).find(t=>t.id===scope.threadId&&t.projectId===scope.projectId&&!t.deletedAt):undefined;if(!project&&allowMissing)return undefined;const known=catalogCodebases(scope.environmentId,shell).some(value=>value.projectId===scope.projectId&&value.threadId===scope.threadId&&value.root===scope.root);if(!project||!known||scope.threadId&&!thread)throw Error('The project workspace changed or is unavailable. Refresh project locations before opening files.');return project;}
-  async function call(scope:CodebaseScope,tag:string,payload:unknown){return measured(tag,async()=>{
+  async function verify(scope:CodebaseScope,fresh=false,allowMissing=false){const shell=await located(scope,fresh),project=records(shell.projects).find(p=>p.id===scope.projectId&&!p.deletedAt);if(!project&&allowMissing)return undefined;const known=catalogCodebases(scope.environmentId,shell).some(value=>value.projectId===scope.projectId&&value.threadId===scope.threadId&&value.root===scope.root);if(!known)throw Error('The project workspace changed or is unavailable. Refresh project locations before opening files.');return project;}
+  async function call(scope:CodebaseScope,tag:string,payload:unknown){
     if(scope.filesystem&&!validFilesystemScope(scope))throw Error('Invalid machine file location.');
     const [socket]=await Promise.all([connection(scope.environmentId),scope.filesystem?Promise.resolve():verify(scope,tag==='projects.writeFile')]);
     const value=await active(socket.rpc.call(tag,payload));if(!isRecord(value))throw Error('T3 returned an invalid project file response.');return value;
-  });}
+  }
   async function projectCommand(scope:CodebaseScope,change:{title:string}|{deleted:true}){
     if(scope.threadId||scope.filesystem)throw Error('Choose the project root to change a project.');
     const current=await verify(scope,true,'deleted' in change);
@@ -96,7 +93,6 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
     if(!confirmed)throw failure===undefined?Error('The project change could not be confirmed. Refresh before trying again.'):toError(failure);
   }
   return {
-    timings,
     async catalog(environmentId){return catalogCodebases(environmentId,await catalog(environmentId));},
     dispose(){stopped=true;for(const socket of sockets.values())socket.rpc.close();sockets.clear();for(const read of Object.values(reads))read.clear();void access.dispose();},
     async workspaces(scope,since){await verify(scope);const shell=await catalog(scope.environmentId,since);return records(shell.threads).flatMap(t=>t.projectId===scope.projectId&&typeof t.worktreePath==='string'&&typeof t.id==='string'?[{...scope,root:t.worktreePath,threadId:t.id,title:typeof t.title==='string'?t.title:t.id}]:[]);},

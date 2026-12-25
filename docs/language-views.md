@@ -39,7 +39,7 @@ The language views inherit Obsidian's native editor and save lifecycle. They ret
 
 ## Markdown isolation
 
-`language-views.ts` registers factories before saved Codebase references are adopted. The native adapter loads only when a code factory runs. Bundled grammar modules initialize on their first matching file, then share a cached promise. TypeScript/TSX and JavaScript/JSX have separate cached supports. A failed initialization can retry on a later file open.
+`language-views.ts` registers factories before saved Codebase references are adopted. The native adapter loads once at startup, and only on a supported Obsidian version. Bundled grammar modules initialize on their first matching file, then share a cached promise. TypeScript/TSX and JavaScript/JSX have separate cached supports. A failed initialization can retry on a later file open.
 
 `language-native.ts` changes only the code editor instance's local extension and option methods. It does not register a global language editor extension, patch MarkdownView's prototype, change vault settings, or add a language check to ordinary Markdown edits. Highlight styles are CodeMirror-scoped. Markdown's language facet, local extension identity, and global extension array stay unchanged.
 

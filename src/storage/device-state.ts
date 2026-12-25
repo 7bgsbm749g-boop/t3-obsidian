@@ -31,11 +31,6 @@ export async function writeDeviceStates(entries:ReadonlyArray<readonly [string,u
   });
 }
 
-export async function deleteDeviceState(key:string):Promise<void>{
-  const db=await sharedStateDatabase();
-  await new Promise<void>((resolve,reject)=>{const transaction=db.transaction('devices','readwrite');transaction.objectStore('devices').delete(key);transaction.oncomplete=()=>resolve();transaction.onabort=transaction.onerror=()=>reject(Error('Cannot retire an expired device record.'));});
-}
-
 /** Keep bounded private records and their index in one IndexedDB transaction.
  * Pending edits/ambiguous commands are retained until explicitly resolved. */
 export async function retainDeviceState(namespace:string,id:string,value:unknown,limits:{records:number;bytes:number;ttl:number},pending=false):Promise<void>{

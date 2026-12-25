@@ -18,14 +18,14 @@ function cleanPath(value:string){return value.trim().replace(/\\/g,'/').replace(
 export function normalizeFolderPath(value:string){
   if(value.trim().replace(/\\/g,'/')==='/')return '/';
   const path=cleanPath(value);
-  if(!path||path.split('/').some(part=>!part||part==='.'||part==='..'))throw Error('Choose a folder inside the vault.');
+  if(!path||path.split('/').some(part=>part==='.'||part==='..'))throw Error('Choose a folder inside the vault.');
   return path;
 }
 
 /** The nearest saved association owns a note. */
 export function folderLinkForPath(links:FolderLink[],path:string):FolderLink|undefined{
   return links.filter(link=>link.folderPath!=='/'&&path.startsWith(link.folderPath+'/'))
-    .sort((a,b)=>(b.folderPath==='/'?0:b.folderPath.length)-(a.folderPath==='/'?0:a.folderPath.length))[0];
+    .sort((a,b)=>b.folderPath.length-a.folderPath.length)[0];
 }
 
 export function sameWorkspacePath(a:string,b:string):boolean{

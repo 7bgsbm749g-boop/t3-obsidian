@@ -1,5 +1,5 @@
 import {relativeCodebasePath,scopeKey,type CodebaseScope,type CodebaseIO,type CodebaseEntry} from './codebase-core';
-export interface FolderSnapshot {scope:CodebaseScope;directory:string;entries:CodebaseEntry[];at:number}
+interface FolderSnapshot {scope:CodebaseScope;directory:string;entries:CodebaseEntry[];at:number}
 export interface BrowseState {version:1;folders:FolderSnapshot[];workspaces:Array<{scope:CodebaseScope;entries:CodebaseScope[];at:number}>}
 export function folderKey(scope:CodebaseScope,directory:string){return JSON.stringify([scopeKey(scope),scope.root,directory]);}
 /** Device-local names only. Stale snapshots stay visible during refresh/failure. */

@@ -1,5 +1,4 @@
-import {parse,preprocess} from 'micromark';
-import {subtokenize} from 'micromark-util-subtokenize';
+import {markdownFlowEvents} from '../notes/markdown-flow';
 import {contentHash} from './completion';
 import {responseBoundaries} from './response-container';
 
@@ -25,11 +24,8 @@ export function streamBlocks(document:string):StreamBlock[] {
   const boundaries=responseBoundaries(document);
   // Only top-level blockquote extents are needed. Do not expand the inline
   // AST of megabytes of escaped tool output on every native layout refresh.
-  // eslint-disable-next-line no-unsanitized/method -- Markdown tokenizer, not DOM Document.write.
-  const events=parse().document().write(preprocess()(document,undefined,true));
-  for(;;){for(const [kind,token] of events)if(kind==='enter'&&(token.contentType==='text'||token.contentType==='string'))token.contentType=undefined;if(subtokenize(events))break;}
   let depth=0,opening:number|undefined;
-  for(const [kind,token] of events){
+  for(const [kind,token] of markdownFlowEvents(document)){
     if(kind==='exit')depth--;
     if(kind==='enter'&&depth===0&&token.type==='blockQuote')opening=token.start.offset;
     if(kind==='enter')depth++;
