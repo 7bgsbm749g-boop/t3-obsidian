@@ -41,10 +41,10 @@ test('index lookup, selective restore, and closed-note rename never read unrelat
   const h=fixture(),other={...h.stop,id:randomUUID(),path:'Other.md',body:'Other frozen output'};
   await h.store.write(h.stop);await h.store.write(other);
   await deviceState(h.bodyKey,'Corrupt unrelated historical body');
-  assert.deepEqual((await h.store.list!()).map(stop=>stop.id).sort(),[h.stop.id,other.id].sort());
+  assert.deepEqual((await h.store.list()).map(stop=>stop.id).sort(),[h.stop.id,other.id].sort());
   assert.deepEqual(await h.store.readAll([other.id]),[other]);
-  await h.store.relocate!('Other.md','Moved/Other.md');
-  assert.equal((await h.store.list!()).find(stop=>stop.id===other.id)!.path,'Moved/Other.md');
+  await h.store.relocate('Other.md','Moved/Other.md');
+  assert.equal((await h.store.list()).find(stop=>stop.id===other.id)!.path,'Moved/Other.md');
   assert.deepEqual(await h.store.readAll([other.id]),[{...other,path:'Moved/Other.md'}]);
   await assert.rejects(h.store.readAll([h.stop.id]),/body needs recovery/);
 });

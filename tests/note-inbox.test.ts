@@ -11,7 +11,7 @@ test('only streamed Markdown notes enter; history survives Stop and removal; dup
  const bindings=[binding('first'),binding('second'),binding('deleted','Deleted.md'),binding('other','Other.md',{vaultId:'other'}),binding('image','Image.png')];
  const notes=project(bindings);assert.equal(notes.length,1);assert.deepEqual(notes[0].ids,['first','second']);assert.equal(notes[0].section,'regular');
  assert.deepEqual(project([]),[],'unbound sends and folder links cannot create rows');
- const stopped=inboxNotes(bindings,[{id:'first',notePath:'Project/Note.md',epoch:1,revision:2,deleted:true,active:false,input:false,complete:false}],new Map(),{},'vault',()=>true);
+ const stopped=inboxNotes(bindings,[{id:'first',notePath:'Project/Note.md',active:false,input:false,complete:false,completionId:'run'}],new Map(),{},'vault',()=>true);
  assert.equal(stopped.find(note=>note.path==='Project/Note.md')?.ids.length,2,'persistent binding retains stream history');
 });
 test('working and input come from live note indicators, pin takes precedence and finishing never settles',()=>{

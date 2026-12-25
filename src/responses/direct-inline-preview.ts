@@ -70,11 +70,7 @@ export class DirectInlinePreview {
     if(issue.kind==='sign-in-required')this.suspend();
   }
   update(record:ResponseRecord){
-    if(record.epoch<this.record.epoch||record.epoch===this.record.epoch&&record.revision<this.record.revision)return;
     this.record=record;
-    this.failure??=record.state?.streamFailure;
-    if(record.responseRemovedAt!==undefined){this.dispose();return;}
-    if(record.state?.status==='conflict')this.suspend();
     // A durable host cursor must not skip lifecycle events the device has not
     // read, or discard newer local prose while importing binding evidence.
     const imported=record.request.importTurn;
@@ -115,8 +111,8 @@ export class DirectInlinePreview {
   tick(open:boolean){
     if(this.stopped||this.connectionIssue?.kind==='sign-in-required')return;
     const record=this.record;
-    if(!open||record.responseRemovedAt!==undefined||record.stopRequestedAt||record.state?.userStopped||record.state?.cleanupComplete||record.state?.locationConflict||record.state?.status==='conflict'){this.suspend();return;}
-    if(this.monitor){if(this.interruptedTurnId)this.verifyInterruption();if(this.terminal&&(record.request.deviceCompletion||record.request.localOnly))this.verifyCompletion();return;}
+    if(!open){this.suspend();return;}
+    if(this.monitor){if(this.interruptedTurnId)this.verifyInterruption();if(this.terminal)this.verifyCompletion();return;}
     if(record.request.importTurn?.state==='completed'&&!this.importedRead){
       if(this.failure?.operation==='snapshot'||this.clock.now()<this.nextImportedRead)return;
       const generation=++this.generation,abort=new AbortController(),request=record.request;
@@ -160,7 +156,7 @@ export class DirectInlinePreview {
       failure:error=>{if(!this.stopped&&this.generation===generation&&responseTooLarge(error)){this.failure??={kind:'response-too-large',operation:'snapshot'};if(!this.render())this.receive({request:this.record.request,messageId:this.messageId(),sequence:this.state.sequence??0,body:this.record.state?.body??'> **T3 · Working**',failure:this.failure,completionVerified:false});}},
     },undefined,()=>({messageIds:[...(this.messageId()===this.unsentMessageId?[]:[this.messageId()]),...this.record.state?.steering?.map(input=>input.messageId)??[],...this.follows?.filter(item=>!item.dismissed).map(item=>`async-answer:${item.requestId}`)??[]],turnIds:this.turnIds,recoveryVersion:String(this.recoveryVersion)}),{afterSequence:()=>this.state.sequence??0,pollImmediately:true,pollSnapshots:()=>this.state.protocolVersion!==2&&this.failure?.operation!=='snapshot',diagnostics:()=>this.diagnosticContext()});
   }
-  private messageId(){return this.record.state?.pendingMessageId??this.record.state?.messageId??this.record.request.messageId;}
+  private messageId(){return this.record.state?.messageId??this.record.request.messageId;}
   private item(item:ThreadStreamItem,urgent=false){
     const request=this.record.request;
     if(item.kind==='synchronized')return;
@@ -229,7 +225,7 @@ export class DirectInlinePreview {
     const questionActivities=current.activities.filter(activity=>activity.kind.startsWith('user-input.')||activity.kind==='provider.user-input.respond.failed');
     const checkpoint=inlineBindingCheckpoint(this.state);
     this.receive({request:{...request,notePath:this.record.state?.notePath??request.notePath},messageId,sequence:this.state.sequence??0,body,displayedInputIds:inputs.map(input=>input.messageId),turnId,turnIds:this.turnIds.slice(),phase:this.failure&&!completionVerified?'error':phase,completionVerified,questionsPending:questions.waiting,resume:{bindingCheckpoint:checkpoint,turnIds:this.turnIds.slice(),questionFollows:this.follows,prose:this.prose,incoming:this.incoming,presentationTurns:current.turns},failure:completionVerified?undefined:this.failure,checkpoint,...(questionActivities.length?{questionActivities}:{})});
-    if((request.deviceCompletion||request.localOnly)&&terminal&&!completionVerified)this.verifyCompletion();
+    if(terminal&&!completionVerified)this.verifyCompletion();
     if(this.interruptedTurnId)this.verifyInterruption();
     if(diagnosticEnabled('response.render.batch')&&this.clock.now()-this.lastRenderDiagnostic>=1000){this.lastRenderDiagnostic=this.clock.now();logEvent('response.render.batch',{bindingId:request.id,threadId:request.threadId,turnId,sequence:this.state.sequence,phase,bodyLength:body.length,messageCount:this.state.messages.length,activityCount:this.state.activities.length,receivedToRenderMs:this.lastRenderDiagnostic-this.receivedAt,renderMs:this.lastRenderDiagnostic-renderStarted});}
     streamMemory.sample('sample',()=>({bindingId:request.id,threadId:request.threadId,turnId,bodyLength:body.length,messageCount:this.state.messages.length,activityCount:this.state.activities.length,proseCount:this.prose.length,turnCount:this.turnIds.length,pendingRenderCount:this.pending===undefined?0:1,verificationCount:Number(!!this.verification)+Number(!!this.interruptionVerification),renderMs:this.clock.now()-renderStarted}));

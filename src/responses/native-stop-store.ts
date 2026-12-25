@@ -6,10 +6,10 @@ import {safeNotePath} from './response-model';
 export interface NativeStoppedResponse {id:string;path:string;body:string;hidden:boolean}
 export type NativeStoppedReference=Omit<NativeStoppedResponse,'body'>;
 export interface NativeStoppedStore {
-  list?():Promise<NativeStoppedReference[]>;
+  list():Promise<NativeStoppedReference[]>;
   readAll(ids?:readonly string[]):Promise<NativeStoppedResponse[]>;
   write(stop:NativeStoppedResponse):Promise<void>;
-  relocate?(before:string,after:string):Promise<void>;
+  relocate(before:string,after:string):Promise<void>;
 }
 interface StopReference {id:string;path:string;hidden:boolean;hash:string;length:number}
 interface StopIndex {version:1;entries:StopReference[]}

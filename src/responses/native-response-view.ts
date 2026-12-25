@@ -478,18 +478,6 @@ export class NativeResponseView {
     this.projection=this.buildProjection(saved,this.responses);this.render(this.projection.display,false);this.view.requestSave();
   }
   conflictRecord(){return this.blocked;}
-  reviewSaved(disk:string):string|undefined {
-    const base=this.blocked?.base??this.base,local=this.blocked?.local??this.saved();
-    const merge=disk===local?{ok:true as const,text:local}:mergeSavedEdits(base,disk,changedEdits(base,local));
-    if(!merge.ok)return;
-    try{const projection=projectResponses(merge.text,this.responses);if(projection.ranges.length!==this.responses.length)return;return merge.text;}catch{return;}
-  }
-  resumeReviewed(disk:string,reviewed:string){
-    if(this.reviewSaved(disk)!==reviewed)throw Error('The reviewed native recovery changed.');
-    const projection=this.buildProjection(reviewed,this.responses);
-    this.base=disk;this.diskBase=disk;this.blocked=undefined;this.unloading=false;this.ownSave=undefined;this.projection=projection;this.render(projection.display,false);
-  }
-  confirmPendingConflict(reason:string){if(this.blocked?.awaitingCompletion)this.block({...this.blocked,reason,awaitingCompletion:false});}
   reconcileDisk(document:string){
     this.acknowledgeOwnSave(document);
     if(this.blocked){if(!this.blocked.unsafeIncoming)this.adoptSaved(document);this.saved();return;}
@@ -520,11 +508,6 @@ export class NativeResponseView {
     }catch(error){const reason=error instanceof Error?error.message:String(error);this.block({base:baseline,local,incoming:disk,reason});throw error;}
   }
   markMaterialized(id:string){if(this.localIds(this.base).has(id))this.localMaterialized.add(id);this.materialized.add(id);}
-  allowLocalBinding(id:string,disk:string){
-    if(!responseRegion(disk,id))return;
-    this.materialized.delete(id);this.localMaterialized.add(id);
-    if(this.blocked&&!this.adoptSaved(disk))throw new ProjectionConflict(this.blocked.reason);
-  }
   preserveConflict(record:NativeViewConflict){if(!this.blocked)this.block(record);}
   /** Reconcile a fresh saved revision with current ordinary typing. Conflicting
    * edits stay visible; reading disk never authorizes discarding the editor. */

@@ -22,9 +22,9 @@ const nextTurn=()=>new Promise<void>(resolve=>setImmediate(resolve));
  * queue, marks saving synchronously, and can schedule saveAgain in finally.
  * The callbacks are controlled here; no timers or application boot are used. */
 function nativeFixture(panes=1,local=new Map<string,unknown>(),document=before){
-  let disk=document,adapterPromise:Promise<void>=Promise.resolve(),storageFailure=false;
-  const writes:string[]=[],storageWrites:Array<{key:string;value:unknown}>=[],file={path:'Note.md',deleted:false};
-  const app:any={vault:{adapter:{get promise(){return adapterPromise;}},read:async()=>disk,getFileByPath:(path:string)=>path===file.path?file:null,modify:async(_file:unknown,data:string)=>{disk=data;writes.push(data);}},loadLocalStorage:(key:string)=>local.get(key),saveLocalStorage:(key:string,value:unknown)=>{if(storageFailure)throw Error('Device storage unavailable');storageWrites.push({key,value:structuredClone(value)});local.set(key,structuredClone(value));}};
+  let disk=document,adapterPromise:Promise<void>=Promise.resolve();
+  const writes:string[]=[],file={path:'Note.md',deleted:false};
+  const app:any={vault:{adapter:{get promise(){return adapterPromise;}},read:async()=>disk,getFileByPath:(path:string)=>path===file.path?file:null,modify:async(_file:unknown,data:string)=>{disk=data;writes.push(data);}},loadLocalStorage:(key:string)=>local.get(key),saveLocalStorage:(key:string,value:unknown)=>{local.set(key,structuredClone(value));}};
   const makePane=()=>{
     let visible=document,queued=false;
     const view:any={app,file,lastSavedData:document,dirty:false,saving:false,saveAgain:false,data:document,getViewData:()=>visible,setViewData:(data:string)=>{visible=data;},getMode:()=> 'preview'};
@@ -49,13 +49,15 @@ function nativeFixture(panes=1,local=new Map<string,unknown>(),document=before){
   };
   const panesState=Array.from({length:panes},()=>makePane());
   app.workspace={getLeavesOfType:()=>panesState.map(({view})=>({view}))};
-  return {app,local,writes,storageWrites,panes:panesState,view:panesState[0].view,addPane:()=>{const pane=makePane();panesState.push(pane);return pane;},visible:()=>panesState[0].visible(),edit:(data:string)=>panesState[0].edit(data),disk:()=>disk,setDisk:(data:string)=>{disk=data;},blockAdapter:(promise:Promise<void>)=>{adapterPromise=promise;},failStorage:(fail:boolean)=>{storageFailure=fail;}};
+  return {app,writes,panes:panesState,view:panesState[0].view,addPane:()=>{const pane=makePane();panesState.push(pane);return pane;},visible:()=>panesState[0].visible(),edit:(data:string)=>panesState[0].edit(data),disk:()=>disk,setDisk:(data:string)=>{disk=data;},blockAdapter:(promise:Promise<void>)=>{adapterPromise=promise;}};
 }
 function adapterFixture(){
   const h=nativeFixture(),adapter=new NativeResponseView(h.view,before,conflict=>{throw Error(conflict.reason);},async()=>h.disk());
   adapter.setResponses([{id,body}]);return {...h,adapter};
 }
-function record(revision=1):ResponseRecord{return {coordinated:true,owner:'host',epoch:1,revision,expiresAt:Number.MAX_SAFE_INTEGER,request:{version:3,id,vaultId:'vault',host:{environmentId:'host',workspaceRoot:'/vault',directory:'.obsidian/t3-code/inline/v1'},notePath:'Note.md',threadId:'thread',messageId:id,projectId:'project',threadEnvironmentId:'host',initialHash:'initial',createdAt:'2026-10-10T00:00:00Z'},state:{requestHash:'request',accepted:true,notePath:'Note.md',status:'running',hashes:[],body,updatedAt:''}};}
+function record(revision=1):ResponseRecord{return {epoch:1,revision,request:{version:4,localOnly:true,nativeProjection:true,responseContainer:true,id,vaultId:'vault',host:{environmentId:'host',workspaceRoot:'/vault',directory:'.obsidian/t3-code/inline/v1'},notePath:'Note.md',threadId:'thread',messageId:id,projectId:'project',threadEnvironmentId:'host',initialHash:'initial',createdAt:'2026-10-10T00:00:00Z'},state:{notePath:'Note.md',status:'running',body}};}
+
+function stopStore(durable=new Map<string,NativeStoppedResponse>()):NativeStoppedStore{return {list:async()=>[...durable.values()].map(({id,path,hidden})=>({id,path,hidden})),readAll:async(ids?:readonly string[])=>[...durable.values()].filter(stop=>!ids||ids.includes(stop.id)).map(stop=>({...stop})),relocate:async()=>{},write:async stop=>{durable.set(stop.id,{...stop});}};}
 
 test('final save drains a constructor-bound native save that already captured the old anchors',async()=>{
   const h=adapterFixture(),gate=deferred();h.edit(h.visible().replace('Ordinary text','Earlier ordinary edit'));h.view.requestSave();h.blockAdapter(gate.promise);
@@ -230,70 +232,32 @@ test('reload checks again when a final save starts during awaited preview persis
 });
 
 test('Stop seals the clicked pane and retains all tool output before it drops the stream cache',async()=>{
-  const h=nativeFixture(2),manager=new NativeResponseManager(h.app);let checkpoint:unknown;manager.configurePreviewCache('vault',undefined,async value=>{checkpoint=structuredClone(value);});await manager.receive(record());
+  const durable=new Map<string,NativeStoppedResponse>(),store=stopStore(durable),h=nativeFixture(2),manager=new NativeResponseManager(h.app);let checkpoint:unknown;manager.configurePreviewCache('vault',undefined,async value=>{checkpoint=structuredClone(value);});await manager.configureStoppedStore(store);await manager.receive(record());
   const selectedBody=body.replace('Final reply','Clicked pane reply');manager.view(h.panes[1].view)!.setResponses([{id,body:selectedBody}]);
-  manager.stop(id,'Note.md',false,h.panes[1].view);assert.equal(manager.stoppedBody(id),selectedBody);
+  await manager.stop(id,'Note.md',false,h.panes[1].view);assert.equal(manager.stoppedBody(id),selectedBody);
   for(const pane of h.panes){assert.match(pane.visible(),/Clicked pane reply/);assert.doesNotMatch(pane.visible(),/> Final reply/);assert.equal(pane.view.getViewData(),before);}
-  const retained=h.local.get('t3-local-response-stops-v1:vault') as Array<{body:string}>;assert.equal(retained[0].body,selectedBody);
+  assert.equal(durable.get(id)!.body,selectedBody);
   await manager.flushPreviewCache();assert.deepEqual((checkpoint as any).entries,[]);assert.equal(h.disk(),before);manager.dispose();
 });
 
-test('failed durable Stop leaves the visible response and cached recovery intact',async()=>{
-  const h=nativeFixture(),manager=new NativeResponseManager(h.app);let checkpoint:any;manager.configurePreviewCache('vault',undefined,async value=>{checkpoint=structuredClone(value);});await manager.receive(record());
-  const latest=body.replace('Final reply','Latest partial reply');manager.stream({request:record().request,messageId:id,sequence:8,body:latest});h.failStorage(true);
-  assert.throws(()=>manager.stop(id,'Note.md',false,h.view),/Device storage unavailable/);assert.equal(manager.stoppedBody(id),undefined);assert.match(h.visible(),/Latest partial reply/);
-  await manager.flushPreviewCache();assert.equal(checkpoint.entries[0].body,latest);h.failStorage(false);manager.stop(id,'Note.md',false,h.view);assert.equal(manager.stoppedBody(id),latest);manager.dispose();
-});
-
 test('three reloads preserve a stopped large response once and keep late host or stream text out',async()=>{
-  const local=new Map<string,unknown>();let checkpoint:unknown;let h=nativeFixture(2,local),manager=new NativeResponseManager(h.app);
-  const configure=()=>manager.configurePreviewCache('vault',checkpoint,async value=>{checkpoint=structuredClone(value);});configure();await manager.receive(record());
-  manager.stop(id,'Note.md',false,h.panes[1].view);
+  const store=stopStore();let checkpoint:unknown;let h=nativeFixture(2),manager=new NativeResponseManager(h.app);
+  const configure=()=>{manager.configurePreviewCache('vault',checkpoint,async value=>{checkpoint=structuredClone(value);});return manager.configureStoppedStore(store);};await configure();await manager.receive(record());
+  await manager.stop(id,'Note.md',false,h.panes[1].view);
   for(let reload=0;reload<3;reload++){
-    await manager.prepareReload();assert.equal(h.disk(),before);manager.dispose();h=nativeFixture(2,local);manager=new NativeResponseManager(h.app);configure();manager.refresh();
+    await manager.prepareReload();assert.equal(h.disk(),before);manager.dispose();h=nativeFixture(2);manager=new NativeResponseManager(h.app);await configure();manager.refresh();
     await manager.receive({...record(20+reload),state:{...record().state!,body:'> Delayed host output'}});manager.stream({request:record().request,messageId:id,sequence:100+reload,body:'> Late direct output'});
     for(const pane of h.panes){assert.equal(pane.visible().split('Final reply').length-1,1);assert.equal(pane.visible().split('retained output ').length-1,1000);assert.doesNotMatch(pane.visible(),/Delayed host|Late direct/);assert.equal(pane.view.getViewData(),before);}
   }
   await manager.prepareReload();assert.equal(h.disk(),before);manager.dispose();
 });
 
-test('identical durable Stops do not serialize or rewrite the frozen body list',async()=>{
-  const h=nativeFixture(),manager=new NativeResponseManager(h.app);manager.configurePreviewCache('vault',undefined,async()=>{});await manager.receive(record());
-  await manager.stop(id,'Note.md',false,h.view);const count=h.storageWrites.length;
-  for(let n=0;n<4;n++){await manager.stop(id,'Note.md',false,h.view);manager.refresh();}
-  assert.equal(h.storageWrites.length,count);assert.equal(manager.stoppedBody(id),body);manager.dispose();
-});
-
-function granted(revision=2):ResponseRecord {return {...record(revision),state:{...record().state!,body:'**T3 · Working**\n\n> Stale checkpoint reply'},finalWriter:{actor:'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee',token:'retained-token',messageId:id,turnId:'completed-turn',sequence:20,body,phase:'complete'}};}
-test('a retained final grant replaces stale stream and reconnect text',async()=>{
-  const initial=nativeFixture(),first=new NativeResponseManager(initial.app);let checkpoint:unknown;first.configurePreviewCache('vault',undefined,async value=>{checkpoint=structuredClone(value);});await first.receive(record());first.stream({request:record().request,messageId:id,sequence:10,body:'**T3 · Working**\n\n> Stale cached reply'});await first.prepareReload();first.dispose();
-  const h=nativeFixture(),manager=new NativeResponseManager(h.app);
-  manager.configurePreviewCache('vault',checkpoint,async()=>{});await manager.receive(granted());
-  assert.match(h.visible(),/Final reply/);assert.equal(h.visible().split('retained output ').length-1,1000);assert.doesNotMatch(h.visible(),/Working|Stale|Reconnecting/);assert.equal(h.view.getViewData(),before);
-  await manager.receive({...granted(3),state:{...granted().state!,status:'conflict'}});assert.equal(h.view.getViewData(),before);manager.dispose();
-});
-
-test('a closed-pane Stop uses the permanent final body rather than stale checkpoint prose',async()=>{
-  const h=nativeFixture(),manager=new NativeResponseManager(h.app);manager.configurePreviewCache('vault',undefined,async()=>{});await manager.receive(granted());h.app.workspace.getLeavesOfType=()=>[];manager.refresh();
-  await manager.stop(id,'Note.md');assert.equal(manager.stoppedBody(id),body);manager.dispose();
-});
-
-test('host Stop recovery retains the exact original partial across restart instead of refreezing a final grant',async()=>{
-  const frozen='**T3 · Working**\n\n> Original frozen partial\n\n<details><summary>Frozen tool</summary><pre>exact retained bytes</pre></details>\n';
-  const retained=new Map<string,NativeStoppedResponse>(),store:NativeStoppedStore={readAll:async()=>[...retained.values()].map(stop=>({...stop})),write:async stop=>{retained.set(stop.id,{...stop});}};
-  const h=nativeFixture(),manager=new NativeResponseManager(h.app);manager.configurePreviewCache('vault',undefined,async()=>{});await manager.configureStoppedStore(store);await manager.receive(record());
-  await manager.receive({...granted(),stopRequestedAt:100_000,stoppedBody:frozen});
-  assert.equal(manager.stoppedBody(id),frozen);assert.equal(retained.get(id)!.body,frozen);assert.match(h.visible(),/Original frozen partial/);assert.doesNotMatch(h.visible(),/Final reply|Stale checkpoint reply/);assert.equal(h.view.getViewData(),before);await manager.prepareReload();manager.dispose();
-  const reopened=nativeFixture(),next=new NativeResponseManager(reopened.app);next.configurePreviewCache('vault',undefined,async()=>{});await next.configureStoppedStore(store);await next.receive({...granted(3),stopRequestedAt:100_000,stoppedBody:frozen});
-  assert.equal(next.stoppedBody(id),frozen);assert.equal(reopened.visible().split('Original frozen partial').length-1,1);assert.doesNotMatch(reopened.visible(),/Final reply|Stale checkpoint reply/);assert.equal(reopened.view.getViewData(),before);next.dispose();
-});
-
 test('async Stop freezes now, retains preview recovery until storage commits, and reload waits for its body',async()=>{
   const h=nativeFixture(),manager=new NativeResponseManager(h.app),gate=deferred(),durable=new Map<string,NativeStoppedResponse>();let checkpoint:any,calls=0;
-  const store:NativeStoppedStore={readAll:async()=>[...durable.values()].map(stop=>({...stop})),write:async stop=>{calls++;await gate.promise;durable.set(stop.id,{...stop});}};
+  const store:NativeStoppedStore={...stopStore(durable),write:async stop=>{calls++;await gate.promise;durable.set(stop.id,{...stop});}};
   manager.configurePreviewCache('vault',undefined,async value=>{checkpoint=structuredClone(value);});await manager.configureStoppedStore(store);await manager.receive(record());await manager.flushPreviewCache();
   const stop=manager.stop(id,'Note.md',false,h.view);assert.equal(manager.stoppedBody(id),body);manager.stream({request:record().request,messageId:id,sequence:99,body:'> Late output'});assert.doesNotMatch(h.visible(),/Late output/);
-  await manager.flushPreviewCache();assert.equal(checkpoint.entries[0].body,body);assert.equal(h.storageWrites.length,0);
+  await manager.flushPreviewCache();assert.equal(checkpoint.entries[0].body,body);
   let ready=false;const reload=manager.prepareReload().then(()=>{ready=true;});await nextTurn();assert.equal(ready,false);gate.resolve();await stop;await reload;assert.deepEqual(checkpoint.entries,[]);assert.equal(durable.get(id)!.body,body);
   await manager.stop(id,'Note.md');assert.equal(calls,1);manager.dispose();
   const reopened=nativeFixture(),next=new NativeResponseManager(reopened.app);next.configurePreviewCache('vault',checkpoint,async()=>{});await next.configureStoppedStore(store);assert.equal(reopened.visible().split('Final reply').length-1,1);assert.equal(reopened.view.getViewData(),before);next.dispose();
@@ -301,19 +265,19 @@ test('async Stop freezes now, retains preview recovery until storage commits, an
 
 test('async Stop storage failure preserves full frozen and preview bodies and blocks reload until exact retry succeeds',async()=>{
   const h=nativeFixture(),manager=new NativeResponseManager(h.app);let fail=true,checkpoint:any,calls=0;
-  manager.configurePreviewCache('vault',undefined,async value=>{checkpoint=structuredClone(value);});await manager.configureStoppedStore({readAll:async()=>[],write:async stop=>{calls++;assert.equal(stop.body,body);if(fail)throw Error('Disk full');}});await manager.receive(record());
+  manager.configurePreviewCache('vault',undefined,async value=>{checkpoint=structuredClone(value);});await manager.configureStoppedStore({list:async()=>[],readAll:async()=>[],relocate:async()=>{},write:async stop=>{calls++;assert.equal(stop.body,body);if(fail)throw Error('Disk full');}});await manager.receive(record());
   await assert.rejects(Promise.resolve(manager.stop(id,'Note.md')),/Disk full/);assert.equal(manager.stoppedBody(id),body);assert.match(h.visible(),/Final reply/);await manager.flushPreviewCache();assert.equal(checkpoint.entries[0].body,body);await assert.rejects(manager.prepareReload(),/durable frozen/);
   fail=false;await manager.stop(id,'Note.md');await manager.prepareReload();assert.equal(calls,2);assert.deepEqual(checkpoint.entries,[]);manager.dispose();
 });
 
 test('legacy stopped bodies stay in localStorage until migration commits and failed restore prevents reload',async()=>{
   const legacy={id,path:'Note.md',body,hidden:false},local=new Map<string,unknown>([['t3-local-response-stops-v1:vault',[legacy]]]),h=nativeFixture(1,local),manager=new NativeResponseManager(h.app),gate=deferred();let retained:NativeStoppedResponse|undefined;
-  manager.configurePreviewCache('vault',undefined,async()=>{});const migrating=manager.configureStoppedStore({readAll:async()=>[],write:async stop=>{await gate.promise;retained={...stop};}});await nextTurn();assert.deepEqual(local.get('t3-local-response-stops-v1:vault'),[legacy]);gate.resolve();await migrating;assert.deepEqual(retained,legacy);assert.deepEqual(local.get('t3-local-response-stops-v1:vault'),[]);await manager.prepareReload();manager.dispose();
-  const failedLocal=new Map<string,unknown>([['t3-local-response-stops-v1:vault',[legacy]]]),failed=nativeFixture(1,failedLocal),other=new NativeResponseManager(failed.app);other.configurePreviewCache('vault',undefined,async()=>{});await assert.rejects(other.configureStoppedStore({readAll:async()=>{throw Error('Storage blocked');},write:async()=>{}}),/Storage blocked/);assert.deepEqual(failedLocal.get('t3-local-response-stops-v1:vault'),[legacy]);assert.equal(other.stoppedBody(id),body);await assert.rejects(other.prepareReload(),/durable frozen/);other.dispose();
+  manager.configurePreviewCache('vault',undefined,async()=>{});const migrating=manager.configureStoppedStore({list:async()=>[],readAll:async()=>[],relocate:async()=>{},write:async stop=>{await gate.promise;retained={...stop};}});await nextTurn();assert.deepEqual(local.get('t3-local-response-stops-v1:vault'),[legacy]);gate.resolve();await migrating;assert.deepEqual(retained,legacy);assert.deepEqual(local.get('t3-local-response-stops-v1:vault'),[]);await manager.prepareReload();manager.dispose();
+  const failedLocal=new Map<string,unknown>([['t3-local-response-stops-v1:vault',[legacy]]]),failed=nativeFixture(1,failedLocal),other=new NativeResponseManager(failed.app);other.configurePreviewCache('vault',undefined,async()=>{});await assert.rejects(other.configureStoppedStore({list:async()=>{throw Error('Storage blocked');},readAll:async()=>[],relocate:async()=>{},write:async()=>{}}),/Storage blocked/);assert.deepEqual(failedLocal.get('t3-local-response-stops-v1:vault'),[legacy]);assert.equal(other.stoppedBody(id),body);await assert.rejects(other.prepareReload(),/durable frozen/);other.dispose();
 });
 
 test('a late frozen-store commit retains the body without rewrapping an unloaded native view',async()=>{
   const h=nativeFixture(),manager=new NativeResponseManager(h.app),gate=deferred();let retained:NativeStoppedResponse|undefined;
-  manager.configurePreviewCache('vault',undefined,async()=>{});await manager.configureStoppedStore({readAll:async()=>[],write:async stop=>{await gate.promise;retained={...stop};}});await manager.receive(record());
+  manager.configurePreviewCache('vault',undefined,async()=>{});await manager.configureStoppedStore({list:async()=>[],readAll:async()=>[],relocate:async()=>{},write:async stop=>{await gate.promise;retained={...stop};}});await manager.receive(record());
   const stop=manager.stop(id,'Note.md');manager.dispose();assert.equal(manager.view(h.view),undefined);gate.resolve();await stop;assert.equal(retained!.body,body);assert.equal(manager.view(h.view),undefined);assert.equal(h.visible(),before);
 });

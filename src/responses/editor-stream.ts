@@ -2,7 +2,7 @@ import {destinationOffset} from '../notes/destination-section';
 import {responseAnchor} from './native-response-projection';
 import {intermediateMode} from './response-presentation';
 import {commandId} from '../connection/direct';
-import {initialRegion,regionBody,startMarker} from '../conversations/inline-thread';
+import {initialRegion,regionBody} from '../conversations/inline-thread';
 import {safeNotePath,validateResponseRequest,type ResponseRequest} from './response-model';
 import {resolveCursorInsertion,type CursorInsertion} from '../notes/cursor-insertion';
 
@@ -22,13 +22,13 @@ export async function editorStream(source:ResponseRequest,notePath:string,io:Str
     if(regionBody(current,id)||current.includes(`<!-- t3-response:start:${id} -->`))return current;
     const offset=insertion&&!source.destinationSection?resolveCursorInsertion(current,insertion):destinationOffset(current,source.destinationSection);
     const before=current.slice(0,offset);
-    const anchor=responseAnchor(id,source.responseContainer?undefined:startMarker(id));
-    if(insertion&&!source.destinationSection&&source.nativeProjection){
+    const anchor=responseAnchor(id);
+    if(insertion&&!source.destinationSection){
       const after=current.slice(offset),prefix=!before||/\n[ \t]*\n[ \t]*$/.test(before)?'':before.endsWith('\n')?'\n':'\n\n';
       const suffix=after.startsWith('\n\n')?'':after.startsWith('\n')?'\n':'\n\n';
       return before+prefix+anchor+suffix+after;
     }
-    return before+(source.nativeProjection?(before&&!before.endsWith('\n')?'\n':'')+anchor+'\n':region.text)+current.slice(offset);
+    return before+(before&&!before.endsWith('\n')?'\n':'')+anchor+'\n'+current.slice(offset);
   },allowed);
   if(document===undefined)throw Error(`Destination note unavailable: ${notePath}`);
   return request;

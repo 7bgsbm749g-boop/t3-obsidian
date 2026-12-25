@@ -56,18 +56,16 @@ test('literal legacy markers do not change container format',()=>{
   assert.equal(savedProjection(projection.display,projection),saved);
   assert.equal(responseAnchor(id,saved),responseAnchor(id));
 });
-test('new native registrations use containers only after host negotiation and retries keep the same destination',async()=>{
-  for(const modern of [false,true]){
-    let document='Before\n';const source:any={version:4,id:other,initialOwner:id,vaultId:'vault',host:{environmentId:'machine',workspaceRoot:'/vault',directory:'.obsidian/t3-code/inline/v1'},notePath:'A.md',threadId:'thread',messageId:id,projectId:'project',threadEnvironmentId:'machine',initialHash:initialRegion(other).bodyHash,createdAt:'2026-10-11T00:00:00Z',nativeProjection:true,responseContainer:modern};
-    const io={updateNote:async(_path:string,change:(text:string)=>string)=>document=change(document)};
-    const request=await editorStream(source,'A.md',io,()=>true),original=document;
-    assert.equal(document.includes('data-t3-response='),modern);assert.equal(document.includes('<!-- t3-inline:'),!modern);
-    assert.equal(await editorStream(source,'A.md',io,()=>true).then(request=>request.id),request.id);assert.equal(document,original);
-  }
+test('new registrations use containers and retries keep the same destination',async()=>{
+  let document='Before\n';const source:any={version:4,id:other,initialOwner:id,vaultId:'vault',host:{environmentId:'machine',workspaceRoot:'/vault',directory:'.obsidian/t3-code/inline/v1'},notePath:'A.md',threadId:'thread',messageId:id,projectId:'project',threadEnvironmentId:'machine',initialHash:initialRegion(other).bodyHash,createdAt:'2026-10-11T00:00:00Z',nativeProjection:true,responseContainer:true};
+  const io={updateNote:async(_path:string,change:(text:string)=>string)=>document=change(document)};
+  const request=await editorStream(source,'A.md',io,()=>true),original=document;
+  assert.ok(document.includes('data-t3-response='));assert.ok(!document.includes('<!-- t3-inline:'));
+  assert.equal(await editorStream(source,'A.md',io,()=>true).then(request=>request.id),request.id);assert.equal(document,original);
 });
 test('moved and duplicated saved containers use the existing destination recovery checks',async()=>{
   const notes=new Map([['Moved.md',responseAnchor(id)],['Example.md','```html\n'+responseAnchor(id)+'\n```']]);
-  const locator=new ResponseNoteLocator(()=>[...notes.keys()],async path=>notes.get(path));
+  const locator=new ResponseNoteLocator(async path=>notes.get(path));
   locator.remember('Moved.md',notes.get('Moved.md'));assert.equal(await locator.locate(id,'Moved.md'),'Moved.md');
   notes.set('Copy.md',responseAnchor(id));locator.changed('Copy.md');await assert.rejects(locator.locate(id,'Moved.md'),/multiple notes/);
 });

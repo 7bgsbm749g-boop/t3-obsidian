@@ -41,9 +41,8 @@ export interface DeviceResponseIO {
   completionFailed?(error:unknown,id:string):void;
   loadStops?():string[];
   saveStops?(ids:string[]):void;
-  receiveCoordinated?(record:ResponseRecord,proofBytes?:string):void|Promise<void>;
+  receiveCoordinated?(record:ResponseRecord):void|Promise<void>;
   receiveDirect?(update:DirectInlineUpdate):void;
-  receiveThreadTitle?(id:string,title:string):void;
   readSaved?(path:string):Promise<string|undefined>;
   access(environmentId:string,reason?:ThreadAccessCloseReason):Promise<ThreadAccess>;
   readNote(path:string):Promise<string|undefined>;
@@ -52,7 +51,6 @@ export interface DeviceResponseIO {
   noteRenamed?(before:string,after:string):void;
   noteDeleted?(path:string):void;
   isOpen(path:string):boolean;
-  isSaved?(path:string,hash:string,proof?:{id:string;body:string;cleaned?:boolean}):Promise<boolean>;
   updateNote(path:string,change:(current:string)=>string,allowed:()=>boolean):Promise<string|undefined>;
   resolveReplyReference?(reference:ReplyReference,request:ResponseRequest,access:ThreadAccess):Promise<string|undefined>;
 }

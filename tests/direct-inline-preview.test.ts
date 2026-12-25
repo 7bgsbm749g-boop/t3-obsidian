@@ -18,7 +18,7 @@ class TestClock implements PreviewClock {
 }
 function fixture(paced=true,verify?:(path:string,payload?:any)=>Promise<any>){
   const request={version:4 as const,nativeProjection:true,id:randomUUID(),vaultId:randomUUID(),host:{environmentId:'host',workspaceRoot:'/vault',directory:'.obsidian/inline'},initialOwner:randomUUID(),notePath:'Note.md',threadId:'thread',messageId:'prompt',projectId:'project',threadEnvironmentId:'host',initialHash:'hash',createdAt:'2026-10-06T03:00:00Z',intermediateMode:'keep' as const};
-  const record:ResponseRecord={request,coordinated:true,migrating:true,owner:'host',epoch:1,revision:0,expiresAt:Number.MAX_SAFE_INTEGER};
+  const record:ResponseRecord={request,epoch:1,revision:0};
   const streams:Array<{callbacks:ThreadStreamCallbacks;cursor:()=>number|undefined;targets:()=>InlineHistoryTargets;stopped:boolean}>=[],updates:DirectInlineUpdate[]=[];
   const watch:typeof watchThread=(_id,_access,callbacks,_socket,_targets,replay)=>{const stream={callbacks,cursor:replay!.afterSequence,targets:_targets!,stopped:false};streams.push(stream);return {stop:()=>{stream.stopped=true;}};};
   const clock=new TestClock();
@@ -135,11 +135,10 @@ test('a T3 user retry automatically joins the original response and verifies onl
  assert.equal(restored.updates.at(-1)!.turnId,'retry');assert.match(restored.updates.at(-1)!.body,/Continue from T3/);restored.preview.dispose();
 });
 
-test('a run update without its user input waits; a stopped or removed preview cannot attach',()=>{
+test('a run update without its user input waits; a stopped preview cannot attach',()=>{
  const h=fixture();h.preview.tick(true);h.item(recoverySnapshot(1,'running',false));assert.equal(h.updates.at(-1)!.turnId,'turn');assert.equal(h.updates.at(-1)!.phase,'error');
  h.item(recoverySnapshot(2));assert.equal(h.updates.at(-1)!.turnId,'retry');const count=h.updates.length;
  h.preview.dispose();h.item(recoverySnapshot(3,'completed'));assert.equal(h.updates.length,count);
- const removed=fixture();removed.preview.tick(true);removed.record.responseRemovedAt=Date.parse('2026-10-06T03:01:00Z');removed.preview.update(removed.record);removed.item(recoverySnapshot(1));assert.equal(removed.updates.length,0);
 });
 
 test('a live primary input after the failed session keeps earlier output above the continuation prompt',()=>{
@@ -149,7 +148,7 @@ test('a live primary input after the failed session keeps earlier output above t
 });
 test('displayed input identities are emitted only when their canonical steering quote renders',()=>{
  const h=fixture(),messageId=randomUUID(),input={messageId,text:'Move this steer.',before:[]};
- h.record.state={requestHash:'',accepted:true,notePath:'Note.md',status:'running',hashes:[],updatedAt:'',steering:[input]};h.preview.update(h.record);h.preview.tick(true);
+ h.record.state={notePath:'Note.md',status:'running',steering:[input]};h.preview.update(h.record);h.preview.tick(true);
  h.item(h.snapshot());assert.deepEqual(h.updates.at(-1)!.displayedInputIds,[]);
  const snapshot=h.snapshot(3) as any;snapshot.snapshot.thread.messages.splice(1,0,{id:messageId,role:'user',text:input.text,turnId:'turn',streaming:false});h.item(snapshot);
  assert.deepEqual(h.updates.at(-1)!.displayedInputIds,[messageId]);assert.match(h.updates.at(-1)!.body,/\[!t3-steering\] You[\s\S]*Move this steer/);h.preview.dispose();
@@ -256,32 +255,32 @@ test('live native question resolution produces a compact answer row and keeps it
  h.preview.dispose();
 });
 test('v2 saves from a matching final item without a thread download and unrelated events retain verification',async()=>{
- const calls:any[]=[],h=fixture(false,async(path,payload)=>{calls.push({path,payload});return finalItem();});h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};
+ const calls:any[]=[],h=fixture(false,async(path,payload)=>{calls.push({path,payload});return finalItem();});
  h.preview.tick(true);h.item(completeV2(h));await settle();assert.equal(h.updates.at(-1)!.completionVerified,true);assert.deepEqual(calls.map(c=>c.path),['/api/orchestration/turn-item']);
  h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'v2.unknown',payload:{}}});h.clock.advance(1000);h.preview.tick(true);await settle();assert.equal(h.updates.at(-1)!.completionVerified,true);assert.equal(calls.length,1);h.preview.dispose();
 });
 test('a corrected v2 final reply saves immediately after one authoritative read',async()=>{
- let calls=0;const h=fixture(false,async()=>{calls++;return finalItem('Actual final reply');});h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};
+ let calls=0;const h=fixture(false,async()=>{calls++;return finalItem('Actual final reply');});
  h.preview.tick(true);h.item(completeV2(h));await settle();assert.match(h.updates.at(-1)!.body,/Actual final reply/);assert.equal(h.updates.at(-1)!.completionVerified,true);
  h.clock.advance(1000);h.preview.tick(true);await settle();assert.equal(h.updates.at(-1)!.completionVerified,true);assert.equal(calls,1);h.preview.dispose();
 });
 test('run completion immediately retains collapsed intermediate history and adopts a shorter authoritative final',async()=>{
- let calls=0;const h=fixture(false,async()=>{calls++;return finalItem('Final');});h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};h.record.request.intermediateMode='collapse';h.preview.tick(true);
+ let calls=0;const h=fixture(false,async()=>{calls++;return finalItem('Final');});h.record.request.intermediateMode='collapse';h.preview.tick(true);
  const live=completeV2(h) as any;live.snapshot.thread.turns.turn.state='running';live.snapshot.thread.latestTurn.state='running';live.snapshot.thread.messages.splice(1,0,{id:'progress',role:'assistant',turnId:'turn',streaming:false,text:'Intermediate history stays'});h.item(live);
  h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'thread.run-updated',payload:{id:'turn',status:'completed',userMessageId:'prompt',ordinal:1,completedAt:'2026-10-06T03:02:00.000Z'}}});await settle();
  const update=h.updates.at(-1)!;assert.equal(update.completionVerified,true);assert.equal(calls,1);assert.equal(h.clock.now(),0);assert.match(update.body,/\[!t3-progress\]-/);assert.match(update.body,/Intermediate history stays/);assert.doesNotMatch(update.body,/Final reply/);assert.ok(update.body.indexOf('Intermediate history stays')<update.body.lastIndexOf('Final'));h.preview.dispose();
 });
 test('oversized final reads show failure and stop repeat downloads while text remains visible',async()=>{
- let calls=0;const h=fixture(false,async()=>{calls++;throw new T3ResponseTooLargeError();});h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};
+ let calls=0;const h=fixture(false,async()=>{calls++;throw new T3ResponseTooLargeError();});
  h.preview.tick(true);h.item(completeV2(h));await settle();assert.equal(h.updates.at(-1)!.failure?.operation,'final-reply');assert.match(h.updates.at(-1)!.body,/Final reply/);assert.equal(h.updates.at(-1)!.completionVerified,false);
  for(let n=0;n<5;n++){h.clock.advance(5000);h.preview.tick(true);await settle();}assert.equal(calls,1);assert.equal(h.updates.at(-1)!.phase,'error');h.preview.dispose();
 });
 test('an oversized snapshot does not prevent completion through the small final-item read',async()=>{
- const h=fixture(false,async()=>finalItem());h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};h.preview.tick(true);h.item(h.snapshot());h.streams[0].callbacks.failure?.(new T3ResponseTooLargeError());assert.equal(h.updates.at(-1)!.failure?.operation,'snapshot');
+ const h=fixture(false,async()=>finalItem());h.preview.tick(true);h.item(h.snapshot());h.streams[0].callbacks.failure?.(new T3ResponseTooLargeError());assert.equal(h.updates.at(-1)!.failure?.operation,'snapshot');
  h.item(completeV2(h,3));h.clock.advance(80);await settle();assert.equal(h.updates.at(-1)!.completionVerified,true);assert.equal(h.updates.at(-1)!.failure,undefined);h.preview.dispose();
 });
 test('a v2 item verification arriving after suspension cannot finish the response',async()=>{
- let release!:(value:any)=>void;const h=fixture(false,()=>new Promise(resolve=>{release=resolve;}));h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};h.preview.tick(true);h.item(completeV2(h));await settle();const count=h.updates.length;h.preview.tick(false);release(finalItem());await settle();assert.equal(h.updates.length,count);h.preview.dispose();
+ let release!:(value:any)=>void;const h=fixture(false,()=>new Promise(resolve=>{release=resolve;}));h.preview.tick(true);h.item(completeV2(h));await settle();const count=h.updates.length;h.preview.tick(false);release(finalItem());await settle();assert.equal(h.updates.length,count);h.preview.dispose();
 });
 
 test('final verification retains slow work and releases access on completion or suspension',async()=>{
@@ -299,7 +298,6 @@ test('final verification retains slow work and releases access on completion or 
 
 test('direct completion verifies canonical final prose instead of sealing a session-ready commentary message',async()=>{
  let release!:(value:any)=>void;const pending=new Promise(resolve=>{release=resolve;}),h=fixture(false,()=>pending);
- h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};
  h.preview.tick(true);const initial=h.snapshot() as any;initial.snapshot.thread.messages[1].streaming=false;h.item(initial);
  h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'thread.session-set',payload:{session:{status:'ready',activeTurnId:null}}}});
  assert.equal(h.updates.at(-1)!.phase,'complete');assert.equal(h.updates.at(-1)!.completionVerified,false);
@@ -310,7 +308,6 @@ test('direct completion verifies canonical final prose instead of sealing a sess
 
 test('a streaming final message cannot be committed on session-ready and stale verification cannot finish after suspension',async()=>{
  let release!:(value:any)=>void;const pending=new Promise(resolve=>{release=resolve;}),h=fixture(false,()=>pending);
- h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};
  h.preview.tick(true);h.item(h.snapshot());h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'thread.session-set',payload:{session:{status:'ready',activeTurnId:null}}}});
  assert.equal(h.updates.at(-1)!.phase,'running');assert.equal(h.updates.at(-1)!.completionVerified,false);
  h.item({kind:'event',event:{sequence:4,aggregateId:'thread',type:'thread.message-sent',payload:{messageId:'answer',role:'assistant',turnId:'turn',text:'Final',streaming:false}}});
@@ -319,7 +316,7 @@ test('a streaming final message cannot be committed on session-ready and stale v
 });
 test('direct text appears while the host is still waiting for Sync and old or duplicate data cannot regress it',()=>{
   const h=fixture();h.preview.tick(true);assert.equal(h.streams[0].cursor(),0);h.item(h.snapshot());
-  assert.match(h.updates.at(-1)!.body,/First paragraph/);assert.match(h.updates.at(-1)!.body,/Working/);assert.equal(h.record.migrating,true);
+  assert.match(h.updates.at(-1)!.body,/First paragraph/);assert.match(h.updates.at(-1)!.body,/Working/);
   h.event(3,' continues');h.event(3,' continues');h.item(h.snapshot(1,'Old text'));h.event(4,'wrong','other-thread');
   assert.match(h.updates.at(-1)!.body,/First paragraph continues/);assert.doesNotMatch(h.updates.at(-1)!.body,/continues continues|Old text|wrong/);
   h.preview.dispose();
@@ -337,7 +334,7 @@ test('suspension and resume fence late callbacks and resume from the last applie
 });
 test('host checkpoint import preserves newer device prose and cannot advance the replay cursor',()=>{
   const h=fixture();h.preview.tick(true);h.item(h.snapshot());h.event(3,' newer');
-  h.preview.update({...h.record,state:{requestHash:'h',accepted:true,notePath:'Note.md',status:'running',hashes:[],updatedAt:'',turnIds:['turn'],prose:[{id:'answer',role:'assistant',turnId:'turn',streaming:true,text:'First paragraph'}],bindingCheckpoint:{sequence:200}}});
+  h.preview.update({...h.record,state:{notePath:'Note.md',status:'running',turnIds:['turn'],prose:[{id:'answer',role:'assistant',turnId:'turn',streaming:true,text:'First paragraph'}],bindingCheckpoint:{sequence:200}}});
   h.preview.tick(false);h.preview.tick(true);assert.equal(h.streams[1].cursor(),3);h.event(4,' newest');assert.match(h.updates.at(-1)!.body,/First paragraph newer newest/);h.preview.dispose();
 });
 test('an exact delivery receipt binds a null-turn prompt without waiting for the host receipt write',()=>{
@@ -346,19 +343,6 @@ test('an exact delivery receipt binds a null-turn prompt without waiting for the
   h.preview.delivery({messageId:'prompt',requestedAt:h.record.request.createdAt,sequence:1,turnId:'turn'});
   assert.match(h.updates.at(-1)!.body,/First paragraph/);h.preview.dispose();
 });
-test('stop and completed host records close the direct stream without producing a new save',()=>{
-  for(const end of ['stop','complete'] as const){const h=fixture();h.preview.tick(true);h.item(h.snapshot());h.preview.update({...h.record,...(end==='stop'?{stopRequestedAt:1}:{state:{requestHash:'h',accepted:true,notePath:'Note.md',status:'complete',hashes:[],updatedAt:'',cleanupComplete:true}})});h.preview.tick(true);assert.equal(h.streams[0].stopped,true);const n=h.updates.length;h.item(h.snapshot(30,'Late'));assert.equal(h.updates.length,n);h.preview.dispose();}
-});
-
-test('a durable conflict suspends direct display work immediately and explicit resume keeps the replay cursor',()=>{
- const h=fixture(false);h.preview.tick(true);h.item(h.snapshot());h.event(3,' queued');
- const state={requestHash:'h',accepted:true,notePath:'Note.md',status:'conflict' as const,hashes:[],updatedAt:''};
- h.preview.update({...h.record,state});assert.equal(h.streams[0].stopped,true);const count=h.updates.length;
- h.clock.advance(1000);h.item(h.snapshot(99,'Late conflict data'));assert.equal(h.updates.length,count);h.preview.tick(true);assert.equal(h.streams.length,1);
- h.preview.update({...h.record,state:{...state,status:'waiting'}});h.preview.tick(true);assert.equal(h.streams.length,2);assert.equal(h.streams[1].cursor(),3);
- h.event(4,' after explicit resume');h.clock.advance(1000);assert.match(h.updates.at(-1)!.body,/First paragraph queued after explicit resume/);h.preview.dispose();
-});
-
 test('dense deltas advance the replay cursor immediately but display the full accumulated text at bounded intervals',()=>{
   const h=fixture(false);h.preview.tick(true);h.item(h.snapshot());assert.equal(h.updates.length,1);
   for(let sequence=3;sequence<=102;sequence++){h.event(sequence,'x');h.clock.advance(4);}
@@ -375,13 +359,6 @@ test('suspension cancels trailing display work, and an exact delivery still disp
   h.event(4,' disposed');h.preview.dispose();const n=h.updates.length;h.clock.advance(1000);assert.equal(h.updates.length,n);
 });
 
-
-test('removed delivery disposes a direct preview immediately and rejects queued or late events',()=>{
- const h=fixture(false);h.preview.tick(true);h.item(h.snapshot());const n=h.updates.length;
- h.preview.update({...h.record,responseRemovedAt:100,revision:1});
- assert.equal(h.streams[0].stopped,true);h.event(3,' late');h.clock.advance(1000);h.preview.tick(true);
- assert.equal(h.streams.length,1);assert.equal(h.updates.length,n);assert.equal(h.clock.pending.size,0);
-});
 
 test('a completed local turn waits without a spinner and restores its pending question from a checkpoint',async()=>{
  const h=fixture(false,async()=>finalItem('Source final'));h.record.request.localOnly=true;h.record.request.intermediateMode='collapse';h.preview.tick(true);

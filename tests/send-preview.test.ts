@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {EditorState} from '@codemirror/state';
 import {EditorView,type DecorationSet} from '@codemirror/view';
 import {sendPreviewBody,sendPreviewField,SendPreviews,type SendPreview} from '../src/responses/send-preview';
-import {activeInlineIds,initialRegion,renameInlineHeader} from '../src/conversations/inline-thread';
+import {activeInlineIds,initialRegion} from '../src/conversations/inline-thread';
 import {stoppedResponseBody} from '../src/responses/response-stop';
 import {responseConnectionBody} from '../src/connection/sign-in-state';
 
@@ -20,9 +20,9 @@ test('the pending state has the real response fold, timer, activity body, and es
 test('a prepared Sending response remains active, accepts its thread title, and stops cleanly',()=>{
   const id='11111111-2222-4333-8444-555555555555';
   for(const mode of ['collapse','remove'] as const){
-    const region=initialRegion(id,undefined,'Note',mode,{startedAt:preview.startedAt},'sending');
+    const region=initialRegion(id,undefined,'Actual thread',mode,{startedAt:preview.startedAt},'sending');
     assert.deepEqual(activeInlineIds(region.text),[id]);
-    const renamed=renameInlineHeader(region.text,'Actual thread');assert.match(renamed,/Actual thread · Sending/);
+    const renamed=region.text;assert.match(renamed,/Actual thread · Sending/);
     const stopped=stoppedResponseBody(renamed);assert.doesNotMatch(stopped,/ · Sending|inline-spinner|response-activity/);
     if(mode==='collapse')assert.match(stopped,/Actual thread · Interrupted/);
     const signedOut=responseConnectionBody(renamed,{kind:'sign-in-required'},id);
