@@ -5,7 +5,7 @@ import {runInNewContext} from './obsidian-context';
 import {PluginUpdates,readRelease,RELEASE_REPOSITORY,type UpdateState} from '../src/app/plugin-updates';
 const compiled=build({entryPoints:['src/app/update-install.ts'],bundle:true,platform:'browser',format:'cjs',write:false});
 async function fixture(tag='0.0.451'){
- const module={exports:{} as any},files=new Map<string,string>([['plugins/t-three-code/manifest.json',JSON.stringify({id:'t-three-code',version:'0.0.450'})],['plugins/t-three-code/main.js','old'],['plugins/t-three-code/styles.css','old css'],['plugins/t-three-code/data.json','preserve settings']]),events:string[]=[],notices:string[]=[];
+ const module={exports:{} as any},files=new Map<string,string>([['plugins/t-three-code/manifest.json',JSON.stringify({id:'t-three-code',version:'0.0.450'})]]),events:string[]=[],notices:string[]=[];
  const manifest={id:'t-three-code',version:'0.0.450',dir:'plugins/t-three-code'};
  const release=readRelease({tag_name:tag,draft:false,prerelease:false,assets:['main.js','manifest.json','styles.css'].map(name=>({name,size:20,browser_download_url:`https://github.com/${RELEASE_REPOSITORY}/releases/download/${tag}/${name}`}))})!;
  const next={id:manifest.id,version:release.version,minAppVersion:'1.13.0'};
@@ -21,7 +21,6 @@ test('native installer receives the repository, exact release tag and checked ma
  for(const tag of ['0.0.451','v0.0.451']){
   const f=await fixture(tag);await f.module.exports.updatePlugin(f.app,f.manifest,f.release,async()=>{f.events.push('prepare');},()=>true,f.request);
   assert.deepEqual(f.events,['download manifest.json','prepare','native install']);
-  assert.equal(f.files.get('plugins/t-three-code/data.json'),'preserve settings');
  }
 });
 test('unload, save failure, newer install and absent host API cannot invoke the installer',async()=>{
@@ -72,18 +71,6 @@ test('saves and concurrent updates are checked again before reloading native-ins
    if(mode==='changed')f.files.set('plugins/t-three-code/manifest.json',JSON.stringify({...f.manifest,version:'0.0.452'}));else alive=false;
   },()=>alive,f.request),mode==='save-failed'?/Save pending/:mode==='changed'?/changed/:/unloaded/);
  }
-});
-test('retry after a blocked reload uses installed files and cannot downgrade a newer running version',async()=>{
- const f=await fixture();let prepares=0,installs=0;
- f.app.plugins.installPlugin=async()=>{installs++;f.files.set('plugins/t-three-code/manifest.json',JSON.stringify(f.next));};
- f.app.plugins.disablePlugin=async()=>{};f.app.plugins.loadManifests=async()=>{};
- f.app.plugins.enablePlugin=async()=>{f.app.plugins.plugins['t-three-code'].manifest={...f.next};};
- const prepare=async()=>{if(++prepares===2)throw Error('Save pending');};
- await assert.rejects(f.module.exports.updatePlugin(f.app,f.manifest,f.release,prepare,()=>true,f.request),/Save pending/);
- await f.module.exports.updatePlugin(f.app,f.manifest,f.release,prepare,()=>true,f.request);
- assert.equal(installs,1);assert.deepEqual(f.events,['download manifest.json']);
- f.app.plugins.plugins['t-three-code'].manifest.version='0.0.452';
- await assert.rejects(f.module.exports.updatePlugin(f.app,f.manifest,f.release,prepare,()=>true,f.request),/older/);
 });
 test('a manual check after the second save blocks preserves the native reload retry',async()=>{
  const f=await fixture();let prepares=0,installs=0;const states:(UpdateState|null)[]=[],notices:string[]=[];

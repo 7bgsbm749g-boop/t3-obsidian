@@ -20,12 +20,11 @@ test('the pending state has the real response fold, timer, activity body, and es
 test('a prepared Sending response remains active, accepts its thread title, and stops cleanly',()=>{
   const id='11111111-2222-4333-8444-555555555555';
   for(const mode of ['collapse','remove'] as const){
-    const region=initialRegion(id,undefined,'Actual thread',mode,{startedAt:preview.startedAt},'sending');
-    assert.deepEqual(activeInlineIds(region.text),[id]);
-    const renamed=region.text;assert.match(renamed,/Actual thread · Sending/);
-    const stopped=stoppedResponseBody(renamed);assert.doesNotMatch(stopped,/ · Sending|inline-spinner|response-activity/);
+    const {text}=initialRegion(id,undefined,'Actual thread',mode,{startedAt:preview.startedAt},'sending');
+    assert.deepEqual(activeInlineIds(text),[id]);assert.match(text,/Actual thread · Sending/);
+    const stopped=stoppedResponseBody(text);assert.doesNotMatch(stopped,/ · Sending|inline-spinner|response-activity/);
     if(mode==='collapse')assert.match(stopped,/Actual thread · Interrupted/);
-    const signedOut=responseConnectionBody(renamed,{kind:'sign-in-required'},id);
+    const signedOut=responseConnectionBody(text,{kind:'sign-in-required'},id);
     assert.match(signedOut,/Sign in required/);assert.match(signedOut,/Sign in to resume/);
     assert.doesNotMatch(signedOut,/ · Sending|<span>Sending<\/span>|inline-spinner/);
   }
