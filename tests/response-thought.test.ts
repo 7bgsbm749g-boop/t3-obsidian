@@ -27,5 +27,5 @@ test('long unbroken text is bounded without splitting Unicode and remains expand
 test('public labels cannot inject HTML and previews stop at a heading or first sentence',()=>{
   const body=group('<img src=x onerror="bad">');assert.doesNotMatch(body,/<img|onerror="bad"/);assert.match(body,/&lt;img/);
   assert.equal(liveThoughtLine('## Review changes\n\nA public trace.'),'Review changes');
-  assert.equal(liveThoughtLine('Review changes. Next sentence.'),'Review changes.');
+  assert.equal(liveThoughtLine('Review **changes**. Next sentence.'),'Review changes.');
 });

@@ -15,14 +15,14 @@ const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',other='bbbbbbbb-bbbb-cccc-dddd-e
 const body=(text='First streamed paragraph.')=>`> [!t3-progress]+ **Thread · Working** <span class="send-to-t3-fold-key" data-t3-fold="${key}"></span>\n>\n> ${text}`;
 const original=`First paragraph.\n\n${responseAnchor(id)}\n\nMiddle paragraph.\n\n${responseAnchor(other)}\n\nLast paragraph.\n`;
 function editor(document=original){
-  let disk=document,saves=0;
-  const file={path:'Note.md'},view:any={file,getMode:()=> 'source',getState:()=>({source:false}),getViewData:()=>cm.state.doc.toString(),setViewData:()=>assert.fail('Use the native editor'),requestSave:()=>{saves++;},save:async()=>{disk=view.getViewData();}};
+  let disk=document;
+  const file={path:'Note.md'},view:any={file,getMode:()=> 'source',getState:()=>({source:false}),getViewData:()=>cm.state.doc.toString(),setViewData:()=>assert.fail('Use the native editor'),requestSave:()=>{},save:async()=>{disk=view.getViewData();}};
   const adapter=new NativeResponseView(view,document,conflict=>assert.fail(conflict.reason),async()=>disk);
   const cm:any={state:EditorState.create({doc:document,extensions:[responseExtension(adapter),history()]}),dispatch:(spec:any)=>{const tr=spec.startState?spec:cm.state.update(spec);if(!tr.isUserEvent('undo')&&!tr.isUserEvent('redo'))assert.equal(tr.scrollIntoView,false);cm.state=tr.state;}};
   view.editor={cm,getValue:()=>cm.state.doc.toString()};
   const responses=(text='First streamed paragraph.',movable=true)=>[{id,body:body(text),movable},{id:other,body:'Other response.',movable:true}];
   adapter.setResponses(responses());
-  return {view,adapter,cm,saves:()=>saves,disk:()=>disk,stream:(text:string,movable=true)=>adapter.setResponses(responses(text,movable)),text:()=>cm.state.doc.toString()};
+  return {view,adapter,cm,disk:()=>disk,stream:(text:string,movable=true)=>adapter.setResponses(responses(text,movable)),text:()=>cm.state.doc.toString()};
 }
 
 test('moving the saved anchor keeps every ordinary byte and has an exact inverse',()=>{

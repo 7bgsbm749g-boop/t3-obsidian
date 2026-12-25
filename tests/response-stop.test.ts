@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {interruptStoppedResponse,stopResponseEdit,stoppedResponseBody} from '../src/responses/response-stop';
 import {initialRegion,regionBody} from '../src/conversations/inline-thread';
+import {renderQuestion} from '../src/interaction/questions';
 import {normalizeV2Snapshot} from '../src/connection/orchestration-v2';
 import {handoffProjection,handoffSource,handoffRun,interruptedHandoffItem} from './fixtures/worktree-handoff';
 
@@ -58,8 +59,8 @@ test('stop cleanup preserves the displayed transcript and status/tag examples in
 
 test('stop formatting closes raw and quoted open fences and preserves literal prose',()=>{
   assert.equal(stoppedResponseBody('**T3 · Working**\n\n```js\nlet x = 1;'),'```js\nlet x = 1;\n```');
-  assert.equal(stoppedResponseBody('> ```\n> partial'),' > ```\n> partial\n> ```'.trim());
-  assert.equal(stoppedResponseBody('> **T3 · Working**\n\nUser edits'),' > **T3 · Working**\n\nUser edits'.trim());
+  assert.equal(stoppedResponseBody('> ```\n> partial'),'> ```\n> partial\n> ```');
+  assert.equal(stoppedResponseBody('> **T3 · Working**\n\nUser edits'),'> **T3 · Working**\n\nUser edits');
 });
 
 test('stop refuses nested or incomplete boundaries',()=>{
@@ -69,7 +70,7 @@ test('stop refuses nested or incomplete boundaries',()=>{
   assert.equal(stopResponseEdit(nested,id),null);
 });
 
-test('late Stop access and acknowledgement remain valid after the former deadlines',async context=>{
+test('late Stop access and acknowledgement remain valid after a long delay',async context=>{
  context.mock.timers.enable({apis:['setTimeout']});
  let grant!:(value:any)=>void,ack!:()=>void,calls=0,settled=false;
  const access=new Promise<any>(resolve=>{grant=resolve;});
@@ -83,8 +84,7 @@ test('late Stop access and acknowledgement remain valid after the former deadlin
  context.mock.timers.tick(80_000);await Promise.resolve();assert.equal(settled,false);ack();await work;
 });
 
-test('stopping removes pending question controls while preserving the prompt and code examples',async()=>{
-  const {renderQuestion}=await import('../src/interaction/questions');
+test('stopping removes pending question controls while preserving the prompt and code examples',()=>{
   const question=renderQuestion({requestId:'q',turnId:'turn',createdAt:'',questions:[{id:'choice',header:'Choice',question:'Which approach?',options:[],multiSelect:false}]},{environmentId:'env',threadId:'thread',requestId:'q'});
   const stopped=stoppedResponseBody('**T3 · Working**\n\n'+question+'\n\n```text\n'+question+'\n```');
   assert.match(stopped,/<p class="send-to-t3-question-prompt">Which approach\?<\/p>/);assert.ok(stopped.startsWith('<p'));
