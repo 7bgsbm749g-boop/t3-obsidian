@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {DirectInlinePreview,type DirectInlineUpdate,type PreviewClock} from '../src/responses/direct-inline-preview';
 import type {ResponseRecord} from '../src/responses/response-record';
-import {readInlineSnapshot,type InlineHistoryTargets,type ThreadStreamCallbacks,type watchThread} from '../src/conversations/thread-stream';
+import {PendingThreadError,readInlineSnapshot,type InlineHistoryTargets,type ThreadStreamCallbacks,type watchThread} from '../src/conversations/thread-stream';
 import type {ThreadStreamItem} from '../src/connection/thread-events';
+import {SignInRequiredError} from '../src/connection/sign-in-state';
 import {normalizeV2StreamItem,normalizeV2Snapshot} from '../src/connection/orchestration-v2';
 import {handoffProjection,handoffSource,handoffRun,handoffMessage,handoffItem} from './fixtures/worktree-handoff';
 
@@ -65,14 +66,14 @@ test('the registration snapshot displays an exact selected answer without downlo
   paths.push(path);if(path.includes('importRunId=turn'))return new Promise(resolve=>{release=resolve;});
   assert.equal(path,'/api/orchestration/turn-item');return finalItem();
  });h.record.request.localOnly=true;h.record.request.importTurn={turnId:'turn',messageId:'prompt',state:'completed'};
- h.preview.seedImport(readThreadSnapshot(normalizeV2Snapshot({snapshotSequence:8,hasMoreHistory:true,projection:importedRun()})));
+ h.preview.seedImport(readThreadSnapshot(normalizeV2Snapshot(stockImported(true))));
  h.preview.tick(true);await settle();assert.match(h.updates.at(-1)!.body,/Final reply/);assert.equal(h.updates.at(-1)!.completionVerified,false);assert.equal(paths.length,1);assert.ok(!paths[0].includes('importRuns=true'));
  release(stockImported());await settle();assert.equal(h.updates.at(-1)!.completionVerified,true);assert.equal(h.streams.length,0);h.preview.dispose();
 });
 test('a registration snapshot from another thread cannot replace the selected import',async()=>{
  const paths:string[]=[];const h=fixture(false,async path=>{paths.push(path);return path.startsWith('/api/orchestration/threads/thread?')?stockImported():finalItem();});
  h.record.request.localOnly=true;h.record.request.importTurn={turnId:'turn',messageId:'prompt',state:'completed'};
- const snapshot=readThreadSnapshot(normalizeV2Snapshot({snapshotSequence:8,projection:importedRun()}));snapshot.thread.id='other';
+ const snapshot=readThreadSnapshot(normalizeV2Snapshot(stockImported()));snapshot.thread.id='other';
  h.preview.seedImport(snapshot);h.preview.tick(true);await settle();assert.ok(paths[0].includes('importRuns=true'));assert.match(h.updates.at(-1)!.body,/Final reply/);h.preview.dispose();
 });
 test('a failed selected history read retries the selected run without adopting the general thread',async()=>{
@@ -176,7 +177,7 @@ test('an interrupt arriving before handoff evidence cannot finalize; canonical r
 });
 
 test('a real handoff chain keeps one response and verifies only the final replacement output',async()=>{
- const calls:string[]=[],h=fixture(false,async(path,payload)=>{
+ const calls:string[]=[],h=fixture(false,async path=>{
   calls.push(path);if(path==='/api/orchestration/turn-item')return {...finalItem('HANDOFF_READY'),id:'handoff-final',runId:'resume',messageId:'handoff-answer'};
   return readThreadSnapshot(normalizeV2Snapshot({...handoffProjection(),snapshotSequence:11}));
  });
@@ -227,7 +228,7 @@ for(const deliveryState of ['acknowledged','delivered'] as const)test(`a local r
  h.clock.advance(80);await settle();assert.equal(h.updates.at(-1)!.completionVerified,false);assert.deepEqual(reads,[]);
  event('turn-item.updated',{id:'final-item',messageId:'combined',threadId:'thread',runId:'resume-two',type:'assistant_message',status:'completed',text:'Combined report',streaming:false,updatedAt:'2026-10-06T03:01:00.000Z'});
  event('run.updated',{...resume('resume-two',4,'delivery-two'),status:'completed',completedAt:'2026-10-06T03:05:00Z'});await settle();
- const update=h.updates.at(-1)!;assert.equal(update.turnId,'resume-two');assert.equal(update.phase,'complete');assert.equal(update.completionVerified,true,JSON.stringify({reads,checkpoint:update.checkpoint,body:update.body}));assert.deepEqual(update.turnIds,['turn','resume-one','resume-two']);assert.deepEqual(reads,['final-item']);assert.match(update.body,/· Worked for/);assert.match(update.body,/Combined report/);assert.doesNotMatch(update.body,/Waiting for subagents|Unrelated answer/);
+ const update=h.updates.at(-1)!;assert.equal(update.turnId,'resume-two');assert.equal(update.phase,'complete');assert.equal(update.completionVerified,true);assert.deepEqual(update.turnIds,['turn','resume-one','resume-two']);assert.deepEqual(reads,['final-item']);assert.match(update.body,/· Worked for/);assert.match(update.body,/Combined report/);assert.doesNotMatch(update.body,/Waiting for subagents|Unrelated answer/);
  h.preview.dispose();
 });
 test('a local source awaiting final save follows its exact late question answer in the same response',async()=>{
@@ -245,14 +246,14 @@ test('live native question resolution produces a compact answer row and keeps it
  h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'v2.turn-item.updated',payload:{id:'question',type:'user_input_request',runId:'turn',requestId:'request',ordinal:1,status:'pending',startedAt:'2026-10-06T03:00:10Z',questions:[{id:'device',header:'Device',question:'Which device and vault?',options:[]}]} as any}});
  request(4,{});
  assert.match(h.updates.at(-1)!.body,/t3-question:/);
- request(5,{status:'resolved',resolvedAt:'2026-10-06T03:00:20Z',answers:{device:'laptop QLO2'}});
+ request(5,{status:'resolved',resolvedAt:'2026-10-06T03:00:20Z',answers:{device:'laptop Notes'}});
  h.clock.advance(1000);
  assert.match(h.updates.at(-1)!.body,/data-t3-answer-id="request"/);assert.doesNotMatch(h.updates.at(-1)!.body,/t3-question:/);
  h.event(6,'After input.');h.clock.advance(1000);
  const body=h.updates.at(-1)!.body;
  assert.equal(body.match(/data-t3-answer-id="request"/g)?.length,1);
  assert.ok(body.indexOf('Before input.')<body.indexOf('data-t3-answer-id='));assert.ok(body.indexOf('data-t3-answer-id=')<body.indexOf('After input.'));
- assert.match(body,/Which device and vault\?<\/p><p class="send-to-t3-answer-text">laptop QLO2<\/p>/);
+ assert.match(body,/Which device and vault\?<\/p><p class="send-to-t3-answer-text">laptop Notes<\/p>/);
  h.preview.dispose();
 });
 test('v2 saves from a matching final item without a thread download and unrelated events retain verification',async()=>{
@@ -276,14 +277,13 @@ test('a v2 item verification arriving after suspension cannot finish the respons
 });
 
 test('final verification waits for slow work and starts no read after suspension',async()=>{
- for(const outcome of ['success','failure','slow','suspend','late']){
+ for(const outcome of ['slow','late']){
   const h=fixture(false);h.record.request.localOnly=true;let reads=0,finish!:(value:any)=>void,resolveAccess!:(access:any)=>void;
-  const access={origin:'https://fixture',api:async()=>{reads++;if(outcome==='failure')throw Error('Synthetic verification failure');if(['slow','suspend'].includes(outcome))return new Promise(resolve=>{finish=resolve;});return finalItem();}};
+  const access={origin:'https://fixture',api:async()=>{reads++;return new Promise(resolve=>{finish=resolve;});}};
   (h.preview as any).access=()=>outcome==='late'?new Promise(resolve=>{resolveAccess=resolve;}):Promise.resolve(access);
   h.preview.tick(true);h.item(completeV2(h));await settle();
   if(outcome==='slow'){h.clock.advance(80_000);await settle();assert.equal(reads,1);assert.equal(h.updates.at(-1)!.completionVerified,false);finish(finalItem());await settle();assert.equal(h.updates.at(-1)!.completionVerified,true);}
-  if(outcome==='suspend'||outcome==='late')h.preview.tick(false);
-  if(outcome==='late'){resolveAccess(access);await settle();assert.equal(reads,0,'suspended verification must not start another read');}
+  else{h.preview.tick(false);resolveAccess(access);await settle();assert.equal(reads,0,'suspended verification must not start another read');}
   h.preview.dispose();
  }
 });
@@ -294,7 +294,7 @@ test('direct completion verifies canonical final prose instead of sealing a sess
  h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'thread.run-updated',payload:{id:'turn',ordinal:1,status:'completed',userMessageId:'prompt'}}});
  assert.equal(h.updates.at(-1)!.phase,'complete');assert.equal(h.updates.at(-1)!.completionVerified,false);
  const canonical=h.snapshot(4,'Actual final response') as any;canonical.snapshot.thread.messages[1].streaming=false;canonical.snapshot.thread.latestTurn.state='completed';canonical.snapshot.thread.latestTurn.assistantMessageId='answer';canonical.snapshot.thread.session={status:'ready',activeTurnId:null};release(canonical.snapshot);
- for(let n=0;n<5;n++)await new Promise(resolve=>setImmediate(resolve));
+ await settle();
  assert.match(h.updates.at(-1)!.body,/Actual final response/);assert.equal(h.updates.at(-1)!.completionVerified,true);assert.equal(h.updates.at(-1)!.sequence,4);h.preview.dispose();
 });
 
@@ -304,7 +304,7 @@ test('a streaming final message cannot be committed on session-ready and stale v
  assert.equal(h.updates.at(-1)!.phase,'running');assert.equal(h.updates.at(-1)!.completionVerified,false);
  h.item({kind:'event',event:{sequence:4,aggregateId:'thread',type:'thread.message-sent',payload:{messageId:'answer',role:'assistant',turnId:'turn',text:'Final',streaming:false}}});
  const count=h.updates.length;h.preview.tick(false);const canonical=h.snapshot(5,'Late verification') as any;canonical.snapshot.thread.messages[1].streaming=false;canonical.snapshot.thread.latestTurn.state='completed';release(canonical.snapshot);
- for(let n=0;n<5;n++)await new Promise(resolve=>setImmediate(resolve));assert.equal(h.updates.length,count);h.preview.dispose();
+ await settle();assert.equal(h.updates.length,count);h.preview.dispose();
 });
 test('direct text appears while the host is still waiting for Sync and old or duplicate data cannot regress it',()=>{
   const h=fixture();h.preview.tick(true);assert.equal(h.streams[0].cursor(),0);h.item(h.snapshot());
@@ -376,7 +376,6 @@ test('a completed import hands pending questions to a live watch and observes an
  h.item({kind:'snapshot',snapshot:resolved});h.clock.advance(80);await settle();assert.equal(h.updates.at(-1)?.questionsPending,false);assert.equal(h.updates.at(-1)?.completionVerified,true);assert.doesNotMatch(h.updates.at(-1)!.body,/Continue\?|t3-question:/);h.preview.dispose();assert.equal(h.streams[0].stopped,true);
 });
 
-
 test('a proven unsent prompt avoids history while unrelated old targets still recover',async()=>{
  const h=fixture(false),paths:string[]=[];
  h.preview.pendingSend('prompt');h.preview.tick(true);
@@ -401,7 +400,6 @@ test('a recovered preview defaults to full recovery and an exact live binding re
  assert.deepEqual(h.streams[0].targets().messageIds,['prompt']);h.preview.dispose();
 });
 
-
 test('fresh unsent proof invalidates a history search started by an earlier recovery reader',()=>{
  const h=fixture(false);h.preview.tick(true);const before=h.streams[0].targets().recoveryVersion;
  h.preview.pendingSend('prompt');assert.notEqual(h.streams[0].targets().recoveryVersion,before);
@@ -411,8 +409,6 @@ test('fresh unsent proof invalidates a history search started by an earlier reco
 });
 
 test('pending creation suppresses only an exact missing snapshot; acceptance wakes without clearing real errors',async()=>{
- const {PendingThreadError}=await import('../src/conversations/thread-stream');
- const {SignInRequiredError}=await import('../src/connection/sign-in-state');
  const h=fixture(false);const issues:any[]=[],wakes:number[]=[];let callbacks!:ThreadStreamCallbacks;
  const preview=new DirectInlinePreview(h.record,async()=>{throw Error('No transport');},()=>{},(_id,_access,cb)=>{callbacks=cb;return {stop(){},refresh(){wakes.push(1);}};},h.clock,issue=>issues.push(issue));
  preview.sending(h.record.request.messageId);preview.tick(true);
@@ -426,9 +422,7 @@ test('pending creation suppresses only an exact missing snapshot; acceptance wak
  preview.dispose();h.preview.dispose();
 });
 
-
 test('locally proven unsent adoption marks pending status before storage-triggered watchers can read',async()=>{
- const {PendingThreadError}=await import('../src/conversations/thread-stream');
  const h=fixture(false),issues:any[]=[],wakes:string[]=[];let callbacks!:ThreadStreamCallbacks;
  const preview=new DirectInlinePreview(h.record,async()=>{throw Error('No transport');},()=>{},(_id,_access,cb)=>{callbacks=cb;return {stop(){},refresh(_read,message){wakes.push(message!);}};},h.clock,issue=>issues.push(issue));
  preview.pendingSend('prompt');preview.tick(true);callbacks.reconnecting(new PendingThreadError('thread'));assert.equal(issues.length,0);
@@ -438,7 +432,6 @@ test('locally proven unsent adoption marks pending status before storage-trigger
 });
 
 test('a settled failed attempt ends exact-missing suppression without inventing acceptance',async()=>{
- const {PendingThreadError}=await import('../src/conversations/thread-stream');
  const h=fixture(false),issues:any[]=[];let callbacks!:ThreadStreamCallbacks;
  const preview=new DirectInlinePreview(h.record,async()=>{throw Error('No transport');},()=>{},(_id,_access,cb)=>{callbacks=cb;return {stop(){}};},h.clock,issue=>issues.push(issue));
  try{

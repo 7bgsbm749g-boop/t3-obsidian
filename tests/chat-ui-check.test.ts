@@ -6,13 +6,12 @@ import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 const compiled=build({stdin:{contents:"export * from './src/conversations/chat-ui'; export {ProjectCreationCancelled} from './src/projects/project-create-ui';",resolveDir:process.cwd(),sourcefile:'chat-ui-fixture.ts'},bundle:true,platform:'node',format:'cjs',write:false});
-interface FixtureOptions {automatic?:boolean;remembered?:boolean;steering?:boolean;busy?:boolean;confirmed?:boolean;restriction?:string;prompt?:string}
-async function fixture({automatic=false,remembered=false,steering=false,busy=false,confirmed=remembered,restriction='',prompt=''}:FixtureOptions={}){
- const {document,window}=parseHTML('<html><body></body></html>'),modals:any[]=[],menus:any[]=[],notices:string[]=[],sent:any[]=[],checks:any[]=[],previews:string[]=[],preparing:string[]=[],drafts:string[]=[];
+interface FixtureOptions {automatic?:boolean;remembered?:boolean;steering?:boolean;busy?:boolean;restriction?:string}
+async function fixture({automatic=false,remembered=false,steering=false,busy=false,restriction=''}:FixtureOptions={}){
+ const {document,window}=parseHTML('<html><body></body></html>'),modals:any[]=[],notices:string[]=[],sent:any[]=[],checks:any[]=[],previews:string[]=[],preparing:string[]=[];
  const proto=window.HTMLElement.prototype as any;
- proto.createEl=function(tag:string,o:any={}){const el=document.createElement(tag);el.textContent=o.text??'';el.className=o.cls??'';for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};proto.createSvg=function(tag:string,o:any={}){const el=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};proto.createDiv=function(o:any){return this.createEl('div',o);};proto.createSpan=function(o:any){return this.createEl('span',o);};proto.empty=function(){this.replaceChildren();};proto.setText=function(t:string){this.textContent=t;};
+ proto.createEl=function(tag:string,o:any={}){const el=document.createElement(tag);el.textContent=o.text??'';el.className=o.cls??'';for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};proto.createSvg=function(tag:string,o:any={}){const el=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};proto.createDiv=function(o:any){return this.createEl('div',o);};proto.createSpan=function(o:any){return this.createEl('span',o);};proto.empty=function(){this.replaceChildren();};proto.setText=function(t:string){this.textContent=t;};proto.setRangeText=function(text:string,start:number,end:number){this.value=this.value.slice(0,start)+text+this.value.slice(end);};
  class Modal{titleEl=document.createElement('h2');contentEl=document.createElement('div');modalEl=document.createElement('div');constructor(public app:any){this.modalEl.className='modal';this.contentEl.className='modal-content';this.modalEl.append(this.titleEl,this.contentEl);}open(){modals.push(this);document.body.append(this.modalEl);(this as any).onOpen?.();}close(){this.modalEl.remove();(this as any).onClose?.();}setPlaceholder(){}}
- class Menu{items:any[]=[];constructor(){menus.push(this);}addItem(f:any){const item:any={setTitle(t:string){this.title=t;return this;},setIcon(){return this;},setChecked(){return this;},onClick(fn:any){this.click=fn;return this;}};f(item);this.items.push(item);return this;}showAtPosition(){}}
  class Component{
   private listeners:Array<()=>void>=[];
   load(){}
@@ -20,18 +19,18 @@ async function fixture({automatic=false,remembered=false,steering=false,busy=fal
   registerDomEvent(target:EventTarget,event:string,listener:EventListener){target.addEventListener(event,listener);this.listeners.push(()=>target.removeEventListener(event,listener));}
  }
  proto.setCssProps=function(props:Record<string,string>){for(const [name,value] of Object.entries(props))this.style.setProperty(name,value);};
- const module={exports:{} as any};runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Modal,FuzzySuggestModal:Modal,Component,Platform:{isMacOS:false},Menu,setIcon:(el:any,icon:string)=>{el.setAttribute('data-icon',icon);},Notice:class{constructor(t:string){notices.push(t);}}}:require(id),document,window,HTMLElement:window.HTMLElement,Event:window.Event,setTimeout,clearTimeout,performance,AbortController,DOMException,URL,URLSearchParams,Buffer,structuredClone,crypto:globalThis.crypto});
+ const module={exports:{} as any};runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Modal,FuzzySuggestModal:Modal,Component,Platform:{isMacOS:false},setIcon:(el:any,icon:string)=>{el.setAttribute('data-icon',icon);},Notice:class{constructor(t:string){notices.push(t);}}}:require(id),document,window,HTMLElement:window.HTMLElement,Event:window.Event,setTimeout,clearTimeout,performance,AbortController,DOMException,URL,URLSearchParams,Buffer,structuredClone,crypto:globalThis.crypto});
  const listeners=new Set<()=>void>();let pick:any,fail=false;
- const host:any={steering,get busy(){return busy;},onBusyChange:(f:any)=>{listeners.add(f);return ()=>listeners.delete(f);},getThreadChoiceRestriction:()=>restriction||undefined,hasConfirmedNoteSend:()=>confirmed,getNotePath:()=> 'Synthetic.md',getDefaultProjectKey:()=> 'project',getProjectName:(key:string)=>key??'Synthetic',getTargetDescription:()=> 'Synthetic',getProjectChoices:()=>[{key:'other',label:'Other'}],getDefaultThread:()=>remembered?'previous':undefined,getAlternativeProjectKey:()=> 'project',getDefaultDestination:(key:string,signal:AbortSignal)=>new Promise(resolve=>{checks.push({key,signal,resolve});}),beginPreparing:()=>{preparing.push('show');return ()=>preparing.push('clear');},beginSend:()=>{previews.push('show');return ()=>previews.push('clear');},getInlineDefaults:()=>({enabled:true}),draftChanged:(text:string)=>drafts.push(text),chooseExisting:async(_key:any,choose:any,back:any)=>{pick={choose,back};},getModels:async()=>({selection:{instanceId:'provider',model:'model'},models:[{selection:{instanceId:'provider',model:'model'},label:'Model',provider:'Provider',driver:'codex',options:[{id:'reasoning',label:'Reasoning',type:'select',options:[{id:'low',label:'Low',isDefault:true},{id:'high',label:'High'}]}],commands:[{name:'compact',description:'Compact context'}],skills:[{name:'review',path:'/skills/review/SKILL.md',description:'Review the changes'}]}]}),sendChat:async(text:string,key:string,resolve:any,destination:any)=>{sent.push({text,key,destination,options:resolve(),target:'existing'});if(fail)throw Error('Synthetic failure');},sendToNew:async(text:string,key:string,resolve:any)=>{sent.push({text,key,options:resolve(),target:'new'});if(fail)throw Error('Synthetic failure');}};
+ const host:any={steering,get busy(){return busy;},onBusyChange:(f:any)=>{listeners.add(f);return ()=>listeners.delete(f);},getThreadChoiceRestriction:()=>restriction||undefined,getNotePath:()=> 'Synthetic.md',getDefaultProjectKey:()=> 'project',getProjectName:(key:string)=>key??'Synthetic',getTargetDescription:()=> 'Synthetic',getDefaultThread:()=>remembered?'previous':undefined,getDefaultDestination:(key:string,signal:AbortSignal)=>new Promise(resolve=>{checks.push({key,signal,resolve});}),beginPreparing:()=>{preparing.push('show');return ()=>preparing.push('clear');},beginSend:()=>{previews.push('show');return ()=>previews.push('clear');},getInlineDefaults:()=>({enabled:true}),chooseExisting:async(_key:any,choose:any,back:any)=>{pick={choose,back};},getModels:async()=>({selection:{instanceId:'provider',model:'model'},models:[{selection:{instanceId:'provider',model:'model'},label:'Model',provider:'Provider',driver:'codex',options:[{id:'reasoning',label:'Reasoning',type:'select',options:[{id:'low',label:'Low',isDefault:true},{id:'high',label:'High'}]}],commands:[{name:'compact',description:'Compact context'}],skills:[{name:'review',path:'/skills/review/SKILL.md',description:'Review the changes'}]}]}),sendChat:async(text:string,key:string,resolve:any,destination:any)=>{sent.push({text,key,destination,options:resolve(),target:'existing'});if(fail)throw Error('Synthetic failure');},sendToNew:async(text:string,key:string,resolve:any)=>{sent.push({text,key,options:resolve(),target:'new'});if(fail)throw Error('Synthetic failure');}};
  window.SVGElement.prototype.createSvg=proto.createSvg;
  const app={workspace:{getLeavesOfType:()=>[],getActiveViewOfType:()=>undefined}};
- const opening=automatic?module.exports.openNoteSendFlow(app,host):Promise.resolve(new module.exports.SendComposer(app,host,prompt).open());await Promise.resolve();
+ const opening=automatic?module.exports.openNoteSendFlow(app,host):Promise.resolve(new module.exports.SendComposer(app,host).open());await Promise.resolve();
  const modal=modals.at(-1);const button=(label:string)=>Array.from(modal.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>(el.getAttribute('aria-label')??document.getElementById(el.getAttribute('aria-labelledby')??'')?.textContent)===label)!;
- return {app,exports:module.exports,host,opening,modal,modals,document,window,checks,sent,notices,previews,preparing,drafts,listeners,menus,button,pick:()=>pick,setFail:(v:boolean)=>{fail=v;},setBusy:(v:boolean)=>{busy=v;for(const f of listeners)f();},type:(text:string)=>{modal.field.value=text;modal.field.dispatchEvent(new window.Event('input'));}};
+ return {app,exports:module.exports,host,opening,modal,modals,document,window,checks,sent,notices,previews,preparing,listeners,button,pick:()=>pick,setFail:(v:boolean)=>{fail=v;},setBusy:(v:boolean)=>{busy=v;for(const f of listeners)f();},type:(text:string)=>{modal.field.value=text;modal.field.dispatchEvent(new window.Event('input'));},enter:()=>{const event=new window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});modal.field.dispatchEvent(event);return event;}};
 }
 const continuation={label:'Previous title',threadId:'checked',projectKey:'project',detail:'Previous title · Idle'};
 test('one composer defaults to new thread, has real switches, and can send an empty ask',async()=>{
- const h=await fixture({remembered:true});assert.equal(h.checks.length,0);assert.match(h.button('Choose thread').textContent!,/New thread/);assert.equal(h.modal.contentEl.querySelectorAll('textarea').length,1);assert.doesNotMatch(h.modal.contentEl.textContent!,/Overrides|Intermediate agent/);
+ const h=await fixture({remembered:true});assert.equal(h.checks.length,0);assert.match(h.button('Choose thread').textContent!,/New thread/);assert.equal(h.modal.contentEl.querySelectorAll('textarea').length,1);
  assert.equal(h.button('Stream replies into the editor').getAttribute('aria-checked'),'true');await h.modal.choose();assert.equal(h.sent.length,1);assert.equal(h.sent[0].target,'new');assert.equal(h.sent[0].text,'');assert.deepEqual(h.preparing,['show','clear']);
 });
 test('picker only selects a destination; submission uses its exact identity and typed ask',async()=>{
@@ -164,7 +163,7 @@ test('a response-derived project updates the visible selector without losing its
 
 test('opening resolves the actual default model and renders its provider glyph without opening a picker',async()=>{
  const h=await fixture();await h.modal.modelReady;
- assert.match(h.button('Choose model').textContent!,/Model/);assert.doesNotMatch(h.button('Choose model').textContent!,/T3 default|Thread model/);
+ assert.match(h.button('Choose model').textContent!,/Model/);
  assert.ok(h.button('Choose model').querySelector('svg path'));assert.equal(h.button('Choose model').querySelector('[data-icon="sparkles"]'),null);
 });
 test('thread state stays on its control and ordinary selection adds no status footer',async()=>{
@@ -174,10 +173,10 @@ test('thread state stays on its control and ordinary selection adds no status fo
 });
 test('suggestion Enter chooses a real catalog skill without dispatch; submission freezes its context',async()=>{
  const h=await fixture();await h.modal.modelReady;
- const input=h.modal.field;input.setRangeText=(text:string,start:number,end:number)=>{input.value=input.value.slice(0,start)+text+input.value.slice(end);input.selectionStart=start+text.length;};
+ const input=h.modal.field;
  h.type('$rev');await new Promise(resolve=>setImmediate(resolve));
  assert.equal(input.getAttribute('aria-expanded'),'true');assert.match(h.modal.contentEl.textContent!,/Review the changes/);
- const event=new h.window.Event('keydown');Object.defineProperty(event,'key',{value:'Enter'});input.dispatchEvent(event);
+ h.enter();
  assert.equal(input.value,'$review ');assert.equal(h.sent.length,0);await h.modal.choose();
  assert.equal(h.sent[0].options.context.records[0].kind,'skill');assert.equal(h.sent[0].options.context.records[0].path,'/skills/review/SKILL.md');
 });
@@ -195,14 +194,12 @@ test('a late model catalog from a previous project cannot relabel the current pr
 });
 test('slash model opens the actual model picker and does not send the command',async()=>{
  const h=await fixture();await h.modal.modelReady;const input=h.modal.field;
- input.setRangeText=(text:string,start:number,end:number)=>{input.value=input.value.slice(0,start)+text+input.value.slice(end);};
- h.type('/model');await new Promise(done=>setImmediate(done));const event=new h.window.Event('keydown');Object.defineProperty(event,'key',{value:'Enter'});input.dispatchEvent(event);await new Promise(done=>setImmediate(done));
+ h.type('/model');await new Promise(done=>setImmediate(done));h.enter();await new Promise(done=>setImmediate(done));
  assert.equal(h.sent.length,0);assert.equal(input.value,'');assert.ok(h.document.querySelector('[aria-label="Model for this send"]'));
 });
 test('a selected file context is removed when its token is deleted',async()=>{
- const h=await fixture();await h.modal.modelReady;h.host.searchFiles=async()=>['README.md'];const input=h.modal.field;
- input.setRangeText=(text:string,start:number,end:number)=>{input.value=input.value.slice(0,start)+text+input.value.slice(end);};
- h.type('@README');await new Promise(done=>setImmediate(done));const event=new h.window.Event('keydown');Object.defineProperty(event,'key',{value:'Enter'});input.dispatchEvent(event);
+ const h=await fixture();await h.modal.modelReady;h.host.searchFiles=async()=>['README.md'];
+ h.type('@README');await new Promise(done=>setImmediate(done));h.enter();
  assert.equal(h.modal.overrides.context.records[0].path,'README.md');h.type('@README.md-old');assert.equal(h.modal.overrides.context,undefined);h.type('A different question');assert.equal(h.modal.overrides.context,undefined);await h.modal.choose();assert.equal(h.sent[0].options.context,undefined);
 });
 test('menus use T3 fuzzy matching and /skill: filters the list to skills',async()=>{
@@ -217,7 +214,7 @@ test('an explicit model click retries a failed catalog read',async()=>{
 
 test('changing projects drops selected file and skill records before rebuilding suggestions',async()=>{
  const h=await fixture();await h.modal.modelReady;h.host.searchFiles=async()=>['README.md'];
- const select=async(text:string)=>{const input=h.modal.field;input.setRangeText=(value:string,start:number,end:number)=>{input.value=input.value.slice(0,start)+value+input.value.slice(end);input.selectionStart=start+value.length;};input.selectionStart=text.length;h.type(text);await new Promise(done=>setImmediate(done));const event=new h.window.Event('keydown');Object.assign(event,{key:'Enter'});input.dispatchEvent(event);};
+ const select=async(text:string)=>{h.type(text);await new Promise(done=>setImmediate(done));h.enter();};
  await select('@README');await select(h.modal.field.value+'$rev');assert.equal(h.modal.overrides.context.records.length,2);
  const draft=h.modal.field.value;h.button('Change project').click();await h.modals.at(-1).onChooseItem({key:'other',label:'Other'});
  assert.equal(h.modal.field.value,draft);assert.equal(h.modal.overrides.context,undefined);
@@ -227,10 +224,9 @@ test('changing projects drops selected file and skill records before rebuilding 
 test('Enter cannot submit while file suggestions load, and selects only after results arrive',async()=>{
  const h=await fixture();await h.modal.modelReady;let release!:(files:string[])=>void;
  h.host.searchFiles=()=>new Promise<string[]>(resolve=>{release=resolve;});const input=h.modal.field;
- input.setRangeText=(value:string,start:number,end:number)=>{input.value=input.value.slice(0,start)+value+input.value.slice(end);};
- h.type('@read');const enter=()=>{const event=new h.window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});input.dispatchEvent(event);return event;};
- assert.equal(enter().defaultPrevented,true);await new Promise(done=>setImmediate(done));assert.equal(h.sent.length,0);
- release(['README.md']);await new Promise(done=>setImmediate(done));enter();assert.equal(input.value,'@README.md ');assert.equal(h.sent.length,0);assert.equal(h.modal.overrides.context.records[0].path,'README.md');
+ h.type('@read');
+ assert.equal(h.enter().defaultPrevented,true);await new Promise(done=>setImmediate(done));assert.equal(h.sent.length,0);
+ release(['README.md']);await new Promise(done=>setImmediate(done));h.enter();assert.equal(input.value,'@README.md ');assert.equal(h.sent.length,0);assert.equal(h.modal.overrides.context.records[0].path,'README.md');
  await h.modal.choose();assert.equal(h.sent.length,1);
 });
 

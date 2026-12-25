@@ -1,4 +1,3 @@
-import {expectRecord} from './wire-fixture';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {T3RpcError} from '../src/connection/t3-rpc';
@@ -13,7 +12,7 @@ const response=(changes:Partial<ExplorerResponse>={}):ExplorerResponse=>({id:'bi
 const unread=(glow:CompletionGlow)=>[...glow.project(new Map(),()=>true).keys()];
 const drain=async()=>{for(let n=0;n<12;n++)await new Promise(resolve=>setImmediate(resolve));};
 function fixture(saved?:unknown){
-  let now=0,reads=0,issued=0,changed=0,writes=0,persisted:unknown=saved;
+  let now=0,reads=0,issued=0,writes=0,persisted:unknown=saved;
   const thread:any={id:'thread',projectId:'project',status:'completed',latestRunId:'run',latestRunCompletedAt:completed,lastVisitedAt:before};
   const threads=new Map([['machine',[thread]]]);
   const visits:Array<{environmentId:string;command:any}>=[],receipts=new Set<string>();
@@ -21,20 +20,20 @@ function fixture(saved?:unknown){
   let visit=async(environmentId:string,command:any)=>{
     if(receipts.has(command.commandId))return;
     receipts.add(command.commandId);
-    const target=threads.get(environmentId)?.find(t=>t.id===expectRecord(command).threadId);
-    if(target&&Date.parse(command.visitedAt)>Date.parse(target.lastVisitedAt))target.lastVisitedAt=expectRecord(command).visitedAt;
+    const target=threads.get(environmentId)?.find(t=>t.id===command.threadId);
+    if(target&&Date.parse(command.visitedAt)>Date.parse(target.lastVisitedAt))target.lastVisitedAt=command.visitedAt;
   };
   const families:string[]=[];let family=async(threadId:string):Promise<any>=>({threads:structuredClone([...threads.values()].flat().filter(thread=>thread.id===threadId))});
   const acquireUnaryRpc=async()=>({closed:false,close(){},call:async(tag:string,payload:any)=>{assert.equal(tag,'orchestration.getThreadFamily');families.push(payload.threadId);return family(payload.threadId);}});
-  const glow=new CompletionGlow(saved,value=>{persisted=structuredClone(value);writes++;},{changed:()=>{changed++;},access:async environmentId=>{
+  const glow=new CompletionGlow(saved,value=>{persisted=structuredClone(value);writes++;},{changed(){},access:async environmentId=>{
     issued++;
     return {origin:'https://synthetic.invalid',api:Object.assign(async(path:string,command?:any)=>{
       if(path===RECENT_THREAD_LIST){reads++;return read(environmentId);}
-      assert.equal(path,'/api/orchestration/dispatch');assert.equal(expectRecord(command).type,'thread.visit');
+      assert.equal(path,'/api/orchestration/dispatch');assert.equal(command.type,'thread.visit');
       visits.push({environmentId,command:structuredClone(command)});await visit(environmentId,command);
     },{acquireUnaryRpc})};
   }},()=>now);
-  return {glow,thread,threads,visits,families,family:(fn:typeof family)=>{family=fn;},read:(fn:typeof read)=>{read=fn;},visit:(fn:typeof visit)=>{visit=fn;},reads:()=>reads,issued:()=>issued,changed:()=>changed,writes:()=>writes,saved:()=>persisted,advance:(ms=COMPLETION_READ_INTERVAL_MS)=>{now+=ms;},view:(path='App/Nested/Note.md')=>{glow.view(path,now);glow.view(path,now+800);}};
+  return {glow,thread,visits,families,family:(fn:typeof family)=>{family=fn;},read:(fn:typeof read)=>{read=fn;},visit:(fn:typeof visit)=>{visit=fn;},reads:()=>reads,issued:()=>issued,writes:()=>writes,saved:()=>persisted,advance:(ms=COMPLETION_READ_INTERVAL_MS)=>{now+=ms;},view:(path='App/Nested/Note.md')=>{glow.view(path,now);glow.view(path,now+800);}};
 }
 
 test('T3 owns read state across clients, reloads and retired response projections',async()=>{

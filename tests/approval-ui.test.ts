@@ -8,9 +8,9 @@ import {approvalOptions,approvalUrl,renderApproval} from '../src/interaction/app
 
 const target={environmentId:'env',threadId:'thread',requestId:'request'};
 class Element {
-  textContent='';disabled=false;title='';events:Record<string,Function>={};attributes:Record<string,string>={};
+  textContent='';disabled=false;title='';events:Record<string,Function>={};
   addEventListener(name:string,callback:Function){this.events[name]=callback;}
-  setAttribute(name:string,value:string){this.attributes[name]=value;}
+  setAttribute(){}
   click(){if(!this.disabled)this.events.click({preventDefault(){},stopPropagation(){}});}
 }
 async function harness(){

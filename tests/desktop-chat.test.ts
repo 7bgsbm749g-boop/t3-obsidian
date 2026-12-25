@@ -44,7 +44,7 @@ async function harness(existing:boolean){
   class Folder {path='/';name='';}
   const root=new Folder();
   const folders=new Map<string,Folder>();
-  const api={FileSystemAdapter:FileAdapter,Platform:{isMobile:false},TFolder:Folder,TFile:Base,MarkdownView:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base,
+  const api={FileSystemAdapter:FileAdapter,Platform:{isMobile:false},TFolder:Folder,TFile:Base,MarkdownView:Base,Modal:Base,FuzzySuggestModal:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base,
     Plugin:class {
       app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},
         workspace:{getLeavesOfType:()=>[],onLayoutReady:()=>{},on:()=>{},getActiveViewOfType:()=>activeFile?{file:activeFile}:undefined},
@@ -101,7 +101,6 @@ for(const existing of [false,true])test(`desktop chat uses No project with ${exi
   }finally{await h.dispose();}
 });
 
-
 test('desktop unlinked notes choose an external workspace and persist the link only after delivery',{timeout:20_000},async()=>{
   const h=await harness(true);
   try{
@@ -135,7 +134,6 @@ test('desktop new workspace creation checks vault exclusion before making a dire
   }finally{await h.dispose();}
 });
 
-
 test('send context remains available after a restart',{timeout:20_000},async()=>{
   const h=await harness(true);
   try{
@@ -153,7 +151,6 @@ test('send context remains available after a restart',{timeout:20_000},async()=>
     assert.equal(recovered.context.send.notePath,'draft.md');restarted.onunload();
   }finally{await h.dispose();}
 });
-
 
 test('send context includes fresh bindings, steering destinations, and a continued response',{timeout:20_000},async()=>{
   const h=await harness(true);

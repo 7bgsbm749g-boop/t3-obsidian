@@ -22,7 +22,7 @@ test('approval links bind exact IDs; command text and examples stay literal',()=
   assert.equal(parseApprovalUrl('t3-approval:%bad/accept'),undefined);
   assert.deepEqual(approvalTargets(section),[unusual]);assert.match(section,/````sh\necho `<script>/);
   assert.deepEqual(approvalTargets('```text\n'+section+'\n```'),[]);
-  const cleared=clearApprovalControls(section,unusual);assert.doesNotMatch(cleared,/Action needed|\[Deny\]|t3-approval:start/);assert.match(cleared,/echo `<script>/);
+  const cleared=clearApprovalControls(section,unusual);assert.doesNotMatch(cleared,/Action needed|\[Decline\]|t3-approval:start/);assert.match(cleared,/echo `<script>/);
   const live=`<!-- t3-inline:start:25158e9b-7a9b-40bb-9866-e777549652b4 -->\n${section}\n<!-- t3-inline:end:25158e9b-7a9b-40bb-9866-e777549652b4 -->`;
   assert.equal(clearApprovalControls(live,unusual),live,'Live response hashes belong to the writer');
   const stopped=stoppedResponseBody(section+'\n\n`````text\n'+section+'\n`````');
@@ -78,15 +78,15 @@ test('a session stopping between approval refresh and command creation prevents 
 
 function harness(){
   let saved:ApprovalRecord[]=[],offline=false,throwDispatch=false,resolveDispatch=false,failSave=false,id=0;
-  const activities:any[]=[opened()],dispatches:any[]=[],accesses:string[]=[],order:string[]=[];
-  const store={load:()=>structuredClone(saved),save:(records:ApprovalRecord[])=>{if(failSave)throw Error('Storage unavailable');saved=structuredClone(records);order.push('save');}};
+  const activities:any[]=[opened()],dispatches:any[]=[],accesses:string[]=[];
+  const store={load:()=>structuredClone(saved),save:(records:ApprovalRecord[])=>{if(failSave)throw Error('Storage unavailable');saved=structuredClone(records);}};
   const access=async(environmentId:string)=>{accesses.push(environmentId);return {origin:'https://t3.example',api:async(path:string,payload?:any)=>{
     if(offline)throw Error('Disconnected');
-    if(payload){order.push('dispatch');dispatches.push(structuredClone(payload));assert.equal(saved[0].command?.commandId,payload.commandId);if(resolveDispatch)activities.push(resolved());if(throwDispatch)throw Error('Lost acknowledgement');return {};}
+    if(payload){dispatches.push(structuredClone(payload));assert.equal(saved[0].command?.commandId,payload.commandId);if(resolveDispatch)activities.push(resolved());if(throwDispatch)throw Error('Lost acknowledgement');return {};}
     assert.equal(path,'/api/orchestration/threads/original-thread');return {thread:{id:target.threadId,activities}};
   }};};
   const create=()=>new ApprovalController(access,store,()=>`command-${++id}`,()=> '2026-10-03T14:00:00Z');
-  return {create,dispatches,accesses,order,activities,get saved(){return saved;},offline:(v:boolean)=>{offline=v;},throwDispatch:(v:boolean)=>{throwDispatch=v;},resolveDispatch:(v:boolean)=>{resolveDispatch=v;},failSave:(v:boolean)=>{failSave=v;}};
+  return {create,dispatches,accesses,activities,get saved(){return saved;},offline:(v:boolean)=>{offline=v;},throwDispatch:(v:boolean)=>{throwDispatch=v;},resolveDispatch:(v:boolean)=>{resolveDispatch=v;},failSave:(v:boolean)=>{failSave=v;}};
 }
 
 test('refresh never submits; one click persists its decision before dispatch and waits for provider resolution',async()=>{

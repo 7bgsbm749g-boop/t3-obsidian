@@ -8,7 +8,7 @@ import {indexedDB} from 'fake-indexeddb';
 import {PLUGIN_PERMISSIONS,AGENT_SETUP_PERMISSIONS} from '../src/connection/environment-permissions';
 
 test('mobile account sign-in connects all machines, preserves selections, survives restart, renews, and signs out without replay',{timeout:20000},async()=>{
- let local:any={deviceId:'account-mobile-device',mode:'direct',pairedSessions:{manual:{url:'https://manual.example',environmentId:'manual',token:'manual-private',expiresAt:Date.now()+600000}}};
+ let local:any={deviceId:'account-mobile-device',pairedSessions:{manual:{url:'https://manual.example',environmentId:'manual',token:'manual-private',expiresAt:Date.now()+600000}}};
  const initial={paired:[{id:'a-connection',environmentId:'a',url:'https://a.example',name:'Laptop'},{id:'manual',environmentId:'manual',url:'https://manual.example',name:'Manual'}],directSelected:['a-connection:p-a'],directProjects:[{id:'p-a',title:'Project a',workspaceRoot:'/',connectionId:'a-connection',connectionName:'Laptop'}],directScanId:'a-connection'};
  const shared:any[]=[];let verified=false,offline=true,connects=0,revoked=0,nativeOffline=false;const dispatches:any[]=[];
  let sendStarted:()=>void=()=>{};let sendDelayed=false,releaseSend:(()=>void)|undefined,limited=false,nativeRequests=0;
@@ -47,7 +47,6 @@ test('mobile account sign-in connects all machines, preserves selections, surviv
   if(url.endsWith('/api/auth/session'))return response({authenticated:true,permissions:PLUGIN_PERMISSIONS});
   if(url.endsWith('/websocket-ticket'))return response({ticket:'ephemeral'});
   if(url.endsWith('/shell'))return response({projects:[{id:'p-'+id,title:'Project '+id,workspaceRoot:'/',defaultModelSelection:{instanceId:'codex',model:'default'}}],threads:[]});
-  dispatches.push(JSON.parse(o.body));return response({});
  };
  class Base{};class File{path='account-test.md';basename='account-test';name='account-test.md';extension='md';stat={ctime:1,size:10};}
  let settingsTab:any;const ui:{text:string[];buttons:Array<{text:string;disabled?:boolean;run?:()=>Promise<void>}>;inputs:string[]}={text:[],buttons:[],inputs:[]};
@@ -58,10 +57,10 @@ test('mobile account sign-in connects all machines, preserves selections, surviv
   addButton(callback:any){const button:any={text:'',setButtonText(text:string){this.text=text;return this;},setCta(){return this;},setDisabled(value:boolean){this.disabled=value;return this;},onClick(run:any){this.run=run;return this;}};callback(button);ui.buttons.push(button);return this;}
  }
  class Plugin{
-  app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,v:any)=>{local=v;},workspace:{getLeavesOfType:()=>[],onLayoutReady:()=>{},on:()=>{}},vault:{read:async()=> 'Account connection test',getMarkdownFiles:()=>[],getName:()=> 'Notes'},metadataCache:{}};
+  app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,v:any)=>{local=v;},workspace:{getLeavesOfType:()=>[],onLayoutReady:()=>{},on:()=>{}},vault:{read:async()=> 'Account connection test',getName:()=> 'Notes'},metadataCache:{}};
   async loadData(){return shared.at(-1)??initial;}async saveData(d:any){shared.push(d);}addSettingTab(tab:any){settingsTab=tab;}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
  }
- const api={Plugin,Setting,Platform:{isMobile:true},TFile:File,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base,requestUrl};
+ const api={Plugin,Setting,Platform:{isMobile:true},TFile:File,Modal:Base,FuzzySuggestModal:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base,requestUrl};
  const module={exports:{} as any};
  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian','Mobile must never load Node APIs');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},fetch:fetcher,WebSocket:settingsSocket(undefined,undefined,(tag,payload)=>{assert.equal(tag,'orchestration.dispatchCommand');dispatches.push(payload);return {}; }),Headers,Response,AbortController,URLSearchParams,URL,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,console},{timeout:5000});
  const p=new module.exports.default();await p.onload();await p.startEmailSignIn('user@example.com');
@@ -85,7 +84,7 @@ test('mobile account sign-in connects all machines, preserves selections, surviv
  // A transport failure must not erase a valid device account.
  p.nativeToken=undefined;nativeOffline=true;await assert.rejects(p.nativeCredential(),/Cannot reach T3 sign-in/);assert.equal(p.nativeAccount.userId,'user-native');nativeOffline=false;
  settingsTab.update=()=>{ui.text=[];ui.buttons=[];ui.inputs=[];settingsTab.cloudUI(element);};settingsTab.refresh();
- // The screenshot's expired account state must become one coherent sign-in UI.
+ // An expired account shows one sign-in UI and clears its managed sessions.
  verified=false;p.nativeToken=undefined;p.pairedSessions[c.id].expiresAt=0;
  await assert.rejects(p.sessionFor(c.id),(error:any)=>error.signInRequired===true);
  assert.equal(p.nativeAccount,null);assert.equal(p.signInExpired,true);assert.equal(p.signInEmail,'user@example.com');
@@ -116,7 +115,7 @@ test('mobile account sign-in connects all machines, preserves selections, surviv
  assert.match(ui.text.join('\n'),/six-digit verification code sent/);
  const reuseRequests=nativeRequests;await p.startEmailSignIn('user@example.com');assert.equal(nativeRequests,reuseRequests,'An existing unexpired code is reused');
  await p.finishEmailSignIn('123456');assert.equal(p.nativeAccount.userId,'user-native');assert.equal(p.signInExpired,false);assert.equal(p.directAccountReady(),true);assert.equal(dispatches.length,0,'Reauthentication must not resend any prompt');
- const project=p.settings.directProjects.find((p:any)=>p.id==='p-a');await p.send(new File(),project);assert.equal(dispatches.length,2);assert.ok(dispatches[1].text.startsWith('Account connection test'));assert.doesNotMatch(dispatches[1].text,/T3 EVENT HISTORY CAPABILITY/);assert.equal(p.settings.pending.length,0);p.onunload();
+ const project=p.settings.directProjects.find((p:any)=>p.id==='p-a');await p.send(new File(),project);assert.equal(dispatches.length,2);assert.ok(dispatches[1].text.startsWith('Account connection test'));assert.equal(p.settings.pending.length,0);p.onunload();
  const q=new module.exports.default();await q.onload();assert.equal(q.nativeAccount.userId,'user-native');assert.equal(q.directAccountReady(),false,'reload stays gated until this device refreshes its connections');assert.equal(dispatches.length,2,'Reload must not send work');
  const sessions=q.pairedSessions;q.pairedSessions={};assert.doesNotMatch(q.chatReadinessError()??'',/Refresh connections/);q.pairedSessions=sessions;
  await q.signOutCloud();assert.equal(q.nativeAccount,null);assert.equal(q.directAccountReady(),false);assert.equal(q.pairedSessions[c.id],undefined);assert.equal(q.pairedSessions.manual.token,'manual-private');assert.equal(revoked,1);

@@ -18,7 +18,7 @@ async function fixture(document='First paragraph.\n\nLater paragraph.'){
   class Plugin extends Base{async loadData(){return null;}}
   const notices:string[]=[];
   class Notice{constructor(text:string){notices.push(text);}}
-  const api={Plugin,MarkdownView:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice,Platform:{isMobile:false}};
+  const api={Plugin,MarkdownView:Base,Modal:Base,FuzzySuggestModal:Base,ItemView:Base,PluginSettingTab:Base,Notice,Platform:{isMobile:false}};
   const module={exports:{} as any};
   runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?api:require(id),process,Buffer,Uint8Array,console,TextEncoder,TextDecoder,crypto:webcrypto,URL,setTimeout,clearTimeout,setInterval,clearInterval,performance,AbortController});
   let value=document,disk=document,cursor=document.indexOf('Later')-1,mode='source',active=true,selection: [number,number]|undefined;
@@ -47,7 +47,7 @@ test('whole-note Send shows Preparing before discovery, keeps Sending after sele
 test('Inline Off does not create a preparation block',async()=>{
   const h=await fixture(),original=h.value();
   h.plugin.sendPreviews={preparing:()=>()=>{},begin:()=>assert.fail('Disabled inline streaming must not create a preview')};
-  h.plugin.chatTarget=async()=>{throw Error('Synthetic cancellation');};
+  h.plugin.chatTarget=async()=>({project:{id:'scratch'},link:{}});h.plugin.projectReadinessError=()=>undefined;h.plugin.send=async()=>{throw Error('Synthetic cancellation');};
   await assert.rejects(h.plugin.sendNote(h.file,undefined,undefined,true,undefined,{inline:{enabled:false,intermediateMode:'collapse',finalAnswerFormat:'formatted'}}),/Synthetic cancellation/);
   assert.equal(h.value(),original);
 });
@@ -177,8 +177,7 @@ for(const question of ['', 'Explain'])test(`palette ${question?'questions withou
 for(const remembered of [false,true])test(`whole-note ${remembered?'continued':'new'} sends retain the cursor from activation across async routing`,async()=>{
   const h=await fixture(),initial=h.value(),offset=initial.indexOf('Later')-1;
   let ready!:()=>void;const gate=new Promise<void>(resolve=>{ready=resolve;}),sent:any[]=[];
-  // Exercise dispatch after confirmation; first-send chooser coverage is separate.
-  h.plugin.destinationContext=()=>({hasConfirmedNoteSend:()=>true,getDefaultProjectKey:()=> 'project',getDefaultThread:()=>remembered?'thread':undefined,getNotePath:()=>h.file.path});
+  h.plugin.destinationContext=()=>({getDefaultProjectKey:()=> 'project',getDefaultThread:()=>remembered?'thread':undefined,getNotePath:()=>h.file.path});
   h.plugin.hasSmartContent=async()=>{await gate;return true;};
   h.plugin.sendNote=async(...args:any[])=>{sent.push(args);};
   const sending=h.plugin.openNoteSend(h.file);h.cursor(initial.length);ready();await sending;
@@ -191,7 +190,7 @@ test('file and reading-view sends have no cursor hint, even if another editor op
   h.active(true);h.mode('preview');assert.equal(h.plugin.noteSendInsertion(h.file),null);
   h.mode('source');assert.equal(h.plugin.noteSendInsertion({...h.file,path:'Other.md'}),null);
   let ready!:()=>void;const gate=new Promise<void>(resolve=>{ready=resolve;}),sent:any[]=[];
-  h.active(false);h.plugin.destinationContext=()=>({hasConfirmedNoteSend:()=>true,getDefaultThread:()=>undefined,getNotePath:()=>h.file.path});
+  h.active(false);h.plugin.destinationContext=()=>({getDefaultThread:()=>undefined,getNotePath:()=>h.file.path});
   h.plugin.hasSmartContent=async()=>{await gate;return true;};h.plugin.sendNote=async(...args:any[])=>{sent.push(args);};
   const sending=h.plugin.openNoteSend(h.file);h.active(true);ready();await sending;assert.equal(sent[0][6],null);
 });
@@ -235,7 +234,6 @@ for(const state of ['completed','running'])for(const cursor of [3,'First paragra
   const once=h.value();assert.equal((await h.plugin.importRun(h.file.path,project,threadId,messageId,false,insertion)).duplicate,true);
   assert.equal(h.value(),once);assert.equal(registered.length,2);assert.equal(registered[0].id,registered[1].id);
 });
-
 
 test('verified No project reuse is exact and invalidates on removal, workspace or identity changes',async()=>{
   const h=await fixture(),p=h.plugin;

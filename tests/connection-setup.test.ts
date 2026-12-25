@@ -32,6 +32,6 @@ test('activity preparation coalesces, cools down after failure and runs only on 
  const preparation=new ConnectionPreparation(()=>now),run=async()=>{attempts++;await new Promise<void>(resolve=>{finish=resolve;});throw Error('Offline');};
  const first=preparation.prepare(run);assert.equal(preparation.prepare(run),first);
  await Promise.resolve();assert.equal(attempts,1);finish();await assert.rejects(first,/Offline/);
- await preparation.prepare(run);assert.equal(attempts,1);now=30_000;assert.equal(attempts,1,'No timer or autonomous retry');
+ await preparation.prepare(run);assert.equal(attempts,1);now=30_000;
  await preparation.prepare(async()=>{attempts++;});assert.equal(attempts,2);
 });

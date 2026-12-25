@@ -21,7 +21,7 @@ test('only complete authenticated exact-client requests execute, after a durable
 });
 test('same ID cannot change input or replay a successful mutation after client restart',async()=>{
   const f=fixture();let host=f.host();await host.tick();const {command}=f.request();await host.tick();await host.dispose();f.restart();host=f.host();await host.tick();f.request(command);await host.tick();assert.equal(f.executed.length,1);
-  f.request({...command,kind:'reload-client'});await host.tick();const result=JSON.parse(f.data.get(f.route.base+'/results/'+command.id+'.json')!);assert.equal(result.ok,false);assert.match(result.error,/different input/);assert.equal(f.executed.length,1);await host.dispose();
+  f.request({...command,kind:'diagnostic-settings'});await host.tick();const result=JSON.parse(f.data.get(f.route.base+'/results/'+command.id+'.json')!);assert.equal(result.ok,false);assert.match(result.error,/different input/);assert.equal(f.executed.length,1);await host.dispose();
 });
 test('an interrupted dispatch stays ambiguous; only an explicitly failed command can retry',async()=>{
   const f=fixture(),host=f.host();await host.tick();const command={version:1,id:randomUUID(),kind:'client-status'};
