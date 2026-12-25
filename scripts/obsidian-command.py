@@ -30,10 +30,10 @@ def main():
     parser.add_argument('--retry',action='store_true',help='Explicitly retry a failed command; ambiguous executions never replay')
     parser.add_argument('--ssh-host',help='Existing private Windows route for read-only failure logs')
     parser.add_argument('--output',help='Write the JSON result to an agent-owned file instead of stdout')
-    parser.add_argument('kind',choices=['connected-clients','note-context','client-status','send-failure-log','diagnostic-settings','response-recovery-info','retry-response-save','resolve-response-location','response-status','response-import-info','resume-response','prepare-note-edit','submit-note-edit','note-edit-status','cancel-note-edit','create-note','rename-note','repair-response','remove-response','send-note','attach-response','inspect-folder','link-folder','unlink-folder','stream-thread','thread-streams','pause-thread-stream','resume-thread-stream','cancel-thread-stream','remove-stream-destination'])
+    parser.add_argument('kind',choices=['connected-clients','note-context','client-status','send-failure-log','diagnostic-settings','response-recovery-info','retry-response-save','resolve-response-location','response-status','resume-response','prepare-note-edit','submit-note-edit','note-edit-status','cancel-note-edit','create-note','rename-note','remove-response','send-note','attach-response','inspect-folder','link-folder','unlink-folder','stream-thread','thread-streams','pause-thread-stream','resume-thread-stream','cancel-thread-stream','remove-stream-destination'])
     parser.add_argument('note',nargs='?')
     parser.add_argument('--diagnostic-preferences',help='JSON object of device-local logging category booleans')
-    for name in ['since','destination-section','binding-id','note-path','hash','edit-id','proposed-file','thread-id','message-id','project-id','environment-id','subscription-id','remove-destination','connection-id','image-folder','file-folder']:
+    for name in ['since','destination-section','binding-id','note-path','hash','edit-id','proposed-file','thread-id','message-id','project-id','environment-id','subscription-id','remove-destination','connection-id']:
         parser.add_argument('--'+name)
     parser.add_argument('--destination',action='append',default=[])
     parser.add_argument('--stream-scope',choices=['thread'])
@@ -95,9 +95,6 @@ def main():
             if args.kind=='link-folder':
                 if not all([args.project_id,args.environment_id,args.connection_id]): raise ValueError('Linking requires the exact project, environment and connection IDs.')
                 command.update(projectId=args.project_id,environmentId=args.environment_id,connectionId=args.connection_id,mode=args.mode or 'project',relink=args.relink)
-                if args.image_folder or args.file_folder:
-                    if not args.image_folder or not args.file_folder: raise ValueError('Supply both reply folders.')
-                    command['replyFolders']=dict(images=args.image_folder,files=args.file_folder)
         elif args.kind in ['stream-thread','thread-streams','pause-thread-stream','resume-thread-stream','cancel-thread-stream','remove-stream-destination']:
             if args.kind=='stream-thread':
                 if not all([args.thread_id,args.project_id,args.environment_id,args.stream_scope,args.destination]): raise ValueError('Following requires thread scope, exact source IDs and destination notes.')

@@ -1,6 +1,5 @@
 import {parse,preprocess} from 'micromark';
 import {subtokenize} from 'micromark-util-subtokenize';
-import {contentHash} from './completion';
 import {responseBoundaries} from './response-container';
 
 export interface StreamBlock {key:string;from:number;to:number;text:string;/** Terminal history, including an interrupted run. */complete:boolean;tracked:boolean}
@@ -72,9 +71,9 @@ export function streamBlockIndex(document:string):ReadonlyMap<string,StreamBlock
 export function streamBlock(document:string,key:string):StreamBlock|undefined {
   return streamBlockIndex(document).get(key);
 }
-export function removeStreamBlock(document:string,key:string,hash?:string):{text:string;from:number;to:number} {
+export function removeStreamBlock(document:string,key:string):{text:string;from:number;to:number} {
   const block=streamBlock(document,key);
-  if(!block||!block.complete||block.tracked||hash!==undefined&&contentHash(block.text)!==hash)throw Error('The completed streaming block changed. Reload the note and try again.');
+  if(!block||!block.complete||block.tracked)throw Error('The completed streaming block changed. Reload the note and try again.');
   // Consume its terminating newline, retaining the existing separator before
   // the final answer and all other note content byte for byte.
   const to=block.to+(document[block.to]==='\n'?1:0);

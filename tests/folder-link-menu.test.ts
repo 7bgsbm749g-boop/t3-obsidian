@@ -180,7 +180,7 @@ test('folder menu opens an inactive link dialog; cancel is inert and Link alone 
 
 test('link dialog keeps project files external and has no import folder controls',async()=>{
   const h=await folderMenuHarness();
-  try{const modal=await h.open();assert.ok(!modal.contentEl.settings.some((s:any)=>s.name==='Image folder'||s.name==='Document and other file folder'));await h.button(modal,'Link').click();assert.equal(modal.closed,true);assert.equal(h.plugin.settings.folderLinks[0].environmentId,'env');assert.equal(h.plugin.settings.folderLinks[0].replyFolders,undefined);}finally{h.plugin.onunload();}
+  try{const modal=await h.open();assert.ok(!modal.contentEl.settings.some((s:any)=>s.name==='Image folder'||s.name==='Document and other file folder'));await h.button(modal,'Link').click();assert.equal(modal.closed,true);assert.equal(h.plugin.settings.folderLinks[0].environmentId,'env');}finally{h.plugin.onunload();}
 });
 
 test('folder menu exposes project links without a workflow builder',async()=>{
