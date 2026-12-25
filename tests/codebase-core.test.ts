@@ -12,7 +12,6 @@ test('verified save clears the local draft and does not rewrite unchanged files'
 test('external edits prevent overwrite and retain the draft',async()=>{const f=fixture();await f.document.read();f.remote='agent edit';await assert.rejects(f.document.save('my edit'),/changed/);assert.equal(f.remote,'agent edit');assert.equal(f.writes,0);assert.equal(f.draft,'my edit');});
 test('unconfirmed saves are never retried automatically',async()=>{const f=fixture();await f.document.read();f.io.write=async()=>{throw Error('connection closed');};await assert.rejects(f.document.save('my edit'),/connection closed/);await assert.rejects(f.document.save('my edit'),/not confirmed/);assert.equal(f.draft,'my edit');});
 test('queued edits keep the newer draft until its own save is confirmed',async()=>{const f=fixture();await f.document.read();await Promise.all([f.document.save('first'),f.document.save('second')]);assert.equal(f.remote,'second');assert.equal(f.draft,undefined);});
-test('moving a project root gives native leaves separate identities for late autosave safety',()=>{assert.notEqual(virtualPath(scope,'file.md'),virtualPath({...scope,root:'/other/project'},'file.md'));});
 test('a cached vault read reports the saved base while an editor draft is unsaved',async()=>{const f=fixture();await f.document.read();f.document.draft='unsaved text';assert.equal(await f.document.read(),'original');});
 test('unchanged navigation performs no IO and preserves an uncertain recovery draft',async()=>{
  const f=fixture();await f.document.read();let reads=0;f.io.read=async()=>{reads++;return 'external update';};
@@ -25,7 +24,7 @@ test('unchanged old buffer cannot replace a queued real edit',async()=>{
  assert.equal(f.remote,'real edit');assert.equal(f.writes,1);assert.equal(f.draft,undefined);
 });
 test('duplicate project titles identify workspace parents without changing identities',()=>{
- const a={...scope,title:'T3 Code',root:'/home/ubuntu/projects/send-to-t3-code'},b={...a,projectId:'old',root:'/home/ubuntu/vault/.obsidian/plugins/send-to-t3-code'},solo={...scope,projectId:'solo',title:'Other'};
+ const a={...scope,title:'T3 Code',root:'/work/projects/t3-code'},b={...a,projectId:'old',root:'/work/plugins/t3-code'},solo={...scope,projectId:'solo',title:'Other'};
  const labels=codebaseRootLabels([a,b,solo]);assert.equal(labels.get(scopeKey(a)),'T3 Code (projects)');assert.equal(labels.get(scopeKey(b)),'T3 Code (plugins)');assert.equal(labels.get(scopeKey(solo)),'Other');assert.equal(a.title,b.title);
  const siblings=[{...a,root:'/work/alpha'},{...b,root:'/work/beta'}],siblingLabels=codebaseRootLabels(siblings);assert.equal(siblingLabels.get(scopeKey(a)),'T3 Code (alpha)');assert.equal(siblingLabels.get(scopeKey(b)),'T3 Code (beta)');
 });

@@ -5,7 +5,7 @@ import {applyThreadItem,inlineBindingCheckpoint,restoreInlineBindings,renderInli
 import {observeIncoming,incomingLabel,steeringSegments,type InlineSteering} from '../src/conversations/inline-steering';
 const at=(n:number)=>`2026-10-02T20:00:${String(n).padStart(2,'0')}.000Z`;
 const assistant=(text:string):InlineMessage=>({id:'answer',role:'assistant',text,turnId:'turn',streaming:true,createdAt:at(0)});
-const sender={version:1,records:[{version:1,kind:'fleet-sender',contextId:'fleet-sender-v1',label:'Ignored label',payload:{version:1,kind:'agent',environmentId:'3630e7fa-f1df-4631-b5a2-6086ddaf28a1',threadId:'2801be1c-a9f2-5106-bf29-242a97eee8fe',title:'Source agent'}}]};
+const sender={version:1,records:[{version:1,kind:'fleet-sender',contextId:'fleet-sender-v1',label:'Ignored label',payload:{version:1,kind:'agent',environmentId:'11111111-1111-4111-8111-111111111111',threadId:'22222222-2222-5222-8222-222222222222',title:'Source agent'}}]};
 const state=():InlineThreadState=>({messages:[assistant('First.\n\nPartial')],activities:[],session:{status:'running',activeTurnId:'turn'},latestTurn:{turnId:'turn',state:'running',messageId:'primary',requestedAt:at(0)}});
 const event=(s:InlineThreadState,n:number,type:string,payload:any)=>applyThreadItem(s,{kind:'event',event:{sequence:n,type,payload}}).state;
 
@@ -109,7 +109,6 @@ test('recovery requires a dated canonical lifecycle before associating an unboun
  assert.equal(observeIncoming(s,['turn']).length,0);
 });
 
-
 test('installed detail feed omits starts but still displays canonical agent and neutral inputs without adopting turns',()=>{
  const fixture=JSON.parse(readFileSync(new URL('./fixtures/incoming-detail-events.json',import.meta.url),'utf8'));
  let s:InlineThreadState=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{thread:fixture.initial}}).state;
@@ -121,7 +120,7 @@ test('installed detail feed omits starts but still displays canonical agent and 
  assert.equal(s.bindings?.[fixture.external],undefined,'display association is not an execution binding');
  assert.equal(s.bindings?.[fixture.neutral],undefined);
  assert.deepEqual(incoming.map(input=>input.messageId),[fixture.external,fixture.neutral,fixture.local]);
- assert.deepEqual(incoming.map(input=>input.label),['Agent · i love this','User','User']);
+ assert.deepEqual(incoming.map(input=>input.label),['Agent · Source agent','User','User']);
  assert.equal(incoming[0].before.length,1);assert.equal(incoming[0].before[0].text,'SMOKE_PROGRESS');
  const checkpoint=JSON.parse(JSON.stringify(inlineBindingCheckpoint(s)));
  const reloaded=restoreInlineBindings(applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{thread:s}}).state,checkpoint);
