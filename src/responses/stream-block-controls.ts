@@ -56,7 +56,7 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
   const clearFold=(controls:Controls)=>{controls.footer?.classList.remove('send-to-t3-stream-footer');for(const name of SPACING)controls.fold.style.removeProperty(name);};
   const detach=(actions:HTMLElement,controls:Controls)=>{
     release(actions);controls.close.remove();controls.follow.remove();controls.signIn.remove();clearFold(controls);
-    actions.classList.remove('send-to-t3-stream-actions','send-to-t3-stream-actions-bottom','send-to-t3-stream-auth-required');
+    actions.classList.remove('send-to-t3-stream-actions','send-to-t3-stream-actions-bottom');
     if(controls.reading){actions.parentElement?.classList.remove('send-to-t3-has-reading-actions');actions.remove();}
     actions.closest('.cm-embed-block')?.classList.remove('send-to-t3-stream-collapsed');
     owned.delete(actions);layouts.delete(actions);
@@ -128,7 +128,7 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
       const replies=id&&view?nativeResponses(app).view(view)?.liveReplies(id)??[]:[],response=replies.length===1?replies[0]:undefined;
       let ready=false;try{const found=id&&view&&!reading&&view.getMode()==='source'?indexFor(view).get(id):undefined;ready=!replies.length&&!!found?.complete&&!found.tracked;}catch{/* An unparseable saved block exposes no destructive action. */}
       const needsSignIn=!!response&&nativeResponses(app).connectionIssue(response)?.kind==='sign-in-required';
-      controls.signIn.hidden=!needsSignIn;actions.classList.toggle('send-to-t3-stream-auth-required',needsSignIn);
+      controls.signIn.hidden=!needsSignIn;
       controls.close.hidden=!ready||needsSignIn;
       const state=id&&view?nativeResponses(app).view(view)?.scrollControl(id):undefined;
       controls.follow.hidden=!state||needsSignIn||fold.classList.contains('is-collapsed');

@@ -2,6 +2,7 @@ import {responseControlsChanged} from './response-controls-event';
 import {ChangeSet,EditorSelection,Transaction,type TransactionSpec} from '@codemirror/state';
 import {isolateHistory} from '@codemirror/commands';
 import {nativeMarkdownView,editorCM} from '../shared/native-editor';
+import {errorText} from '../shared/values';
 import {scheduleTimeout as setTimeout} from '../shared/clock';
 import type {MarkdownView,TFile} from 'obsidian';
 import {regionBody,selectionAnchor} from '../conversations/inline-thread';
@@ -430,7 +431,7 @@ export class NativeResponseView {
       try{incoming=this.restoreSavedTools(incoming);}catch(error){
         const local=this.saved();let canonical=local,unsafeIncoming=true;
         try{canonical=recoverToolGroups(incoming,this.savedTools);assertCanonicalToolGroups(canonical);projectResponses(canonical,this.responses);unsafeIncoming=false;}catch{/* Retain the save boundary until recovery or a file switch. */}
-        this.block({base:this.base,local,incoming:canonical,unsafeIncoming,reason:error instanceof Error?error.message:String(error)});return;
+        this.block({base:this.base,local,incoming:canonical,unsafeIncoming,reason:errorText(error)});return;
       }
     }
     const local=this.saved();
@@ -453,7 +454,7 @@ export class NativeResponseView {
       this.render(projection.display,clear);
       if(merge.text!==incoming)this.view.requestSave();
     }catch(error){
-      const reason=error instanceof Error?error.message:String(error);
+      const reason=errorText(error);
       // Sync can deliver the final note before its independent completion
       // receipt. Preserve both versions and fence autosave while the manager
       // obtains proof; a missing marker alone is not a user-edit conflict.
@@ -479,7 +480,7 @@ export class NativeResponseView {
     if(this.blocked){if(materializing)return;throw Error(this.blocked.reason);}
     const local=this.saved(),baseline=typeof this.saveBaseline?.value==='string'?this.saveBaseline.value:this.base;
     try{assertCanonicalToolGroups(baseline);assertCanonicalToolGroups(disk);}catch(error){
-      const reason=error instanceof Error?error.message:String(error);
+      const reason=errorText(error);
       this.block({base:this.base,local,incoming:local,unsafeIncoming:true,reason});throw error;
     }
     // A separately verified pending commit can have removed its anchor before
@@ -492,7 +493,7 @@ export class NativeResponseView {
       const projection=this.buildProjection(merge.text,this.responses);
       this.base=disk;this.diskBase=disk;this.projection=projection;this.render(projection.display,false);
       if(merge.text!==disk)this.view.requestSave();
-    }catch(error){const reason=error instanceof Error?error.message:String(error);this.block({base:baseline,local,incoming:disk,reason});throw error;}
+    }catch(error){const reason=errorText(error);this.block({base:baseline,local,incoming:disk,reason});throw error;}
   }
   markMaterialized(id:string){if(this.localIds(this.base).has(id))this.localMaterialized.add(id);this.materialized.add(id);}
   /** Reconcile a fresh saved revision with current ordinary typing. Conflicting
@@ -528,7 +529,7 @@ export class NativeResponseView {
     try{
       if(ids.some(id=>responseRegion(saved,id)))throw Error('The saved result still contains a response anchor.');
       projection=this.buildProjection(merge.text,responses);
-    }catch(error){if(!this.blocked||this.blocked.awaitingCompletion)this.block({base,local,incoming:saved,reason:error instanceof Error?error.message:String(error)});return false;}
+    }catch(error){if(!this.blocked||this.blocked.awaitingCompletion)this.block({base,local,incoming:saved,reason:errorText(error)});return false;}
     // All validation precedes this single transition. A failed merge cannot
     // retire a response, clear a conflict or briefly render an empty anchor.
     this.blocked=undefined;this.unloading=false;this.base=saved;this.diskBase=saved;this.ownSave=undefined;this.responses=responses;this.projection=projection;
@@ -553,7 +554,9 @@ export class NativeResponseView {
     this.notifyControls();
   }
   private block(record:NativeViewConflict){this.scroll.suspend();this.blockedDisplay=this.displayed();this.blocked=record;this.notifyControls();this.conflict(record);}
-  /** Install before vault.process, which can notify native views synchronously. */
+  /** Install before vault.process, which can notify native views synchronously.
+   * The incoming bytes may be displayed, but the save is unconfirmed until the
+   * disk readback succeeds. */
   prepareMaterialization(before:string,after:string,ids:readonly string[]){
     if(this.saved()!==before)throw Error('The native saved projection changed before materialization.');
     // The caller has read this exact saved revision and checked every pane.

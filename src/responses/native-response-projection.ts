@@ -2,20 +2,19 @@ import {startMarker,endMarker} from '../conversations/inline-thread';
 import {containerBody,containerNeedsParse,responseFrame,responseBoundaries} from './response-container';
 import {finishedStreamBlocks} from './stream-block';
 import type {Transaction} from '@codemirror/state';
+import {isUuid} from '../shared/values';
 
 export interface LocalResponse {id:string;body:string;movable?:boolean;stoppable?:boolean;followable?:boolean;followPaused?:boolean}
-export interface ProjectionRange {id:string;savedFrom:number;savedTo:number;displayFrom:number;displayTo:number;anchor:string;followable?:boolean;followPaused?:boolean}
+interface ProjectionRange {id:string;savedFrom:number;savedTo:number;displayFrom:number;displayTo:number;anchor:string;followable?:boolean;followPaused?:boolean}
 export interface ResponseProjection {saved:string;display:string;ranges:ProjectionRange[]}
-export class ProjectionConflict extends Error {}
 
 /** New responses use one complete container. Existing journaled comment
  * anchors keep their original bytes until their checked final save. */
 const usesLegacyAnchor=(id:string,document?:string)=>document!==undefined&&responseBoundaries(document).some(boundary=>boundary.id===id&&boundary.format==='inline'&&boundary.kind==='start');
 export const responseAnchor=(id:string,document?:string)=>usesLegacyAnchor(id,document)?`${startMarker(id)}\n\n${endMarker(id)}`:containerBody(id,'');
 export const renderResponse=(id:string,body:string,document?:string)=>usesLegacyAnchor(id,document)?`${startMarker(id)}\n${body}\n${endMarker(id)}`:containerBody(id,body);
-const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export function responseRegion(text:string,id:string):{from:number;to:number}|undefined {
-  if(!uuid.test(id))throw Error('Invalid response identity.');
+  if(!isUuid(id))throw Error('Invalid response identity.');
   return responseFrame(text,id);
 }
 

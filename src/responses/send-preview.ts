@@ -1,7 +1,6 @@
 import {StateEffect,StateField} from '@codemirror/state';
 import {Decoration,EditorView,WidgetType,type DecorationSet} from '@codemirror/view';
-import * as obsidianRuntime from 'obsidian';
-import type {App,MarkdownView,Component} from 'obsidian';
+import {Component,MarkdownRenderer,Notice,type App,type MarkdownView} from 'obsidian';
 import {renderInlineTurn} from '../conversations/inline-thread';
 
 export interface SendPreview {app:App;path:string;title:string;id:string;startedAt:string}
@@ -29,7 +28,7 @@ export function sendPreviewField(){
     },
     provide:field=>EditorView.decorations.from(field),
   });
-  return {field,change,append:StateEffect.appendConfig};
+  return {field,change};
 }
 let configuration:ReturnType<typeof sendPreviewField>|undefined;
 let nextPreview=0;
@@ -37,7 +36,6 @@ let nextPreview=0;
 const renderings=new WeakMap<HTMLElement,Component>();
 function disposePreview(element:HTMLElement){renderings.get(element)?.unload();renderings.delete(element);}
 function sendPreviewElement(document:Document,preview:SendPreview,measure:()=>void=()=>{}){
-  const {Component,MarkdownRenderer}=obsidianRuntime;
   const block=document.win.createDiv();
   block.className='markdown-rendered send-to-t3-send-preview';block.contentEditable='false';
   block.setAttribute('aria-label',`${preview.title} · Sending`);
@@ -54,7 +52,7 @@ interface PendingPreview {users:number;clear:()=>void;file:MarkdownView['file']}
 export class SendPreviews {
   private pending=new Map<MarkdownView,PendingPreview>();
   private preparation?:{users:number;notice:{hide():void}};
-  constructor(private showPreparation:()=>{hide():void}=()=>new obsidianRuntime.Notice('Preparing send…',0)){}
+  constructor(private showPreparation:()=>{hide():void}=()=>new Notice('Preparing send…',0)){}
   /** Separate from Sending: machine/workspace selection can still be pending. */
   preparing():()=>void {
     const entry=this.preparation??={users:0,notice:this.showPreparation()};
@@ -71,7 +69,7 @@ export class SendPreviews {
       let clear:()=>void;
       if(view.getMode?.()!=='preview'&&cm?.state){
         const config=configuration??=sendPreviewField();
-        const effects=[...(!cm.state.field(config.field,false)?[config.append.of(config.field)]:[]),config.change.of({offset:Math.max(0,Math.min(offset,cm.state.doc.length)),preview})];
+        const effects=[...(!cm.state.field(config.field,false)?[StateEffect.appendConfig.of(config.field)]:[]),config.change.of({offset:Math.max(0,Math.min(offset,cm.state.doc.length)),preview})];
         cm.dispatch({effects});
         clear=()=>{if(!(cm as unknown as {destroyed:boolean}).destroyed&&cm.state.field(config.field,false))cm.dispatch({effects:config.change.of(null)});};
       }else{

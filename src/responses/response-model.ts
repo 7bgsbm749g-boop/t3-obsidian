@@ -1,4 +1,4 @@
-import {hasControlCharacters,isRecord} from '../shared/values';
+import {hasControlCharacters,isRecord,isUuid} from '../shared/values';
 import {validateDestinationSection} from '../notes/destination-section';
 import type {InlineSteering} from '../conversations/inline-steering';
 import type {InitialInlineInput,InlineMessage,InlineTurn,InlineBindingCheckpoint} from '../conversations/inline-thread';
@@ -33,7 +33,6 @@ export interface ResponseState {
   presentationTurns?:Record<string,InlineTurn>;
   prose?:InlineMessage[];turnIds?:string[];steering?:InlineSteering[];incoming?:InlineSteering[];questionFollows?:InlineQuestionFollow[];
 }
-const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export function safeNotePath(path:unknown):path is string {
   return typeof path==='string'&&path.endsWith('.md')&&!path.includes('\\')&&!(hasControlCharacters(path)||/[:]/.test(path))&&path.split('/').every(p=>!!p&&p!=='.'&&p!=='..'&&!p.startsWith('.'));
 }
@@ -45,7 +44,7 @@ export function validateResponseRequest(input:unknown):ResponseRequest {
   if(value.localStage!==undefined&&(!value.localOnly||![value.localStage.originalHash,value.localStage.stagedHash].every(hash=>typeof hash==='string'&&/^[0-9a-f]{64}$/.test(hash))))throw Error('Invalid local staged edit.');
   if(value.localStage?.transport){
     const stage=value.localStage,route=stage.transport!;
-    if(!uuid.test(stage.editId??'')||typeof route.environmentId!=='string'||!route.environmentId||route.environmentId.length>256||typeof route.workspaceRoot!=='string'||!route.workspaceRoot||route.workspaceRoot.length>4096||typeof route.base!=='string'||!route.base.startsWith(`.t3-obsidian/clients/${value.vaultId}/`)||!uuid.test(route.base.slice(`.t3-obsidian/clients/${value.vaultId}/`.length)))throw Error('Invalid checked edit transport.');
+    if(!isUuid(stage.editId)||typeof route.environmentId!=='string'||!route.environmentId||route.environmentId.length>256||typeof route.workspaceRoot!=='string'||!route.workspaceRoot||route.workspaceRoot.length>4096||typeof route.base!=='string'||!route.base.startsWith(`.t3-obsidian/clients/${value.vaultId}/`)||!isUuid(route.base.slice(`.t3-obsidian/clients/${value.vaultId}/`.length)))throw Error('Invalid checked edit transport.');
   }
   if(value.importTurn!==undefined){const turn=value.importTurn;if(value.version!==4||turn.messageId!==value.messageId||typeof turn.turnId!=='string'||!turn.turnId||turn.turnId.length>200||!['running','completed','interrupted','error','cancelled'].includes(turn.state)||!Number.isFinite(Date.parse(turn.requestedAt??'')))throw Error('Invalid imported run evidence.');}
   if(value.nativeProjection!==undefined&&typeof value.nativeProjection!=='boolean')throw Error('Invalid native projection preference.');
@@ -62,7 +61,7 @@ export function validateResponseRequest(input:unknown):ResponseRequest {
   if(value.finalAnswerFormat==='raw-markdown'&&![3,4].includes(value.version))throw Error('Raw Markdown requires an updated response writer.');
   if(value.intermediateMode!==undefined&&!['remove','keep','collapse'].includes(value.intermediateMode))throw Error('Invalid hosted response preference.');
   if(value.keepIntermediate!==undefined&&typeof value.keepIntermediate!=='boolean')throw Error('Invalid hosted response preference.');
-  if(![1,2,3,4].includes(value.version)||(value.version!==1&&!uuid.test(value.initialOwner??''))||!uuid.test(value.id??'')||!(isT3MessageId(value.messageId)||typeof value.messageId==='string'&&(/^async-answer:\S{1,2000}$/.test(value.messageId)&&!hasControlCharacters(value.messageId)))||!safeNotePath(value.notePath)||
+  if(![1,2,3,4].includes(value.version)||(value.version!==1&&!isUuid(value.initialOwner))||!isUuid(value.id)||!(isT3MessageId(value.messageId)||typeof value.messageId==='string'&&(/^async-answer:\S{1,2000}$/.test(value.messageId)&&!hasControlCharacters(value.messageId)))||!safeNotePath(value.notePath)||
     ![value.threadId,value.vaultId,value.projectId,value.threadEnvironmentId,value.createdAt,value.host?.environmentId,value.host?.workspaceRoot,value.host?.directory].every(x=>typeof x==='string'&&x.length>0)||
     !/^[0-9a-f]{64}$/.test(value.initialHash))throw Error('Invalid hosted response job.');
   return value;

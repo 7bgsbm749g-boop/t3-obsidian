@@ -9,7 +9,7 @@ const connectionEvents=new Set(['stream.connecting','stream.connected','stream.r
 export function diagnosticCategory(event:string):DiagnosticCategory|undefined {return event==='memory.streaming'?'memory':connectionEvents.has(event)?'connection':event==='response.follow.changed'?'follow':/^(?:response\.(?:source|recovery|lifecycle|save|render|send)\.|note\.save\.)/.test(event)?'response':undefined;}
 interface DiagnosticPolicy {accept?:(event:string)=>boolean;retain?:(event:string)=>boolean;maxEvents:number;maxBytes:number;retentionMs:number}
 export const connectionDiagnosticPolicy={maxEvents:512,maxBytes:256_000,retentionMs:7*24*60*60_000};
-export interface DiagnosticExport extends DiagnosticState {exportedAt:string;context:unknown;storageError:string}
+interface DiagnosticExport extends DiagnosticState {exportedAt:string;context:unknown;storageError:string}
 interface DiagnosticIO {retain?:(event:DiagnosticEvent)=>void;load():Promise<unknown>;save(state:DiagnosticState):Promise<void>;now?:()=>number;id:()=>string;context:Record<string,unknown>}
 const sensitive=/^(prompt|text|content|body|before|after|selection|attachments|context|credentials?|password|secret|token|authorization|cookie|session|ticket|code|url|connection|account|key|draft)$/i;
 export function redact(value:unknown,depth=0):unknown {
