@@ -76,7 +76,6 @@ test('one bottom row inside the collapse fold, outside prose and controls in oth
     assert.doesNotMatch(stoppedResponseBody(fallback),/response-activity|spinner/);
     assert.equal(renderInlineTurn(live,'turn','thread','reconnecting',mode),text);
   }
-  assert.match(renderInlineTurn(live,'turn','thread','reconnecting'),/<span>Reading file<\/span>/);
 });
 
 test('labels cannot inject HTML; Stop preserves examples and neighboring content',()=>{

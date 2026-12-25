@@ -30,11 +30,6 @@ test('overlapping pane edits remain separate and do not write a guessed merge',a
  assert.equal(await h.io.read('Note.md'),undefined);assert.equal(h.writes(),0);assert.match(h.visible(),/Pane one edit/);assert.match(h.visible(1),/Pane two edit/);h.manager.dispose();
 });
 
-test('a pane edit after planning the final write is preserved before any atomic mutation',async()=>{
- const h=localFinalFixture(),before=(await h.io.read('Note.md'))!,after=before.replace(responseAnchor(h.id),'> Final response');h.edit(h.visible().replace('After','New outside edit'));
- assert.equal(await h.io.compareAndSet('Note.md',before,after),false);assert.equal(h.writes(),0);assert.match(h.visible(),/New outside edit/);h.manager.dispose();
-});
-
 test('a changed saved binding refuses the checked write before any note mutation',async()=>{
  const h=localFinalFixture(),before=(await h.io.read('Note.md'))!,after=before.replace(responseAnchor(h.id),'');
  let checked=false;

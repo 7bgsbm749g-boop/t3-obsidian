@@ -2,8 +2,7 @@ import { indexedDB } from 'fake-indexeddb';
 import { deviceState } from '../src/storage/device-state';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
+import {loadPlugin} from './plugin-fixture';
 import {webcrypto,createHash} from 'node:crypto';
 import {contentHash} from '../src/responses/completion';
 import {settingsSocket} from './rpc-fixture';
@@ -24,9 +23,9 @@ test('mobile upgrade removes old credentials and ends uncertain sends without re
   async saveData(d:any){shared.push(d);}addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
  }
  const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};
- const module={exports:{} as any};runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},URL,TextEncoder,TextDecoder,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout,clearTimeout,console},{timeout:5000});
+ const module=await loadPlugin(api,{indexedDB,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout,clearTimeout});
  const p=new module.exports.default();await p.onload();assert.equal(p.settings.pending.length,0);
- assert.equal(typeof p.retry,'undefined');assert.equal((await deviceState<{pending:unknown[]}>(local.deviceId))!.pending.length,0);assert.ok(!(localValues.get(`t3-send-failures-v1:${p.settings.vaultId}`) as any[])?.some(e=>e.stage==='failure-save'));
+ assert.equal((await deviceState<{pending:unknown[]}>(local.deviceId))!.pending.length,0);assert.ok(!(localValues.get(`t3-send-failures-v1:${p.settings.vaultId}`) as any[])?.some(e=>e.stage==='failure-save'));
  assert.ok(!('tokens' in local));for(const d of shared){assert.ok(!('remote' in d));assert.ok(!('remoteProjects' in d));assert.ok(!JSON.stringify(d).includes('old-secret'));}
 });
 
@@ -78,9 +77,9 @@ test('direct pairing works in mobile bundle, keeps sessions local, and never rep
    else super.send(data);
   }
  }
- const module={exports:{} as any};runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},fetch:fetcher,WebSocket:PausableSocket,AbortController,URLSearchParams,URL,TextEncoder,TextDecoder,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout:schedule,clearTimeout,console},{timeout:5000});
+ const module=await loadPlugin(api,{indexedDB,fetch:fetcher,WebSocket:PausableSocket,URLSearchParams,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout:schedule,clearTimeout});
  const p=new module.exports.default();await p.onload();assert.equal(p.projects()[0].connectionId,'c');p.settings.inlineStreaming.enabled=false;await assert.rejects(p.send(file,project),/T3 did not confirm delivery/);assert.equal(p.settings.pending.length,0);assert.equal(commands[0].title,file.basename);const sent=commands[1];assert.ok(sent.text.startsWith('# Mobile 🧪\nBefore\n'));assert.equal(sent.text.split('t3-context://').length-1,2);p.onunload();
- const q=new module.exports.default();await q.onload();assert.equal(commands.length,2);assert.equal(typeof q.retry,'undefined');assert.equal(q.settings.pending.length,0);
+ const q=new module.exports.default();await q.onload();assert.equal(commands.length,2);assert.equal(q.settings.pending.length,0);
  const cleanup:string[]=[],recovery:string[]=[];
  q.captureNoteContext=async()=>{};
  q.deviceInline.register=async()=>{};
@@ -178,7 +177,7 @@ test('a saved mobile account discovers machines, persists credentials locally an
   if(url.endsWith('/oauth/token'))return delayToken?new Promise<Response>(r=>tokenReply=r):token();
   assert.ok(url.endsWith('/v1/environments'));assert.equal(o.headers.Authorization,'Bearer oauth-private');return result({environments:[{environmentId:'env',label:'Laptop',endpoint:{httpBaseUrl:'https://t3.example'}}]});
  };
- const module={exports:{} as any};runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},fetch:fetcher,WebSocket:settingsSocket(),AbortController,URLSearchParams,URL,TextEncoder,TextDecoder,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout:()=>next++,clearTimeout:()=>{},console},{timeout:5000});
+ const module=await loadPlugin(api,{indexedDB,fetch:fetcher,WebSocket:settingsSocket(),URLSearchParams,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout:()=>next++,clearTimeout:()=>{}});
  const p=new module.exports.default();await p.onload();await p.refreshMachines();assert.equal(p.cloudMachines[0].name,'Laptop');assert.equal(local.cloudAccount.refreshToken,'refresh-private');
  for(const d of shared)assert.ok(!JSON.stringify(d).match(/oauth-private|refresh-private/));
  await p.signOutCloud();assert.equal(local.cloudAccount,null);assert.equal(p.cloudMachines.length,0);

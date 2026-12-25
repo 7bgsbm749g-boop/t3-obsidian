@@ -1,14 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {webcrypto} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
-import {machineRoute,pickNoProjectRoute} from '../src/projects/no-project-machine';
+import {loadPlugin} from './plugin-fixture';
+import {machineRoute,pickNoProjectRoute as pick} from '../src/projects/no-project-machine';
 
 const connect={id:'connect',name:'VPS',url:'https://relay.invalid',environmentId:'vps',managed:true};
 const local={id:'local',name:'VPS',url:'http://127.0.0.1:3773',environmentId:'vps'};
 const laptop={id:'laptop',name:'Laptop',url:'https://laptop.invalid',environmentId:'laptop',managed:true};
-const pick=pickNoProjectRoute;
 
 test('No project uses this computer’s machine first, as T3 does',()=>{
   assert.equal(pick([laptop,connect,local],'laptop',{connectionId:'laptop',environmentId:'laptop'}),'connect');
@@ -35,8 +32,7 @@ test('a machine is reached through its first route in Connection settings order'
 
 async function plugin(paired:object[],routeOrder:string[]=[]){
   class Base{}
-  const module={exports:{} as any};
-  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(id:string)=>{assert.equal(id,'obsidian');return {Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:false},Notice:class{}};},crypto:webcrypto,URL,TextEncoder,TextDecoder,console,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
+  const module=await loadPlugin({Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:false},Notice:class{}});
   const value=new module.exports.default(),saved:any[]=[];
   value.app={vault:{adapter:{}}};value.saveDeviceState=async()=>{saved.push(value.noProjectChoice);};
   value.settings={paired,folderLinks:[],directProjects:[]};value.routeOrder=routeOrder;

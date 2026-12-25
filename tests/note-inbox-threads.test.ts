@@ -6,12 +6,12 @@ import type {InboxNote} from '../src/notes/note-inbox';
 import type {ResponseRequest} from '../src/responses/response-model';
 import type {NormalizedThread} from '../src/connection/wire-types';
 import type {ThreadAccess} from '../src/conversations/thread-stream';
-const target=(environmentId='one',threadId='thread'):ThreadTarget=>({environmentId,threadId,projectId:'project'});
+const target=(environmentId='one'):ThreadTarget=>({environmentId,threadId:'thread',projectId:'project'});
 function fixture(){
  const calls:any[]=[],threads=new Map<string,NormalizedThread>();let serial=0;
  for(const env of ['one','two'])threads.set(env,{id:'thread',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}});
  const access=async(env:string):Promise<ThreadAccess>=>({origin:'http://synthetic',api:async(path,body)=>{calls.push({env,path,body});if(body)return {};return {thread:threads.get(env)};}});
- return {access,calls,threads,run:(targets=[target()],settled=true,check=()=>{})=>changeInboxThreads(targets,settled,access,check,()=>`command-${++serial}`),commands:()=>calls.filter(call=>call.body)};
+ return {calls,threads,run:(targets:ThreadTarget[],settled=true,check=()=>{})=>changeInboxThreads(targets,settled,access,check,()=>`command-${++serial}`),commands:()=>calls.filter(call=>call.body)};
 }
 test('all stream destinations retain their original machine; duplicate threads settle once',()=>{
  const note={ids:['a','b','c']} as InboxNote,bindings=[{id:'a',threadEnvironmentId:'one',projectId:'project',threadId:'thread'},{id:'b',threadEnvironmentId:'one',projectId:'project',threadId:'thread'}] as ResponseRequest[];

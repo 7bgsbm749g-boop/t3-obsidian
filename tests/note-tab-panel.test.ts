@@ -23,11 +23,11 @@ async function fixture(){
   const host=new Element(),otherHost=new Element();host.ownerDocument=otherHost.ownerDocument=doc;
   const view={file:{path:'Synthetic.md'},containerEl:host},other={file:{path:'Other.md'},containerEl:otherHost};
   const app={workspace:{activeLeaf:{view},getActiveViewOfType:()=>app.workspace.activeLeaf.view,getLeavesOfType:()=>[{view},{view:other}],on:(key:string,callback:Function)=>{events.set(key,callback);return key;},offref:(key:string)=>events.delete(key)}};
-  let nativeOpen=0,nativeClose=0,opened=0,closed=0;
+  let nativeOpen=0,nativeClose=0,closed=0;
   class Modal {modalEl=new Element();titleEl=new Element();contentEl=new Element();constructor(public app:any){}open(){nativeOpen++;(this as any).onOpen();}close(){nativeClose++;(this as any).onClose();}}
   const module={exports:{} as any};runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({Modal}),HTMLElement:Element});
-  const create=(path='Synthetic.md')=>{const panel=new module.exports.NoteTabPanel(app,path);panel.onOpen=()=>opened++;panel.onClose=()=>closed++;return panel;};
-  return {app,host,otherHost,doc,events,callbacks,create,get nativeOpen(){return nativeOpen;},get nativeClose(){return nativeClose;},get opened(){return opened;},get closed(){return closed;}};
+  const create=()=>{const panel=new module.exports.NoteTabPanel(app,'Synthetic.md');panel.onOpen=()=>{};panel.onClose=()=>closed++;return panel;};
+  return {app,host,otherHost,doc,events,callbacks,create,get nativeOpen(){return nativeOpen;},get nativeClose(){return nativeClose;},get closed(){return closed;}};
 }
 
 test('the panel belongs to the captured note tab and closes once without changing other tabs or scroll focus',async()=>{

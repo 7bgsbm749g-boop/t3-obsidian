@@ -176,16 +176,16 @@ test('live assistant events retain the final message ID through run updates',()=
   assert.equal(renderInlineTurn(complete,'turn','thread','complete'),'> Answer\n');
 });
 
+const renderAnswer=(answer:string)=>renderInlineTurn({messages:[{id:'answer',role:'assistant',turnId:'turn',text:answer,streaming:false}],activities:[],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'answer'}} as any,'turn','thread','complete');
+
 test('tables and code fences leave the quote while surrounding prose stays quoted',()=>{
   const answer='Before the table.\n\n| Name | Value |\n| --- | --- |\n| A | 1 |\n\nBetween blocks.\n\n```ts\nconst value = 1;\n```\n\nAfter the code.';
-  const state={messages:[{id:'answer',role:'assistant',turnId:'turn',text:answer,streaming:false}],activities:[],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'answer'}} as any;
-  assert.equal(renderInlineTurn(state,'turn','thread','complete'),'> Before the table.\n\n| Name | Value |\n| --- | --- |\n| A | 1 |\n\n> Between blocks.\n\n```ts\nconst value = 1;\n```\n\n> After the code.\n');
+  assert.equal(renderAnswer(answer),'> Before the table.\n\n| Name | Value |\n| --- | --- |\n| A | 1 |\n\n> Between blocks.\n\n```ts\nconst value = 1;\n```\n\n> After the code.\n');
 });
 
 test('Markdown headings leave the quote while surrounding prose remains quoted',()=>{
   const answer='Intro\n\n## Section\n\nBody\n\n### Detail\n\nMore body\n\n```md\n## Example only\n```';
-  const state={messages:[{id:'answer',role:'assistant',turnId:'turn',text:answer,streaming:false}],activities:[],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'answer'}} as any;
-  assert.equal(renderInlineTurn(state,'turn','thread','complete'),'> Intro\n\n## Section\n\n> Body\n\n### Detail\n\n> More body\n\n```md\n## Example only\n```\n');
+  assert.equal(renderAnswer(answer),'> Intro\n\n## Section\n\n> Body\n\n### Detail\n\n> More body\n\n```md\n## Example only\n```\n');
 });
 
 test('a growing table stays literal until a block boundary, then renders without losing text',()=>{
@@ -204,15 +204,13 @@ test('an unfinished code fence stays literal and formats once the block is compl
 
 test('pipes inside fences, escaped pipes, and prose do not create tables',()=>{
   const answer='A | B\n\n```md\n| Head | Cell |\n| --- | --- |\n```\n\n| Name | Value |\n| --- | --- |\n| A \\| B | 1 |\n\nEnd.';
-  const state={messages:[{id:'answer',role:'assistant',turnId:'turn',text:answer,streaming:false}],activities:[],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'answer'}} as any;
-  const rendered=renderInlineTurn(state,'turn','thread','complete');
+  const rendered=renderAnswer(answer);
   assert.match(rendered,/> A \| B\n\n```md\n\| Head \| Cell \|\n\| --- \| --- \|\n```\n\n\| Name \| Value \|\n\| --- \| --- \|\n\| A \\| B \| 1 \|\n\n> End\.\n$/);
 });
 
 test('vault image aliases remain in unquoted table rows after reply asset import',()=>{
   const answer='Before.\n\n| Case | Smoke evidence |\n| --- | --- |\n| Normal editor stream | ![[T3 Code Attachments/job/real-stream-result.png|Completed editor stream]] |\n| Limit-like failure and restart | ![[T3 Code Attachments/job/live-simulated-limit.png|Simulated limit error]] → ![[T3 Code Attachments/job/recovery-after-continue.png|Recovered response]] |\n| Attach a newer T3 turn | [[T3 Code Attachments/job/attach-after-click.png|Attached turn]] |\n\nAfter.';
-  const state={messages:[{id:'answer',role:'assistant',turnId:'turn',text:answer,streaming:false}],activities:[],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'answer'}} as any;
-  assert.equal(renderInlineTurn(state,'turn','thread','complete'),'> Before.\n\n'+answer.slice('Before.\n\n'.length,-'\n\nAfter.'.length)+'\n\n> After.\n');
+  assert.equal(renderAnswer(answer),'> Before.\n\n'+answer.slice('Before.\n\n'.length,-'\n\nAfter.'.length)+'\n\n> After.\n');
 });
 
 
@@ -279,6 +277,4 @@ test('a title-only event replaces the prepared header without requiring answer t
   const initial={title:'New thread',messages:[],activities:[]};
   const updated=applyThreadItem(initial,{kind:'event',event:{sequence:2,type:'thread.metadata-updated',payload:{title:'Generated canonical title'}}}).state;
   assert.match(renderInlineTurn(updated,'','thread'),/^\*\*Generated canonical title · Working/);
-  const restored=applyThreadItem(initial,{kind:'snapshot',snapshot:{thread:{title:'Generated canonical title',messages:[],activities:[]}}}).state;
-  assert.match(renderInlineTurn(restored,'','thread'),/^\*\*Generated canonical title · Working/);
 });

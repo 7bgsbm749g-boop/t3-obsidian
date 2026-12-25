@@ -1,9 +1,8 @@
 import {moveSmartNotes} from '../src/notes/smart-send';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
-import {webcrypto,randomUUID} from 'node:crypto';
+import {loadPlugin} from './plugin-fixture';
+import {randomUUID} from 'node:crypto';
 import {applyThreadItem} from '../src/conversations/inline-thread';
 import {findRunImport} from '../src/conversations/run-import-receipt';
 import {responseAnchor} from '../src/responses/native-response-projection';
@@ -20,8 +19,7 @@ async function fixture(){
   const api={Plugin:Base,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};
   const source={threadId:randomUUID(),projectId:randomUUID(),environmentId:'synthetic-machine'},messageId=randomUUID(),file={path:'Import.md'};
   let document='Synthetic note.\n';const registered:any[]=[],waits:string[]=[];
-  const module={exports:{} as any};
-  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(id:string)=>{assert.equal(id,'obsidian');return api;},crypto:webcrypto,URL,URLSearchParams,TextEncoder,TextDecoder,console,setTimeout,clearTimeout,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
+  const module=await loadPlugin(api,{URLSearchParams,setTimeout,clearTimeout});
   const plugin=new module.exports.default();
   plugin.app={loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},workspace:{getLeavesOfType:()=>[]},vault:{getFileByPath:(path:string)=>path===file.path?file:undefined,getMarkdownFiles:()=>assert.fail('Vault enumeration is retired'),read:async()=>document,process:async(_file:any,change:(value:string)=>string)=>document=change(document)}};
   plugin.settings={vaultId:randomUUID(),inlineStreaming:{enabled:true},responseBindings:{},noteThreads:[]};

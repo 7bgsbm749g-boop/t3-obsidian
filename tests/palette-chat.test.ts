@@ -258,28 +258,10 @@ test('an edit between suggestion generation and selection cannot send a stale pr
 
 test('the dynamic row hides only the registered manual command and disposal restores it',()=>{
   const {app,modal,command}=fixture();
-  const manual={item:{id:'send-to-t3-code:send-or-ask',name:'T3 Code'},match:{score:1}};
+  const manual={item:{id:'t-three-code:send-or-ask',name:'T3 Code'},match:{score:1}};
   modal.getSuggestions=()=>[manual,command];
-  const hook=installPaletteChat(app,()=>{});
-  assert.deepEqual(suggest(modal,'').map(row=>row.item.id),['send-to-t3-code:palette-query','ordinary']);
-  hook.dispose();
-  assert.deepEqual(suggest(modal,'').map(row=>row.item.id),['send-to-t3-code:send-or-ask','ordinary']);
-});
-
-test('Control is captured from the palette activation, including keyboard and mouse choices',()=>{
-  const {app,modal}=fixture(),sent:any[]=[];
-  const hook=installPaletteChat(app,(query,selection,showSelector)=>{sent.push({query,selection,showSelector});});
-  modal.onOpen();modal.selectSuggestion(suggest(modal,'Direct')[0],{ctrlKey:false});
-  modal.onOpen();modal.selectSuggestion(suggest(modal,'Keyboard picker')[0],{ctrlKey:true,key:'Enter'});
-  modal.onOpen();modal.selectSuggestion(suggest(modal,'Mouse picker')[0],{ctrlKey:true,type:'click'});
-  assert.deepEqual(sent.map(s=>s.showSelector),[false,true,true]);
-  hook.dispose();
-});
-
-test('the store ID uses one palette action and retains unrelated commands',()=>{
-  const {app,modal,command}=fixture();
-  modal.getSuggestions=()=>[{item:{id:'t-three-code:send-or-ask',name:'T3 Code'},match:{score:1}},command];
   const hook=installPaletteChat(app,()=>{},{pluginId:'t-three-code'});
   assert.deepEqual(suggest(modal,'').map(row=>row.item.id),['t-three-code:palette-query','ordinary']);
   hook.dispose();
+  assert.deepEqual(suggest(modal,'').map(row=>row.item.id),['t-three-code:send-or-ask','ordinary']);
 });

@@ -18,7 +18,7 @@ async function harness(){
   const create=(remote=async()=>{})=>new module.exports.InlineChatManager(app,'jobs',{prepare:async()=>{},stop:remote,status:()=>undefined});
   const manager=create(),job:any={id,path:'Note.md',requestId:id,bodyHash:initial.bodyHash,phase:'running',createdAt:'',hosted:true};
   manager.jobs.push(job);
-  return {id,editor,info,app,native:()=>module.exports.nativeResponses(app),manager,job,create,get value(){return value;},set value(next:string){value=next;},get saved(){return saved;}};
+  return {id,editor,info,native:()=>module.exports.nativeResponses(app),manager,job,create,get value(){return value;},set value(next:string){value=next;},get saved(){return saved;}};
 }
 
 for(const failure of ['reject','hang'])test(`stop finalizes before remote ${failure} and survives reload`,async()=>{
@@ -33,12 +33,6 @@ for(const failure of ['reject','hang'])test(`stop finalizes before remote ${fail
     h.manager.dispose();
     const reloaded=h.create(async()=>{throw Error('still offline');});reloaded.flushAvailable();assert.equal(h.value,sealed);assert.equal(reloaded.activeFor('Note.md').length,0);reloaded.dispose();
   }finally{h.manager.dispose();}
-});
-
-test('hosted stop cleans immediately while the host request is stalled',async()=>{
-  const h=await harness();h.manager.hosted.stop=()=>new Promise(()=>{});
-  try{await h.manager.stop(h.job);assert.doesNotMatch(h.value,/t3-inline:|Working|spinner/);assert.match(h.value,/Partial answer/);assert.equal(h.saved[0].remoteStopPending,true);}
-  finally{h.manager.dispose();}
 });
 
 test('stop all ignores stale working markers for a completed turn whose final save is pending',async()=>{

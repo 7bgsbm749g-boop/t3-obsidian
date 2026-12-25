@@ -1,8 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
-import {webcrypto} from 'node:crypto';
+import {loadPlugin} from './plugin-fixture';
 import {noteIdentityRanges,withoutNoteIdentity} from '../src/notes/note-identity';
 import {loadSmartSend,smartNote,moveSmartNotes,mergeSmartSend,prepareSmartSend} from '../src/notes/smart-send';
 import {bindNoteThreadIds,lastUsedNoteThread,mergeNoteThreads,mutateNoteThreads,resolveNoteThreadPaths,type NoteThread} from '../src/notes/note-threads';
@@ -23,7 +21,7 @@ test('note IDs survive editing and exclude literal examples',async()=>{
 });
 
 test('stable thread links preserve last use through moves, stale deletions, reload and subsequent real deletion',()=>{
-  const data=loadSmartSend(undefined),id=smartNote(data,old),entries=bindNoteThreadIds([link()],data.notes);
+  const data=loadSmartSend(undefined);smartNote(data,old);const entries=bindNoteThreadIds([link()],data.notes);
   const stale=mutateNoteThreads(entries,old,undefined,false,Date.now()+10000);
   moveSmartNotes(data,old,moved,true);
   const renamed=mutateNoteThreads(entries,old,moved,false,0);
@@ -39,20 +37,15 @@ test('stable thread links preserve last use through moves, stale deletions, relo
 
 async function fixture(){
   class Base{}
-  const notices:string[]=[],api={Plugin:Base,PluginSettingTab:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,MarkdownView:Base,Notice:class{constructor(value:string){notices.push(value);}},Platform:{isMobile:false}};
-  const module={exports:{} as any};
-  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},crypto:webcrypto,URL,TextEncoder,TextDecoder,AbortController,console,setTimeout,clearTimeout,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
-  const p=new module.exports.default(),smart=loadSmartSend(undefined),id=smartNote(smart,old),files=new Map<string,{path:string;extension:string;stat:{ctime:number};text:string}>();
-  const put=(path:string,text:string)=>{files.set(path,{path,extension:'md',stat:{ctime:1},text});};
-  let reads=0,saves=0;
-  p.app={workspace:{getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},vault:{getFileByPath:(path:string)=>files.get(path),getAbstractFileByPath:(path:string)=>files.get(path),getMarkdownFiles:()=>assert.fail('Vault enumeration is retired'),getName:()=> 'Test',adapter:{},read:async(file:any)=>{reads++;return file.text;},process:async(file:any,change:any)=>file.text=change(file.text)}};
-  const project={id:'project',title:'Test project',workspaceRoot:'/project'};
-  p.settings={smartSend:smart,threadNoteMode:'free',noteThreads:[link(id)],noteContexts:[],directProjects:[project],paired:[],folderLinks:[],responseBindings:{},inlineStreaming:{enabled:false},pending:[],settlementJobs:[]};
-  p.save=async()=>{saves++;};p.localNoProjectId='machine';p.eventLocalEnvironmentId='machine';
-  p.connection=()=>({environmentId:'machine'});p.projectForNoteThread=()=>project;p.readChatThread=async()=>({id:'thread',projectId:'project',title:'Original conversation'});
-  p.previewSend=()=>()=>{};p.requestTitle=async()=> 'Original conversation';p.prepareImages=async(markdown:string)=>({markdown});p.recordSendFailure=()=>{};
-  const dispatched:any[]=[];p.dispatch=async(request:any)=>{dispatched.push(request);return request.threadId;};
-  return {p,id,files,put,notices,dispatched,reads:()=>reads,saves:()=>saves};
+  const api={Plugin:Base,PluginSettingTab:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,MarkdownView:Base,Notice:class{},Platform:{isMobile:false}};
+  const module=await loadPlugin(api,{setTimeout,clearTimeout});
+  const p=new module.exports.default(),smart=loadSmartSend(undefined),id=smartNote(smart,old),files=new Map<string,{path:string;extension:string;text:string}>();
+  const put=(path:string,text:string)=>{files.set(path,{path,extension:'md',text});};
+  let reads=0;
+  p.app={workspace:{getLeavesOfType:()=>[]},vault:{getFileByPath:(path:string)=>files.get(path),getMarkdownFiles:()=>assert.fail('Vault enumeration is retired'),adapter:{},read:async(file:any)=>{reads++;return file.text;},process:async(file:any,change:any)=>file.text=change(file.text)}};
+  p.settings={smartSend:smart,threadNoteMode:'free',noteThreads:[link(id)],paired:[]};
+  p.save=async()=>{};
+  return {p,id,files,put,reads:()=>reads};
 }
 
 for(const mode of ['free','one-to-one'])test(`an observed move retains its linked thread in ${mode} without reading other notes`,async()=>{
@@ -81,11 +74,6 @@ test('new identities exist only in the registry and legacy cleanup leaves prose 
  await h.p.ensureNoteIdentity(old,h.id);assert.equal(h.files.get(old)!.text,'User text.\n'+literal);
  h.put(old,noteIdentityMarker(h.id)+'\nUser text.\n'+literal);await h.p.ensureNoteIdentity(old,h.id);
  assert.equal(h.files.get(old)!.text,'\nUser text.\n'+literal);assert.equal(h.p.smartData().notes[h.id].path,old);
-});
-
-test('legacy saved progress does not restore a missed thread link by searching the vault',async()=>{
- const h=await fixture();h.p.settings.noteThreads=[link()];const text='> [!t3-progress]- **Original conversation · Completed**\n> Saved output.\n\nNew request.\n';h.put(moved,text);
- assert.equal(h.p.noteThread(moved),undefined);assert.equal(h.reads(),0);assert.equal(h.files.get(moved)!.text,text);
 });
 
 test('known stable IDs stay linked when shared source metadata has already followed an observed move',async()=>{

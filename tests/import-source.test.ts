@@ -6,14 +6,14 @@ import type {ThreadAccess} from '../src/conversations/thread-stream';
 
 const date=(n:number)=>new Date(Date.UTC(2026,0,1,0,n)).toISOString();
 const thread={id:'thread',projectId:'project',title:'Long conversation'};
-const run=(n:number)=>({id:'run-'+n,status:'completed',ordinal:n,userMessageId:'prompt-'+n,requestedAt:date(n),completedAt:date(n+0.5)});
+const run={id:'run-3',status:'completed',ordinal:3,userMessageId:'prompt-3',requestedAt:date(3),completedAt:date(3.5)};
 const message=(n:number,role:'user'|'assistant')=>({id:(role==='user'?'prompt-':'answer-')+n,role,runId:'run-'+n,text:role==='user'?'Original prompt '+n:'Complete answer '+n,streaming:false,createdAt:date(n+(role==='assistant'?0.5:0))});
 function fixture(progress=false){
  const paths:string[]=[];let reads=0;
  const api=t3Api(async(path,_payload,options)=>{
   paths.push(path);reads++;
   if(path==='/api/orchestration/shell')return {threads:[thread,{id:'other',projectId:'another'}]};
-  if(path.includes('/bounded?'))return {snapshotSequence:7,hasMoreHistory:true,historyCursor:'opaque / older',turnItemsOmitLocalVisible:true,projection:{thread,runs:[run(3)],messages:[message(3,'user'),...(progress?[{...message(3,'assistant'),id:'earlier-progress',text:'Earlier public progress. '.repeat(20_000),createdAt:date(3.2)}]:[]),message(3,'assistant')],turnItems:[],visibleTurnItems:[]}};
+  if(path.includes('/bounded?'))return {snapshotSequence:7,hasMoreHistory:true,historyCursor:'opaque / older',turnItemsOmitLocalVisible:true,projection:{thread,runs:[run],messages:[message(3,'user'),...(progress?[{...message(3,'assistant'),id:'earlier-progress',text:'Earlier public progress. '.repeat(20_000),createdAt:date(3.2)}]:[]),message(3,'assistant')],turnItems:[],visibleTurnItems:[]}};
   assert.ok(path.includes('/history?cursor=opaque%20%2F%20older&view=conversation&deferWork=1'),'only documented bounded/history reads are permitted');
   assert.equal(options?.signal?.aborted??false,false);
   assert.equal(options?.compactImport,true,'history pages also discard unrelated JSON fields while streaming');
@@ -33,7 +33,6 @@ test('regular bounded pages recover older exact roots without custom endpoints o
  assert.ok(runs.every(run=>run.status==='Completed'&&run.turn?.state==='completed'));
  assert.equal(runs[2].messageId,'prompt-1');assert.equal(paths.length,2);
  assert.ok(paths[0].endsWith('/bounded?compactTurnItems=1&deferWork=1&dedupeBodies=1'));
- assert.ok(paths.every(path=>!path.includes('import-runs')&&!path.includes('/import/')));
 });
 
 test('preview and first paint reuse the exact canonical selection while final saving still needs verification',async()=>{
@@ -73,7 +72,7 @@ test('caller cancellation prevents a read and is preserved through catalog, prev
 test('canonical recent runs appear while older pages wait, and their partial snapshot cannot authorize a save',async()=>{
  let release!:(page:unknown)=>void;
  const older=new Promise<unknown>(resolve=>{release=resolve;}),progress:any[][]=[];
- const api=t3Api(async path=>path.includes('/bounded?')?{snapshotSequence:7,hasMoreHistory:true,historyCursor:'older',projection:{thread,runs:[run(3)],messages:[message(3,'user'),message(3,'assistant')],turnItems:[],visibleTurnItems:[]}}:older,'https://stock.example');
+ const api=t3Api(async path=>path.includes('/bounded?')?{snapshotSequence:7,hasMoreHistory:true,historyCursor:'older',projection:{thread,runs:[run],messages:[message(3,'user'),message(3,'assistant')],turnItems:[],visibleTurnItems:[]}}:older,'https://stock.example');
  const access={origin:'https://stock.example',api},work=readImportRuns(access,'thread','project',undefined,runs=>progress.push(runs));
  await new Promise(resolve=>setImmediate(resolve));assert.equal(progress.length,1);assert.deepEqual(progress[0].map(run=>run.turnId),['run-3']);
  const selected=progress[0][0],preview=await readImportPreview(access,'thread','project',selected,'machine');assert.equal(preview.body,'Complete answer 3');

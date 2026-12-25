@@ -1,29 +1,28 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
-import {randomUUID,webcrypto} from 'node:crypto';
+import {loadPlugin} from './plugin-fixture';
+import {randomUUID} from 'node:crypto';
 import {indexedDB} from 'fake-indexeddb';
 
 async function harness(){
- const deviceId=randomUUID();const layouts:Function[]=[],events=new Map<string,Function>(),intervals:Function[]=[];let saves=0,reads=0,offline=false,empty=false,release:(()=>void)|undefined,delay=false;
+ const deviceId=randomUUID();const layouts:Function[]=[],events=new Map<string,Function>();let saves=0,reads=0,offline=false,empty=false,release:(()=>void)|undefined,delay=false;
  const local:any={deviceId,mode:'direct',pairedSessions:Object.fromEntries(['a','b'].map(id=>[id,{url:`https://${id}.example`,environmentId:id,token:id,expiresAt:Date.now()+600_000}]))};
- const initial:any={vaultId:deviceId,paired:['a','b'].map(id=>({id,name:id==='a'?'Laptop':'VPS',url:`https://${id}.example`,environmentId:id})),directSelected:[],directProjects:['a','b'].map(connectionId=>({id:'same',title:'Same name',workspaceRoot:'/repo',connectionId,connectionName:connectionId==='a'?'Laptop':'VPS'})),folderLinks:[{id:'route',folderPath:'Notes',projectId:'same',projectTitle:'Same name',workspaceRoot:'/repo',connectionId:'b',environmentId:'b',self:false}],noteThreads:[{notePath:'Notes/Note.md',threadId:'remembered',projectId:'same',workspaceRoot:'/repo',connectionId:'b',environmentId:'b',selectedAt:new Date().toISOString()}]};
- let disk=initial;class Base{};class Folder{path='Notes';name='Notes';}
+ let disk:any={vaultId:deviceId,paired:['a','b'].map(id=>({id,name:id==='a'?'Laptop':'VPS',url:`https://${id}.example`,environmentId:id})),directSelected:[],directProjects:['a','b'].map(connectionId=>({id:'same',title:'Same name',workspaceRoot:'/repo',connectionId,connectionName:connectionId==='a'?'Laptop':'VPS'})),folderLinks:[{id:'route',folderPath:'Notes',projectId:'same',projectTitle:'Same name',workspaceRoot:'/repo',connectionId:'b',environmentId:'b',self:false}],noteThreads:[{notePath:'Notes/Note.md',threadId:'remembered',projectId:'same',workspaceRoot:'/repo',connectionId:'b',environmentId:'b',selectedAt:new Date().toISOString()}]};
+ class Base{};class Folder{path='Notes';name='Notes';}
  class Plugin{
   app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>Object.assign(local,value),workspace:{getLeavesOfType:()=>[],onLayoutReady:(cb:Function)=>layouts.push(cb),on:(name:string,cb:Function)=>events.set(name,cb)},vault:{getName:()=> 'Catalog test',getFileByPath:(path:string)=>({path})}};
   async loadData(){return disk;}async saveData(value:any){disk=value;saves++;}addSettingTab(){}registerEvent(){}addCommand(){}registerInterval(){}register(_cleanup:()=>void){}
  }
- const api={Plugin,Platform:{isMobile:true},TFolder:Folder,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};const module={exports:{} as any};
+ const api={Plugin,Platform:{isMobile:true},TFolder:Folder,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};
  const fetcher=async(url:string)=>{
   const response=(value:any,status=200)=>new Response(JSON.stringify(value),{status});const id=new URL(url).hostname[0];
   if(url.endsWith('/environment'))return response({environmentId:id,label:id,orchestrationProtocolVersion:2});
   if(url.endsWith('/shell')){reads++;if(delay&&id==='b')await new Promise<void>(resolve=>{release=resolve;});if(id==='b'&&offline)return response({},503);return response({projects:empty?[]:[{id:'same',title:'Same name',workspaceRoot:'/repo'},{id:'new',title:'Previously unchecked',workspaceRoot:'/new'}]});}
   throw Error('unexpected request');
  };
- runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},window:{setInterval:(cb:Function)=>{intervals.push(cb);return 1;}},fetch:fetcher,Headers,Response,AbortController,URLSearchParams,URL,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,console},{timeout:5000});
+ const module=await loadPlugin(api,{indexedDB,window:{setInterval:()=>1},fetch:fetcher,Headers,Response,URLSearchParams,setTimeout,clearTimeout});
  const plugin=new module.exports.default();await plugin.onload();
- return {plugin,Folder,events,layouts,initial,reads:()=>reads,saves:()=>saves,disk:()=>disk,offline:()=>{offline=true;},empty:()=>{empty=true;},delay:()=>{delay=true;},release:()=>release?.()};
+ return {plugin,Folder,events,layouts,reads:()=>reads,saves:()=>saves,disk:()=>disk,offline:()=>{offline=true;},empty:()=>{empty=true;},delay:()=>{delay=true;},release:()=>release?.()};
 }
 
 test('startup shows cached unchecked projects immediately, discovers every connection without settings, preserves routing/history, and never syncs derived cache',async()=>{

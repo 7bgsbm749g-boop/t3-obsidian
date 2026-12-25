@@ -26,7 +26,7 @@ function fixture(panes=1){
   let leaves=views.map(view=>({view}));
   const app:any={workspace:{getLeavesOfType:()=>leaves},vault:{getFileByPath:(path:string)=>path===file.path?file:null,read:async()=>{reads++;return read();}},loadLocalStorage:(key:string)=>local.get(key),saveLocalStorage:(key:string,data:any)=>{local.set(key,structuredClone(data));conflicts.push(data);}};
   const manager=new NativeResponseManager(app);
-  return {manager,views,frames,conflicts,file,local,visible:(pane=0)=>values[pane],edit:(text:string,pane=0)=>{values[pane]=text;},disk:(text:string)=>{disk=text;},readWith:(fn:()=>Promise<string>)=>{read=fn;},reads:()=>reads,open:(view:any)=>{leaves.push({view});},close:()=>{leaves=[];manager.refresh();}};
+  return {manager,views,frames,conflicts,file,local,visible:(pane=0)=>values[pane],edit:(text:string)=>{values[0]=text;},disk:(text:string)=>{disk=text;},readWith:(fn:()=>Promise<string>)=>{read=fn;},reads:()=>reads,open:(view:any)=>{leaves.push({view});},close:()=>{leaves=[];manager.refresh();}};
 }
 function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done;});return {promise,resolve};}
 async function start(h:ReturnType<typeof fixture>){await h.manager.receive(record());await h.manager.receive(record(other));for(const frames of h.frames)frames.length=0;}
@@ -56,7 +56,7 @@ test('native note navigation restores the same pane and note follow choice after
 });
 
 test('a confirmed local steering update removes source with its quote while the turn is running',async()=>{
- const h=fixture(),active=record();active.request.localOnly=true;
+ const h=fixture(),active=record();
  const text='After',offset=before.indexOf(text),messageId='dddddddd-bbbb-cccc-dddd-eeeeeeeeeeee';
  active.request.localSteering=[{messageId,text,before:[],selection:selectionAnchor(before,text,offset,offset+text.length),sourceResponseId:id}];
  await h.manager.receive(active);
@@ -289,7 +289,7 @@ test('scoped stale lease updates still reach a renamed native pane and its secon
 });
 
 test('local settings records reconnect after retained preview revisions restart on reload',async()=>{
-  const h=fixture(),active=record(id,8);active.request={...active.request,version:4,localOnly:true,nativeProjection:true,responseContainer:true};
+  const h=fixture(),active=record(id,8);
   h.manager.configurePreviewCache('vault',{version:1,vaultId:'vault',entries:[{id,vaultId:'vault',notePath:'Note.md',threadId:'thread',projectId:'project',threadEnvironmentId:'host',messageId:id,epoch:1,revision:8,sequence:10,body:'Retained local preview'}]},async()=>{});
   const fresh={...active,revision:1};await h.manager.receive(fresh);
   h.manager.stream({request:fresh.request,messageId:id,sequence:11,body:'Fresh reconnected local reply',phase:'running'});
