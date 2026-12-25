@@ -48,10 +48,12 @@ export class ThreadCatalogCache {
   this.refreshing.set(identity,work);
  }
  async prepare(identity:string,read:()=>Promise<unknown>):Promise<void>{
-  // Another owner's read can fail for its own reason, so it does not count as an attempt.
+  // Another owner's read can fail for its own reason, so it does not count as an
+  // attempt. The callers of one attempt share its failure.
   while(this.needsRefresh(identity)){
    const pending=this.refreshing.get(identity);if(pending){if(await pending)return;continue;}
-   const own=Promise.resolve().then(read);this.observe(identity,own);await own;return;
+   const work=Promise.resolve().then(read).then(()=>true).finally(()=>{if(this.refreshing.get(identity)===work)this.refreshing.delete(identity);});
+   this.refreshing.set(identity,work);await work;return;
   }
  }
  watch(identity:string,changed:()=>void){

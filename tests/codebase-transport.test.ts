@@ -125,6 +125,22 @@ test('an explicit refresh removes the worktree of a thread that was archived a m
   h.advance(15_000);assert.equal(await has(),false);assert.equal(h.paths.filter(path=>path===FULL_THREAD_LIST).length,2);
  }finally{h.io.dispose!();}
 });
+test('an explicit refresh of a machine without the recent form reads its list again',async()=>{
+ let archived=false,time=0,lists=0;const project={environmentId:'env',projectId:'project',root:'/project',title:'Project'};
+ const io=codebaseTransport(async()=>({origin:'https://synthetic',api:async()=>{lists++;time+=400;return {projects:[{id:'project',title:'Project',workspaceRoot:'/project'}],threads:archived?[]:[{id:'child',projectId:'project',title:'Child',worktreePath:'/trees/child'}]};}}),{now:()=>time});
+ try{
+  assert.equal((await io.workspaces!(project)).length,1);archived=true;assert.equal((await io.workspaces!(project)).length,1);assert.equal(lists,1);
+  const requested=time;assert.deepEqual(await Promise.all([io.workspaces!(project,requested),io.workspaces!(project,requested)]),[[],[]]);assert.equal(lists,2);
+ }finally{io.dispose!();}
+});
+test('files that are saved together share one check that starts after their requests',async()=>{
+ const h=settledFixture(),project={environmentId:'env',projectId:'project',root:'/project',title:'Project'},recent=()=>h.paths.filter(path=>path===RECENT_THREAD_LIST).length;
+ try{
+  await h.io.list(project,'');assert.equal(recent(),1);
+  await Promise.all(Array.from({length:8},(_,index)=>h.io.write(project,`file${index}.md`,'edit')));assert.equal(recent(),3,'The first save reads at once, the others wait for one later read');
+  await h.io.write(project,'file.md','edit');assert.equal(recent(),4,'Each later save reads again');
+ }finally{h.io.dispose!();}
+});
 for(const [name,tick] of [['an open',15_000],['a throttled background',60_000]] as const)test(`${name} Codebase view reads the full list only when it is five minutes old`,async()=>{
  const h=settledFixture(),project={environmentId:'env',projectId:'project',root:'/project',title:'Project'};let reads=0;
  h.duration(path=>path===FULL_THREAD_LIST?6_000:400+reads++%3*250);

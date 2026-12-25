@@ -55,7 +55,9 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
   };
   /** Every project and thread workspace. */
   async function catalog(environmentId:string,since?:number){
-    const {shell,at}=await reads.recent.get(environmentId);if(!omitsThreads(shell))return shell;
+    const {shell,at}=await reads.recent.get(environmentId);
+    // A list that leaves nothing out is the full list itself.
+    if(!omitsThreads(shell))return since===undefined?shell:(await reads.recent.get(environmentId,undefined,since)).shell;
     // Regular reads see each subagent while it runs. After a pause, one can
     // have started and stopped unseen, so only a new full list is complete.
     // A view reads every 30 seconds, or every minute in a background window.
@@ -108,23 +110,25 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
   };
 }
 
-/** No earlier read counts, so the result shows the state after the request. */
+/** Only a read that starts after the request counts. Waiting requests share it. */
 const FRESH=Infinity;
 /** One read per key at a time, reused for a short age. With `since`, a read that
  * began before that time does not count: a new one starts after it ends. */
 function sharedRead<T>(age:number,limit:number,now:()=>number,read:(key:string)=>Promise<T>){
-  const held=new Map<string,{value:T;from:number;at:number}>(),pending=new Map<string,{work:Promise<T>;from:number}>();
+  const held=new Map<string,{value:T;from:number;order:number;at:number}>(),pending=new Map<string,{work:Promise<T>;from:number;order:number}>();
+  let started=0;
   return {
     async get(key:string,maximumAge=age,since=-Infinity):Promise<T>{
+      const earlier=started,counts=(read:{from:number;order:number})=>since===FRESH?read.order>earlier:read.from>=since;
       for(;;){
+        const cached=held.get(key);if(cached&&counts(cached)&&now()-cached.at<maximumAge)return cached.value;
         if(since===FRESH)held.delete(key);
-        const cached=held.get(key);if(cached&&cached.from>=since&&now()-cached.at<maximumAge)return cached.value;
         const active=pending.get(key);if(!active)break;
-        if(active.from>=since)return active.work;
+        if(counts(active))return active.work;
         try{await active.work;}catch{/* The next read replaces the failed one. */}
       }
-      const from=now(),work=read(key).then(value=>{held.delete(key);held.set(key,{value,from,at:now()});while(held.size>limit)held.delete(held.keys().next().value!);return value;}).finally(()=>{pending.delete(key);});
-      pending.set(key,{work,from});return work;
+      const from=now(),order=++started,work=read(key).then(value=>{held.delete(key);held.set(key,{value,from,order,at:now()});while(held.size>limit)held.delete(held.keys().next().value!);return value;}).finally(()=>{pending.delete(key);});
+      pending.set(key,{work,from,order});return work;
     },
     clear(){held.clear();}
   };

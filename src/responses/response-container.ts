@@ -54,7 +54,7 @@ export function responseBoundaries(document:string):ResponseBoundary[]{
   // Native tool groups store escaped commands/output in HTML code elements.
   // Their literal directive text must not close the enclosing live response.
   const inCode=(at:number)=>code.some(([start,end])=>at>=start&&at<end);
-  code.push(...htmlCodeRanges([...document.matchAll(htmlCodeTags)].map(({index,0:text})=>({from:index,to:index+text.length,text})),(from,to)=>!document.slice(from,to).includes('\n'),from=>escapedAt(document,from)||inCode(from)));
+  for(const range of htmlCodeRanges([...document.matchAll(htmlCodeTags)].map(({index,0:text})=>({from:index,to:index+text.length,text})),(from,to)=>!document.slice(from,to).includes('\n'),from=>escapedAt(document,from)||inCode(from)))code.push(range);
   for(const match of candidates){
     const from=match.index,to=from+match[0].length;
     if(inCode(from)||escapedAt(document,from))continue;

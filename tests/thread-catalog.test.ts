@@ -39,8 +39,9 @@ test('import warm-up reads the list itself when the discovery that it joined fai
  cache.observe('credential',new Promise<void>((_resolve,reject)=>{fail=()=>reject(Error('offline'));}));
  const read=async()=>{reads++;cache.remember('credential',shell,1_000_000);},warm=[cache.prepare('credential',read),cache.prepare('credential',read)];
  await Promise.resolve();assert.equal(reads,0);fail();await Promise.all(warm);assert.equal(reads,1);assert.equal(cache.partial('credential'),false);
- cache.delete('credential');reads=0;const failing=cache.prepare('credential',async()=>{throw Error('refused');}),joined=cache.prepare('credential',read);
- await assert.rejects(failing,/refused/,'Its own failure is reported');await joined;assert.equal(reads,1,'The failure of another attempt is not');
+ cache.delete('credential');reads=0;cache.observe('credential',Promise.reject(Error('offline')));
+ const projects=await Promise.allSettled(Array.from({length:12},()=>cache.prepare('credential',async()=>{reads++;throw Error('refused');})));
+ assert.ok(projects.every(result=>result.status==='rejected'&&/refused/.test(String(result.reason))));assert.equal(reads,1,'The projects of a machine share one attempt and its failure');
 });
 test('opaque cache identities survive metadata refresh and change after access revocation',()=>{
  const cache=new ThreadCatalogCache(()=>0),identity=cache.scope('credential');cache.remember('credential',shell,1_000_000);

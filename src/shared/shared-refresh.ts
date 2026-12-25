@@ -1,6 +1,6 @@
 /** One refresh at a time. Callers join a refresh that runs. A forced refresh
  * needs the state after its request, so it waits for an unforced one and then
- * reads again. */
+ * reads again. Repeated forced requests share one, which can be a large read. */
 export class SharedRefresh {
   private running?:{work:Promise<void>;force:boolean};
   run(force:boolean,refresh:()=>Promise<void>):Promise<void> {
