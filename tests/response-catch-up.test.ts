@@ -1,10 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID,webcrypto} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
+import {loadPlugin} from './plugin-fixture';
 import {noteCatchUpThreads,catchUpRuns} from '../src/conversations/response-catch-up';
 import {runImportReceipt} from '../src/conversations/run-import-receipt';
 import type {ResponseBindingData} from '../src/responses/response-binding-data';
@@ -70,8 +70,7 @@ test('one-click connection errors remain visible',async()=>{
 
 async function pluginFixture(){
  class Base{}
- const notices:string[]=[],module={exports:{} as any};
- runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(id:string)=>{assert.equal(id,'obsidian');return {Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:true},Notice:class{constructor(text:string){notices.push(text);}}};},crypto:webcrypto,URL,TextEncoder,TextDecoder,console,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
+ const notices:string[]=[],module=await loadPlugin({Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:true},Notice:class{constructor(text:string){notices.push(text);}}});
  const plugin=new module.exports.default(),file={path};
  plugin.settings={vaultId,responseBindings:data(binding('first'))};plugin.deviceInline={localResponse:()=>undefined};
  plugin.app={workspace:{getLeavesOfType:()=>[]},vault:{getFileByPath:()=>file,read:async()=>'User text with edits.'}};

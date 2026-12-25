@@ -1,8 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
-import {webcrypto} from 'node:crypto';
+import {loadPlugin} from './plugin-fixture';
 import {assertThreadNoteMode,oneToOneNoteThreads,threadNoteMode} from '../src/conversations/thread-note-mode';
 import {mutateNoteThreads,type NoteThread} from '../src/notes/note-threads';
 import {displayCommand,tickDisplay,type DisplayHost,type ThreadDisplay} from '../src/conversations/thread-display';
@@ -41,8 +39,7 @@ test('pairs stay stable across equal timestamps, independent environments, moves
 
 async function pluginFixture(){
   class Base{}
-  const module={exports:{} as any},api={Plugin:Base,PluginSettingTab:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,Notice:Base,Platform:{isMobile:true}};
-  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},crypto:webcrypto,URL,TextEncoder,TextDecoder,console,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
+  const module=await loadPlugin({Plugin:Base,PluginSettingTab:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,Notice:Base,Platform:{isMobile:true}});
   const p=new module.exports.default();p.settings={threadNoteMode:'one-to-one',noteThreads:[pair()],paired:[{id:'connection',environmentId:'machine'}],completion:{action:'keep'},inlineStreaming:{enabled:true},pending:[]};
   const project={id:'project',workspaceRoot:'/project',connectionId:'connection'};
   p.connection=()=>({connectionId:'connection',environmentId:'machine'});p.projectForNoteThread=()=>project;

@@ -1,7 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
+import {loadPlugin} from './plugin-fixture';
 import {randomUUID,webcrypto} from 'node:crypto';
 import {indexedDB} from 'fake-indexeddb';
 import {initialRegion} from '../src/conversations/inline-thread';
@@ -19,8 +18,7 @@ test('mobile palette stop all works without selection, while sending is busy, an
     addCommand(command:any){commands.set(command.id,command);}addSettingTab(){}registerEvent(){}register(_cleanup:()=>void){}
   }
   const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:class{constructor(text:string){notices.push(text);}}};
-  const module={exports:{} as any};
-  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},URL,TextEncoder,TextDecoder,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout,clearTimeout,console},{timeout:5000});
+  const module=await loadPlugin(api,{indexedDB,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout,clearTimeout});
   const plugin=new module.exports.default();await plugin.onload();
   const stops:string[]=[];plugin.inlineChat.hosted.stop=async(job:any)=>{stops.push(job.id);};plugin.busy=true;
   const command=commands.get('stop-all-responses');
