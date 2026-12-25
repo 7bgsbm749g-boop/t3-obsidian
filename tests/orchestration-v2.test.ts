@@ -82,6 +82,29 @@ test('sender titles use only exact same-environment shell IDs and survive paged 
  expectSnapshot(await api('/api/orchestration/threads/thread'));assert.equal(calls.filter(path=>path==='/api/orchestration/shell').length,1);
 });
 
+test('sender titles come from exact rows when the machine can leave threads out of its list',async()=>{
+ const senderThreadId='2c9cb7b6-a4c9-5746-b9b7-bc463c5024fa',calls:string[]=[],families:string[]=[];
+ const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{assert.equal(tag,'orchestration.getThreadFamily');families.push(payload.threadId);return {threads:[{id:'parent',title:'Wrong source'},{id:senderThreadId,title:'Source thread'}]};});
+ const api=t3Api(async path=>{calls.push(path);if(path==='/api/auth/websocket-ticket')return {ticket:'synthetic'};return snapshot({messages:[{...message,createdBy:'agent',senderThreadId}]});},'https://t3.example',url=>new Socket(url) as any,Infinity,undefined,true);
+ try{
+  for(let index=0;index<2;index++)assert.equal(incomingLabel(expectSnapshot(await api('/api/orchestration/threads/thread?turnLimit=1')).thread.messages[0]),'Agent · Source thread');
+  assert.deepEqual(families,[senderThreadId]);assert.ok(!calls.some(path=>path.startsWith('/api/orchestration/shell')));
+ }finally{api.disposeUnaryRpc!();}
+});
+
+test('an archived or refused sender costs few reads and leaves the other titles current',async context=>{
+ context.mock.timers.enable({apis:['Date'],now:1_000_000});
+ const [archived,refused,active]=[1,2,3].map(n=>`2c9cb7b6-a4c9-5746-b9b7-bc463c5024f${n}`),families:string[]=[];let title='First title',refuse=false;
+ const Socket=settingsSocket(undefined,undefined,(_tag,{threadId})=>{families.push(threadId);if(threadId===refused&&refuse)throw Object.assign(Error('refused'),{kind:'OrchestrationV2GetShellSnapshotError'});return {threads:threadId===archived?[{id:active,title:'Another family member'}].slice(1):[{id:threadId,title}]};});
+ const api=t3Api(async path=>path==='/api/auth/websocket-ticket'?{ticket:'synthetic'}:snapshot({messages:[archived,refused,active].map((senderThreadId,index)=>({...message,id:'m'+index,createdBy:'agent',senderThreadId}))}),'https://t3.example',url=>new Socket(url) as any,Infinity,undefined,true);
+ const labels=async()=>{families.length=0;return expectSnapshot(await api('/api/orchestration/threads/thread?turnLimit=1')).thread.messages.map((item:any)=>item.senderThreadTitle);};
+ try{
+  assert.deepEqual(await labels(),[undefined,'First title','First title']);assert.deepEqual([...families].sort(),[archived,refused,active]);
+  title='Renamed';refuse=true;context.mock.timers.tick(30_000);
+  assert.deepEqual(await labels(),[undefined,'First title','Renamed']);assert.deepEqual([...families].sort(),[refused,active],'An archived sender is not read again at each interval');
+  refuse=false;context.mock.timers.tick(270_000);assert.deepEqual(await labels(),[undefined,'Renamed','Renamed']);assert.deepEqual([...families].sort(),[archived,refused,active]);
+ }finally{api.disposeUnaryRpc!();}
+});
 test('unavailable or deleted sender metadata preserves canonical input and uses a source ID label',async()=>{
  const senderThreadId='2c9cb7b6-a4c9-5746-b9b7-bc463c5024fa';
  for(const unavailable of [true,false]){

@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {RECENT_THREAD_LIST} from '../src/connection/thread-list';
 import {verifiedNoProject,ensureNoProject,NO_PROJECT,noProjectKey,noProjectMachine,isNoProjectKey} from '../src/projects/no-project';
 import {t3Api} from '../src/connection/t3-api';
 import {readDirect,sendDirect,commandId} from '../src/connection/direct';
@@ -32,11 +33,11 @@ test('No project uses T3 native setup and retains its actual ID and workspace',a
   const api=t3Api(async(path,payload)=>{
     calls.push(path);
     if(path==='/api/auth/websocket-ticket')return {ticket:'test-ticket'};
-    assert.equal(path,'/api/orchestration/shell');assert.equal(payload,undefined);
+    assert.equal(path,RECENT_THREAD_LIST);assert.equal(payload,undefined);
     return {projects:[{id:'scratch',title:'Server title',workspaceRoot:'/t3/scratch'},{id:'vault',title:'Vault',workspaceRoot:'/vault'}]};
   },'https://t3.example',url=>new Socket(url) as unknown as WebSocket);
   assert.deepEqual(await ensureNoProject(api),{id:'scratch',title:'No project',workspaceRoot:'/t3/scratch'});
-  assert.deepEqual(calls,['/api/auth/websocket-ticket','/api/orchestration/shell']);
+  assert.deepEqual(calls,['/api/auth/websocket-ticket',RECENT_THREAD_LIST]);
 });
 
 test('No project setup refuses an invalid native identity or missing workspace',async()=>{

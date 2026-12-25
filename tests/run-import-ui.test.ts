@@ -42,6 +42,8 @@ for(const follow of [false,true])test(`confirmation closes before delayed save/f
   result.resolve({duplicate:false,following:follow,saveState:'saved'});await drain();
   assert.equal(h.modal.closed,1);assert.match(h.notices.at(-1)!.text,/Response imported and saved/);
 });
+// The picker sets its update timer first. Timers of equal length end in order.
+const nextUpdate=async()=>{await drain();await new Promise(resolve=>setTimeout(resolve,0));};
 test('a pending final save remains pending after the dialog closes',async()=>{
   const result=deferred<RunImportResult>(),h=await fixture(()=>result.promise);h.confirm.handler();
   result.resolve({duplicate:false,following:false,saveState:'pending',pendingReason:'note-unavailable'});await drain();
@@ -134,12 +136,28 @@ test('a thread picker receives fresh rows without losing its filter or choosing 
  runInNewContext((await bundle).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{FuzzySuggestModal:Suggest,Modal,Notice:class{}}:realRequire(id),AbortController,Event,queueMicrotask});
  const app={},project={id:'project'},thread={id:'old',projectId:'project',title:'Old',status:'Idle'},fresh={...thread,id:'new',title:'New'};
  const host={projects:()=>[project],projectLabel:()=>'',threads:async()=>[thread],watchThreads:(_project:unknown,changed:(items:any[])=>void)=>{update=changed;return ()=>{stops++;};},runs:async()=>{runs++;return [];},attach:async()=>{throw Error('No import requested');}};
- module.exports.openRunImport(app,'Synthetic.md',host);await drain();const picker=opened.at(-1);
+ module.exports.openRunImport(app,'Synthetic.md',host);await nextUpdate();const picker=opened.at(-1);
  const initial=inputEvents.length;
- update([thread,fresh]);assert.deepEqual(Array.from(picker.getItems(),(item:any)=>item.id),['new','old']);assert.equal(picker.inputEl.value,'typed filter');assert.equal(inputEvents.length,initial+1);assert.ok(inputEvents.every(event=>event.type==='input'&&event.value==='typed filter'));assert.equal(runs,0);
- picker.close();await drain();assert.equal(stops,1);update([fresh]);assert.equal(inputEvents.length,initial+1);
- module.exports.openRunImport(app,'Synthetic.md',host);await drain();const abandoned=opened.at(-1),late=update;
- const beforeAbandon=inputEvents.length;module.exports.openRunImport(app,'Synthetic.md',host);assert.equal(stops,2);late([fresh]);assert.equal(inputEvents.length,beforeAbandon);assert.equal(abandoned.inputEl.value,'typed filter');
+ update([thread]);update([thread,fresh]);await nextUpdate();assert.deepEqual(Array.from(picker.getItems(),(item:any)=>item.id),['new','old']);assert.equal(picker.inputEl.value,'typed filter');assert.equal(inputEvents.length,initial+1);assert.ok(inputEvents.every(event=>event.type==='input'&&event.value==='typed filter'));assert.equal(runs,0);
+ picker.close();await drain();assert.equal(stops,1);update([fresh]);await nextUpdate();assert.equal(inputEvents.length,initial+1);
+ module.exports.openRunImport(app,'Synthetic.md',host);await nextUpdate();const abandoned=opened.at(-1),late=update;
+ module.exports.openRunImport(app,'Synthetic.md',host);assert.equal(stops,2);await nextUpdate();const replaced=inputEvents.length;late([fresh]);await nextUpdate();assert.equal(inputEvents.length,replaced);assert.equal(abandoned.inputEl.value,'typed filter');
+});
+
+test('a thread picker shows recent choices first, then every older thread in one update',async()=>{
+ const opened:any[]=[],texts:string[]=[],module={exports:{} as any},realRequire=createRequire(import.meta.url);let inputs=0;
+ class Modal {modalEl={querySelector:()=>null,addClass(){},createDiv:()=>({setText(value:string){texts.push(value);}})};open(){opened.push(this);this.onOpen();}close(){this.onClose();}onOpen(){}onClose(){}}
+ class Suggest extends Modal {inputEl={value:'',dispatchEvent(){inputs++;}};setPlaceholder(){}}
+ runInNewContext((await bundle).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{FuzzySuggestModal:Suggest,Modal,Notice:class{}}:realRequire(id),AbortController,Event,queueMicrotask});
+ const projects=Array.from({length:20},(_,index)=>({id:'project-'+index})),row=(id:string)=>({id,projectId:'',title:id,status:'Idle',updatedAt:''}),ids=()=>opened.at(-1).getItems().length;
+ for(const failure of [undefined,Error('offline')]){
+  const older=deferred<void>(),watchers=new Map<string,(rows:any[])=>void>();
+  module.exports.openRunImport({},'Synthetic.md',{projects:()=>projects,projectLabel:()=>'',threads:async()=>[row('recent')],watchThreads:(project:any,changed:any)=>{watchers.set(project.id,changed);return ()=>{};},olderThreads:()=>older.promise,runs:async()=>[],attach:async()=>{throw Error('No import requested');}});
+  const opening=inputs;await nextUpdate();await nextUpdate();assert.equal(ids(),20);assert.equal(texts.at(-1),'Recent threads · loading older threads…');
+  assert.ok(inputs-opening<=2,'Choices that are ready together need one render');const before=inputs;if(failure)older.reject(failure);else{for(const changed of watchers.values())changed([row('recent'),row('older')]);older.resolve();}
+  await nextUpdate();await nextUpdate();assert.ok(inputs-before<=2,'Many projects need no render each');
+  assert.equal(ids(),failure?20:40);assert.equal(texts.at(-1),failure?'Older threads could not be loaded. Reopen import to retry.':'Recent threads · all 20 projects');opened.at(-1).close();
+ }
 });
 
 test('a unique typed thread match prepares one cancellable run read that selection joins',async()=>{
@@ -153,7 +171,7 @@ test('a unique typed thread match prepares one cancellable run read that selecti
  runInNewContext((await bundle).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{FuzzySuggestModal:Suggest,Modal,Notice:class{constructor(text:string){notices.push(text);}}}:realRequire(id),AbortController,Event,queueMicrotask});
  const app={},project={id:'project'},first={id:'first-thread',projectId:'project'},second={id:'second-thread',projectId:'project'};
  const host={projects:()=>[project],projectLabel:()=>'',threads:async()=>[first,second],runs:async(_project:unknown,thread:typeof first,signal:AbortSignal)=>{reads.push({thread:thread.id,signal});const work=deferred<any[]>();pending.set(thread.id,work);return work.promise;},attach:async()=>{throw Error('No import requested');}};
- module.exports.openRunImport(app,'Synthetic.md',host);await drain();const picker=opened.at(-1);
+ module.exports.openRunImport(app,'Synthetic.md',host);await nextUpdate();const picker=opened.at(-1);
  picker.getSuggestions('');picker.getSuggestions('thread');await drain();assert.equal(reads.length,0,'empty and ambiguous filters do no history work');
  picker.getSuggestions('first');await drain();picker.getSuggestions('first-thread');await drain();assert.equal(reads.length,1);assert.equal(reads[0].signal.aborted,false);
  picker.getSuggestions('second');await drain();assert.equal(reads[0].signal.aborted,true);assert.equal(reads.length,2);
@@ -161,7 +179,7 @@ test('a unique typed thread match prepares one cancellable run read that selecti
  pending.get(second.id)!.resolve([]);await drain();assert.equal(opened.at(-1),picker,'preparation alone cannot select a thread');
  picker.select({...second,project,projectLabel:''});await drain();assert.equal(reads.length,2,'selection joins the completed read');assert.equal(opened.at(-1).placeholder,'Choose a T3 response');
  assert.ok(!notices.some(text=>text.startsWith('Import T3 run:')));
- module.exports.openRunImport(app,'Synthetic.md',host);await drain();const cancelled=opened.at(-1);cancelled.getSuggestions('first');await drain();cancelled.close();await drain();assert.equal(reads.at(-1)!.signal.aborted,true);pending.get(first.id)!.reject(Error('Cancelled obsolete read'));await drain();assert.ok(!notices.some(text=>text.startsWith('Import T3 run:')));
+ module.exports.openRunImport(app,'Synthetic.md',host);await nextUpdate();const cancelled=opened.at(-1);cancelled.getSuggestions('first');await drain();cancelled.close();await drain();assert.equal(reads.at(-1)!.signal.aborted,true);pending.get(first.id)!.reject(Error('Cancelled obsolete read'));await drain();assert.ok(!notices.some(text=>text.startsWith('Import T3 run:')));
 });
 
 test('loading panes open immediately, keep typed searches, publish real rows, and cancel obsolete work',async()=>{
@@ -179,7 +197,7 @@ test('loading panes open immediately, keep typed searches, publish real rows, an
  const host={projects:()=>[project],projectLabel:()=>'',threads:async()=>threadRead.promise,runs:async(_project:unknown,_thread:unknown,abort:AbortSignal,update:(runs:any[])=>void)=>{signal=abort;progress=update;return runRead.promise;},prepareSelection:async()=>{prepared++;throw Error('Optional preparation failed');},attach:async()=>{throw Error('No import requested');}};
  module.exports.openRunImport(app,'Synthetic.md',host);
  const threads=opened.at(-1);assert.equal(threads.placeholder,'Search recent threads, projects or machines…');assert.equal(threads.inputEl.disabled,false);assert.match(threads.emptyStateText,/Loading/);assert.equal(threads.getItems().length,0);
- threads.inputEl.value='thread filter';threadRead.resolve([thread]);await drain();assert.equal(threads.inputEl.value,'thread filter');assert.equal(threads.getItems()[0].id,thread.id);
+ threads.inputEl.value='thread filter';threadRead.resolve([thread]);await nextUpdate();assert.equal(threads.inputEl.value,'thread filter');assert.equal(threads.getItems()[0].id,thread.id);
  threads.select({...thread,project,projectLabel:''});const runs=opened.at(-1);assert.equal(runs.placeholder,'Choose a T3 response');assert.equal(runs.inputEl.disabled,false);assert.match(runs.emptyStateText,/Loading/);await drain();
  runs.inputEl.value='run filter';progress([run]);assert.equal(runs.inputEl.value,'run filter');assert.equal(runs.getItems()[0],run);
  runs.select(run);await drain();const confirmation=opened.at(-1);assert.equal(confirmation.constructor.name,'ImportRunModal');assert.equal(signal?.aborted,true);assert.equal(prepared,1);
@@ -208,25 +226,25 @@ test('recent threads load across projects with bounded reads, preserve machine i
  module.exports.openRunImport({},'Synthetic.md',{projects:()=>projects,projectLabel:(p:any)=>p.title+' '+p.connectionName,threads:async(p:any)=>{active++;peak=Math.max(peak,active);const task=deferred<any[]>();pending.push(task);try{return await task.promise;}finally{active--; }},runs:async()=>[],attach:async()=>{throw Error('Do not import');}});
  assert.equal(pending.length,4);const picker=opened[0];
  pending[0].resolve([{id:'shared-thread-id',title:'Old',updatedAt:'2026-10-01',status:'Idle'}]);pending[1].resolve([{id:'shared-thread-id',title:'New',updatedAt:'2026-11-01',status:'Active'}]);pending[2].reject(Error('Offline'));pending[3].resolve([]);await drain();await drain();
- for(const task of pending.slice(4))task.resolve([]);await drain();await drain();
+ for(const task of pending.slice(4))task.resolve([]);await nextUpdate();
  assert.equal(peak,4);assert.equal(pending.length,6);assert.equal(picker.getItems().length,2);assert.equal(picker.getItems()[0].title,'New');assert.equal(picker.getItems()[0].project,projects[1]);assert.equal(picker.inputEl.value,'keep search');assert.equal(picker.getSuggestions('Machine 0').length,1);assert.equal(opened.length,1,'discovery does not open a project picker');
 });
 
 test('one stalled machine cannot block healthy projects and ignored reads expire or cancel',async()=>{
  const opened:any[]=[],module={exports:{} as any},realRequire=createRequire(import.meta.url),reads:Array<{id:string;signal:AbortSignal}>=[],timers=new Map<number,()=>void>();let timerId=0;
- const win={setTimeout(callback:()=>void,milliseconds:number){assert.equal(milliseconds,15_000);timers.set(++timerId,callback);return timerId;},clearTimeout(id:number){timers.delete(id);},MutationObserver:class{observe(){}disconnect(){}}};
+ const win={setTimeout(callback:()=>void,milliseconds:number){const id=++timerId;timers.set(id,callback);if(!milliseconds)setImmediate(()=>{if(timers.delete(id))callback();});else assert.equal(milliseconds,15_000);return id;},clearTimeout(id:number){timers.delete(id);},MutationObserver:class{observe(){}disconnect(){}}};
  class Modal {modalEl={ownerDocument:{defaultView:win},querySelector:()=>null,addClass(){},createDiv:()=>({setText(){}})};inputEl={value:'keep search',dispatchEvent(){}};open(){opened.push(this);(this as any).onOpen();}close(){(this as any).onClose();}onOpen(){}onClose(){}}
  class Suggest extends Modal {setPlaceholder(){}getSuggestions(){return [];}}
  runInNewContext((await bundle).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{FuzzySuggestModal:Suggest,Modal,Notice:class{}}:realRequire(id),AbortController,Event,queueMicrotask});
  // Distinct route IDs on one machine still share only one loading slot.
  const projects=Array.from({length:9},(_,i)=>({id:String(i),connectionId:'route-'+i}));
  module.exports.openRunImport({},'Synthetic.md',{projects:()=>projects,projectLabel:(p:any)=>p.id,machineKey:(p:any)=>Number(p.id)<4?'stalled-machine':'machine-'+p.id,threads:(p:any,signal:AbortSignal)=>{reads.push({id:p.id,signal});return p.id==='4'||p.id==='8'?Promise.resolve([{id:'healthy-'+p.id,title:'Healthy',status:'Idle'}]):new Promise(()=>{});},runs:async()=>[],attach:async()=>{throw Error('Do not import');}});
- await drain();const picker=opened[0];
+ await drain();await drain();const picker=opened[0];
  assert.deepEqual(reads.map(read=>read.id),['0','4','5','6','7']);
  assert.deepEqual(Array.from(picker.getItems(),(item:any)=>item.id),['healthy-4'],'the fifth project loads before any stalled read resolves');
  assert.equal(reads.filter(read=>Number(read.id)<4).length,1);
  // A host that ignores AbortSignal must still release its scheduling slot.
- for(const callback of [...timers.values()])callback();await drain();
+ for(const callback of [...timers.values()])callback();await drain();await drain();
  assert.deepEqual(Array.from(picker.getItems(),(item:any)=>item.id),['healthy-4','healthy-8'],'deadlines let further machines load');assert.ok(reads.find(read=>read.id==='0')!.signal.aborted);assert.ok(reads.some(read=>read.id==='1'),'queued projects proceed after deadlines');
  assert.equal(picker.inputEl.value,'keep search');picker.close();await drain();
  assert.ok(reads.every(read=>read.signal.aborted||read.id==='4'||read.id==='8'));assert.equal(timers.size,0,'closing cancels all owned deadlines');
@@ -234,7 +252,7 @@ test('one stalled machine cannot block healthy projects and ignored reads expire
  // Later projects on a healthy machine do not wait for an unrelated timeout.
  reads.length=0;
  module.exports.openRunImport({},'Synthetic.md',{projects:()=>projects.slice(0,6),projectLabel:(p:any)=>p.id,machineKey:(p:any)=>Number(p.id)<4?'stalled':'healthy',threads:(p:any,signal:AbortSignal)=>{reads.push({id:p.id,signal});return Number(p.id)<4?new Promise(()=>{}):Promise.resolve([{id:'healthy-'+p.id,title:'Healthy',status:'Idle'}]);},runs:async()=>[],attach:async()=>{throw Error('Do not import');}});
- await drain();const second=opened.at(-1);assert.deepEqual(reads.map(read=>read.id),['0','4','5']);assert.equal(second.getItems().length,2);second.close();await drain();assert.equal(timers.size,0);
+ await drain();await drain();const second=opened.at(-1);assert.deepEqual(reads.map(read=>read.id),['0','4','5']);assert.equal(second.getItems().length,2);second.close();await drain();assert.equal(timers.size,0);
 });
 
 test('All runs appears only after complete history and never previews or imports a synthetic run',async()=>{

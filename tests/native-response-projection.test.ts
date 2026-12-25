@@ -1,16 +1,16 @@
 import {markdownCodeCacheStatus} from '../src/responses/reply-html';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {displayToSaved,savedToDisplay,responseAnchor,responseRegion,projectResponses,savedProjection,editableDisplayRange} from '../src/responses/native-response-projection';
-import {containerBody,containerEnd} from '../src/responses/response-container';
+import {displayedHistory,historySource,renderResponse,displayToSaved,savedToDisplay,responseAnchor,responseRegion,projectResponses,savedProjection,editableDisplayRange} from '../src/responses/native-response-projection';
+import {containerBody,containerEnd,containerNeedsParse} from '../src/responses/response-container';
 import {renderInlineTurn,selectionAnchor,insertionOffset} from '../src/conversations/inline-thread';
 import {NativeResponseView} from '../src/responses/native-response-view';
 import {EditorState,EditorSelection,StateEffect,Transaction} from '@codemirror/state';
 import {renderResponseToolGroup,type ResponseToolGroup} from '../src/responses/response-tools';
 import {presentToolGroups} from '../src/responses/response-tool-presentation';
 import {heightFixture} from './fixtures/response-height';
-import {streamBlocks} from '../src/responses/stream-block';
-import {historyFixture} from './fixtures/stream-history';
+import {streamBlocks,streamBlockCacheStatus} from '../src/responses/stream-block';
+import {historyFixture,interruptedHistoryFixture} from './fixtures/stream-history';
 
 const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',other='bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee';
 const saved=`Before\n\n${responseAnchor(id)}\n\nBetween\n\n${responseAnchor(other)}\n\nAfter`;
@@ -554,5 +554,56 @@ test('source-mode reads serialize an unchanged CodeMirror document once and rech
   // Reading view and other modes always read the native text.
   view.currentMode={get:()=>{gets++;return state.doc.toString();}};
   adapter.saved();adapter.saved();assert.equal(gets,4);
+  adapter.dispose();
+});
+
+test('a projection accepts exactly the generated bodies that a full Markdown parse accepts',()=>{
+  const lines=['text','```','~~~','````ts','``` a`b','open ` tick','- ```','1. ```','<```','<pre>','</pre>','<!--',':::','\\```',containerEnd,'`'+containerEnd+'`','data-t3-response='];
+  const indents=['',' ','   ','    ','\t',' \t','> ','>> ','- ','<','\r'];
+  let quick=0,refused=0;
+  for(const first of lines)for(const indent of indents)for(const second of ['','\n```','\n\n    code','\n> ```','\n\n  ```','\ncode\n```\n\ntext','\n```\ncode\n```','\n~~~ \t<','\n`````','\n   ```','\n    ```','\n``` x','\u2028```','\n```\n\n- item\n\n  ```']){
+    const body=indent+first+second,rendered=renderResponse(id,body);
+    let intact=false;try{const region=responseRegion(rendered,id);intact=region?.from===0&&region.to===rendered.length;}catch{/* The full parse refuses this body. */}
+    if(!containerNeedsParse(body)){quick++;assert.ok(intact,JSON.stringify(body));}
+    if(!intact)refused++;
+    const project=()=>projectResponses(responseAnchor(id),[{id,body}]);
+    if(intact)assert.equal(project().display,rendered);else assert.throws(project,/boundaries|container|spacing/i,JSON.stringify(body));
+  }
+  assert.ok(quick>800&&refused>1000,`${quick} quick, ${refused} refused`);
+  for(const closed of ['```t3-html\n<p>Result</p>\n```\n\nText','~~~\n```\n~~~','````md\n```\n````'])assert.equal(containerNeedsParse('> Reply\n\n'+closed),false,closed);
+});
+
+test('a growing reply parses no Markdown again, also below finished history',()=>{
+  const {body:history}=historyFixture(),reply=(text:string)=>'> [!t3-progress]+ **T3 · Working for** <span class="send-to-t3-fold-key" data-t3-fold="live:active"></span>\n>\n> Uses `code`.\n>\n> ```ts\n> const a = 1;\n> ```\n>\n> '+text+'\n\n```t3-html\n<p>Result</p>\n```';
+  const parses=()=>streamBlockCacheStatus().sourceParses+markdownCodeCacheStatus().sourceParses;
+  for(const before of ['Before',history+'\n\n'+interruptedHistoryFixture().body]){
+    const document=before+'\n\n'+responseAnchor(id)+'\n\nAfter',h=heightFixture(document),adapter=new NativeResponseView(h.view,document,record=>{throw Error(record.reason);},async()=>document);
+    adapter.setResponses([{id,body:reply('First.')}]);const first=parses();
+    for(let n=0;n<5;n++){adapter.setResponses([{id,body:reply('Update '+n)}]);assert.ok(h.cm.state.doc.toString().includes('Update '+n));assert.equal(adapter.saved(),document);}
+    assert.equal(parses(),first);adapter.dispose();
+  }
+});
+
+test('finished history keeps its displayed position around several growing replies',()=>{
+  const {body:history}=historyFixture(),stopped=interruptedHistoryFixture().body;
+  const document=[history,responseAnchor(id),'Between',stopped,responseAnchor(other),history].join('\n\n');
+  for(const body of ['> Short',history,'> '+'Long reply. '.repeat(200)+'\n\n```ts\nconst a = 1;\n```']){
+    const projection=projectResponses(document,[{id,body},{id:other,body}]);
+    const expected=streamBlocks(projection.display).filter(block=>block.complete&&!block.tracked).map(({from,to})=>({from,to}));
+    assert.equal(expected.length,3);assert.deepEqual(displayedHistory(projection),expected);
+    assert.equal(historySource(projection),document);
+  }
+});
+
+test('the toolbar reads history without live replies only while the editor shows the projection',()=>{
+  const {body:history}=historyFixture(),document=history+'\n\n'+responseAnchor(id),h=heightFixture(document),adapter=new NativeResponseView(h.view,document,record=>{throw Error(record.reason);},async()=>document);
+  adapter.setResponses([{id,body:'> Live'}]);
+  const shown=h.cm.state.doc.toString();assert.ok(shown.includes('> Live'));
+  assert.equal(adapter.historySource(shown).includes('> Live'),false);
+  assert.equal(adapter.historySource(shown+' edited'),shown+' edited');
+  // The note state follows a checked edit later than the toolbar reads it.
+  adapter.currentProjection=()=>{throw Error('The toolbar must not advance the note state');};
+  (adapter as any).checkedDocuments.set(h.cm.state.doc,{...(adapter as any).projection,display:shown});(adapter as any).projection={...(adapter as any).projection,display:'Before the edit'};
+  assert.equal(adapter.historySource(shown).includes('> Live'),false);
   adapter.dispose();
 });

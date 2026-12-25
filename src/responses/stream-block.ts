@@ -10,6 +10,9 @@ let cachedCharacters=0;
 const maxCachedCharacters=8_000_000;
 let sourceParses=0,cacheHits=0;
 export function streamBlockCacheStatus(){return {entries:cache.size,characters:cachedCharacters,maxCharacters:maxCachedCharacters,sourceParses,hits:cacheHits};}
+/** The fold of a live reply itself, which is its first line, or the first after a
+ * display-only failure. Later text can quote the fold of any other reply. */
+export function ownFoldKey(body:string):string|undefined {return /^(?:> \[!failure\] \*\*Reply not saved[^\n]*\n> [^\n]*\n\n)?> \[!t3-progress\][+-] [^\n]*data-t3-fold="([^"\n]+)"/.exec(body)?.[1];}
 /** The native Markdown boundary owns nested tool output and input quotes.
  * A fenced example, nested example or following final answer is not a block. */
 export function streamBlocks(document:string):StreamBlock[] {
@@ -49,6 +52,13 @@ export function streamBlocks(document:string):StreamBlock[] {
     while(cache.size>8||cachedCharacters>maxCachedCharacters){const oldest=cache.keys().next().value!;cachedCharacters-=oldest.length;cache.delete(oldest);}
   }
   return blocks;
+}
+// A block is complete only with one of these headings, so a live reply without
+// finished history needs no parse. The parse still decides about each match.
+const finishedHeading=/^ {0,3}> \[!t3-progress\][+-] [^\n]*(?::complete"| · Interrupted\*\*)/m;
+/** Finished history outside a live reply. */
+export function finishedStreamBlocks(document:string):StreamBlock[] {
+  return finishedHeading.test(document)?streamBlocks(document).filter(block=>block.complete&&!block.tracked):[];
 }
 export function streamBlockIndex(document:string):ReadonlyMap<string,StreamBlock|undefined> {
   const blocks=streamBlocks(document),cached=blockIndexes.get(blocks);

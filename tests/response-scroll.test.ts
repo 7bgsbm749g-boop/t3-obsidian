@@ -51,6 +51,11 @@ test('Follow diagnostics distinguish a reconnect pause, recovery and explicit us
   assert.ok(fields.every(row=>row.bindingId===id));assert.equal(fields[1].retained,true);assert.equal(fields[3].retained,false);assert.doesNotMatch(journal.export(),/Response\.md|First paragraph/);
  }finally{h.scroll.dispose();configureDiagnostics();await journal.close();}
 });
+test('follow belongs to the reply whose own fold has the key, not to a reply that quotes it',()=>{
+  const h=fixture();h.update(id,'> '+body(otherKey).split('\n')[0]);h.update(other,body('stopped:active'));
+  assert.equal(h.scroll.control('stopped:active'),undefined);assert.ok(h.scroll.control(key));
+  h.scroll.toggle(otherKey);h.flush();assert.equal(h.scroll.control(otherKey)?.active,true);h.scroll.dispose();
+});
 test('stream updates and text or synthetic clicks never enable follow',()=>{
   const h=fixture();h.update();h.event('click');h.event('click','follow',{isTrusted:false});h.flush();assert.equal(h.scroller.scrollTop,200);assert.deepEqual(h.scroll.control(key),{active:false,position:'bottom',moving:false});h.scroll.dispose();
 });

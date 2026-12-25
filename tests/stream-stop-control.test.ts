@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {installStreamStopControls,type StreamStopTarget} from '../src/responses/stream-stop-control';
 import {NativeResponseView} from '../src/responses/native-response-view';
 import {responseAnchor} from '../src/responses/native-response-projection';
+import {failedStreamBody} from '../src/connection/t3-response-limits';
 
 const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',other='bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee';
 const body=(key:string)=>`> [!t3-progress]+ Working <span data-t3-fold="${key}"></span>\n> Streamed text.`;
@@ -21,7 +22,10 @@ test('Stop requires one explicitly active response; completion, conflicts and a 
   assert.equal(adapter.stopControl('first:complete'),undefined);
   adapter.setResponses([{id,body:body('same:active'),stoppable:true},{id:other,body:body('same:active'),stoppable:true}]);
   assert.equal(adapter.stopControl('same:active'),undefined,'Ambiguous folds cannot select a run');
+  adapter.setResponses([{id,body:body('first:active')+'\n> > '+body('stopped:active').split('\n')[0].slice(2),stoppable:true,movable:true}]);
+  assert.equal(adapter.stopControl('stopped:active'),undefined,'A quoted fold does not belong to the reply');assert.equal(adapter.stopControl('first:active'),id);
   adapter.setResponses([{id,body:body('first:active'),stoppable:true}]);
+  adapter.setResponses([{id,body:failedStreamBody(body('first:active')),stoppable:true}]);assert.equal(adapter.stopControl('first:active'),id,'A failed download does not end the run');
   view.file={path:'Other.md'};assert.equal(adapter.stopControl('first:active'),undefined);
   adapter.dispose();assert.equal(adapter.stopControl('first:active'),undefined);
   display=saved;
