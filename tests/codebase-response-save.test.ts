@@ -3,11 +3,9 @@ import assert from 'node:assert/strict';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {responseExtension} from './fixtures/response-extension';
-import {createRequire} from 'node:module';
 import {EditorState} from '@codemirror/state';
 import {history,undo,redo} from '@codemirror/commands';
 
-const require=createRequire(import.meta.url);
 const bundled=build({stdin:{contents:`
   export {CodebaseBridge} from './src/projects/codebase-native';
   export {NativeResponseView} from './src/responses/native-response-view';
@@ -22,9 +20,9 @@ async function fixture(){
   class Base{}class File{constructor(public vault:unknown,public path:string){}}
   const callbacks=new Map<string,Function>(),local=new Map<string,any>(),leaves:any[]=[],notices:string[]=[];
   const app:any={loadLocalStorage:(key:string)=>local.get(key),saveLocalStorage:(key:string,value:unknown)=>local.set(key,value),vault:{configDir:'.obsidian',adapter:{read:async()=>{throw Error('missing');}},read:async()=>'',modify:async()=>assert.fail('No physical vault write'),process:async()=>{},getFileByPath:()=>null,getAbstractFileByPath:()=>null},metadataCache:{getFirstLinkpathDest:()=>null,getCache:()=>null},workspace:{on:(name:string,callback:Function)=>{callbacks.set(name,callback);return {};},onLayoutReady(){},getLeavesOfType:(type:string)=>type==='markdown'?leaves:[],openLinkText:async()=>{}}};
-  const plugin={registerEvent(){},registerView(){},registerInterval(){},registerEditorSuggest(){},addCommand(){}};
+  const plugin={registerEvent(){},registerView(){},registerInterval(){},addCommand(){}};
   const module={exports:{} as any};
-  runInNewContext((await bundled).outputFiles[0].text,{module,exports:module.exports,require:(name:string)=>name==='obsidian'?{EditorSuggest:Base,ItemView:Base,MarkdownView:Base,TFile:File,TFolder:File,FuzzySuggestModal:Base,Notice:class{constructor(text:string){notices.push(text);}}}:require(name),window:{setInterval:()=>0},document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},TextEncoder,URL,console,setTimeout,clearTimeout,performance,queueMicrotask});
+  runInNewContext((await bundled).outputFiles[0].text,{module,exports:module.exports,require:()=>({ItemView:Base,MarkdownView:Base,TFile:File,TFolder:File,FuzzySuggestModal:Base,Notice:class{constructor(text:string){notices.push(text);}}}),window:{setInterval:()=>0},document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},TextEncoder,URL,console,setTimeout,clearTimeout,performance,queueMicrotask});
   const {CodebaseBridge,NativeResponseView,responseAnchor,removeStreamBlockFromEditor,interruptedHistoryFixture,renderResponseToolGroup}=module.exports;
   const interrupted=interruptedHistoryFixture();
   const tool=renderResponseToolGroup({id:'tool',turnId:'turn',tools:[{id:'command',turnId:'turn',key:'command',status:'completed',label:'Ran command',activeLabel:'Running command',icon:'terminal',action:'command',sequence:1}]});
@@ -47,7 +45,7 @@ async function fixture(){
   view.editor={cm,getValue:()=>cm.state.doc.toString(),offsetToPos:(offset:number)=>{const line=cm.state.doc.lineAt(offset);return {line:line.number-1,ch:offset-line.from};},replaceRange:(text:string,from:{line:number;ch:number},to:{line:number;ch:number})=>cm.dispatch({changes:{from:cm.state.doc.line(from.line+1).from+from.ch,to:cm.state.doc.line(to.line+1).from+to.ch,insert:text}})};
   const preview=()=>adapter.setResponses([{id,body,followable:false}]);
   const commit=async()=>{adapter.prepareMaterialization(before,after,[id]);await app.vault.process(item.file,()=>after);assert.equal(adapter.resolveCommitted(after,[id]),true);adapter.cancelMaterialization();};
-  return {app,bridge,item,view,adapter,cm,body,before,after,preview,commit,notices,io,callbacks,local,key:interrupted.key,close:()=>removeStreamBlockFromEditor(view,interrupted.key,adapter.saved()),remote:()=>remote,writes:()=>writes,setRemote:(text:string)=>{remote=text;},dispose:()=>{adapter.dispose();bridge.dispose();}};
+  return {app,bridge,item,view,adapter,cm,body,before,after,preview,commit,notices,io,local,key:interrupted.key,close:()=>removeStreamBlockFromEditor(view,interrupted.key,adapter.saved()),remote:()=>remote,writes:()=>writes,setRemote:(text:string)=>{remote=text;},dispose:()=>{adapter.dispose();bridge.dispose();}};
 }
 test('stream previews and compact tools never become project recovery edits',async()=>{
   const h=await fixture();try{

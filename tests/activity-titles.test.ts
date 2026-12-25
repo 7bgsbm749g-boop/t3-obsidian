@@ -15,7 +15,6 @@ class Element {
   setAttribute(name:string,value:string){this.attrs.set(name,value);}
   removeAttribute(name:string){this.attrs.delete(name);}
   appendChild(child:Element){child.parent=this;this.children.push(child);}
-  replaceChildren(...children:Element[]){this.children=[];children.forEach(child=>this.appendChild(child));}
   querySelector(selector:string){return this.children.find(child=>child.className===selector.slice(1))??null;}
   remove(){if(this.parent)this.parent.children=this.parent.children.filter(child=>child!==this);}
 }

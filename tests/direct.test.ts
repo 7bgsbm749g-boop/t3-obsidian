@@ -10,6 +10,7 @@ import {obsidianFooter} from '../src/notes/obsidian-prompt';
 const eid='environment';const url='https://t3.example';const now=Date.now();
 const session={url,environmentId:eid,token:'device-token',expiresAt:now+600000};
 const descriptor={environmentId:eid,label:'Computer',orchestrationProtocolVersion:2};
+const connection={transport:'direct' as const,url,environmentId:eid,host:'direct',executable:''},project={id:'p',title:'P',workspaceRoot:'/'};
 const response=(d:any,status=200)=>new Response(JSON.stringify(d),{status});
 test('request IDs match those of earlier saved sends',()=>{
  assert.equal(commandId('98e4d70e-cbd5-4a23-aad0-a50732a59bf2','thread'),'6732c96c-84e7-5252-8c8a-ce9bb2d9ad50');
@@ -20,7 +21,7 @@ test('launch reservation follows successful uploads and survives a later lost ac
  const Base=settingsSocket(modelConfig,undefined,(tag)=>{assert.equal(tag,'orchestration.launchThread');creates++;if(loseLaunch)throw Error('Lost acknowledgement');return {};});
  globalThis.WebSocket=class extends Base {send(raw:string){const request=JSON.parse(raw);if(request.tag==='assets.persistChatAttachments'&&failUpload){queueMicrotask(()=>this.onerror?.());return;}super.send(raw);}} as any;
  const fetcher:any=async(u:string)=>response(u.endsWith('/environment')?descriptor:u.endsWith('/shell')?{projects:[{id:'p'}]}:{ticket:'test'});
- const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',url,environmentId:eid,host:'direct',executable:''},title:noteThreadTitle('Named note.md','always'),prompt:'Prompt',attachments:[{id:'image',type:'image',name:'image.png',mimeType:'image/png',sizeBytes:1,dataUrl:'data:image/png;base64,YQ=='}]};
+ const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',project,connection,title:noteThreadTitle('Named note.md','always'),prompt:'Prompt',attachments:[{id:'image',type:'image',name:'image.png',mimeType:'image/png',sizeBytes:1,dataUrl:'data:image/png;base64,YQ=='}]};
  const reserve=()=>{if(!records.includes(request.id))records.push(request.id);};
  await assert.rejects(sendDirect(request,session,async()=>{},fetcher,undefined,reserve));assert.deepEqual(records,[]);assert.equal(creates,0);
  failUpload=false;loseLaunch=true;await assert.rejects(sendDirect(request,session,async()=>{},fetcher,undefined,reserve));assert.deepEqual(records,[request.id]);assert.equal(creates,1);
@@ -54,7 +55,7 @@ test('direct sends use current T3 defaults, then persist model and commands acro
   assert.ok(saved>0);const cmd=JSON.parse(o.body);commands.push(cmd);
   if(cmd.type==='message.dispatch'&&lose){lose=false;throw Error('lost reply');}return response({});
  };
- const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',connectionId:'c',environmentId:eid,url,host:'direct',executable:''},title:'literal $(whoami)',prompt:'image here',attachments:[{type:'image',id:'i',name:'i.png',mimeType:'image/png',sizeBytes:1,dataUrl:'data:image/png;base64,YQ=='}]};
+ const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',project,connection,title:'literal $(whoami)',prompt:'image here',attachments:[{type:'image',id:'i',name:'i.png',mimeType:'image/png',sizeBytes:1,dataUrl:'data:image/png;base64,YQ=='}]};
  const save=async()=>{saved++;};
  await assert.rejects(sendDirect(request,session,save,fetcher as any),/Cannot reach/);
  assert.equal(reads,1);assert.equal(commands[0].runtimeMode,'full-access');assert.equal(commands[1].runtimeMode,undefined,'V2 message delivery does not override thread permissions');assert.deepEqual(commands[0].modelSelection,config.settings.defaultModelSelection);assert.deepEqual(commands[1].modelSelection,commands[0].modelSelection);
@@ -69,7 +70,7 @@ test('direct sends use current T3 defaults, then persist model and commands acro
  await sendDirect(fresh,session,save,fetcher as any);assert.equal(commands.at(-1).modelSelection.model,'changed-default');assert.equal(commands.at(-2).runtimeMode,'approval-required');
 });
 test('new direct sends never dispatch or copy history when settings cannot be read',async()=>{
- const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',connectionId:'c',environmentId:eid,url,host:'direct',executable:''},title:'Note',prompt:'Content'};
+ const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',project,connection,title:'Note',prompt:'Content'};
  let dispatched=false,saved=false;
  const fetcher=async(u:any)=>{
   if(u.endsWith('/environment'))return response(descriptor);
@@ -91,7 +92,7 @@ test('automatic titles launch with the exact first message and retry the saved l
   return {threadId:payload.threadId};
  }) as any;
  const fetcher:any=async(u:string)=>response(u.endsWith('/environment')?descriptor:u.endsWith('/shell')?{projects:[{id:'p'}]}:{ticket:'test'});
- const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',url,environmentId:eid,host:'direct',executable:''},title:noteThreadTitle('Named note.md','always'),prompt:'Plan a vegetable garden'+obsidianFooter('Synthetic','Named note.md')};
+ const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',project,connection,title:noteThreadTitle('Named note.md','always'),prompt:'Plan a vegetable garden'+obsidianFooter('Synthetic','Named note.md')};
  const save=async()=>{saved.push(structuredClone(request));};
  await assert.rejects(sendDirect(request,session,save,fetcher),/Cannot reach/);
  assert.equal(saved[0].directPlan.launch,true);assert.equal(saved[0].directPlan.phase,'prepared');
@@ -116,7 +117,7 @@ test('automatic titles launch with the exact first message and retry the saved l
 test('saved pending creates retain their original route even when the title is automatic',async(t)=>{
  const original=globalThis.WebSocket;t.after(()=>{globalThis.WebSocket=original;});const commands:any[]=[];
  globalThis.WebSocket=settingsSocket(modelConfig,undefined,async(tag,payload)=>{assert.equal(tag,'orchestration.dispatchCommand');commands.push(payload);return {};}) as any;
- const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',url,environmentId:eid,host:'direct',executable:''},title:'New thread',prompt:'Original pending send'};
+ const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',project,connection,title:'New thread',prompt:'Original pending send'};
  const fetcher:any=async(u:string)=>response(u.endsWith('/environment')?descriptor:u.endsWith('/shell')?{projects:[{id:'p'}]}:{ticket:'test'});
  await assert.rejects(sendDirect(request,session,async()=>{throw Error('Save unavailable');},fetcher),/Save unavailable/);
  delete request.directPlan!.launch;
@@ -125,21 +126,21 @@ test('saved pending creates retain their original route even when the title is a
 });
 
 test('direct credentials are bound to origin/environment and expired sessions require re-pairing',async()=>{
- const c={transport:'direct' as const,url,environmentId:eid,host:'direct',executable:''};let calls=0;
+ let calls=0;
  const wrong=async()=>{calls++;return response({...descriptor,environmentId:'someone-else'});};
- await assert.rejects(readDirect(c,['projects'],session,wrong as any),/different T3 environment/);assert.equal(calls,1);
- await assert.rejects(readDirect(c,['projects'],{...session,expiresAt:1},wrong as any),/expired/);assert.equal(calls,1);
- await assert.rejects(readDirect({...c,url:'https://other.example'},['projects'],session,wrong as any),/Pair this connection/);assert.equal(calls,1);
+ await assert.rejects(readDirect(connection,['projects'],session,wrong as any),/different T3 environment/);assert.equal(calls,1);
+ await assert.rejects(readDirect(connection,['projects'],{...session,expiresAt:1},wrong as any),/expired/);assert.equal(calls,1);
+ await assert.rejects(readDirect({...connection,url:'https://other.example'},['projects'],session,wrong as any),/Pair this connection/);assert.equal(calls,1);
 });
 
 test('control reads reuse verified credential access but fetch fresh state and fence changed credentials',async()=>{
- const c={transport:'direct' as const,url,environmentId:eid,host:'direct',executable:''};let descriptors=0,snapshots=0;
- const fetcher=async(u:any,o:any)=>{if(u.endsWith('/environment')){descriptors++;return response(descriptor);}assert.ok(u.endsWith('/bounded?compactTurnItems=1'));snapshots++;return response({thread:{id:'thread',projectId:'p',title:'Revision '+snapshots}});};
- const first=await readDirect(c,['read','thread'],session,fetcher as any,{control:true});
- const second=await readDirect(c,['read','thread'],session,fetcher as any,{control:true});
+ let descriptors=0,snapshots=0;
+ const fetcher=async(u:any)=>{if(u.endsWith('/environment')){descriptors++;return response(descriptor);}assert.ok(u.endsWith('/bounded?compactTurnItems=1'));snapshots++;return response({thread:{id:'thread',projectId:'p',title:'Revision '+snapshots}});};
+ const first=await readDirect(connection,['read','thread'],session,fetcher as any,{control:true});
+ const second=await readDirect(connection,['read','thread'],session,fetcher as any,{control:true});
  assert.equal(descriptors,1);assert.equal(snapshots,2);assert.notEqual(expectRecord(first).title,expectRecord(second).title);
- await readDirect(c,['read','thread'],{...session,token:'renewed-token'},fetcher as any,{control:true});assert.equal(descriptors,2);
- await readDirect(c,['read','thread'],{...session,accountId:'different-account'},fetcher as any,{control:true});assert.equal(descriptors,3);
+ await readDirect(connection,['read','thread'],{...session,token:'renewed-token'},fetcher as any,{control:true});assert.equal(descriptors,2);
+ await readDirect(connection,['read','thread'],{...session,accountId:'different-account'},fetcher as any,{control:true});assert.equal(descriptors,3);
 });
 
 test('direct HTTP cancellation rejects even when a fetch implementation ignores AbortSignal',async()=>{
@@ -150,11 +151,11 @@ test('direct HTTP cancellation rejects even when a fetch implementation ignores 
 });
 
 test('cancelling one shared descriptor waiter does not cancel another reader',async()=>{
- const c={transport:'direct' as const,url,environmentId:eid,host:'direct',executable:''};let release!:()=>void,descriptorSignal:AbortSignal|undefined,descriptors=0;
+ let release!:()=>void,descriptorSignal:AbortSignal|undefined,descriptors=0;
  const fetcher:any=async(u:any,options:any)=>{if(u.endsWith('/environment')){descriptors++;descriptorSignal=options.signal;await new Promise<void>(resolve=>{release=resolve;});return response(descriptor);}return response({thread:{id:'thread',projectId:'p'}});};
  const a=new AbortController(),b=new AbortController();
- const first=readDirect(c,['read','thread'],session,fetcher,{control:true,signal:a.signal});
- const second=readDirect(c,['read','thread'],session,fetcher,{control:true,signal:b.signal});
+ const first=readDirect(connection,['read','thread'],session,fetcher,{control:true,signal:a.signal});
+ const second=readDirect(connection,['read','thread'],session,fetcher,{control:true,signal:b.signal});
  a.abort(Error('first closed'));await assert.rejects(first,/first closed/);assert.equal(descriptorSignal?.aborted,false);release();assert.equal(expectRecord(await second).id,'thread');assert.equal(descriptors,1);
 });
 
@@ -168,7 +169,7 @@ test('existing-thread sends preserve conversation settings and retry one immutab
   assert.ok(saves>0);const command=JSON.parse(o.body);commands.push(command);
   if(lose){lose=false;throw Error('Lost ack');}return response({});
  };
- const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',threadId:thread.id,project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',connectionId:'c',environmentId:eid,url,host:'direct',executable:''},title:'Note',prompt:'Markdown with image',attachments:[{type:'image',id:'i',name:'i.png',mimeType:'image/png',sizeBytes:1,dataUrl:'data:image/png;base64,YQ=='}]};
+ const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',threadId:thread.id,project,connection,title:'Note',prompt:'Markdown with image',attachments:[{type:'image',id:'i',name:'i.png',mimeType:'image/png',sizeBytes:1,dataUrl:'data:image/png;base64,YQ=='}]};
  const original=globalThis.WebSocket;t.after(()=>{globalThis.WebSocket=original;});
  globalThis.WebSocket=settingsSocket(modelConfig,()=>{},async(tag,payload)=>{assert.equal(tag,'orchestration.dispatchCommand');return (await fetcher('rpc:dispatch',{body:JSON.stringify(payload)})).json();}) as any;
  const save=async()=>{saves++;};
@@ -183,18 +184,8 @@ test('existing-thread sends preserve conversation settings and retry one immutab
  await assert.rejects(sendDirect({...restored,threadId:'different'},session,save,fetcher as any),/no longer matches/);
 });
 
-test('existing-thread validation rejects other projects, archived threads, and pending input before dispatch',async()=>{
- for(const overrides of [{projectId:'other'},{archivedAt:'2026-09-19'},{hasPendingApprovals:true},{hasPendingUserInput:true}]){
-  let dispatched=false;
-  const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',threadId:'existing',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',connectionId:'c',environmentId:eid,url,host:'direct',executable:''},title:'Note',prompt:'Content'};
-  const fetcher=async(u:any)=>{if(u.endsWith('/environment'))return response(descriptor);if(u.includes('/threads/'))return response({thread:{id:'existing',projectId:'p',...overrides}});dispatched=true;return response({});};
-  await assert.rejects(sendDirect(request,session,async()=>{},fetcher as any),/thread|approval|input/i);
-  assert.equal(dispatched,false);
- }
-});
-
 test('direct acknowledgement persists exact prompt delivery and the observed active run across a retry',async(t)=>{
-  const request:Request={id:'c3b04c8e-f340-4202-bfa2-ae65ed4e2a3a',threadId:'thread',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',connectionId:'c',environmentId:eid,url,host:'direct',executable:''},title:'Steer',prompt:'Ordinary mid-run input'};
+  const request:Request={id:'c3b04c8e-f340-4202-bfa2-ae65ed4e2a3a',threadId:'thread',project,connection,title:'Steer',prompt:'Ordinary mid-run input'};
   const snapshots:any[]=[];let dispatches=0;
   const fetcher=async(u:any)=>{
     if(u.endsWith('/.well-known/t3/environment'))return response(descriptor);
@@ -203,7 +194,7 @@ test('direct acknowledgement persists exact prompt delivery and the observed act
     dispatches++;return response({sequence:123});
   };
   const original=globalThis.WebSocket;t.after(()=>{globalThis.WebSocket=original;});
-  globalThis.WebSocket=settingsSocket(modelConfig,()=>{},async(tag,payload)=>{assert.equal(tag,'orchestration.dispatchCommand');return (await fetcher('rpc:dispatch')).json();}) as any;
+  globalThis.WebSocket=settingsSocket(modelConfig,()=>{},async tag=>{assert.equal(tag,'orchestration.dispatchCommand');return (await fetcher('rpc:dispatch')).json();}) as any;
   await sendDirect(request,session,async()=>{snapshots.push(structuredClone(request));},fetcher as any);
   assert.deepEqual(request.directPlan?.delivery,{messageId:commandId(request.id,'message'),requestedAt:request.directPlan!.turn.createdAt,sequence:123,activeTurnId:'existing'});
   const restored=structuredClone(snapshots.at(-1));await sendDirect(restored,session,async()=>{},fetcher as any);
@@ -220,7 +211,7 @@ test('named direct sends prepare worktrees before starting and replay the saved 
   assert.equal(tag,'orchestration.launchThread');launches.push(payload);
   if(lose){lose=false;throw Error('Lost acknowledgement');}return {threadId:payload.threadId};
  }) as any;
- const request:Request={id:crypto.randomUUID(),project:{id:'p',title:'P',workspaceRoot:'/repo'},connection:{transport:'direct',url,environmentId:eid,host:'direct',executable:''},title:'Named note',prompt:'Content'};
+ const request:Request={id:crypto.randomUUID(),project:{id:'p',title:'P',workspaceRoot:'/repo'},connection,title:'Named note',prompt:'Content'};
  const fetcher:any=async(u:string)=>{
   if(u.endsWith('/shell')){shellReads++;return response({projects:[{id:'p',workspaceRoot:'/repo'}]});}
   return response(u.endsWith('/environment')?descriptor:{ticket:'test'});
@@ -246,9 +237,9 @@ test('a new MCP-enabled pairing requests agent configuration access and refuses 
  for(const missing of ['settings:write','providers:manage']){grant=scopes.filter(permission=>permission!==missing).join(' ');await assert.rejects(pair(url+'/pair#token=code','',fetcher as any,undefined,scopes),/does not permit MCP setup/);}
 });
 
-test('dispatch rereads control and rejects stale steering ownership, approval, deletion and project evidence',async()=>{
- for(const overrides of [{session:{status:'running',activeTurnId:'replacement'}},{session:{status:'ready',activeTurnId:null}},{hasPendingApprovals:true},{hasPendingUserInput:true},{deletedAt:'now'},{projectId:'other'}]){
-  const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',threadId:'existing',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',connectionId:'c',environmentId:eid,url,host:'direct',executable:''},title:'Cached title',prompt:'Content',inlineSteering:{activeTurnId:'selected',jobId:'response',input:{messageId:'message',text:'Content'}}};
+test('dispatch rereads control and rejects stale steering ownership, approval, deletion, archive and project evidence',async()=>{
+ for(const overrides of [{session:{status:'running',activeTurnId:'replacement'}},{session:{status:'ready',activeTurnId:null}},{hasPendingApprovals:true},{hasPendingUserInput:true},{deletedAt:'now'},{archivedAt:'2026-09-19'},{projectId:'other'}]){
+  const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',threadId:'existing',project,connection,title:'Cached title',prompt:'Content',inlineSteering:{activeTurnId:'selected',jobId:'response',input:{messageId:'message',text:'Content'}}};
   let reads=0,saves=0,mutations=0;
   const api=async(path:string,payload?:unknown)=>{
    if(path.includes('/threads/')){reads++;return {thread:{id:'existing',projectId:'p',session:{status:'running',activeTurnId:'selected'},...overrides}};}
@@ -260,7 +251,7 @@ test('dispatch rereads control and rejects stale steering ownership, approval, d
 });
 
 test('matching exact steering ownership keeps the final read and durable immutable replay',async()=>{
- const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',threadId:'existing',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',connectionId:'c',environmentId:eid,url,host:'direct',executable:''},title:'Cached title',prompt:'Content',inlineSteering:{activeTurnId:'selected',jobId:'response',input:{messageId:'message',text:'Content'}}};
+ const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',threadId:'existing',project,connection,title:'Cached title',prompt:'Content',inlineSteering:{activeTurnId:'selected',jobId:'response',input:{messageId:'message',text:'Content'}}};
  let reads=0,saves=0,dispatches=0;
  const api=async(path:string,payload?:unknown)=>{
   if(path.includes('/threads/')){reads++;return {thread:{id:'existing',projectId:'p',session:{status:'running',activeTurnId:'selected'}}};}
@@ -274,8 +265,7 @@ test('matching exact steering ownership keeps the final read and durable immutab
 });
 
 test('a display title cannot bypass changed route or expired dispatch credentials',async()=>{
- const connection={transport:'direct' as const,url,environmentId:eid,host:'direct',executable:''};
- const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',threadId:'existing',project:{id:'p',title:'P',workspaceRoot:'/'},connection,title:'Previously checked title',prompt:'Content'};
+ const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',threadId:'existing',project,connection,title:'Previously checked title',prompt:'Content'};
  let reads=0,saves=0;const fetcher:any=async()=>{reads++;throw Error('Must reject before HTTP');};
  for(const [changed,credential] of [[connection,{...session,expiresAt:1}],[{...connection,url:'https://other.example'},session],[{...connection,environmentId:'other'},session]] as const){
   await assert.rejects(sendDirect({...request,connection:changed},credential,async()=>{saves++;},fetcher),/expired|Pair this connection/);
@@ -288,7 +278,7 @@ test('composer models reach new and existing messages, and retry refuses a chang
  globalThis.WebSocket=settingsSocket(modelConfig,undefined,async(_tag,payload)=>{commands.push(payload);return {};}) as any;
  const fetcher:any=async(u:string)=>response(u.endsWith('/environment')?descriptor:u.endsWith('/shell')?{projects:[{id:'p'}]}:u.includes('/threads/')?{thread:{id:'existing',projectId:'p'}}:{ticket:'test'});
  for(const threadId of [undefined,'existing']){
-  const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',threadId,project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',url,environmentId:eid,host:'direct',executable:''},title:'Named',prompt:'Prompt',context:{version:1,records:[{version:1,contextId:'ctx',label:'README.md',kind:'mention',path:'README.md'}]},jobOptions:{version:1,interactionMode:'plan',inline:{enabled:true,intermediateMode:'collapse',finalAnswerFormat:'formatted'},modelSelection:{instanceId:'codex',model:'chosen',options:[{id:'reasoningEffort',value:'high'}]}}};
+  const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf2',threadId,project,connection,title:'Named',prompt:'Prompt',context:{version:1,records:[{version:1,contextId:'ctx',label:'README.md',kind:'mention',path:'README.md'}]},jobOptions:{version:1,interactionMode:'plan',inline:{enabled:true,intermediateMode:'collapse',finalAnswerFormat:'formatted'},modelSelection:{instanceId:'codex',model:'chosen',options:[{id:'reasoningEffort',value:'high'}]}}};
   commands.length=0;await sendDirect(request,session,async()=>{},fetcher);assert.ok(commands.length);assert.ok(commands.some(command=>command.interactionMode==='plan'));assert.equal(commands.at(-1).context.records[0].path,'README.md');assert.equal(commands.at(-1).modelSelection.model,'chosen');assert.equal(commands.at(-1).modelSelection.options[0].value,'high');
   request.jobOptions!.modelSelection!.model='changed';await assert.rejects(sendDirect(request,session,async()=>{},fetcher),/no longer matches/);
  }
@@ -319,7 +309,7 @@ test('new sends retry failed early preparation and preserve worktree selection',
    launches++;
    return {threadId:payload.threadId};
   }) as any;
-  const request:Request={id:crypto.randomUUID(),project:{id:'p',title:'P',workspaceRoot:'/repo'},connection:{transport:'direct',url,environmentId:eid,host:'direct',executable:''},title:'Named note',prompt:'Content'};
+  const request:Request={id:crypto.randomUUID(),project:{id:'p',title:'P',workspaceRoot:'/repo'},connection,title:'Named note',prompt:'Content'};
   const fetcher:any=async(u:string)=>response(u.endsWith('/environment')?descriptor:u.endsWith('/shell')?{projects:[{id:'p',workspaceRoot:'/moved'}]}:{ticket:'test'});
   const preparing=Promise.reject(new Error('Early connection failed'));
   void preparing.catch(()=>{});

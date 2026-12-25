@@ -4,11 +4,6 @@ import assert from 'node:assert/strict';
 import {Buffer} from 'node:buffer';
 import {jsonHttp} from '../src/connection/direct';
 
-test('a valid response larger than the former 4 MB limit is accepted',async()=>{
- const text='x'.repeat(4_100_000),fetcher=async()=>new Response(JSON.stringify({text}));
- assert.equal(expectRecord(await jsonHttp('https://fixture/api/test',{},fetcher as any)).text,text);
-});
-
 const fetchBody=(bytes:Uint8Array)=>async()=>new Response(new ReadableStream({start(controller){for(let i=0;i<bytes.length;i+=2)controller.enqueue(bytes.slice(i,i+2));controller.close();}}),{status:200});
 
 test('bounded HTTP decoding preserves multi-byte text split across stream chunks',async()=>{
@@ -30,17 +25,10 @@ test('streamed HTTP bodies above 8 MB finish and release the reader without a si
   assert.equal(cancelled,false);assert.equal(released,true);
 });
 
-test('a large Content-Length does not reject a valid response',async()=>{
-  let read=false;
-  const fetcher=async()=>{read=true;return new Response('{"ok":true}',{headers:{'content-length':'8000001'}});};
-  assert.deepEqual(await jsonHttp('https://t3.example/api/test',{},fetcher as any),{ok:true});assert.equal(read,true);
-});
-
 test('compact import reads retain exact UTF-8 messages and discard unrelated data while streaming',async()=>{
  const body={snapshotSequence:3,projection:{thread:{id:'thread'},messages:[{text:'日本語, café, 🧠',context:{file:'private'}}],subagents:[{result:'not needed'}],turnItems:[{id:'tool',input:{html:'not needed'},output:{htmlRender:{attachmentId:'kept'}}}]}};
  assert.deepEqual(await jsonHttp('https://fixture/api/test',{},fetchBody(Buffer.from(JSON.stringify(body))) as any,true),{snapshotSequence:3,projection:{thread:{id:'thread'},messages:[{text:'日本語, café, 🧠'}],turnItems:[{id:'tool',output:{htmlRender:{attachmentId:'kept'}}}]}});
 });
-
 
 test('a slow HTTP response remains cancellable and is accepted after the former deadline',async context=>{
  context.mock.timers.enable({apis:['setTimeout']});

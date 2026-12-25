@@ -22,10 +22,10 @@ test('native span gestures route both early mousedown and click from the editor 
 });
 
 test('native image paths resolve on desktop, iOS and Android without treating web images as local files',()=>{
-  for(const value of ['app://obsidian.md/home/ubuntu/project/chart.png','capacitor://localhost/_capacitor_file_/home/ubuntu/project/chart.png','http://localhost/_app_file_/home/ubuntu/project/chart.png','https://localhost/_capacitor_file_/home/ubuntu/project/chart.png'])assert.equal(nativeMediaSource(value)?.link,'/home/ubuntu/project/chart.png');
-  assert.equal(nativeMediaSource('capacitor://localhost/_capacitor_file_/home/ubuntu/project/a%20b.png#size')?.link,'/home/ubuntu/project/a b.png#size');
+  for(const value of ['app://obsidian.md/work/project/chart.png','capacitor://localhost/_capacitor_file_/work/project/chart.png','http://localhost/_app_file_/work/project/chart.png','https://localhost/_capacitor_file_/work/project/chart.png'])assert.equal(nativeMediaSource(value)?.link,'/work/project/chart.png');
+  assert.equal(nativeMediaSource('capacitor://localhost/_capacitor_file_/work/project/a%20b.png#size')?.link,'/work/project/a b.png#size');
   assert.deepEqual(nativeMediaSource('capacitor://localhost/_capacitor_file_/private/vault/Assets/chart.png','capacitor://localhost/_capacitor_file_/private/vault'),{link:'Assets/chart.png',vaultRelative:'Assets/chart.png'});
-  assert.equal(nativeMediaSource('https://example.com/_app_file_/home/ubuntu/chart.png'),undefined);
+  assert.equal(nativeMediaSource('https://example.com/_app_file_/work/chart.png'),undefined);
   assert.equal(nativeMediaSource('https://images.example.com/chart.png'),undefined);
   assert.equal(nativeMediaSource('data:image/png;base64,AA=='),undefined);
   assert.equal(nativeMediaSource('app://obsidian.md/%ZZ'),undefined);

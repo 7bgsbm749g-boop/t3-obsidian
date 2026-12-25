@@ -12,7 +12,7 @@ const state:InlineThreadState={messages:[
   {id:'final',role:'assistant',turnId:'turn',text:'Final answer.\n\n- First\n  - Nested\n\n    indented code\n\n| File | Image |\n| --- | --- |\n| [report](/tmp/report.txt) | ![plot](/tmp/plot.png) |\n\n<placeholder>\n\n```md\n![example](/tmp/example.png)\n```',streaming:false,createdAt:'2026-10-02T10:01:00Z'},
   {id:'recovered',role:'assistant',turnId:'turn',text:'Recovered progress.',streaming:false,createdAt:'2026-10-02T10:00:30Z'},
 ],activities:[],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'final',completedAt:'2026-10-02T10:02:00Z'}};
-const render=(value=state,mode:IntermediateMode='keep',phase:'complete'|'running'|'error'='complete',conversation?:any)=>renderInlineTurn(value,'turn','thread',phase,mode,'environment',conversation,undefined,undefined,{startedAt:'2026-10-02T10:00:00Z'},'raw-markdown');
+const render=(value:InlineThreadState,mode:IntermediateMode,phase:'complete'|'running'|'error'='complete')=>renderInlineTurn(value,'turn','thread',phase,mode,'environment',undefined,undefined,undefined,{startedAt:'2026-10-02T10:00:00Z'},'raw-markdown');
 
 for(const mode of ['remove','keep','collapse'] as const)test(`raw final preserves Markdown and ${mode} progress independently`,()=>{
   const text=render(state,mode);
@@ -59,8 +59,7 @@ test('legacy requests keep exact bytes; raw jobs require the new writer version'
   const request:ResponseRequest={version:2,id:randomUUID(),initialOwner:randomUUID(),vaultId:'vault',host:{environmentId:'host',workspaceRoot:'/vault',directory:'.obsidian/t3-code/inline/v1'},notePath:'Note.md',threadId:randomUUID(),messageId:randomUUID(),projectId:'project',threadEnvironmentId:'host',initialHash:initialRegion(randomUUID()).bodyHash,createdAt:'2026-10-02T10:00:00Z'};
   const bytes=JSON.stringify(request);
   assert.equal(finalAnswerFormat(undefined),'formatted');assert.equal(finalAnswerFormat('unknown'),'formatted');
-  validateResponseRequest(request);finalAnswerFormat(request.finalAnswerFormat);
-  assert.equal(JSON.stringify(request),bytes);
+  validateResponseRequest(request);assert.equal(JSON.stringify(request),bytes);
   assert.throws(()=>validateResponseRequest({...request,finalAnswerFormat:'raw-markdown'}),/updated response writer/);
   assert.throws(()=>validateResponseRequest({...request,version:3,finalAnswerFormat:'invalid'}),/final answer format/);
   assert.equal(validateResponseRequest({...request,version:3,finalAnswerFormat:'raw-markdown'}).finalAnswerFormat,'raw-markdown');

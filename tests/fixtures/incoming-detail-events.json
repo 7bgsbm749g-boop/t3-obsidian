@@ -1,13 +1,13 @@
 {
-  "primary": "5d5f33a6-9239-54c9-a05d-3209e4e599c0",
-  "turnId": "01a0fe77-e17b-7e22-80d5-e7b935e759ab",
-  "external": "e9f608bf-8ba0-5f55-9821-f91293b6ad1b",
-  "neutral": "72f873b8-dbec-592a-b9d8-910f33747657",
-  "local": "31fb67e5-f264-5f25-8478-dcde8c848e52",
+  "primary": "44444444-4444-5444-8444-444444444444",
+  "turnId": "55555555-5555-7555-8555-555555555555",
+  "external": "66666666-6666-5666-8666-666666666666",
+  "neutral": "77777777-7777-5777-8777-777777777777",
+  "local": "88888888-8888-5888-8888-888888888888",
   "initial": {
     "messages": [
       {
-        "id": "5d5f33a6-9239-54c9-a05d-3209e4e599c0",
+        "id": "44444444-4444-5444-8444-444444444444",
         "role": "user",
         "text": "Bounded integration smoke only. Send the commentary paragraph SMOKE_PROGRESS. Run exactly one shell command sleep 120 using exec_command with yield_time_ms 1000. Wait for that command to finish without editing files or starting other tasks. Accept incoming steers during the wait. Then reply SMOKE_FINAL and acknowledge any EXTERNAL_INCOMING_ACK, NEUTRAL_INCOMING_ACK, and LOCAL_SELECTION_ACK steers you received. Do not change the wait or perform other work.",
         "attachments": [],
@@ -17,14 +17,14 @@
             {
               "version": 1,
               "contextId": "fleet-sender-v1",
-              "label": "Agent \u00b7 i love this",
+              "label": "Agent \u00b7 Source agent",
               "kind": "fleet-sender",
               "payload": {
                 "version": 1,
                 "kind": "agent",
-                "environmentId": "3630e7fa-f1df-4631-b5a2-6086ddaf28a1",
-                "threadId": "2801be1c-a9f2-5106-bf29-242a97eee8fe",
-                "title": "i love this"
+                "environmentId": "11111111-1111-4111-8111-111111111111",
+                "threadId": "22222222-2222-5222-8222-222222222222",
+                "title": "Source agent"
               }
             }
           ]
@@ -35,10 +35,10 @@
         "updatedAt": "2026-10-02T21:14:24.326Z"
       },
       {
-        "id": "assistant:msg_050447e17c440d2c016ac01eb36e3487d293a7d70f86164214",
+        "id": "assistant:msg_1",
         "role": "assistant",
         "text": "SMOKE_PROGRESS",
-        "turnId": "01a0fe77-e17b-7e22-80d5-e7b935e759ab",
+        "turnId": "55555555-5555-7555-8555-555555555555",
         "streaming": false,
         "createdAt": "2026-10-02T21:14:27.892Z",
         "updatedAt": "2026-10-02T21:14:27.892Z"
@@ -46,15 +46,15 @@
     ],
     "activities": [],
     "latestTurn": {
-      "turnId": "01a0fe77-e17b-7e22-80d5-e7b935e759ab",
+      "turnId": "55555555-5555-7555-8555-555555555555",
       "state": "running",
       "requestedAt": "2026-10-02T21:14:24.326Z",
       "startedAt": "2026-10-02T21:14:24.326Z",
-      "messageId": "5d5f33a6-9239-54c9-a05d-3209e4e599c0"
+      "messageId": "44444444-4444-5444-8444-444444444444"
     },
     "session": {
       "status": "running",
-      "activeTurnId": "01a0fe77-e17b-7e22-80d5-e7b935e759ab"
+      "activeTurnId": "55555555-5555-7555-8555-555555555555"
     }
   },
   "events": [
@@ -63,8 +63,8 @@
       "type": "thread.message-sent",
       "occurredAt": "2026-10-02T21:14:52.037Z",
       "payload": {
-        "threadId": "328f0359-9131-51eb-bf0e-caa958b1620b",
-        "messageId": "e9f608bf-8ba0-5f55-9821-f91293b6ad1b",
+        "threadId": "33333333-3333-5333-8333-333333333333",
+        "messageId": "66666666-6666-5666-8666-666666666666",
         "role": "user",
         "text": "EXTERNAL_INCOMING_ACK. This verified fleet agent input must appear in the Obsidian stream. Acknowledge it after the bounded wait; do no additional work.",
         "attachments": [],
@@ -74,14 +74,14 @@
             {
               "version": 1,
               "contextId": "fleet-sender-v1",
-              "label": "Agent \u00b7 i love this",
+              "label": "Agent \u00b7 Source agent",
               "kind": "fleet-sender",
               "payload": {
                 "version": 1,
                 "kind": "agent",
-                "environmentId": "3630e7fa-f1df-4631-b5a2-6086ddaf28a1",
-                "threadId": "2801be1c-a9f2-5106-bf29-242a97eee8fe",
-                "title": "i love this"
+                "environmentId": "11111111-1111-4111-8111-111111111111",
+                "threadId": "22222222-2222-5222-8222-222222222222",
+                "title": "Source agent"
               }
             }
           ]
@@ -97,8 +97,8 @@
       "type": "thread.message-sent",
       "occurredAt": "2026-10-02T21:15:01.466Z",
       "payload": {
-        "threadId": "328f0359-9131-51eb-bf0e-caa958b1620b",
-        "messageId": "72f873b8-dbec-592a-b9d8-910f33747657",
+        "threadId": "33333333-3333-5333-8333-333333333333",
+        "messageId": "77777777-7777-5777-8777-777777777777",
         "role": "user",
         "text": "NEUTRAL_INCOMING_ACK. Unattributed input for the same bounded smoke. Acknowledge it after the existing wait; do no additional work.",
         "attachments": [],
@@ -113,11 +113,11 @@
       "type": "thread.message-sent",
       "occurredAt": "2026-10-02T21:16:05.777Z",
       "payload": {
-        "threadId": "328f0359-9131-51eb-bf0e-caa958b1620b",
-        "messageId": "assistant:msg_050447e17c440d2c016ac01f14d49c87d2a37c63b25794bca5",
+        "threadId": "33333333-3333-5333-8333-333333333333",
+        "messageId": "assistant:msg_2",
         "role": "assistant",
         "text": "The bounded wait is still running. I\u2019ll acknowledge the incoming steers after it finishes.",
-        "turnId": "01a0fe77-e17b-7e22-80d5-e7b935e759ab",
+        "turnId": "55555555-5555-7555-8555-555555555555",
         "streaming": true,
         "createdAt": "2026-10-02T21:16:05.777Z",
         "updatedAt": "2026-10-02T21:16:05.777Z"
@@ -128,11 +128,11 @@
       "type": "thread.message-sent",
       "occurredAt": "2026-10-02T21:16:05.777Z",
       "payload": {
-        "threadId": "328f0359-9131-51eb-bf0e-caa958b1620b",
-        "messageId": "assistant:msg_050447e17c440d2c016ac01f14d49c87d2a37c63b25794bca5",
+        "threadId": "33333333-3333-5333-8333-333333333333",
+        "messageId": "assistant:msg_2",
         "role": "assistant",
         "text": "",
-        "turnId": "01a0fe77-e17b-7e22-80d5-e7b935e759ab",
+        "turnId": "55555555-5555-7555-8555-555555555555",
         "streaming": false,
         "createdAt": "2026-10-02T21:16:05.777Z",
         "updatedAt": "2026-10-02T21:16:05.777Z"
@@ -143,10 +143,10 @@
       "type": "thread.message-sent",
       "occurredAt": "2026-10-02T21:16:28.969Z",
       "payload": {
-        "threadId": "328f0359-9131-51eb-bf0e-caa958b1620b",
-        "messageId": "31fb67e5-f264-5f25-8478-dcde8c848e52",
+        "threadId": "33333333-3333-5333-8333-333333333333",
+        "messageId": "88888888-8888-5888-8888-888888888888",
         "role": "user",
-        "text": "LOCAL_SELECTION_ACK: acknowledge this local selection, then continue the bounded smoke.\n\n\nAnswer in the T3 thread. The Obsidian plugin will insert your reply.\n\nSent from Obsidian.\nObsidian vault: \"QLO2\"\nDestination note path: \"/home/ubuntu/vaults/QLO2/Projects/Side/T3 CODE x OBSIDIAN/Smoke incoming 20261002 A.md\"",
+        "text": "LOCAL_SELECTION_ACK: acknowledge this local selection, then continue the bounded smoke.\n\n\nAnswer in the T3 thread. The Obsidian plugin will insert your reply.\n\nSent from Obsidian.\nObsidian vault: \"Test vault\"\nDestination note path: \"/vaults/test/Note.md\"",
         "attachments": [],
         "turnId": null,
         "streaming": false,
@@ -159,11 +159,11 @@
       "type": "thread.message-sent",
       "occurredAt": "2026-10-02T21:16:31.608Z",
       "payload": {
-        "threadId": "328f0359-9131-51eb-bf0e-caa958b1620b",
-        "messageId": "assistant:msg_050447e17c440d2c016ac01f2f022487d2bae6c744940c7936",
+        "threadId": "33333333-3333-5333-8333-333333333333",
+        "messageId": "assistant:msg_3",
         "role": "assistant",
         "text": "SMOKE_FINAL\nEXTERNAL_INCOMING_ACK\nNEUTRAL_INCOMING_ACK",
-        "turnId": "01a0fe77-e17b-7e22-80d5-e7b935e759ab",
+        "turnId": "55555555-5555-7555-8555-555555555555",
         "streaming": true,
         "createdAt": "2026-10-02T21:16:31.608Z",
         "updatedAt": "2026-10-02T21:16:31.608Z"
@@ -174,11 +174,11 @@
       "type": "thread.message-sent",
       "occurredAt": "2026-10-02T21:16:31.608Z",
       "payload": {
-        "threadId": "328f0359-9131-51eb-bf0e-caa958b1620b",
-        "messageId": "assistant:msg_050447e17c440d2c016ac01f2f022487d2bae6c744940c7936",
+        "threadId": "33333333-3333-5333-8333-333333333333",
+        "messageId": "assistant:msg_3",
         "role": "assistant",
         "text": "",
-        "turnId": "01a0fe77-e17b-7e22-80d5-e7b935e759ab",
+        "turnId": "55555555-5555-7555-8555-555555555555",
         "streaming": false,
         "createdAt": "2026-10-02T21:16:31.608Z",
         "updatedAt": "2026-10-02T21:16:31.608Z"
@@ -189,11 +189,11 @@
       "type": "thread.message-sent",
       "occurredAt": "2026-10-02T21:16:34.348Z",
       "payload": {
-        "threadId": "328f0359-9131-51eb-bf0e-caa958b1620b",
-        "messageId": "assistant:msg_050447e17c440d2c016ac01f318d3887d2a0e2f4cd564a5e02",
+        "threadId": "33333333-3333-5333-8333-333333333333",
+        "messageId": "assistant:msg_4",
         "role": "assistant",
         "text": "LOCAL_SELECTION_ACK. The bounded smoke wait has completed.",
-        "turnId": "01a0fe77-e17b-7e22-80d5-e7b935e759ab",
+        "turnId": "55555555-5555-7555-8555-555555555555",
         "streaming": true,
         "createdAt": "2026-10-02T21:16:34.348Z",
         "updatedAt": "2026-10-02T21:16:34.348Z"
@@ -204,11 +204,11 @@
       "type": "thread.message-sent",
       "occurredAt": "2026-10-02T21:16:34.348Z",
       "payload": {
-        "threadId": "328f0359-9131-51eb-bf0e-caa958b1620b",
-        "messageId": "assistant:msg_050447e17c440d2c016ac01f318d3887d2a0e2f4cd564a5e02",
+        "threadId": "33333333-3333-5333-8333-333333333333",
+        "messageId": "assistant:msg_4",
         "role": "assistant",
         "text": "",
-        "turnId": "01a0fe77-e17b-7e22-80d5-e7b935e759ab",
+        "turnId": "55555555-5555-7555-8555-555555555555",
         "streaming": false,
         "createdAt": "2026-10-02T21:16:34.348Z",
         "updatedAt": "2026-10-02T21:16:34.348Z"
@@ -219,10 +219,10 @@
       "type": "thread.run-updated",
       "occurredAt": "2026-10-02T21:16:34.349Z",
       "payload": {
-        "id": "01a0fe77-e17b-7e22-80d5-e7b935e759ab",
+        "id": "55555555-5555-7555-8555-555555555555",
         "ordinal": 1,
         "status": "completed",
-        "userMessageId": "5d5f33a6-9239-54c9-a05d-3209e4e599c0",
+        "userMessageId": "44444444-4444-5444-8444-444444444444",
         "requestedAt": "2026-10-02T21:14:24.326Z",
         "startedAt": "2026-10-02T21:14:24.326Z",
         "completedAt": "2026-10-02T21:16:34.349Z"

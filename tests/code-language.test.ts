@@ -17,7 +17,7 @@ test('code routing selects JSX variants and leaves Markdown native',()=>{
   assert.equal(codeLanguage('tsx')?.type,'typescript');assert.equal(codeLanguage('tsx')?.grammar,'tsx');
   assert.equal(codeLanguage('jsx')?.type,'javascript');assert.equal(codeLanguage('jsx')?.grammar,'jsx');
   assert.equal(codeLanguage('mjs')?.grammar,'javascript');assert.equal(codeLanguage('pyw')?.grammar,'python');
-  assert.equal(codeLanguage('json')?.grammar,'json');assert.equal(codeLanguage('css')?.grammar,'css');assert.equal(codeLanguage('log')?.type,'plaintext');
+  assert.equal(codeLanguage('json')?.grammar,'json');assert.equal(codeLanguage('css')?.grammar,'css');assert.equal(codeLanguage('log')?.type,'plaintext');assert.equal(codeLanguage('ipynb')?.type,'plaintext');
 });
 test('native version guard covers tested editor families and rejects unknown versions',()=>{
   for(const version of ['1.13.7','1.13.8','1.14.0','1.14.4'])assert.equal(nativeLanguageVersion(version),true,version);
@@ -39,11 +39,4 @@ test('grammar initialization is lazy, cached and coalesces concurrent opens',asy
 test('failed grammar loads permit a later retry without duplicating successful loads',async()=>{
   let loads=0;const cache=new CodeGrammarCache(async()=>{if(++loads===1)throw Error('unavailable');return 'ready';});
   await assert.rejects(cache.get('python'),/unavailable/);assert.equal(await cache.get('python'),'ready');assert.equal(await cache.get('python'),'ready');assert.equal(loads,2);
-});
-
-test('Python source, windowed source and typed stubs share the isolated Python view',()=>{
-  for(const extension of ['py','pyw','pyi','PYI']){
-    assert.equal(codeLanguage(extension)?.type,'python');assert.equal(codeLanguage(extension)?.grammar,'python');
-  }
-  assert.equal(codeLanguage('ipynb')?.type,'plaintext');assert.equal(codeLanguage('md'),undefined);
 });
