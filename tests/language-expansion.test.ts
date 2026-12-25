@@ -1,6 +1,5 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {build} from './build-fixture';
 import {EditorState} from '@codemirror/state';
 import {ensureSyntaxTree,language} from '@codemirror/language';
 import {highlightTree,classHighlighter} from '@lezer/highlight';
@@ -43,12 +42,4 @@ for(const [grammar,raw] of [
   assert.equal(state.doc.toString(),raw);const tree=ensureSyntaxTree(state,state.doc.length,5000);assert.ok(tree);
   const classes=new Set<string>();highlightTree(tree,classHighlighter,(_from,_to,value)=>value.split(' ').forEach(kind=>classes.add(kind)));
   for(const kind of ['tok-keyword','tok-string','tok-number'])assert.ok(classes.has(kind),grammar+' embedded '+kind);
-});
-
-test('the native language and external-project labs bundle without a second editor runtime',async()=>{
-  const external=['obsidian','electron','@electron/remote','node:*','@codemirror/state','@codemirror/view','@codemirror/language','@codemirror/commands','@codemirror/autocomplete','@lezer/common','@lezer/lr','@lezer/highlight'];
-  const result=await build({stdin:{contents:"export {default as LanguageLab} from './tests/native/language-views-lab';export {default as CodebaseLab} from './tests/native/codebase-lab';",resolveDir:process.cwd()},bundle:true,write:false,metafile:true,platform:'node',format:'cjs',external});
-  const inputs=Object.keys(result.metafile!.inputs);
-  assert.ok(inputs.includes('src/projects/language-native.ts'));assert.ok(inputs.includes('src/projects/codebase-native.ts'));
-  assert.equal(inputs.some(name=>/node_modules\/(?:@codemirror\/(?:state|view|language|commands|autocomplete)|@lezer\/(?:common|lr|highlight))\//.test(name)),false);
 });

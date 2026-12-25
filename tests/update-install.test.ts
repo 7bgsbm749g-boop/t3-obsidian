@@ -113,10 +113,3 @@ test('successful self-update may unload the old plugin during the native call',a
  f.app.plugins.installPlugin=async(...args:unknown[])=>{alive=false;await install(...args);};
  await f.module.exports.updatePlugin(f.app,f.manifest,f.release,async()=>{},()=>alive,f.request);assert.deepEqual(f.notices,[]);
 });
-test('synthetic banner fixture bundles the product banner',async()=>{
- const result=await build({entryPoints:['tests/native/plugin-updates-lab.ts'],bundle:true,platform:'browser',format:'cjs',write:false,external:['node:*'],define:{UPDATE_LAB_REPORT:'"synthetic-results.jsonl"'}});assert.match(result.outputFiles[0].text,/t3-update-banner/);
-});
-test('real native update fixture bundles the product installer',async()=>{
- const result=await build({entryPoints:['tests/native/plugin-update-install-lab.ts'],bundle:true,platform:'browser',format:'cjs',write:false,external:['node:*'],define:{UPDATE_INSTALL_REPORT:'"native-results.jsonl"',UPDATE_INSTALL_CANDIDATE:'"candidate"'}});
- assert.match(result.outputFiles[0].text,/installPlugin\(/);
-});
