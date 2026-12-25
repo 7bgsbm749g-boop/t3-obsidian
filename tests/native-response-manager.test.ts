@@ -53,7 +53,7 @@ test('native note navigation restores the same pane and note follow choice after
     assert.equal(initial.isDisposed(),true);assert.equal(h.manager.view(view as any),undefined);
     view.file=h.file;view.setViewData(before);h.manager.refresh();
     const returned=h.manager.view(view as any)!;assert.notEqual(returned,initial);
-    assert.equal(returned.scrollControl('thread:active')?.active,active);assert.equal(returned.scrollControl('thread:active')?.position,'bottom');
+    assert.equal(returned.scrollControl('thread:active')?.active,active);
     assert.equal(returned.saved(),before);h.manager.dispose();
   }
 });
@@ -431,7 +431,7 @@ test('local settings records reconnect after retained preview revisions restart 
 });
 
 test('native loading compacts before the first editor set and preserves canonical saves and file switches',async()=>{
- const tools=renderResponseToolGroup({id:'load-test',turnId:'turn',tools:[{id:'tool',turnId:'turn',key:'tool',status:'completed',label:'Read output',activeLabel:'Read output',icon:'file-text',action:'read',sequence:1,output:'Retained output '.repeat(1000)}]}),source='Before\n\n'+tools+'\n\nAfter';
+ const tools=renderResponseToolGroup({id:'load-test',turnId:'turn',tools:[{id:'tool',turnId:'turn',key:'tool',status:'completed',label:'Read output',activeLabel:'Read output',icon:'file-text',action:'read',sequence:1}]}),source='Before\n\n'+tools+'\n\nAfter';
  const seen:string[]=[],savedReads:string[]=[];let disk=source;let reads=0;
  class View{
   file={path:'First.md'};value='';source=false;

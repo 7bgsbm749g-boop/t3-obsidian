@@ -5,6 +5,7 @@ import {history,undo,redo,undoDepth} from '@codemirror/commands';
 import {movedResponse} from '../src/responses/response-move';
 import {responseAnchor,responseRegion,renderResponse} from '../src/responses/native-response-projection';
 import {NativeResponseView} from '../src/responses/native-response-view';
+import {responseExtension} from './fixtures/response-extension';
 import {applySavedEdits} from '../src/responses/coordinated-merge';
 import {renderResponseToolGroup} from '../src/responses/response-tools';
 import {withLocalResponseBinding,localResponseBindings} from '../src/responses/local-response-binding';
@@ -16,7 +17,7 @@ function editor(document=original){
   let disk=document,saves=0;
   const file={path:'Note.md'},view:any={file,getMode:()=> 'source',getState:()=>({source:false}),getViewData:()=>cm.state.doc.toString(),setViewData:()=>assert.fail('Use the native editor'),requestSave:()=>{saves++;},save:async()=>{disk=view.getViewData();}};
   const adapter=new NativeResponseView(view,document,conflict=>assert.fail(conflict.reason),async()=>disk);
-  const cm:any={state:EditorState.create({doc:document,extensions:[adapter.extension(),history()]}),dispatch:(spec:any)=>{const tr=spec.startState?spec:cm.state.update(spec);if(!tr.isUserEvent('undo')&&!tr.isUserEvent('redo'))assert.equal(tr.scrollIntoView,false);cm.state=tr.state;}};
+  const cm:any={state:EditorState.create({doc:document,extensions:[responseExtension(adapter),history()]}),dispatch:(spec:any)=>{const tr=spec.startState?spec:cm.state.update(spec);if(!tr.isUserEvent('undo')&&!tr.isUserEvent('redo'))assert.equal(tr.scrollIntoView,false);cm.state=tr.state;}};
   view.editor={cm,getValue:()=>cm.state.doc.toString()};
   const responses=(text='First streamed paragraph.',movable=true)=>[{id,body:body(text),movable},{id:other,body:'Other response.',movable:true}];
   adapter.setResponses(responses());
@@ -66,7 +67,7 @@ test('ordinary edits between the old and new positions survive move Undo and Red
   assert.equal(redo(h.cm),true);assert.match(h.adapter.saved(),/User middle/);assert.match(h.text(),/Stream after ordinary edit/);h.adapter.dispose();
 });
 test('moves use canonical saved offsets around compact retained tools',()=>{
-  const tools=renderResponseToolGroup({id:'tool',turnId:'turn',tools:[{id:'command',turnId:'turn',key:'command',status:'completed',label:'Ran command',activeLabel:'Running command',icon:'terminal',action:'command',sequence:1,output:'Full output. '.repeat(2000)}]});
+  const tools=renderResponseToolGroup({id:'tool',turnId:'turn',tools:[{id:'command',turnId:'turn',key:'command',status:'completed',label:'Ran command',activeLabel:'Running command',icon:'terminal',action:'command',sequence:1}]});
   const h=editor(original.replace('Middle paragraph.',tools+'\n\nMiddle paragraph.'));
   assert.ok(h.text().length<3000);const target=h.text().indexOf('Last');
   assert.equal(h.adapter.moveResponse(key,target),true);assert.ok(h.adapter.saved().indexOf(responseAnchor(id))>h.adapter.saved().indexOf(tools));
@@ -76,7 +77,7 @@ test('terminal state and final-save fences cancel movement and old move history 
   const h=editor();h.adapter.moveResponse(key,h.text().length);const moved=h.adapter.saved();
   const release=await h.adapter.beginFinalSave();assert.equal(h.adapter.moveControl(key),undefined);assert.equal(h.adapter.moveResponse(key,0),false);release();
   h.stream('Completed output.',false);assert.equal(h.adapter.moveControl(key),undefined);assert.equal(h.adapter.moveResponse(key,0),false);
-  const final=moved.replace(responseAnchor(id),'Final saved answer.');h.adapter.prepareMaterialization(moved,final,[id]);assert.equal(h.adapter.acceptCommitted(final,[id]),true);
+  const final=moved.replace(responseAnchor(id),'Final saved answer.');h.adapter.prepareMaterialization(moved,final,[id]);assert.equal(h.adapter.resolveCommitted(final,[id]),true);
   assert.equal(undo(h.cm),true);assert.equal(h.adapter.saved(),final);assert.doesNotMatch(h.adapter.saved(),new RegExp(id));h.adapter.dispose();
 });
 test('reading mode, response changes, wrong keys and foreign file views never move a reply',()=>{

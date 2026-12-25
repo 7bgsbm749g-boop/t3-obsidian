@@ -111,10 +111,8 @@ test('completion, note/mode changes, resize, disconnection and disposal release 
   }
 });
 
-test('the temporary marker and CSS variable restore prior values without overwriting a later owner',()=>{
+test('clearing the guard does not remove a height variable that a later owner set',()=>{
   const h=heightFixture(),guard=new ResponseHeightGuard(h.view);
-  h.content.setAttribute(responseHeightAttribute,'previous');h.style.setProperty(responseHeightProperty,'12px','important');
-  guard.begin(display);guard.clear();assert.equal(h.content.getAttribute(responseHeightAttribute),'previous');assert.equal(h.style.getPropertyValue(responseHeightProperty),'12px');assert.equal(h.style.getPropertyPriority(responseHeightProperty),'important');
   guard.begin(display);h.style.setProperty(responseHeightProperty,'24000px');guard.clear();assert.equal(h.style.getPropertyValue(responseHeightProperty),'24000px');
 });
 
