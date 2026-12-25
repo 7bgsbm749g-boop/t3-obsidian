@@ -400,7 +400,7 @@ export default class SendToT3 extends Plugin {
         }
         if(!owns(await this.latestResponseBinding(binding.id)))continue;
         if(this.deviceInline&&binding.localOnly){if(await this.deviceInline.failResponse(binding)===false)continue;}
-        else await this.stopHostedInline(binding.id,binding.host);
+        else await this.stopHostedInline(binding.id);
         cleanedBindings.add(binding.id);
       }catch(cleanupError){cleanupFailed=true;this.recordSendFailure(request,cleanupError,'failure-cleanup',startedAt);}
     }
@@ -408,13 +408,11 @@ export default class SendToT3 extends Plugin {
     if(request.inlineSteering){
       for(const target of request.inlineSteering.targets??[request.inlineSteering])try{
         if(target.host)await this.deviceInline?.discardSteering(target.jobId,request.inlineSteering.input.messageId);
-        else {const job=this.inlineChat?.find(target.jobId);if(job)this.inlineChat!.discardSteering(job,request.inlineSteering.input.messageId);}
       }catch(cleanupError){cleanupFailed=true;this.recordSendFailure(request,cleanupError,'steering-input-cleanup',startedAt);}
     }
     const attached=request.inlineFollow;
     if(attached)try{
       if(attached.host)await this.deviceInline?.discardFollow(attached.jobId,attached.messageId,attached.previousMessageId);
-      else this.inlineChat?.discardFollow(attached.jobId,attached.messageId,attached.previousMessageId);
     }catch(cleanupError){cleanupFailed=true;this.recordSendFailure(request,cleanupError,'follow-cleanup',startedAt);}
     const job=this.inlineChat?.find(request.id);
     if(job)try{
@@ -568,7 +566,7 @@ export default class SendToT3 extends Plugin {
       const continuation=request.inlineSteering??request.inlineFollow;
       return !continuation?.host||responseBindingRequests(this.settings.responseBindings??{}).some(binding=>binding.id===continuation.jobId);
     });
-    this.inlineChat=new InlineChatManager(this.app,`${this.localKey}-inline-${this.settings.vaultId}`,id=>this.sessionFor(id),{prepare:(job,request)=>this.prepareHostedInline(job,request),stop:job=>job.localOnly?this.stopLocalInline(job):this.stopHostedInline(job.id,job.hostTarget,job.remoteStopOperationId),status:job=>this.deviceInline?.responseStatus(job.id)},()=>'collapse',()=>finalAnswerFormat(this.settings.inlineStreaming.finalAnswerFormat));
+    this.inlineChat=new InlineChatManager(this.app,`${this.localKey}-inline-${this.settings.vaultId}`,{prepare:(job,request)=>this.prepareHostedInline(job,request),stop:job=>job.localOnly?this.stopLocalInline(job):this.stopHostedInline(job.id,job.remoteStopOperationId),status:job=>this.deviceInline?.responseStatus(job.id)});
     if(typeof this.registerEditorExtension==='function'){const {EditorState}=cmState;this.registerEditorExtension([EditorState.transactionFilter.of(transaction=>nativeResponses(this.app).filter(transaction)),responseMoveHistory()]);}
     if(typeof this.registerMarkdownCodeBlockProcessor==='function'){
       const imagePrefix=`image-result:v1:${this.settings.vaultId}:`;
@@ -682,8 +680,7 @@ export default class SendToT3 extends Plugin {
       const subagentLinks=installSubagentLinks(root,async reference=>{if(!this.sidebarThreads)throw Error('The subagent sidebar is unavailable.');await this.sidebarThreads.openSubagent(reference);},error=>new Notice(message(error),10000));
       const controls=installStreamBlockControls(this.app,root,setIcon,error=>new Notice(`T3: ${message(error)}`,10000),()=>this.openSettings(),async(id,view)=>{
         if(this.stopped||!view.file||this.deviceInline?.responseStatus(id)?.runTerminal)return;
-        const hosted=this.deviceInline?.stoppableResponses(view.file.path).find(response=>response.id===id);
-        await this.inlineChat!.stopAt(id,view.editor,view,hosted?.hostTarget);
+        await this.inlineChat!.stopAt(id,view.editor,view);
       });
       this.folderIndicators?.refresh();
       return ()=>{subagentLinks();controls();presentation();shineDocuments.get(root)?.();shineDocuments.delete(root);indicatorRoots.delete(root.body);this.folderIndicators?.refresh();};
@@ -834,7 +831,7 @@ export default class SendToT3 extends Plugin {
       this.registerInterval(window.setInterval(()=>this.refreshProjectsInBackground(),15_000));
       if(typeof document.addEventListener==='function')this.registerDomEvent(document,'visibilitychange',()=>{if(!document.hidden)this.refreshProjectsInBackground();});
       if(typeof window.addEventListener==='function'){this.registerDomEvent(window,'focus',()=>this.refreshProjectsInBackground());this.registerDomEvent(window,'online',()=>this.refreshProjectsInBackground(true));}
-      this.inlineChat?.resume();
+      this.inlineChat?.flushAvailable();
     });
     this.app.workspace.onLayoutReady(()=>{
       let nextNativeRefresh=0,queued=false;
@@ -2095,15 +2092,12 @@ export default class SendToT3 extends Plugin {
       getDefaultDestination:async(key,signal)=>{
         try{
           const hosted=responseId?await this.steeringDestination(responseId,signal):undefined;
-          const job=responseId?this.inlineChat?.find(responseId):undefined;
-          const source=hosted?.record.request??job;
-          if(responseId&&(!source||job?.hosted&&!hosted))throw Error('This response is unavailable. Reconnect its host or choose another thread.');
-          const responsePath=hosted?.record.state?.notePath??hosted?.record.request.notePath??job?.path;
+          if(responseId&&!hosted)throw Error('This response is unavailable. Reconnect its host or choose another thread.');
+          const responsePath=hosted?.record.state?.notePath??hosted?.record.request.notePath;
           if(hosted&&responsePath!==note?.path)await abortableRead(this.checkResponseNote(responseId!,responsePath!,note?.path),signal);
-          if(job&&!hosted&&job.path!==note?.path)throw Error('The local response is no longer attached to this editor. Reopen the note before sending.');
-          const threadId=source?.threadId??remembered?.threadId;
+          const threadId=hosted?.record.request.threadId??remembered?.threadId;
           if(!threadId)throw Error('This response has not reached a T3 thread. Choose New thread or Existing thread…');
-          let project=source?await abortableRead(this.recoveryProject(source.projectId!,hosted?.record.request.threadEnvironmentId??job?.connection?.environmentId),signal):this.projectForNoteThread(remembered!);
+          let project=hosted?await abortableRead(this.recoveryProject(hosted.record.request.projectId,hosted.record.request.threadEnvironmentId),signal):this.projectForNoteThread(remembered!);
           requestAborted(signal);
           // T3 Connect and This computer can both reach one machine, so compare machines, then keep the route the composer chose.
           const chosen=key?await abortableRead(this.projectForKey(key),signal):project;
@@ -2114,7 +2108,7 @@ export default class SendToT3 extends Plugin {
           const thread=await this.readChatThread(connection,project,threadId,signal);
           const active=threadIsActive(thread);
           if(thread.hasPendingApprovals||thread.hasPendingUserInput)throw Error('This conversation is waiting for approval or input. Resolve it in T3 before sending.');
-          if(active&&responseId&&!responseOwnsActiveTurn(thread,hosted?.record.state??job)){throw Error('The selected response is not bound to the current active turn. Wait for its checkpoint or explicitly choose a thread.');}
+          if(active&&responseId&&!responseOwnsActiveTurn(thread,hosted?.record.state)){throw Error('The selected response is not bound to the current active turn. Wait for its checkpoint or explicitly choose a thread.');}
           return {preparation:this.titlePreparation(connection,thread),threadId,projectKey:projectKey(project),...(active&&responseId?{responseId}:{}),label:typeof thread.title==='string'?thread.title:'T3 thread',status:active?'Running':'Idle',detail:`${typeof thread.title==='string'?thread.title:'T3 thread'} · ${threadId.slice(0,8)}${active&&responseId?' · Keeps this response’s streaming choices.':''}`} satisfies ChatDestination;
         }catch(error){return {label:'Thread unavailable',unavailable:true,detail:`${unsavedMessage(error)} No message was sent. Use New thread or Existing thread…`};}
       },
@@ -2181,14 +2175,10 @@ export default class SendToT3 extends Plugin {
         // The pending indicator never enters image or prompt snapshots.
         if(request.inlineSteering)return;
 
-        job=context.anchor&&!context.referenceSelection&&!activeId?manager.reserve(context.editor,context.view,context.anchor,requestId,note.path,initialInput,request.title,jobOptions):context.insertion?manager.reserveAtCursor(context.editor,context.view,context.insertion,requestId,note.path,initialInput,request.title,jobOptions):manager.reserveAtEnd(context.editor,context.view,requestId,note.path,initialInput,request.title,jobOptions);
+        job=context.anchor&&!context.referenceSelection&&!activeId?manager.reserve(context.editor,context.view,context.anchor,requestId,note.path,initialInput,jobOptions):context.insertion?manager.reserveAtCursor(context.editor,context.view,context.insertion,requestId,note.path,initialInput,jobOptions):manager.reserveAtEnd(context.editor,context.view,requestId,note.path,initialInput,jobOptions);
         this.sendPreviews.hide(context.view as MarkdownView);
         await manager.prepare(job,request);
       }});
-      if(job)try{manager.start(job);}catch(error){
-        logFailure('response.reader.start',error,{bindingId:job.id});
-        new Notice('T3 received your message. The local reply needs recovery.',12000);
-      }
     }catch(error){if(job&&!(error instanceof RequestDeliveryError&&(error.terminal||error.deliveryUnconfirmed)))await manager.deliveryFailed(job);throw error;}finally{finishPreview?.();}
   }
   private async steeringRecord(id:string):Promise<{record:ResponseRecord;host:ResponseStorageTarget}|undefined>{return this.deviceInline?.cachedResponse(id);}
@@ -2199,13 +2189,12 @@ export default class SendToT3 extends Plugin {
   }
   private async sendInlineSteering(id:string,prompt:string,note:{path:string;absolutePath?:string},context:EditorChatContext,options?:{jobOptions?:ResolvedJobOptions;preparation?:SendPreparation;threadId?:string;expectedProjectKey?:string;projectOverrideKey?:string}){
     logEvent('steering.requested',{jobId:id,notePath:note.path,promptHash:contentHash(prompt),promptLength:prompt.length,selectionHash:context.anchor?contentHash(JSON.stringify(context.anchor)):undefined});
-    const job=this.inlineChat?.find(id);let hosted=await this.steeringRecord(id);
-    if(job?.hosted&&!hosted||!hosted&&!job)throw Error('The active response is unavailable. Reconnect its vault connection machine.');
-    const threadId=hosted?.record.request.threadId??job?.threadId,projectId=hosted?.record.request.projectId??job?.projectId,environmentId=hosted?.record.request.threadEnvironmentId??job?.connection?.environmentId;
-    if(!threadId||!projectId)throw Error('Wait for the first message to reach T3 before steering.');
+    let hosted=await this.steeringRecord(id);
+    if(!hosted)throw Error('The active response is unavailable. Reconnect its vault connection machine.');
+    const {threadId,projectId,threadEnvironmentId:environmentId}=hosted.record.request;
     if(options?.threadId&&options.threadId!==threadId)throw Error('This note has a running response in another thread. Finish or stop it first.');
-    const responsePath=hosted?.record.state?.notePath??hosted?.record.request.notePath;
-    if(hosted&&responsePath!==note.path)await this.checkResponseNote(id,responsePath!,note.path);
+    const responsePath=hosted.record.state?.notePath??hosted.record.request.notePath;
+    if(responsePath!==note.path)await this.checkResponseNote(id,responsePath,note.path);
     await this.checkRecoveryBlock(id,note.path);
     // The composer may name the same project through another route to its machine; send through that route.
     let project=await this.recoveryProject(projectId,environmentId);
@@ -2213,13 +2202,13 @@ export default class SendToT3 extends Plugin {
     const key=projectKey(project);
     const connection=this.connection(project);
     const current=await this.readChatThread(connection,project,threadId);
-    if(!threadIsActive(current)||!responseOwnsActiveTurn(current,hosted?.record.state??job))throw Error('This response no longer owns the active turn. Reopen the chooser or explicitly choose a thread. No message was sent.');
-    if(hosted&&responsePath!==note.path){
+    if(!threadIsActive(current)||!responseOwnsActiveTurn(current,hosted.record.state))throw Error('This response no longer owns the active turn. Reopen the chooser or explicitly choose a thread. No message was sent.');
+    if(responsePath!==note.path){
       if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');
       hosted={...hosted,record:await this.deviceInline.relocateResponse(hosted.host,hosted.record,note.path)};
 
     }
-    const policy=hosted?.record.request??job!;
+    const policy=hosted.record.request;
     const jobOptions=resolveJobOptions({enabled:true,intermediateMode:policy.intermediateMode,keepIntermediate:policy.keepIntermediate,finalAnswerFormat:policy.finalAnswerFormat},{modelSelection:options?.jobOptions?.modelSelection,interactionMode:options?.jobOptions?.interactionMode,context:options?.jobOptions?.context});
     await this.sendChat(prompt,note,{preparation:this.titlePreparation(connection,current),threadId,responseId:id,projectOverrideKey:key,jobOptions,sourceContext:context,onPrepared:(request,input)=>{
       logEvent('steering.prepared',{jobId:id,requestId:request.id,messageId:commandId(request.id,'message'),threadId,projectId});
@@ -2256,37 +2245,34 @@ export default class SendToT3 extends Plugin {
     throw Error('The original T3 project is unavailable on this device. Reconnect its machine.');
   }
   private async continueInline(id:string,path:string){
-    const hosted=await this.recoveryRecord(id,path),job=hosted?undefined:this.inlineChat?.find(id);
-    if(!hosted&&(!job||job.hosted||job.path!==path||job.phase!=='error'||!job.threadId||!job.projectId||!job.messageId))throw Error('The streaming host is unavailable or this response is no longer waiting for a continuation.');
+    const hosted=await this.recoveryRecord(id,path);
+    if(!hosted)throw Error('The streaming host is unavailable or this response is no longer waiting for a continuation.');
     await this.checkRecoveryBlock(id,path);
-    const threadId=hosted?.record.request.threadId??job!.threadId!,projectId=hosted?.record.request.projectId??job!.projectId!;
-    const environmentId=hosted?.record.request.threadEnvironmentId??job!.connection?.environmentId;
-    const project=await this.recoveryProject(projectId,environmentId),previousMessageId=hosted?.record.state?.messageId??hosted?.record.request.messageId??job!.messageId!;
+    const {threadId,projectId,threadEnvironmentId:environmentId}=hosted.record.request;
+    const project=await this.recoveryProject(projectId,environmentId),previousMessageId=hosted.record.state?.messageId??hosted.record.request.messageId;
     const file=this.app.vault.getFileByPath(path);
     if(!file)throw Error('The original note is no longer available.');
     await this.sendChat('Continue.',this.noteContext(file),{
       threadId,projectOverrideKey:projectKey(project),barePrompt:true,
       onPrepared:async request=>{
-        const selectedEnvironment=request.connection.environmentId??(hosted?await this.localInlineEnvironment():undefined);
+        const selectedEnvironment=request.connection.environmentId??await this.localInlineEnvironment();
         if(request.threadId!==threadId||request.project.id!==projectId||selectedEnvironment!==environmentId)throw Error('The continuation target changed.');
-        request.inlineFollow={jobId:id,...(hosted?{host:hosted.host, notePath:path}:{}),previousMessageId,messageId:commandId(request.id,'message')};
+        request.inlineFollow={jobId:id,host:hosted.host,notePath:path,previousMessageId,messageId:commandId(request.id,'message')};
       },
     });
   }
   private async attachInline(id:string,path:string){
-    const hosted=await this.recoveryRecord(id,path),job=hosted?undefined:this.inlineChat?.find(id);
-    if(!hosted&&(!job||job.hosted||job.path!==path||job.phase!=='error'||!job.threadId||!job.messageId||!job.connection))throw Error('The streaming host is unavailable or this response is no longer waiting for a continuation.');
+    const hosted=await this.recoveryRecord(id,path);
+    if(!hosted)throw Error('The streaming host is unavailable or this response is no longer waiting for a continuation.');
     await this.checkRecoveryBlock(id,path);
-    const threadId=hosted?.record.request.threadId??job!.threadId!,projectId=hosted?.record.request.projectId??job!.projectId!;
+    const {threadId,projectId}=hosted.record.request;
     let thread:NormalizedThread;
-    if(hosted){const access=await this.inlineThreadAccess(hosted.record.request.threadEnvironmentId);try{thread=(await readInlineSnapshot(access,threadId,projectId)).thread;}finally{await access.close?.();}}
-    else thread=readThreadSnapshot({thread:await runBridge(job!.connection!,['read',threadId])}).thread;
-    const oldTurnId=hosted?.record.state?.turnId??job?.turnId;
+    const access=await this.inlineThreadAccess(hosted.record.request.threadEnvironmentId);try{thread=(await readInlineSnapshot(access,threadId,projectId)).thread;}finally{await access.close?.();}
+    const oldTurnId=hosted.record.state?.turnId;
     const latest=thread?.latestTurn;
     const user=thread?.messages?.find(item=>item.role==='user'&&item.createdAt===latest?.requestedAt);
     if(thread?.id!==threadId||thread.projectId!==projectId||!latest?.turnId||latest.turnId===oldTurnId||!user?.id)throw Error('No newer T3 turn is available to attach to this response. Continue the thread in T3 first.');
-    if(hosted){if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');await this.deviceInline.follow(hosted.host,id,hosted.record.state?.messageId??hosted.record.request.messageId,user.id,path);}
-    else this.inlineChat!.follow(job!,user.id);
+    if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');await this.deviceInline.follow(hosted.host,id,hosted.record.state?.messageId??hosted.record.request.messageId,user.id);
     new Notice('The latest T3 turn is attached to this response.');
   }
   private async inlineThreadAccess(environmentId:string,forceRefresh=false):Promise<ThreadAccess>{
@@ -2579,7 +2565,6 @@ export default class SendToT3 extends Plugin {
   private async prepareHostedInline(job:InlineJob,request:Request){
     const host=await this.localResponseTarget(request);
     const threadEnvironmentId=request.connection.environmentId??await this.localInlineEnvironment();
-    job.hostTarget=host;
     request.inlineHost={localOnly:true,nativeProjection:true,responseContainer:true,version:4,finalAnswerFormat:finalAnswerFormat(job.finalAnswerFormat),independent:true,threadTitle:request.title,initialOwner:this.inlineActor,id:job.id,vaultId:this.settings.vaultId,host,notePath:job.path,threadId:job.threadId!,messageId:job.messageId!,projectId:request.project.id,threadEnvironmentId,initialHash:job.bodyHash,createdAt:job.createdAt,keepIntermediate:job.keepIntermediate===true,intermediateMode:intermediateMode(job.intermediateMode,job.keepIntermediate),...(job.initialInput?{initialInput:job.initialInput}:{})};
 
   }
@@ -2591,7 +2576,7 @@ export default class SendToT3 extends Plugin {
     await interruptStoppedResponse(()=>this.inlineThreadAccess(job.threadEnvironmentId!),job.remoteStopOperationId??job.id,job.threadId,job.turnId,10_000,job.messageId,job.projectId,job.createdAt,job.stopRunTerminal);
     return {version:1 as const,bindingId:job.id,commandId:job.remoteStopOperationId??'',epoch:1,revision:1,hostRecorded:true,runTerminal:!!job.stopRunTerminal,finalSaved:true,finalWriterPending:false};
   }
-  private async stopHostedInline(id:string,_target?:ResponseStorageTarget,operationId?:string){
+  private async stopHostedInline(id:string,operationId?:string){
     const local=this.deviceInline?.localResponse(id);if(!local){this.deviceInline?.stopLocally(id);return;}
     return this.deviceInline!.stopResponse(local.host,id,nativeResponses(this.app).stoppedBody(id),operationId);
   }
@@ -3475,8 +3460,8 @@ export default class SendToT3 extends Plugin {
     const target=noteSteeringTarget(thread,{notePath:path,threadId:request.threadId,projectId:request.project.id,environmentId:environment},candidates,preferredId);
     if(!target)return false;
     if(target.binding&&target.binding.vaultId!==this.settings.vaultId)throw Error('This response belongs to another vault.');
-    if(!target.hosted&&target.job?.hosted||!target.hosted&&!target.job)throw Error('The active response is reconnecting. Wait before sending again.');
-    if(target.hosted&&(target.hosted.record.state?.notePath??target.hosted.record.request.notePath)!==path){
+    if(!target.hosted)throw Error('The active response is reconnecting. Wait before sending again.');
+    if((target.hosted.record.state?.notePath??target.hosted.record.request.notePath)!==path){
       await this.checkResponseNote(target.id,target.hosted.record.state?.notePath??target.hosted.record.request.notePath,path);
       await this.deviceInline!.relocateResponse(target.hosted.host,target.hosted.record,path);
     }
@@ -3491,10 +3476,10 @@ export default class SendToT3 extends Plugin {
       if(adapter)selections=adapter.sourceSelections(source.document,source.ranges);
       else {if(document!==source.document)throw Error('The source note changed before steering.');selections=source.ranges.map(([from,to])=>selectionAnchor(document,document.slice(from,to),from,to));}
     }
-    const policy=target.hosted?.record.request??target.job!;
+    const policy=target.hosted.record.request;
     // Keep execution choices; only display policy belongs to the running response.
     request.jobOptions=resolveJobOptions({enabled:true,intermediateMode:policy.intermediateMode,keepIntermediate:policy.keepIntermediate,finalAnswerFormat:policy.finalAnswerFormat},{...request.jobOptions,inline:undefined});
-    const destination={jobId:target.id,...(target.hosted?{host:target.hosted.host}:{}),notePath:path};
+    const destination={jobId:target.id,host:target.hosted.host,notePath:path};
     const activeTurnId=thread.session?.activeTurnId??thread.latestTurn?.turnId;
     if(!activeTurnId)throw Error('The active response has no exact turn binding. Wait before sending again.');
     const steering=request.inlineSteering;
@@ -3663,16 +3648,18 @@ export default class SendToT3 extends Plugin {
       const steering=request.inlineSteering;
       if(steering.input.messageId!==commandId(request.id,'message')||!request.threadId)throw Error('Invalid saved steering request.');
       for(const target of steering.targets??[steering]){
-        if(target.host){if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');await this.deviceInline.steer(target.host,target.jobId,steering.input);}
-        else {const job=this.inlineChat?.find(target.jobId)??this.inlineChat?.steeringJob(target.jobId,steering.input.messageId);if(!job||job.threadId!==request.threadId)throw Error('The original response is unavailable on this device.');this.inlineChat!.steer(job,steering.input);}
+        if(!target.host)throw Error('The original response is unavailable on this device.');
+        if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');
+        await this.deviceInline.steer(target.host,target.jobId,steering.input);
       }
     }
     if(request.inlineSteering)logEvent('steering.reserved',{requestId:request.id,jobId:request.inlineSteering.jobId,messageId:request.inlineSteering.input.messageId,threadId:request.threadId});
     if(request.inlineFollow){
       const follow=request.inlineFollow;
       if(follow.messageId!==commandId(request.id,'message')||!request.threadId)throw Error('Invalid saved continuation request.');
-      if(follow.host){if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');await this.deviceInline.follow(follow.host,follow.jobId,follow.previousMessageId,follow.messageId,follow.notePath);}
-      else {const job=this.inlineChat?.find(follow.jobId);if(!job||job.threadId!==request.threadId)throw Error('The original response is unavailable on this device.');this.inlineChat!.follow(job,follow.messageId);}
+      if(!follow.host)throw Error('The original response is unavailable on this device.');
+      if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');
+      await this.deviceInline.follow(follow.host,follow.jobId,follow.previousMessageId,follow.messageId);
     }
     if(request.inlineHost&&[2,3,4].includes(request.inlineHost.version)){
       if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');

@@ -89,7 +89,7 @@ export class DeviceResponseManager {
   savedResponsesChanged(){if(!this.stopped)this.local?.savedResponsesChanged();}
   localBindingsChanged(){if(!this.stopped)this.manager().resume();}
   explorerResponses(){return (this.local?.responses()??[]).filter(response=>!this.stops.has(response.id));}
-  stoppableResponses(path:string){return this.explorerResponses().filter(response=>response.notePath===path&&response.active).map(response=>({id:response.id,hostTarget:this.local!.record(response.id)!.request.host}));}
+  stoppableResponses(path:string){return this.explorerResponses().filter(response=>response.notePath===path&&response.active).map(response=>response.id);}
   tick(){if(!this.stopped)this.local?.tick();}
   changed(path:string){this.io.noteChanged?.(path);this.local?.changed(path);}
   renamed(before:string,after:string){this.io.noteRenamed?.(before,after);this.local?.renamed(before,after);}
