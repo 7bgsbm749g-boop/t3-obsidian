@@ -1,8 +1,4 @@
 import {isRecord} from '../shared/values';
-/** Historical fixture allowance. Live HTTP, RPC and stream reads have no
- * plugin-imposed response-size ceiling. */
-export const T3_RESPONSE_MAX_BYTES=8_000_000;
-
 export class T3ResponseTooLargeError extends Error {
   readonly name='T3ResponseTooLargeError';
   readonly kind='response_too_large';

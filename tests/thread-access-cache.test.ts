@@ -1,25 +1,18 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createServer} from 'node:http';
-import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {T3HttpError,ThreadAccessCache} from '../src/conversations/thread-access-cache';
-import {requestJson} from './fixtures/baseline-native/desktop';
+import {jsonHttp} from '../src/connection/direct';
 import {interruptStoppedResponse} from '../src/responses/response-stop';
 
 const rejected=()=>new T3HttpError(401,'T3 API returned HTTP 401.');
 const path='/api/orchestration/threads/test?turnLimit=20';
 const defer=<T>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return {promise,resolve};};
 
-test('loopback HTTP errors retain their status without exposing the rejected response',async()=>{
-  const server=createServer((_request,response)=>{response.writeHead(401);response.end('PRIVATE_RESPONSE');});
-  server.listen(0,'127.0.0.1');await once(server,'listening');
-  try{
-    const address=server.address() as {port:number};
-    await assert.rejects(requestJson(`http://127.0.0.1:${address.port}`,'PRIVATE_TOKEN',path),error=>{
-      assert.ok(error instanceof T3HttpError);assert.equal(error.status,401);assert.doesNotMatch(String(error),/PRIVATE_RESPONSE|PRIVATE_TOKEN/);return true;
-    });
-  }finally{server.closeAllConnections();server.close();await once(server,'close');}
+test('HTTP errors retain their status without exposing the rejected response',async()=>{
+  for(const status of [401,403,500])await assert.rejects(jsonHttp('https://test'+path,{headers:{Authorization:'Bearer PRIVATE_TOKEN'}},async()=>new Response('PRIVATE_RESPONSE',{status})),error=>{
+    assert.ok(error instanceof T3HttpError);assert.equal(error.status,status);assert.doesNotMatch(String(error),/PRIVATE_RESPONSE|PRIVATE_TOKEN/);return true;
+  });
 });
 
 test('concurrent rejected reads share one immediate refresh before the three-minute TTL',async()=>{
@@ -49,14 +42,14 @@ test('a late rejection from the old credential cannot revoke the replacement',as
 });
 
 for(const slow of [false,true])test(`stopping a borrowed response ${slow?'after a slow acknowledgement':'successfully'} keeps every other reader authorized`,async()=>{
-  let closes=0,creates=0,canonicalReads=0,ack!:()=>void;const commands:any[]=[],releases:string[]=[];
+  let closes=0,creates=0,canonicalReads=0,ack!:()=>void;const commands:any[]=[];
   const cache=new ThreadAccessCache(async()=>{
     creates++;return {origin:'https://test',api:async(_path,payload)=>{
       if(payload){commands.push(payload);if(slow)return new Promise<void>(resolve=>{ack=resolve;});return {};}
       assert.equal(closes,0,'the shared session is still valid');
       if(_path.startsWith('/api/orchestration/threads/stopped-thread?')){canonicalReads++;return {thread:{id:'stopped-thread',projectId:'project',messages:[],activities:[],latestTurn:{turnId:'turn',state:'running'},session:{status:'running',activeTurnId:'turn'}}};}
       return {progress:'Other response still streams'};
-    },close:()=>{closes++;},trace:(event,reason)=>{if(event==='borrow-released')releases.push(reason!);}};
+    },close:()=>{closes++;}};
   });
   try{
     const work=interruptStoppedResponse(()=>cache.get('env'),randomUUID(),'stopped-thread','turn',5);
@@ -64,21 +57,21 @@ for(const slow of [false,true])test(`stopping a borrowed response ${slow?'after 
     await work;
     assert.equal(canonicalReads,1);assert.equal(commands.length,1);assert.equal(commands[0].type,'thread.turn.interrupt');assert.equal(commands[0].turnId,'turn');
     assert.deepEqual(await (await cache.get('env')).api(path),{progress:'Other response still streams'});
-    assert.equal(creates,1);assert.equal(closes,0);assert.deepEqual(releases,['stop-complete']);
+    assert.equal(creates,1);assert.equal(closes,0);
   }finally{await cache.dispose();assert.equal(closes,1);}
 });
 
 test('a borrowed Stop checks the completed original turn without interrupting a newer run or closing shared access',async()=>{
-  let closes=0,canonicalReads=0;const commands:any[]=[],releases:string[]=[];
+  let closes=0,canonicalReads=0;const commands:any[]=[];
   const cache=new ThreadAccessCache(async()=>({origin:'https://test',api:async(readPath,payload)=>{
     if(payload){commands.push(payload);return {};}
     assert.equal(closes,0);
     if(readPath.startsWith('/api/orchestration/threads/stopped-thread?')){canonicalReads++;return {thread:{id:'stopped-thread',projectId:'project',messages:[],activities:[],latestTurn:{turnId:'newer-turn',state:'running'},session:{status:'running',activeTurnId:'newer-turn'},checkpoints:[{turnId:'completed-turn',status:'ready',checkpointRef:'refs/t3/checkpoints/stopped-thread/turn/1',completedAt:'2026-10-10T00:00:00Z'}]}};}
     return {progress:'Other response still streams'};
-  },close:()=>{closes++;},trace:(event,reason)=>{if(event==='borrow-released')releases.push(reason!);}}));
+  },close:()=>{closes++;}}));
   try{
     await interruptStoppedResponse(()=>cache.get('env'),randomUUID(),'stopped-thread','completed-turn',1000);
-    assert.equal(canonicalReads,1);assert.equal(commands.length,0);assert.equal(closes,0);assert.deepEqual(releases,['stop-complete']);
+    assert.equal(canonicalReads,1);assert.equal(commands.length,0);assert.equal(closes,0);
     assert.deepEqual(await (await cache.get('env')).api(path),{progress:'Other response still streams'});
   }finally{await cache.dispose();assert.equal(closes,1);}
 });

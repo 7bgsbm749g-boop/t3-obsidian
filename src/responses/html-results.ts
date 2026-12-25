@@ -1,8 +1,6 @@
 import {hasControlCharacters,replaceControlCharacters,isRecord as record,parseJson} from '../shared/values';
 import {contentHash} from './completion';
 import type {InlineActivity} from '../conversations/inline-thread';
-import {unified} from 'unified';
-import remarkParse from 'remark-parse';
 
 /** Wire compatibility with T3's html_render result, not arbitrary response HTML. */
 export interface HtmlRenderReference {attachmentId:string;title:string;height:number;heights?:Array<[number,number]>}
@@ -80,18 +78,4 @@ export function htmlResultFrameHeight(reference:HtmlRenderReference,width:number
   if(!rows?.length)return htmlResultHeight(reference.height);
   const measured=(width:number)=>{const above=rows.findIndex(row=>row[0]>=width),high=above<0?rows.length-1:above,low=rows[high][0]===width?high:Math.max(0,high-1);return Math.max(rows[low][1],rows[high][1]);};
   return htmlResultHeight(measured(width));
-}
-
-/** Source-mode references stay ordinary Markdown. Live Preview replaces only
- * complete, top-level, generated fences, never examples in another fence. */
-export function htmlResultBlocks(document:string):Array<{from:number;to:number;reference:HtmlResultReference}> {
-  const result:Array<{from:number;to:number;reference:HtmlResultReference}>=[];
-  if(!document.includes('```'+HTML_RESULT_LANGUAGE))return result;
-  for(const node of unified().use(remarkParse).parse(document).children){
-    if(node.type!=='code'||node.lang!==HTML_RESULT_LANGUAGE||node.meta)continue;
-    const from=node.position?.start.offset,to=node.position?.end.offset;
-    if(from===undefined||to===undefined||!/^ {0,3}```t3-html\r?\n/.test(document.slice(from,to))||!/^```\s*$/.test(document.slice(from,to).split('\n').at(-1)??''))continue;
-    const reference=parseHtmlResult(node.value);if(reference)result.push({from,to,reference});
-  }
-  return result;
 }

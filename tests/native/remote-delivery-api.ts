@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {readFile,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {execFile} from 'node:child_process';
-import {T3_RESPONSE_MAX_BYTES} from '../../src/connection/t3-response-limits';
 import {environmentApi} from '../../src/connection/direct';
 import {connectT3Rpc,T3RpcError} from '../../src/connection/t3-rpc';
 import {connectVaultRemote} from '../../src/connection/vault-connection';
@@ -11,7 +10,7 @@ import {identityPathForSettings} from '../../src/app/vault-identity';
 import {requireEvidenceDirectory} from '../../scripts/evidence-paths.mjs';
 
 const officialCli=(args:string[])=>new Promise<string>((resolve,reject)=>{
-  execFile('/home/ubuntu/.local/bin/t3',args,{shell:false,windowsHide:true,timeout:45_000,maxBuffer:T3_RESPONSE_MAX_BYTES,encoding:'utf8'},(error,stdout)=>error?reject(Error('The official T3 test command failed; credential output withheld.')):resolve(stdout));
+  execFile('/home/ubuntu/.local/bin/t3',args,{shell:false,windowsHide:true,timeout:45_000,maxBuffer:8_000_000,encoding:'utf8'},(error,stdout)=>error?reject(Error('The official T3 test command failed; credential output withheld.')):resolve(stdout));
 });
 
 async function main(){

@@ -23,8 +23,3 @@ export interface TurnStartCommand<M=OutgoingMessage> {
   type:'thread.turn.start';commandId:string;threadId:string;message:M;createdAt:string;
   modelSelection?:import('../conversations/model-defaults').ModelSelection;runtimeMode?:string;interactionMode?:string;
 }
-export interface StartRequest {
-  action?:string;requestId:string;project:string;title:string;prompt:string;threadId?:string;
-  attachments?:OutgoingAttachment[];context?:OutgoingContext;
-}
-export type DesktopOperation={action:'projects'|'capabilities'|'no-project'}|{action:'threads';project:string}|{action:'read';threadId:string}|(StartRequest&{action:'start'});
