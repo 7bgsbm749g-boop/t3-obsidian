@@ -78,11 +78,6 @@ test('the size failure is visible only on its response and retained text survive
  h.manager.stream({request:failed.request,messageId:failed.request.messageId,sequence:10,body,phase:'complete',completionVerified:true});assert.equal(h.visible().includes(RESPONSE_SIZE_FAILURE),false);assert.ok(h.visible().includes(body));h.manager.dispose();
 });
 
-async function adopted(h:ReturnType<typeof fixture>,pane=0){
-  for(let i=0;i<50&&h.manager.view(h.views[pane] as any)?.conflictRecord();i++)await new Promise(resolve=>setTimeout(resolve,1));
-  assert.equal(h.manager.view(h.views[pane] as any)?.conflictRecord(),undefined);
-}
-
 test('a conflicting pane keeps current typing instead of replacing it with fresh disk text',async()=>{
   const h=fixture();await start(h);h.edit(h.visible().replace('Before','Local edit'));
   const saved=before.replace('Before','Saved edit');h.disk(saved);

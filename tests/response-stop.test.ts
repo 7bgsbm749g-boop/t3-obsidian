@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {interruptStoppedResponse,stopResponseEdit,stoppedResponseBody} from '../src/responses/response-stop';
-import {initialRegion,replaceRegion} from '../src/conversations/inline-thread';
+import {initialRegion,regionBody} from '../src/conversations/inline-thread';
 import {normalizeV2Snapshot} from '../src/connection/orchestration-v2';
 import {handoffProjection,handoffSource,handoffRun,interruptedHandoffItem} from './fixtures/worktree-handoff';
 
@@ -46,8 +46,8 @@ test('Stop freezes a Moving to worktree header and removes its spinner',()=>{
 test('stop cleanup preserves the displayed transcript and status/tag examples inside code',()=>{
   const id=randomUUID(),initial=initialRegion(id);
   const body='> [!t3-steering] You\n> Continue\n\n**Named thread · Reconnecting** <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>\n\n> Partial answer\n\n```text\n**T3 · Working**\n<!-- t3-inline:start:'+id+' -->\n<!-- t3-inline:end:'+id+' -->\n```';
-  const update=replaceRegion(initial.text,id,initial.bodyHash,body)!;
-  const document='Before\n'+initial.text.slice(0,update.from)+update.text+initial.text.slice(update.to)+'After';
+  const found=regionBody(initial.text,id)!;
+  const document='Before\n'+initial.text.slice(0,found.from)+body+initial.text.slice(found.to)+'After';
   const change=stopResponseEdit(document,id)!;assert.ok(change);
   const after=document.slice(0,change.from)+change.text+document.slice(change.to);
   assert.match(after,/Before[\s\S]*Continue[\s\S]*Partial answer[\s\S]*After/);

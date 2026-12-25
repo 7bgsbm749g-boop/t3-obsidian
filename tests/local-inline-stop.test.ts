@@ -4,14 +4,14 @@ import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
 import {randomUUID} from 'node:crypto';
-import {initialRegion,replaceRegion} from '../src/conversations/inline-thread';
+import {initialRegion,regionBody} from '../src/conversations/inline-thread';
 
 async function harness(){
   const result=await build({stdin:{contents:"export {InlineChatManager} from './src/conversations/inline-chat'; export {nativeResponses} from './src/responses/native-response-manager';",resolveDir:process.cwd(),sourcefile:'local-stop-harness.ts'},bundle:true,platform:'node',format:'cjs',write:false});
   const module={exports:{} as any},realRequire=createRequire(import.meta.url);
   runInNewContext(result.outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Notice:class{}}:realRequire(id),console,setTimeout,clearTimeout,TextEncoder,Uint8Array});
-  const id=randomUUID(),initial=initialRegion(id),change=replaceRegion(initial.text,id,initial.bodyHash,'**T3 · Working** <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>\n\n> Partial answer edited in the note.')!;
-  let value='Before'+initial.text.slice(0,change.from)+change.text+initial.text.slice(change.to)+'After',saved:any[]=[];
+  const id=randomUUID(),initial=initialRegion(id),found=regionBody(initial.text,id)!;
+  let value='Before'+initial.text.slice(0,found.from)+'**T3 · Working** <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>\n\n> Partial answer edited in the note.'+initial.text.slice(found.to)+'After',saved:any[]=[];
   const editor={getValue:()=>value,offsetToPos:(offset:number)=>offset,replaceRange:(text:string,from:number,to:number)=>{value=value.slice(0,from)+text+value.slice(to);}};
   const info:any={file:{path:'Note.md'},editor};
   const local=new Map<string,unknown>();const app={loadLocalStorage:(key:string)=>key==='jobs'?saved:local.get(key),saveLocalStorage:(key:string,jobs:any[])=>{if(key==='jobs')saved=JSON.parse(JSON.stringify(jobs));else local.set(key,structuredClone(jobs));},workspace:{getLeavesOfType:()=>[{view:info}]},vault:{getFileByPath:()=>info.file}};

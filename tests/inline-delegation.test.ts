@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {applyThreadItem,inlineBindingCheckpoint,restoreInlineBindings,renderInlineTurn,activeInlineIds,initialRegion,replaceRegion,type InlineThreadState} from '../src/conversations/inline-thread';
+import {applyThreadItem,inlineBindingCheckpoint,restoreInlineBindings,renderInlineTurn,activeInlineIds,initialRegion,regionBody,type InlineThreadState} from '../src/conversations/inline-thread';
 import {normalizeV2Snapshot,normalizeV2StreamItem} from '../src/connection/orchestration-v2';
 import {delegatedTurnIds,delegatedWork} from '../src/conversations/inline-delegation';
 import {followInlineQuestions,inlineQuestionPhase} from '../src/interaction/inline-questions';
@@ -18,7 +18,7 @@ test('a completed parent stays live while waking children run and renders an act
  assert.equal(phase,'running');assert.equal(finalResponseKey(state,'source'),undefined);
  const body=renderInlineTurn(state,'source','thread',phase,'collapse');
  assert.match(body,/Research · Waiting for subagents/);assert.match(body,/Waiting for 1 subagent</);assert.match(body,/\[!t3-progress\]\+/);assert.doesNotMatch(body,/· Worked for/);
- const id='a0000000-0000-4000-8000-000000000000',region=initialRegion(id),edit=replaceRegion(region.text,id,region.bodyHash,body)!,document=region.text.slice(0,edit.from)+edit.text+region.text.slice(edit.to);
+ const id='a0000000-0000-4000-8000-000000000000',region=initialRegion(id),found=regionBody(region.text,id)!,document=region.text.slice(0,found.from)+body+region.text.slice(found.to);
  assert.deepEqual(activeInlineIds(document),[id]);
 });
 

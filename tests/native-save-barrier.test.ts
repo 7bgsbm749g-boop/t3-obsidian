@@ -104,7 +104,7 @@ test('a blocked final save can confirm a previously captured own autosave and ke
   const older=before.replace('Ordinary text','Ordinary text a'),local=before.replace('Ordinary text','Ordinary text ab');
   h.edit(h.visible().replace('Ordinary text','Ordinary text a'));h.view.requestSave();const native=h.panes[0].fire();
   h.edit(h.visible().replace('Ordinary text a','Ordinary text ab'));
-  adapter.preserveConflict({base:before,local,incoming:older,reason:'Generated and ordinary edits overlap or touch. Both versions are preserved.'});
+  adapter['block']({base:before,local,incoming:older,reason:'Generated and ordinary edits overlap or touch. Both versions are preserved.'});
   assert.throws(()=>adapter.saved(),/overlap/);assert.equal(adapter.recoveryDocument(),local);await native;
   const release=await adapter.beginFinalSave();assert.equal(adapter.conflictRecord(),undefined);assert.equal(adapter.saved(),local);
   release();adapter.dispose();
@@ -113,7 +113,7 @@ test('a blocked final save can confirm a previously captured own autosave and ke
 test('a quiet blocked retry reads fresh disk and clears an obsolete conflict without a write',async()=>{
   const h=nativeFixture(),adapter=new NativeResponseView(h.view,before,()=>{},async()=>h.disk());adapter.setResponses([{id,body}]);
   const local=before.replace('Ordinary text','Local ordinary text');h.edit(h.visible().replace('Ordinary text','Local ordinary text'));
-  adapter.preserveConflict({base:before,local,incoming:before.replace('Ordinary text','Competing text'),reason:'Generated and ordinary edits overlap or touch. Both versions are preserved.'});
+  adapter['block']({base:before,local,incoming:before.replace('Ordinary text','Competing text'),reason:'Generated and ordinary edits overlap or touch. Both versions are preserved.'});
   h.setDisk(local);const release=await adapter.beginFinalSave();
   assert.equal(adapter.conflictRecord(),undefined);assert.equal(adapter.saved(),local);assert.deepEqual(h.writes,[]);release();adapter.dispose();
 });

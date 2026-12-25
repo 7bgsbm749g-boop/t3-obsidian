@@ -2,7 +2,9 @@ import {responseActivityRow} from '../src/responses/response-activity';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {contentHash} from '../src/responses/completion';
-import {activeInlineIds,applyThreadItem,endInsertionOffset,failedInlineIds,finalizeRegion,initialRegion,insertionOffset,inlineSteeringTarget,selectionOverlapsInlineResponse,regionBody,renderInlineTurn,replaceRegion,selectionAnchor,turnForMessage,turnPhase} from '../src/conversations/inline-thread';
+import {activeInlineIds,applyThreadItem,endInsertionOffset,failedInlineIds,finalizeRegion,initialRegion,insertionOffset,inlineSteeringTarget,selectionOverlapsInlineResponse,regionBody,renderInlineTurn,selectionAnchor,turnForMessage,turnPhase} from '../src/conversations/inline-thread';
+
+function withBody(document:string,id:string,body:string){const found=regionBody(document,id)!;return document.slice(0,found.from)+body+document.slice(found.to);}
 
 test('async-answer replay requires message-mode resolution and exact timestamp, and refuses competing starts',()=>{
  const at='2026-10-03T14:40:50Z';
@@ -38,8 +40,7 @@ test('a failed turn shows its T3 reason and remains identifiable for recovery',(
   const body=renderInlineTurn(state,'turn','thread','error');
   assert.match(body,/Codex usage limit reached\. Reset in 2h/);
   assert.match(body,/send-to-t3-provider-error/);
-  const change=replaceRegion(region.text,id,region.bodyHash,body)!;
-  const document=region.text.slice(0,change.from)+change.text+region.text.slice(change.to);
+  const document=withBody(region.text,id,body);
   assert.deepEqual(failedInlineIds(document),[id]);
 });
 
@@ -59,27 +60,25 @@ test('end-of-note insertion rejects an unclosed Markdown fence',()=>{
 });
 
 test('inline markers permit edits outside the response but stop on edits inside it',()=>{
-  const id='abc',region=initialRegion(id);let document='Source\n'+region.text+'After';
-  const edit=replaceRegion(document,id,region.bodyHash,'First paragraph');assert.ok(edit);
-  document=document.slice(0,edit.from)+edit.text+document.slice(edit.to);
+  const id='abc',hash=contentHash('First paragraph');let document=withBody('Source\n'+initialRegion(id).text+'After',id,'First paragraph');
   assert.equal(regionBody(document,id)?.body,'First paragraph');
   document='User addition\n'+document;
-  assert.ok(replaceRegion(document,id,edit.hash,'Next paragraph'));
+  assert.ok(finalizeRegion(document,id,hash,'Next paragraph'));
   document=document.replace('First paragraph','User edited the response');
-  assert.equal(replaceRegion(document,id,edit.hash,'overwrite'),null);
+  assert.equal(finalizeRegion(document,id,hash,'overwrite'),null);
   assert.equal(regionBody(document.replace('<!-- t3-inline:end:abc -->',''),id),null);
 });
 
 test('completed response removes only its guarded markers and preserves surrounding note text',()=>{
   const id='finished',region=initialRegion(id),source='User paragraph\n'+region.text+'Next user paragraph';
-  const progress=replaceRegion(source,id,region.bodyHash,'**T3 · Working**\n\n> Progress.\n');assert.ok(progress);
-  const document='Earlier user edit\n'+source.slice(0,progress.from)+progress.text+source.slice(progress.to);
+  const progress='**T3 · Working**\n\n> Progress.\n',hash=contentHash(progress);
+  const document='Earlier user edit\n'+withBody(source,id,progress);
   const final='> First paragraph.\n>\n> Second paragraph.\n';
-  const edit=finalizeRegion(document,id,progress.hash,final);assert.ok(edit);
+  const edit=finalizeRegion(document,id,hash,final);assert.ok(edit);
   const completed=document.slice(0,edit.from)+edit.text+document.slice(edit.to);
   assert.equal(completed,'Earlier user edit\nUser paragraph\n\n\n> First paragraph.\n>\n> Second paragraph.\n\nNext user paragraph');
   assert.doesNotMatch(completed,/t3-inline:(?:start|end)/);
-  assert.equal(finalizeRegion(document.replace('Progress.','User changed this.'),id,progress.hash,final),null);
+  assert.equal(finalizeRegion(document.replace('Progress.','User changed this.'),id,hash,final),null);
   const nested=document.replace('> Progress.','> Progress.\n<!-- t3-inline:start:another -->');
   assert.equal(finalizeRegion(nested,id,contentHash(regionBody(nested,id)!.body),final),null);
 });
@@ -148,10 +147,8 @@ test('streamed numbered Markdown is marker-safe across trailing newlines',()=>{
   const state={messages:[{id:'answer',role:'assistant',turnId:'turn',text:'1. First line.\n2. Second line.\n',streaming:true}],activities:[]};
   const rendered=renderInlineTurn(state,'turn','thread');
   assert.equal(rendered,'**T3 · Working for** <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>\n\n> <span class="send-to-t3-stream-tail">1. First line.&#10;2. Second line.&#10;</span>\n\n\n'+responseActivityRow()+'\n');
-  const change=replaceRegion(source,id,region.bodyHash,rendered);assert.ok(change);
-  const updated=source.slice(0,change.from)+change.text+source.slice(change.to);
+  const updated=withBody(source,id,rendered);
   assert.equal(regionBody(updated,id)?.body,rendered);
-  assert.ok(replaceRegion(updated,id,change.hash,rendered+'\n3. Third line.'));
 });
 
 test('completed turn keeps only its final message and separates the quote from the end marker',()=>{
@@ -164,8 +161,7 @@ test('completed turn keeps only its final message and separates the quote from t
   assert.equal(renderInlineTurn(state,'turn','thread','complete'),'> Final paragraph.\n>\n> Second paragraph.\n');
   assert.doesNotMatch(renderInlineTurn(state,'turn','thread','complete'),/T3|progress|Ran command/);
   const region=initialRegion('final'),source='Question'+region.text;
-  const edit=replaceRegion(source,'final',region.bodyHash,renderInlineTurn(state,'turn','thread','complete'));assert.ok(edit);
-  const updated=source.slice(0,edit.from)+edit.text+source.slice(edit.to);
+  const updated=withBody(source,'final',renderInlineTurn(state,'turn','thread','complete'));
   assert.match(updated,/> Second paragraph\.\n\n<!-- t3-inline:end:final -->\n\n$/);
   assert.doesNotMatch(updated,/>\s*\n<!-- t3-inline:end:final -->/);
 });
@@ -254,8 +250,7 @@ test('canonical thread names label active replies and disappear on completion',(
   const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{thread:{title:'Alpha **plan** <script>',messages:[],activities:[]}}}).state;
   const progress=renderInlineTurn(state,'turn','thread');
   assert.match(progress,/Alpha \\\*\\\*plan\\\*\\\* &lt;script&gt; · Working/);assert.doesNotMatch(progress,/<script>/);
-  const change=replaceRegion(region.text,id,region.bodyHash,progress)!;
-  const document=region.text.slice(0,change.from)+change.text+region.text.slice(change.to);
+  const document=withBody(region.text,id,progress);
   assert.deepEqual(activeInlineIds(document),[id]);
   assert.equal(renderInlineTurn(state,'turn','thread','complete'),'');
   state.messages=[{id:'final',role:'assistant',text:'Final answer.',turnId:'turn',streaming:false}];

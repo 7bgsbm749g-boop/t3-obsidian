@@ -96,7 +96,7 @@ test('a partial native preparation is cancelled before later unverified bytes ca
 
 test('a final save after a view conflict keeps the ordinary edits of both versions',async()=>{
  const h=localFinalFixture(),adapter=h.manager.view(h.views[0] as any)!,local=h.before.replace('Before','Local ordinary heading'),incoming=h.before.replace('After','Incoming ordinary tail');
- adapter.preserveConflict({base:h.before,local,incoming,reason:'Synthetic completion conflict'});h.setDisk(incoming);
+ adapter['block']({base:h.before,local,incoming,reason:'Synthetic completion conflict'});h.setDisk(incoming);
  for(let i=0;i<20&&adapter.conflictRecord();i++)await new Promise(resolve=>setTimeout(resolve,1));
  const candidate=(await h.io.read('Note.md'))!;assert.equal(candidate,incoming.replace('Before','Local ordinary heading'));assert.equal(adapter.conflictRecord(),undefined);assert.equal(h.saves(),0);assert.equal(h.writes(),0);assert.equal(h.disk(),incoming);
  const before=(await h.io.read('Note.md'))!,after=before.replace(responseAnchor(h.id),'> Final response');

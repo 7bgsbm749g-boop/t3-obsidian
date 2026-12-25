@@ -508,7 +508,6 @@ export class NativeResponseView {
     }catch(error){const reason=error instanceof Error?error.message:String(error);this.block({base:baseline,local,incoming:disk,reason});throw error;}
   }
   markMaterialized(id:string){if(this.localIds(this.base).has(id))this.localMaterialized.add(id);this.materialized.add(id);}
-  preserveConflict(record:NativeViewConflict){if(!this.blocked)this.block(record);}
   /** Reconcile a fresh saved revision with current ordinary typing. Conflicting
    * edits stay visible; reading disk never authorizes discarding the editor. */
   adoptSaved(saved:string,completed:readonly string[]=[]){

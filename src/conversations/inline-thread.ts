@@ -132,12 +132,6 @@ function trackedRegion(document:string,id:string):{from:number;to:number;body:st
   return to>=from?{from,to,body:document.slice(from,to)}:null;
 }
 
-export function replaceRegion(document:string,id:string,expectedHash:string,next:string):{from:number;to:number;text:string;hash:string}|null {
-  const found=regionBody(document,id);
-  if(!found||contentHash(found.body)!==expectedHash)return null;
-  return {from:found.from,to:found.to,text:next,hash:contentHash(next)};
-}
-
 /** Remove a completed reply's tracking lines with the final body in one edit. */
 export function finalizeRegion(document:string,id:string,expectedHash:string,finalBody:string):{from:number;to:number;text:string}|null {
   if(document.includes(containerStart(id))){
