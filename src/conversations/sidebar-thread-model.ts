@@ -1,10 +1,10 @@
 import {RECENT_THREAD_LIST} from '../connection/thread-list';
 import {acquireT3UnaryRpc} from '../connection/t3-rpc';
-import {delegatedWork} from './inline-delegation';
+import {delegatedWork,turnsFor} from './inline-delegation';
 import {readNewThreadDefaults} from './model-defaults';
-import {readComposerModels,type ComposerSettings} from './composer-models';
+import {readComposerModels,searchWorkspaceFiles,type ComposerSettings} from './composer-models';
 import type {OutgoingAttachment,OutgoingContext} from '../connection/send-contracts';
-import {isRecord} from '../shared/values';
+import {isRecord,optionalString,records} from '../shared/values';
 import {readInlineSnapshot,type ThreadAccess} from './thread-stream';
 import {existingThreadTurn,threadIsActive} from './thread-target';
 import type {ThreadTarget} from './thread-display';
@@ -25,7 +25,7 @@ export function subagentTarget(parent:ThreadTarget,child:InlineSubagent):Sidebar
   return {...parent,threadId:child.childThreadId,title:child.title||'Subagent',kind:'subagent',parent};
 }
 export function sidebarRunning(state:InlineThreadState){
-  const turns={...state.turns,...(state.latestTurn?{[state.latestTurn.turnId]:state.latestTurn}:{})};
+  const turns=turnsFor(state);
   const work=delegatedWork(state,[...new Set([...Object.keys(turns),...Object.values(state.subagents??{}).map(child=>child.runId)])]);
   return threadIsActive(state)||Object.values(turns).some(turn=>['running','starting','preparing','waiting'].includes(turn.state))||work.waiting||work.running;
 }
@@ -34,7 +34,7 @@ export function sidebarRunning(state:InlineThreadState){
  * response reservations, or stream registrations. */
 export class SidebarThreadTransport {
   constructor(private access:(environmentId:string)=>Promise<ThreadAccess>,private uuid:()=>string){}
-  private async use<T>(target:ThreadTarget,work:(access:ThreadAccess)=>Promise<T>):Promise<T>{const access=await this.access(target.environmentId);try{return await work(access);}finally{await access.close?.();}}
+  private async use<T>(target:{environmentId:string},work:(access:ThreadAccess)=>Promise<T>):Promise<T>{const access=await this.access(target.environmentId);try{return await work(access);}finally{await access.close?.();}}
   private async read(access:ThreadAccess,target:ThreadTarget){
     const snapshot=await readInlineSnapshot(access,target.threadId,target.projectId);
     if(snapshot.thread.archivedAt||snapshot.thread.deletedAt)throw Error('This thread is no longer available.');
@@ -52,28 +52,26 @@ export class SidebarThreadTransport {
       await access.api('/api/orchestration/dispatch',{type:'message.dispatch',commandId,threadId:target.threadId,messageId,text,attachments:options.attachments??[],createdBy:'user',creationSource:'web',...(options.context?{context:options.context}:{}),deliveryIntent:options.delivery.intent,dispatchMode:options.delivery.mode,...(options.modelSelection?{modelSelection:options.modelSelection}:{})});
     });
   }
-  async defaults(project:SidebarProject){
-    const access=await this.access(project.environmentId);try{return await readNewThreadDefaults(access.api,access.origin,{id:project.projectId,workspaceRoot:project.workspaceRoot});}finally{await access.close?.();}
-  }
+  defaults(project:SidebarProject){return this.use(project,access=>readNewThreadDefaults(access.api,access.origin,{id:project.projectId,workspaceRoot:project.workspaceRoot}));}
   async catalog(target:ThreadTarget,cwd?:string,refresh=false){return this.use(target,async access=>{
     const rpc=await acquireT3UnaryRpc(access.api,access.origin);
     try{
       return await readComposerModels(rpc,cwd,refresh);
     }finally{rpc.close();}
   });}
-  async files(target:ThreadTarget,cwd:string,query:string){return this.use(target,async access=>{const rpc=await acquireT3UnaryRpc(access.api,access.origin);try{const result=await rpc.call('projects.searchEntries',{cwd,query:query.slice(0,256),limit:100,kind:'file'});return isRecord(result)&&Array.isArray(result.entries)?result.entries.flatMap(row=>isRecord(row)&&typeof row.path==='string'?[row.path]:[]):[];}finally{rpc.close();}});}
+  files(target:ThreadTarget,cwd:string,query:string){return this.use(target,access=>searchWorkspaceFiles(access,cwd,query));}
   async configure(target:SidebarTarget,settings:ComposerSettings){
     if(target.kind==='subagent')throw Error('Subagent threads are read-only.');
     return this.use(target,async access=>{const {thread}=await this.read(access,target);for(const [field,type] of [['modelSelection','thread.model-selection.set'],['runtimeMode','thread.runtime-mode.set'],['interactionMode','thread.interaction-mode.set']] as const)if(settings[field]!==undefined&&JSON.stringify(settings[field])!==JSON.stringify(thread[field]))await access.api('/api/orchestration/dispatch',{type,commandId:this.uuid(),threadId:target.threadId,[field]:settings[field]});});
   }
   async launch(project:SidebarProject,text:string,commandId:string,threadId:string,messageId:string,options:SidebarSendOptions={}):Promise<SidebarTarget>{
-    const access=await this.access(project.environmentId);try{
-      const shell=await access.api(RECENT_THREAD_LIST);const entries:unknown[]=isRecord(shell)&&Array.isArray(shell.projects)?shell.projects:[];const found=entries.find(row=>isRecord(row)&&row.id===project.projectId);
-      if(!isRecord(found)||typeof found.id!=='string')throw Error('This project is no longer available.');
-      const defaults=await readNewThreadDefaults(access.api,access.origin,{id:found.id,workspaceRoot:typeof found.workspaceRoot==='string'?found.workspaceRoot:undefined});
-      await access.api('/api/orchestration/launch',{commandId,threadId,projectId:project.projectId,title:text.slice(0,80)||'New thread',generateTitle:true,creationSource:'web',modelSelection:options.modelSelection??defaults.modelSelection,runtimeMode:options.runtimeMode??defaults.runtimeMode,interactionMode:options.interactionMode??'default',workspaceStrategy:defaults.workspaceStrategy??{type:'root'},initialMessage:{messageId,role:'user',text,attachments:options.attachments??[],...(options.context?{context:options.context}:{})}});
+    return this.use(project,async access=>{
+      const shell=await access.api(RECENT_THREAD_LIST),found=isRecord(shell)?records(shell.projects).find(row=>row.id===project.projectId):undefined;
+      if(!found)throw Error('This project is no longer available.');
+      const defaults=await readNewThreadDefaults(access.api,access.origin,{id:project.projectId,workspaceRoot:optionalString(found.workspaceRoot)});
+      await access.api('/api/orchestration/launch',{commandId,threadId,projectId:project.projectId,title:text.slice(0,80)||'New thread',generateTitle:true,creationSource:'web',modelSelection:options.modelSelection??defaults.modelSelection,runtimeMode:options.runtimeMode??defaults.runtimeMode,interactionMode:options.interactionMode??'default',workspaceStrategy:defaults.workspaceStrategy,initialMessage:{messageId,role:'user',text,attachments:options.attachments??[],...(options.context?{context:options.context}:{})}});
       return {kind:'thread',threadId,projectId:project.projectId,environmentId:project.environmentId,title:text.slice(0,80)||'New thread'};
-    }finally{await access.close?.();}
+    });
   }
   async deleteSideChat(target:SidebarTarget){
     if(target.kind!=='side-chat')throw Error('Choose a side chat to delete.');
@@ -93,7 +91,7 @@ export class SidebarThreadTransport {
     return this.use(target,async access=>{
       const child=await this.read(access,target),parent=await this.read(access,target.parent!);
       if(sidebarRunning(parent.thread)||sidebarRunning(child.thread))throw Error('Wait for both threads to finish before bringing the side chat back.');
-      const run=Object.values({...child.thread.turns,...(child.thread.latestTurn?{[child.thread.latestTurn.turnId]:child.thread.latestTurn}:{})}).filter(turn=>turn.state==='completed').sort((a,b)=>(b.completedAt??'').localeCompare(a.completedAt??''))[0];
+      const run=Object.values(turnsFor(child.thread)).filter(turn=>turn.state==='completed').sort((a,b)=>(b.completedAt??'').localeCompare(a.completedAt??''))[0];
       if(!run)throw Error('A finished reply is required to bring this chat back.');
       await access.api('/api/orchestration/dispatch',{type:'thread.merge_back',commandId:this.uuid(),createdBy:'user',creationSource:'web',sourceThreadId:target.threadId,targetThreadId:target.parent!.threadId,sourcePoint:{type:'run',runId:run.turnId}});
     });

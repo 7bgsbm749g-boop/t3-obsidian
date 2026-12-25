@@ -1,4 +1,5 @@
 import {isRecord,records} from '../shared/values';
+import {acquireT3UnaryRpc,type T3Api} from '../connection/t3-rpc';
 import type {ModelSelection,RuntimeMode} from './model-defaults';
 export interface ComposerOption {id:string;label:string;type:'select'|'boolean';role?:string;currentValue?:string|boolean;options:{id:string;label:string;isDefault?:boolean}[]}
 export interface ComposerModel {selection:ModelSelection;label:string;provider:string;driver?:string;isLegacy?:boolean;isFavorite?:boolean;disabled?:boolean;options:ComposerOption[];runtimeModes:RuntimeMode[];plan:boolean;commands:{name:string;description?:string}[];skills:{name:string;path:string;description?:string;displayName?:string;scope?:string}[]}
@@ -12,6 +13,10 @@ export async function readComposerModels(rpc:{call(method:string,input:Record<st
   try{await rpc.call('server.refreshProviders',{modelCatalogOnly:true});config=await rpc.call('server.getConfig',{});}catch{/* Keep the last server catalog, as T3 does when its background refresh fails. */}
  }
  return composerModels(config,cwd);
+}
+export async function searchWorkspaceFiles(access:{api:T3Api;origin:string},cwd:string,query:string):Promise<string[]>{
+ const rpc=await acquireT3UnaryRpc(access.api,access.origin);
+ try{const result=await rpc.call('projects.searchEntries',{cwd,query:query.slice(0,256),limit:100,kind:'file'});return isRecord(result)?records(result.entries).flatMap(row=>typeof row.path==='string'?[row.path]:[]):[];}finally{rpc.close();}
 }
 /** Only server-advertised model capabilities become controls. No invented
  * effort values, provider IDs, skills, or permission modes. The T3-only usage
@@ -31,9 +36,11 @@ export function composerModels(config:unknown,cwd?:string):ComposerModel[]{
   });
  });
 }
+export const composerModel=(models:ComposerModel[],selection?:ModelSelection)=>models.find(model=>model.selection.instanceId===selection?.instanceId&&model.selection.model===selection?.model);
+export const isReasoning=(option:ComposerOption)=>option.role==='reasoning'||/effort|reasoning|thought/i.test(option.id);
 export function composerModelLabel(selection:ModelSelection|undefined,models:ComposerModel[]):string {
- if(!selection)return 'Choose model';const model=models.find(model=>model.selection.instanceId===selection.instanceId&&model.selection.model===selection.model);
- const reasoning=model?.options.filter(option=>option.role==='reasoning'||/effort|reasoning|thought/i.test(option.id))??[];
+ if(!selection)return 'Choose model';const model=composerModel(models,selection);
+ const reasoning=model?.options.filter(isReasoning)??[];
  const labels=reasoning.flatMap(option=>{const raw=selection.options?.find(value=>value.id===option.id)?.value;const value=(typeof raw==='string'||typeof raw==='boolean'?raw:undefined)??option.currentValue??option.options.find(choice=>choice.isDefault)?.id;return value===undefined?[]:[option.options.find(choice=>choice.id===value)?.label??String(value)];});
  if(!model)for(const value of selection.options??[])if(/effort|reasoning|thought/i.test(value.id))labels.push(String(value.value));
  return [model?.label??selection.model,...labels].join(' ');

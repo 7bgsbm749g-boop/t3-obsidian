@@ -1,5 +1,4 @@
-import {isRecord} from '../shared/values';
-import {hasControlCharacters} from '../shared/values';
+import {errorText,hasControlCharacters,isRecord} from '../shared/values';
 import {validateDestinationSection} from '../notes/destination-section';
 import {commandId} from '../connection/direct';
 import {safeNotePath,type ResponseRequest} from '../responses/response-model';
@@ -125,7 +124,7 @@ export async function tickDisplay(display:ThreadDisplay,host:DisplayHost){
         // same request ready for when the note returns; other destinations
         // still progress independently.
         try{await host.validateDestination(destination.path);}
-        catch(error){const detail=error instanceof Error?error.message:String(error);if(binding.error!==detail){binding.error=detail;await host.save();}continue;}
+        catch(error){const detail=errorText(error);if(binding.error!==detail){binding.error=detail;await host.save();}continue;}
       }
       existing??=await host.responseBindings(display);
       const attached=existing.find(b=>b.path===destination.path&&(b.messageIds.includes(message.id)||b.turnIds.includes(turnId)));
@@ -136,7 +135,7 @@ export async function tickDisplay(display:ThreadDisplay,host:DisplayHost){
       }
       if(!binding){binding={messageId:message.id,turnId,destinationId:destination.id,status:'planned',request:await host.prepareDisplay(display,destination,message)};display.bindings.push(binding);await host.save();}
       try{await host.attachDisplay(binding.request!,destination.path);binding.bindingId=binding.request!.id;binding.status='attached';delete binding.error;await host.save();}
-      catch(error){const detail=error instanceof Error?error.message:String(error);if(binding.error!==detail){binding.error=detail;await host.save();}}
+      catch(error){const detail=errorText(error);if(binding.error!==detail){binding.error=detail;await host.save();}}
     }
   }
 }

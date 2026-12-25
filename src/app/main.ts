@@ -34,7 +34,7 @@ import {readThreadList} from '../connection/wire-readers';
 import {nativeHost} from '../shared/native-host';
 import {readThreadSnapshot,type ThreadSnapshot,type NormalizedThread} from '../connection/wire-types';
 import {workspaceDocument,watchWorkspaceDocuments} from '../ui/workspace-documents';
-import {isRecord,jsonClone,parseJson} from '../shared/values';
+import {errorText as message,isRecord,jsonClone,parseJson} from '../shared/values';
 import {scheduleTimeout as setTimeout,cancelTimeout as clearTimeout} from '../shared/clock';
 import {SendPreviews} from '../responses/send-preview';
 import {savedToDisplay} from '../responses/native-response-projection';
@@ -74,7 +74,7 @@ import {installSubagentLinks} from '../responses/response-subagents';
 import {isT3MessageId} from '../connection/t3-message-id';
 import {ProjectDiscovery,type ProjectSource,type ProjectSnapshot} from '../projects/project-discovery';
 import {composerFeedback} from '../conversations/composer-feedback';
-import {readComposerSettings,composerModels} from '../conversations/composer-models';
+import {readComposerSettings,composerModels,searchWorkspaceFiles} from '../conversations/composer-models';
 import {resolveNewThreadModel} from '../conversations/model-defaults';
 import {resolveJobOptions,type ResolvedJobOptions} from '../conversations/job-options';
 import {intermediateMode,installResponsePresentation,finalAnswerFormat,type FinalAnswerFormat,type IntermediateMode} from '../responses/response-presentation';
@@ -89,7 +89,7 @@ import {attachAllImportRuns,importRuns,importBindingId,importFollowId,runImportR
 import {renderRunImportPreview} from '../conversations/run-import-preview';
 import {findRunImport,runImportReceipt} from '../conversations/run-import-receipt';
 import {openRunImport,ImportStreamsModal,openResponseCatchUp} from '../conversations/run-import-ui';
-import {noteCatchUpThreads,catchUpRuns,catchUpThreadKey,type CatchUpThread} from '../conversations/response-catch-up';
+import {noteCatchUpThreads,catchUpRuns,catchUpThreadKey,requestMessageIds,type CatchUpThread} from '../conversations/response-catch-up';
 import {type InlineThreadState} from '../conversations/inline-thread';
 import {nativeResponses} from '../responses/native-response-manager';
 import {editorStream} from '../responses/editor-stream';
@@ -1089,7 +1089,7 @@ export default class SendToT3 extends Plugin {
 
   private async displayResponseBindings(target:EventTarget){
     return responseBindingRequests(this.settings.responseBindings??{}).filter(request=>request.threadId===target.threadId&&request.projectId===target.projectId&&request.threadEnvironmentId===target.environmentId).map(request=>({
-      id:request.id,path:request.notePath,messageIds:[request.messageId,...(request.localMessageId?[request.localMessageId]:[]),...request.localSteering?.map(input=>input.messageId)??[]],
+      id:request.id,path:request.notePath,messageIds:requestMessageIds(request),
       turnIds:[...(request.importTurn?[request.importTurn.turnId]:[]),...this.deviceInline?.cachedResponse(request.id)?.record.state?.turnIds??[]]
     }));
   }
@@ -1329,11 +1329,6 @@ export default class SendToT3 extends Plugin {
     if(!environmentId)return;
     return {kind:'thread',title:file.basename,threadId:source.threadId,projectId:source.projectId,environmentId};
   }
-  private chatNote():{path:string;absolutePath?:string}|undefined {
-    const file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file??this.app.workspace.getActiveFile();
-    if(!file||file.extension.toLowerCase()!=='md')return;
-    return this.noteContext(file);
-  }
   private localVaultPath(path=''){
     const adapter=this.app.vault.adapter;if(Platform.isMobile||!(adapter instanceof FileSystemAdapter))return;
     const root=adapter.getBasePath(),separator=root.includes('\\')&&!root.includes('/')?'\\':'/';
@@ -1548,7 +1543,7 @@ export default class SendToT3 extends Plugin {
         await transport.send(running.target,text,randomId(),randomId(),{context:options?.context,delivery:{intent:'steer',mode:{type:'steer_active',targetRunId:running.edit.turnId}}});return;
       }
       const route={threadId:destination?.threadId,responseId:destination?.responseId,expectedProjectKey:destination?.projectKey,projectOverrideKey:key,newThread,jobOptions:options};
-      if(options?.providerCommand)return newThread?base.sendToNew(text,key,()=>options):base.sendChat(text,key,()=>options,undefined,destination);
+      if(options?.providerCommand)return newThread?base.sendToNew(text,key,()=>options):base.sendChat(text,key,()=>options,destination);
       if(options?.inline.enabled!==false){
         const selected=context?.canonicalAnchor?.text??selection;
         return this.sendResolvedChat(selected?'Selected text:\n'+selected+'\n\n'+text:text,this.noteContext(file),context?{...context,initialQuestion:text}:undefined,true,route);
@@ -1576,7 +1571,7 @@ export default class SendToT3 extends Plugin {
       composerActivity:()=>this.agentEdits.get(file)?.edit.activity,
       acceptedDestination:()=>{const run=this.agentEdits.get(file)?.target,previous=run&&this.previousNoteThread(file.path,run.threadId);return run&&previous?{threadId:run.threadId,projectKey:projectKey(this.projectForNoteThread(previous)),label:run.title}:undefined;},
 
-      sendChat:(text,key,resolve,_back,destination)=>send(text,key,resolve?.(),destination),
+      sendChat:(text,key,resolve,destination)=>send(text,key,resolve?.(),destination),
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
     });
     this.composerPanel=new SendComposer(this.app,host,this.localDraft());this.composerPanel.open();
@@ -1667,7 +1662,7 @@ export default class SendToT3 extends Plugin {
       draftChanged:text=>this.app.saveLocalStorage(this.chatDraftKey,text),
       beginSend:options=>this.previewSend(file.path,captured,insertion,options.inline.enabled),
       hasNewContent:destination=>selection.trim()?Promise.resolve(true):this.hasSmartContent(file,destination,captured),
-      sendChat:(text,key,resolve,_back,destination)=>send(text,key,resolve?.(),destination),
+      sendChat:(text,key,resolve,destination)=>send(text,key,resolve?.(),destination),
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
     });
   }
@@ -1709,7 +1704,7 @@ export default class SendToT3 extends Plugin {
       },
       preview:async(project,thread,run,el,child,signal)=>{
         if(!run.preview&&run.turnId)run.preview=await read(project,(access,environmentId)=>readImportPreview(access,thread.id,project.id,run,environmentId,signal),signal);
-        if(!signal.aborted)await renderRunImportPreview(this.app,run,el,child,signal,this.htmlResults);
+        await renderRunImportPreview(this.app,run,el,child,signal,this.htmlResults);
       },
       attach:(project,thread,run,follow)=>this.importRun(file.path,project,thread.id,run.messageId,follow,insertion,catalogs.get(run)),
       attachAll:async(project,thread,runs,follow)=>{
@@ -1872,11 +1867,6 @@ export default class SendToT3 extends Plugin {
       await this.send(file,project,{threadId,newThread,projectOverrideKey:overrideKey,folderPicker:Boolean(expectedProjectKey),folderLink:link,jobOptions,throwOnError:true,insertion,preparation});
     }finally{finishPreview?.();finishPreparing();}
   }
-  openChat(prompt?:string,showSelector=false){
-    const view=this.app.workspace.getActiveViewOfType(MarkdownView);
-    if(view?.file&&view.editor){if(prompt===undefined)return this.openAsk(view.file,view.editor.getSelection(),{view,editor:view.editor},showSelector);return this.openManualAction(view.file,prompt,view.editor.getSelection(),{view,editor:view.editor},showSelector);}
-    return this.openChatWithNote(this.chatNote(),prompt,view?.file&&view.editor?{view,editor:view.editor}:undefined,false,showSelector);
-  }
   private capturePaletteSource(){
     const file=this.app.workspace.getActiveFile();
     if(!file||file.extension.toLowerCase()!=='md')return;
@@ -1897,7 +1887,7 @@ export default class SendToT3 extends Plugin {
   private async openManualAction(file:TFile,prompt:string,selection:string,captured?:EditorChatContext,showSelector=false,route?:{key?:string;options?:ResolvedJobOptions;destination?:ChatDestination;newThread:boolean}){
     if(!route&&showSelector){new NoteSendDestination(this.app,this.noteComposerHost(file,selection,captured),prompt).open();return;}
     if(!prompt.trim()&&!selection.trim()){
-      return this.openNoteSend(file,showSelector,captured?.insertion);
+      return this.openNoteSend(file,false,captured?.insertion);
     }
     const active=this.app.workspace.getActiveViewOfType(MarkdownView);
     const view=captured?.view??(active?.file?.path===file.path?active:undefined);
@@ -1931,7 +1921,7 @@ export default class SendToT3 extends Plugin {
     }else if(!context&&selected)throw Error('Open the source note before sending its selection.');
     const question=selected&&prompt.trim()?`Selected text:\n${canonicalSelected}\n\n**USER ASKS:**\n${prompt}`:selected?canonicalSelected:prompt;
     if(route)return this.sendResolvedChat(route.options?.providerCommand?prompt:question,this.noteContext(file),context,true,{threadId:route.destination?.threadId,responseId:route.destination?.responseId,expectedProjectKey:route.destination?.projectKey,projectOverrideKey:route.key,newThread:route.newThread,jobOptions:route.options});
-    return await this.openChatWithNote(this.noteContext(file),question,context,true,showSelector);
+    return await this.openChatWithNote(this.noteContext(file),question,context);
   }
   private openEditorChat(selection:string,file:TFile,context:EditorChatContext,showSelector=false){
     return this.openAsk(file,selection,context,showSelector);
@@ -2068,10 +2058,7 @@ export default class SendToT3 extends Plugin {
         const target=await this.existingTarget(note?.path,destination?.projectKey??key);
         if(!target)throw Error('Choose a project to search workspace files.');
         const connection=this.connection(target.project),access=await this.inlineThreadAccess(connection.environmentId??await this.localInlineEnvironment());
-        try{const rpc=await acquireT3UnaryRpc(access.api,access.origin);try{
-          const result=await rpc.call('projects.searchEntries',{cwd:target.project.workspaceRoot,query:query.slice(0,256),limit:100,kind:'file'});
-          return isRecord(result)&&Array.isArray(result.entries)?result.entries.flatMap(row=>isRecord(row)&&typeof row.path==='string'?[row.path]:[]):[];
-        }finally{rpc.close();}}finally{await access.close?.();}
+        try{return await searchWorkspaceFiles(access,target.project.workspaceRoot,query);}finally{await access.close?.();}
       },
       getModels:async(key,destination)=>{
         const folderDraft=isNewProjectKey(key),machine=newProjectMachine(key);
@@ -2103,7 +2090,7 @@ export default class SendToT3 extends Plugin {
         return [{key:NEW_FOLDER_PROJECT,label:'New project…'},{key:noProject,label:this.noProjectLabel(noProject)},...this.vaultMachines().filter(item=>item.environmentId!==machine).map(item=>({key:noProjectKey(item.id),label:`No project · ${item.name}`})),...this.projects().filter(project=>!this.isNoProject(project)).map(project=>({key:projectKey(project),label:this.projectChoiceLabel(project)}))];
       },
       getDefaultThread:key=>!key||canonicalKey(key)===rememberedKey?remembered?.threadId:undefined,
-      getAlternativeProjectKey:key=>key??(responseId?rememberedKey??this.responseProjectKey(responseId):selectedKey),
+      getAlternativeProjectKey:()=>responseId?rememberedKey??this.responseProjectKey(responseId):selectedKey,
       getDefaultDestination:async(key,signal)=>{
         try{
           const hosted=responseId?await this.steeringDestination(responseId,signal):undefined;
@@ -2132,19 +2119,19 @@ export default class SendToT3 extends Plugin {
       },
     };
   }
-  private async openChatWithNote(note:{path:string;absolutePath?:string}|undefined,prompt?:string,inline?:EditorChatContext,answerOnly=false,showSelector=false){
+  private async openChatWithNote(note:{path:string;absolutePath?:string}|undefined,prompt:string,inline?:EditorChatContext){
     // Generated text is captured context, never a source to move. Classify it
     // before the chooser/network waits: streaming may replace its surroundings.
     if(inline?.anchor)inline=this.canonicalChatContext(inline);
-    const send=(text:string,options:{preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions})=>this.sendResolvedChat(text,note,inline,answerOnly,options);
+    const send=(text:string,options:{preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions})=>this.sendResolvedChat(text,note,inline,true,options);
     if(note&&!scopedSend(inline,prompt))this.preUploadNote(note.path,inline?.view);
     const host:ChatHost=this.withSendAvailability({...this.destinationContext(note,inline),
       beginSend:options=>this.previewSend(note?.path,inline,undefined,options.inline.enabled),
       hasNewContent:note?(destination)=>this.hasSmartContent(this.app.vault.getFileByPath(note.path)!,destination,inline):undefined,
-      sendChat:(text,key,resolve,_back,destination)=>send(text,{preparation:destination?.preparation,threadId:destination?.threadId,responseId:destination?.responseId,expectedProjectKey:destination?.projectKey,projectOverrideKey:key,jobOptions:resolve?.()}),
+      sendChat:(text,key,resolve,destination)=>send(text,{preparation:destination?.preparation,threadId:destination?.threadId,responseId:destination?.responseId,expectedProjectKey:destination?.projectKey,projectOverrideKey:key,jobOptions:resolve?.()}),
       sendToNew:(text,key,resolve)=>send(text,{newThread:true,projectOverrideKey:key??NO_PROJECT,jobOptions:resolve?.()}),
     });
-    return openChatFlow(this.app,host,prompt,showSelector);
+    return openChatFlow(host,prompt);
   }
   private commandSendSelector(view:MarkdownView|MarkdownFileInfo){
     const app=this.app as App&{hotkeyManager?:{customKeys?:Record<string,import('obsidian').Hotkey[]>;getHotkeys?:(id:string)=>import('obsidian').Hotkey[]}};
@@ -2232,7 +2219,7 @@ export default class SendToT3 extends Plugin {
 
     }
     const policy=hosted?.record.request??job!;
-    const jobOptions=resolveJobOptions({enabled:true,intermediateMode:policy.intermediateMode,keepIntermediate:policy.keepIntermediate,finalAnswerFormat:policy.finalAnswerFormat},{modelSelection:options?.jobOptions?.modelSelection,interactionMode:options?.jobOptions?.interactionMode,context:options?.jobOptions?.context});
+    const jobOptions=resolveJobOptions({enabled:true,finalAnswerFormat:policy.finalAnswerFormat},{modelSelection:options?.jobOptions?.modelSelection,interactionMode:options?.jobOptions?.interactionMode,context:options?.jobOptions?.context});
     await this.sendChat(prompt,note,{preparation:this.titlePreparation(connection,current),threadId,responseId:id,projectOverrideKey:key,jobOptions,sourceContext:context,onPrepared:(request,input)=>{
       logEvent('steering.prepared',{jobId:id,requestId:request.id,messageId:commandId(request.id,'message'),threadId,projectId});
       if(request.inlineSteering?.jobId!==id)throw Error('This response no longer owns the active turn. Reopen the chooser before sending.');
@@ -3505,7 +3492,7 @@ export default class SendToT3 extends Plugin {
     }
     const policy=target.hosted?.record.request??target.job!;
     // Keep execution choices; only display policy belongs to the running response.
-    request.jobOptions=resolveJobOptions({enabled:true,intermediateMode:policy.intermediateMode,keepIntermediate:policy.keepIntermediate,finalAnswerFormat:policy.finalAnswerFormat},{...request.jobOptions,inline:undefined});
+    request.jobOptions=resolveJobOptions({enabled:true,finalAnswerFormat:policy.finalAnswerFormat},{...request.jobOptions,inline:undefined});
     const destination={jobId:target.id,...(target.hosted?{host:target.hosted.host}:{}),notePath:path};
     const activeTurnId=thread.session?.activeTurnId??thread.latestTurn?.turnId;
     if(!activeTurnId)throw Error('The active response has no exact turn binding. Wait before sending again.');
@@ -3874,7 +3861,6 @@ function randomId():string {
   const bytes=crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;
   const hex=Buffer.from(bytes).toString('hex');return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
 }
-function message(e:unknown) {return e instanceof Error ? e.message : String(e);}
 function unsavedMessage(e:unknown){return message(e).replace(/\s*Retry the saved request(?: if sending| with its original ID)?\./g,'');}
 class ExistingThreadModal extends FuzzySuggestModal<ThreadChoice>{
   constructor(app:App,private threads:ThreadChoice[],private choose:(thread:ThreadChoice)=>Promise<void>,placeholder='Send note to an existing thread',empty='No existing threads in this linked project. Use Send to new thread.',private back?:()=>void){super(app);this.setPlaceholder(placeholder);this.emptyStateText=empty;}

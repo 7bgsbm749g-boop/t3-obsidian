@@ -1,5 +1,6 @@
-import {isRecord,jsonClone} from '../shared/values';
+import {errorText,isRecord,jsonClone} from '../shared/values';
 import {applyThreadItem,type InlineThreadState} from './inline-thread';
+import {turnsFor} from './inline-delegation';
 import {STREAM_COMMANDS,validateDisplayCommand,validateResponseReservation,displayCommand,tickDisplay,reserveThreadResponse,reservedResponseBindings,renameDisplays,renameResponseReservations,type ThreadTarget,type ThreadDisplay,type ThreadDisplayCommand,type ThreadResponseReservation,type ThreadResponseReservationCommand,type DisplayHost} from './thread-display';
 
 export type ThreadCommand=ThreadDisplayCommand|ThreadResponseReservationCommand;
@@ -61,11 +62,11 @@ export class ThreadDisplays {
     const key=this.key(target),cached=this.threads.get(key);if(!fresh&&cached&&cached.canonicalUntil>this.host.now()&&cached.state.historyComplete)return cached.state;
     const state=compactObservedThread(await this.host.displayHost.readThread(target));
     if(state.sequence!==undefined&&cached?.state.sequence!==undefined&&state.sequence<cached.state.sequence)return cached.state;
-    const merged={...state,...(state.sequence===undefined&&cached?.state.sequence!==undefined?{sequence:cached.state.sequence}:{}),turns:{...cached?.state.turns,...state.turns,...(state.latestTurn?{[state.latestTurn.turnId]:state.latestTurn}:{})}};
+    const merged={...state,...(state.sequence===undefined&&cached?.state.sequence!==undefined?{sequence:cached.state.sequence}:{}),turns:{...cached?.state.turns,...turnsFor(state)}};
     this.threads.set(key,{state:merged,sequence:cached?.sequence,canonicalUntil:this.host.now()+30_000});return merged;
   }
   private displayIO(fresh=false):DisplayHost{return {...this.host.displayHost,readThread:target=>this.read(target,fresh),responseBindings:async target=>[...reservedResponseBindings(this.state.responseReservations,target),...await this.host.displayHost.responseBindings(target)],save:()=>this.save()};}
-  tick(){if(this.ticking)return this.ticking;const work=this.run(async()=>{for(const display of this.state.displays.filter(value=>value.enabled&&!value.cancelled)){try{await tickDisplay(display,this.displayIO());if(display.error){delete display.error;await this.save();}}catch(error){const message=error instanceof Error?error.message:String(error);if(display.error!==message){display.error=message;await this.save();}}}});this.ticking=work;void work.finally(()=>{if(this.ticking===work)this.ticking=undefined;}).catch(()=>{});return work;}
+  tick(){if(this.ticking)return this.ticking;const work=this.run(async()=>{for(const display of this.state.displays.filter(value=>value.enabled&&!value.cancelled)){try{await tickDisplay(display,this.displayIO());if(display.error){delete display.error;await this.save();}}catch(error){const message=errorText(error);if(display.error!==message){display.error=message;await this.save();}}}});this.ticking=work;void work.finally(()=>{if(this.ticking===work)this.ticking=undefined;}).catch(()=>{});return work;}
   rename(before:string,after:string){return this.run(async()=>{renameDisplays(this.state.displays,before,after);renameResponseReservations(this.state.responseReservations,before,after);await this.save();});}
   private syncMonitors(){
     if(this.stopped||!this.host.watchThread)return;
