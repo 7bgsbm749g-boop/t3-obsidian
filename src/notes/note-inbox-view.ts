@@ -1,6 +1,7 @@
 import {Notice,TFile,setIcon,type App,type EventRef,type Menu,type WorkspaceLeaf} from 'obsidian';
 import {NativeInboxTree,nativeExplorerTree,type NativeExplorerTree,type NativeTreeItem} from './native-inbox-tree';
 import {NoteInboxDrag} from './note-inbox-drag';
+import {errorText} from '../shared/values';
 import {INBOX_SECTIONS,type InboxAction,type InboxNote,type InboxSection} from './note-inbox';
 
 const SHELVES=['working','snoozed','settled'] as const;
@@ -13,7 +14,7 @@ export function loadInboxViewState(value:unknown):InboxViewState {
   const raw=value as Partial<InboxViewState>|null;
   return {enabled:raw?.enabled===true,collapsed:Array.isArray(raw?.collapsed)?SHELVES.filter(section=>raw.collapsed?.includes(section)):[...SHELVES]};
 }
-export interface InboxHost {notes():InboxNote[];change(note:InboxNote,action:InboxAction):Promise<void>;state():InboxViewState;saveState(state:InboxViewState):void}
+interface InboxHost {notes():InboxNote[];change(note:InboxNote,action:InboxAction):Promise<void>;state():InboxViewState;saveState(state:InboxViewState):void}
 interface Explorer {drag:NoteInboxDrag;root:HTMLElement;tree:HTMLElement;toolbar:HTMLElement;tab:HTMLElement;restoreFiles:()=>void;view:NativeExplorerTree;button:HTMLButtonElement;projection?:NativeInboxTree;headers:Map<Shelf,HTMLElement>;spacer?:HTMLElement;frame?:number;observer:MutationObserver}
 /** The existing file explorer renders the notes and handles their interactions.
  * Only its native virtual children are filtered and grouped for this mode. */
@@ -108,7 +109,7 @@ export class NoteInboxView {
     });
   }
   private change(note:InboxNote,action:InboxAction){void this.host.change(note,action).then(()=>this.refresh()).catch(error=>this.report(error));}
-  private report(error:unknown){new Notice(error instanceof Error?error.message:String(error));}
+  private report(error:unknown){new Notice(errorText(error));}
   private menu(menu:Menu,note:InboxNote){
     menu.addSeparator();
     menu.addItem(item=>item.setTitle(note.pinned?'Unpin note':'Pin note').setIcon(note.pinned?'pin-off':'pin').onClick(()=>this.change(note,{kind:'pin',value:!note.pinned})));

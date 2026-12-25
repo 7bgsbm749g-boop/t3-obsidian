@@ -5,11 +5,11 @@ import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 
 const runtime=createRequire(import.meta.url);
-const bundled=build({entryPoints:['src/responses/image-result-view.ts'],bundle:true,write:false,format:'cjs',platform:'node',external:['obsidian']});
+const bundled=build({entryPoints:['src/responses/image-result-view.ts'],bundle:true,write:false,format:'cjs',platform:'node'});
 const reference={version:1,environmentId:'env',threadId:'thread',runId:'run',itemId:'tool',source:{kind:'file',path:'/evidence/capture.png'}};
 class Element {
  children:Element[]=[];text='';attrs:Record<string,string>={};events:Record<string,()=>void>={};
- constructor(public tag='div',public ownerDocument:any={defaultView:{URL}}){}
+ constructor(public tag='div',public ownerDocument?:any){}
  addClass(){}empty(){this.children=[];}createEl(tag:string,options:any={}){const element=new Element(tag,this.ownerDocument);element.text=options.text??'';element.attrs=options.attr??{};this.children.push(element);return element;}
  addEventListener(event:string,callback:()=>void){this.events[event]=callback;}
 }
@@ -23,7 +23,7 @@ async function fixture(get:(value:any)=>Promise<any>,invalidate:(value:any)=>Pro
  const root=new Element('div',document);let disposed=false;
  module.exports.installImageResults({}, {register:(callback:()=>void)=>cleanups.push(callback),registerMarkdownCodeBlockProcessor:(language:string,callback:any)=>{assert.equal(language,'t3-image');processor=callback;}},{get,invalidate:(value:any)=>{invalidated.push(value);return invalidate(value);},dispose:()=>{disposed=true;}});
  processor(JSON.stringify(reference),root,{addChild:(child:any)=>children.push(child)});
- return {root,children,revoked,created,modals,invalidated,unload:()=>{children.forEach(child=>child.unload());cleanups.forEach(cleanup=>cleanup());},get disposed(){return disposed;}};
+ return {root,revoked,created,modals,invalidated,unload:()=>{children.forEach(child=>child.unload());cleanups.forEach(cleanup=>cleanup());},get disposed(){return disposed;}};
 }
 const flush=()=>new Promise<void>(resolve=>setImmediate(resolve));
 test('native processor displays a tool image, opens it, and releases its modal and URL',async()=>{

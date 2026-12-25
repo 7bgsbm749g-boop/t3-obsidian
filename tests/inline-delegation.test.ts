@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {applyThreadItem,inlineBindingCheckpoint,restoreInlineBindings,renderInlineTurn,activeInlineIds,initialRegion,replaceRegion,type InlineThreadState} from '../src/conversations/inline-thread';
+import {applyThreadItem,inlineBindingCheckpoint,restoreInlineBindings,renderInlineTurn,activeInlineIds,initialRegion,regionBody,type InlineThreadState} from '../src/conversations/inline-thread';
 import {normalizeV2Snapshot,normalizeV2StreamItem} from '../src/connection/orchestration-v2';
 import {delegatedTurnIds,delegatedWork} from '../src/conversations/inline-delegation';
 import {followInlineQuestions,inlineQuestionPhase} from '../src/interaction/inline-questions';
@@ -9,7 +9,7 @@ import {finalResponseKey} from '../src/responses/final-response';
 const at='2026-10-19T01:00:00.000Z';
 const run={id:'source',ordinal:1,status:'completed',userMessageId:'prompt',requestedAt:at,completedAt:at,delegatedCompletion:{disposition:'open',delivery:null}};
 const child=(id='child')=>({id,runId:'source',origin:'app_owned',completionWake:'always',status:'running',title:id});
-function snapshot(overrides:any={}){return normalizeV2Snapshot({snapshotSequence:10,projection:{thread:{id:'thread',projectId:'project',title:'Research'},runs:[run],messages:[{id:'prompt',role:'user',runId:'source',text:'Research',streaming:false,createdAt:at},{id:'answer',role:'assistant',runId:'source',text:'Agents are running',streaming:false,createdAt:at}],turnItems:[{id:'item-answer',type:'assistant_message',messageId:'answer',runId:'source',updatedAt:at}],subagents:[child()],runtimeRequests:[],...overrides}});}
+function snapshot(overrides:any){return normalizeV2Snapshot({snapshotSequence:10,projection:{thread:{id:'thread',projectId:'project',title:'Research'},runs:[run],messages:[{id:'prompt',role:'user',runId:'source',text:'Research',streaming:false,createdAt:at},{id:'answer',role:'assistant',runId:'source',text:'Agents are running',streaming:false,createdAt:at}],turnItems:[{id:'item-answer',type:'assistant_message',messageId:'answer',runId:'source',updatedAt:at}],subagents:[child()],runtimeRequests:[],...overrides}});}
 const initial=(overrides:any={})=>applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:snapshot(overrides)}).state;
 const event=(state:InlineThreadState,sequence:number,type:string,payload:any)=>applyThreadItem(state,normalizeV2StreamItem({kind:'event',sequence,event:{type,payload}})).state;
 
@@ -18,7 +18,7 @@ test('a completed parent stays live while waking children run and renders an act
  assert.equal(phase,'running');assert.equal(finalResponseKey(state,'source'),undefined);
  const body=renderInlineTurn(state,'source','thread',phase,'collapse');
  assert.match(body,/Research · Waiting for subagents/);assert.match(body,/Waiting for 1 subagent</);assert.match(body,/\[!t3-progress\]\+/);assert.doesNotMatch(body,/· Worked for/);
- const id='a0000000-0000-4000-8000-000000000000',region=initialRegion(id),edit=replaceRegion(region.text,id,region.bodyHash,body)!,document=region.text.slice(0,edit.from)+edit.text+region.text.slice(edit.to);
+ const id='a0000000-0000-4000-8000-000000000000',region=initialRegion(id),found=regionBody(region.text,id)!,document=region.text.slice(0,found.from)+body+region.text.slice(found.to);
  assert.deepEqual(activeInlineIds(document),[id]);
 });
 

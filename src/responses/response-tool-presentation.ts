@@ -1,16 +1,17 @@
 import {markdownFlowContext} from '../notes/markdown-flow';
-import {streamBlocks} from './stream-block';
+import {finishedStreamBlocks} from './stream-block';
+import {contentHash} from './completion';
+import {escapedAt,inRanges,markdownCodeRanges} from './reply-html';
+
 type CachedPresentation={collapsed?:ToolPresentation;expanded?:ToolPresentation;characters:number};
 const presentationCache=new Map<string,CachedPresentation>();
 const maxPresentationCharacters=8_000_000;
 let presentationCharacters=0;
 const copyPresentation=(value:ToolPresentation):ToolPresentation=>({...value,groups:value.groups.map(group=>({...group}))});
-import {contentHash} from './completion';
-import {markdownCodeRanges} from './reply-html';
 
-export interface PresentedToolGroup {ref:string;canonicalFrom:number;canonicalTo:number;displayFrom:number;displayTo:number;placeholder:string}
+interface PresentedToolGroup {ref:string;canonicalFrom:number;canonicalTo:number;displayFrom:number;displayTo:number;placeholder:string}
 export interface ToolPresentation {canonical:string;display:string;groups:PresentedToolGroup[]}
-export interface CompactToolGroup {from:number;to:number;ref:string;text:string;complete:boolean}
+interface CompactToolGroup {from:number;to:number;ref:string;text:string;complete:boolean}
 interface Tag {from:number;to:number;name:string;closing:boolean;attrs:Record<string,string>;raw:string}
 const allowedTags=new Set(['details','summary','div','span','p','pre','code','strong','em','a','img','br','hr','blockquote','ul','ol','li','h1','h2','h3','h4','h5','h6']);
 const voidTags=new Set(['img','br','hr']);
@@ -64,7 +65,7 @@ function recognizedGroups(text:string,placeholder:boolean){
  let search=0,analysis='',cursor=0;
  while(search<text.length){
   const from=text.indexOf('<details',search);if(from<0)break;search=from+8;
-  let slashes=0;for(let i=from-1;i>=0&&text[i]==='\\';i--)slashes++;if(slashes%2)continue;
+  if(escapedAt(text,from))continue;
   let found=groupAt(text,from,placeholder)??groupAt(text,from,!placeholder);
   // A malformed reserved shell is still unsafe to save. Its end is unknown,
   // so it can be detected but cannot recover output by guessing a range.
@@ -78,9 +79,9 @@ function recognizedGroups(text:string,placeholder:boolean){
  // Generated groups usually start their own paragraph, including inside a
  // quote. Flow context proves these cannot be inside inline code. Unusual
  // inline examples retain the full code-span grammar.
- const flow=markdownFlowContext(analysis.replace(/</g,' ')),code=candidates.every(candidate=>flow.paragraphStarts.has(candidate.analysisFrom)||flow.code.some(([from,to])=>candidate.analysisFrom>=from&&candidate.analysisFrom<to))?flow.code:markdownCodeRanges(analysis);
+ const flow=markdownFlowContext(analysis.replace(/</g,' ')),code=candidates.every(candidate=>flow.paragraphStarts.has(candidate.analysisFrom)||inRanges(flow.code,candidate.analysisFrom))?flow.code:markdownCodeRanges(analysis);
  const excluded=[...code,...literalHtmlRanges(analysis)];
- return candidates.filter(({analysisFrom})=>!excluded.some(([start,end])=>start<=analysisFrom&&analysisFrom<end));
+ return candidates.filter(({analysisFrom})=>!inRanges(excluded,analysisFrom));
 }
 /** Only reserved generated containers outside literal Markdown/HTML count as
  * compact references. Ordinary attributes and quoted examples stay intact. */
@@ -101,9 +102,6 @@ function literalHtmlRanges(text:string){
  for(const item of stack)result.push([item.from,text.length]);return result;
 }
 
-/** Presentation only. The canonical body and final-write grant remain exact.
- * Only complete, recognized generated groups are replaced; malformed or
- * arbitrary Markdown is returned intact. Call on body updates, not keystrokes. */
 /** Find complete runs of quoted history lines before asking the flow grammar
  * for their context. A quoted line cannot close a surrounding Markdown fence.
  * Keep raw-HTML terminators for literal HTML contexts. Only runs ending at a
@@ -139,13 +137,15 @@ export function historyToolBody(body:string){
   throw Error('The retained history body changed its quote context.');
  }).join('\n');
 }
+/** Display only. Only complete generated groups are replaced; other Markdown
+ * is returned as it is. Call on body updates, not keystrokes. */
 export function presentToolGroups(canonical:string,collapseHistory=true):ToolPresentation{
  const mode=collapseHistory?'collapsed':'expanded',cached=presentationCache.get(canonical),existing=cached?.[mode];
  if(existing){presentationCache.delete(canonical);presentationCache.set(canonical,cached);return copyPresentation(existing);}
  const replacements:Array<{from:number;to:number;ref:string;placeholder:string}>=[];
  const flow=collapseHistory?toolFlowProjection(canonical):undefined;
- if(flow)for(const block of streamBlocks(flow.text)){
-  if(!block.complete||block.tracked||!block.text.startsWith('> [!t3-progress]- '))continue;
+ if(flow)for(const block of finishedStreamBlocks(flow.text)){
+  if(!block.text.startsWith('> [!t3-progress]- '))continue;
   const header=block.text.indexOf('\n');if(header<0)continue;
   const retained=flow.bodies.get(flow.originalOffset(block.from));
   const body=block.text.slice(header+1),prefix=/^(?:>[ \t]*\r?\n)*> ?/.exec(body)?.[0];if(!prefix)continue;
@@ -194,21 +194,6 @@ export function toolDisplayOffset(presentation:ToolPresentation,offset:number):{
  let shift=0;for(const group of presentation.groups){if(offset<group.displayFrom)break;if(offset<group.displayTo)return {kind:'tool',ref:group.ref,from:group.canonicalFrom,to:group.canonicalTo};shift+=(group.canonicalTo-group.canonicalFrom)-(group.displayTo-group.displayFrom);}
  return {kind:'canonical',offset:offset+shift};
 }
-/** Restore exact generated bytes while retaining ordinary edits around them.
- * Missing, duplicated, reordered or changed placeholders require conflict review. */
-export function restoreToolGroups(display:string,presentation:ToolPresentation){
- if(display===presentation.display)return presentation.canonical;
- const compact=compactToolGroups(display);
- if(compact.length!==presentation.groups.length)throw Error('The tool summary was copied, duplicated, changed or removed.');
- let cursor=0;const parts:string[]=[];
- for(let index=0;index<compact.length;index++){
-  const group=presentation.groups[index],actual=compact[index];if(actual.text!==group.placeholder)throw Error('The tool summary changed or was removed.');
-  parts.push(display.slice(cursor,actual.from),presentation.canonical.slice(group.canonicalFrom,group.canonicalTo));cursor=actual.to;
- }
- parts.push(display.slice(cursor));
- return parts.join('');
-}
-
 /** Conflict review only. An intact identity/order can recover the old exact
  * bytes even when its protected summary changed. Preserve the raw attempt
  * separately; an unknown, duplicated or reordered identity has no safe result. */
@@ -226,29 +211,24 @@ export function recoverToolGroups(display:string,presentation:ToolPresentation){
 
 /** Inject the existing sanitized Markdown renderer. Details are fetched and
  * rendered only when a group is expanded; cancelled/detached views stay inert. */
-export function mountToolGroups(root:HTMLElement,resolve:(ref:string)=>string|undefined|Promise<string|undefined>,render:(canonical:string,target:HTMLElement)=>void|Promise<void>,failure?:(error:unknown)=>void){
- let disposed=false;const cleanups:Array<()=>void>=[];
- const selector='details[data-t3-tool-ref]',nodes=Array.from(root.querySelectorAll<HTMLDetailsElement>(selector));
- if(root.matches?.(selector))nodes.unshift(root as HTMLDetailsElement);
- for(const details of nodes){
-  let pending=false,loadedRef:string|undefined;
-  const alive=(ref:string)=>!disposed&&root.contains(details)&&details.isConnected&&details.getAttribute('data-t3-tool-ref')===ref;
-  const toggle=async()=>{
-   const ref=details.getAttribute('data-t3-tool-ref')??'',history=details.getAttribute('class')==='send-to-t3-response-history';
-   if(!details.open||pending||loadedRef===ref||!alive(ref))return;pending=true;
-   try{
-    const original=await resolve(ref);if(!alive(ref)||!details.open)return;if(!original||contentHash(original)!==ref||!history&&(!groupAt(original,0)||groupAt(original,0)!.to!==original.length))throw Error('The retained tool details are unavailable.');
-    const temporary=root.ownerDocument.win.createDiv();await render(history?historyToolBody(original):original,temporary);if(!alive(ref)||!details.open)return;
-    const content=history?temporary:temporary.querySelector('.send-to-t3-tool-group-content'),target=details.querySelector('.send-to-t3-tool-group-content');if(!content||!target)throw Error('Cannot render the retained tool details.');
-    target.replaceChildren(...Array.from(content.childNodes));loadedRef=ref;
-   }catch(error){if(alive(ref))failure?.(error);}finally{pending=false;if(alive(details.getAttribute('data-t3-tool-ref')??'')&&details.open&&ref!==details.getAttribute('data-t3-tool-ref'))void toggle();}
-  };
-  // Retained open nodes do not emit toggle when their canonical content changes.
-  // Reload that exact new reference, rejecting any pending result for the old one.
-  const Observer=root.ownerDocument.defaultView?.MutationObserver;
-  if(Observer){const observer=new Observer(()=>{void toggle();});observer.observe(details,{attributes:true,attributeFilter:['data-t3-tool-ref']});cleanups.push(()=>observer.disconnect());}
-  const onToggle=()=>{void toggle().catch(error=>failure?.(error));};
-  details.addEventListener('toggle',onToggle);cleanups.push(()=>details.removeEventListener('toggle',onToggle));if(details.open)onToggle();
- }
- return ()=>{disposed=true;for(const cleanup of cleanups)cleanup();};
+export function mountToolGroups(details:HTMLDetailsElement,resolve:(ref:string)=>string|undefined|Promise<string|undefined>,render:(canonical:string,target:HTMLElement)=>void|Promise<void>,failure?:(error:unknown)=>void){
+ let disposed=false,pending=false,loadedRef:string|undefined;
+ const alive=(ref:string)=>!disposed&&details.isConnected&&details.getAttribute('data-t3-tool-ref')===ref;
+ const toggle=async()=>{
+  const ref=details.getAttribute('data-t3-tool-ref')??'',history=details.getAttribute('class')==='send-to-t3-response-history';
+  if(!details.open||pending||loadedRef===ref||!alive(ref))return;pending=true;
+  try{
+   const original=await resolve(ref);if(!alive(ref)||!details.open)return;if(!original||contentHash(original)!==ref||!history&&groupAt(original,0)?.to!==original.length)throw Error('The retained tool details are unavailable.');
+   const temporary=details.ownerDocument.win.createDiv();await render(history?historyToolBody(original):original,temporary);if(!alive(ref)||!details.open)return;
+   const content=history?temporary:temporary.querySelector('.send-to-t3-tool-group-content'),target=details.querySelector('.send-to-t3-tool-group-content');if(!content||!target)throw Error('Cannot render the retained tool details.');
+   target.replaceChildren(...Array.from(content.childNodes));loadedRef=ref;
+  }catch(error){if(alive(ref))failure?.(error);}finally{pending=false;if(alive(details.getAttribute('data-t3-tool-ref')??'')&&details.open&&ref!==details.getAttribute('data-t3-tool-ref'))void toggle();}
+ };
+ const onToggle=()=>{void toggle();};
+ // Retained open nodes do not emit toggle when their canonical content changes.
+ // Reload that exact new reference, rejecting any pending result for the old one.
+ const Observer=details.ownerDocument.defaultView?.MutationObserver,observer=Observer&&new Observer(onToggle);
+ observer?.observe(details,{attributes:true,attributeFilter:['data-t3-tool-ref']});
+ details.addEventListener('toggle',onToggle);if(details.open)onToggle();
+ return ()=>{disposed=true;observer?.disconnect();details.removeEventListener('toggle',onToggle);};
 }

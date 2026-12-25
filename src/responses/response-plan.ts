@@ -1,10 +1,9 @@
 import {micromark} from 'micromark';
-
-const html=(text:string)=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+import {escapeHtml as html} from '../shared/values';
 
 /** Public provider plans are artifacts, distinct from mutable todo steps.
  * Keep the complete Markdown in saved responses; disclosure is display only. */
-export function renderProposedPlan(id:string,payload:{markdown?:string;text?:string;streaming?:boolean;status?:string}):string {
+export function renderProposedPlan(id:string,payload:{markdown?:string;text?:string;streaming?:boolean}):string {
   const markdown=payload.markdown??payload.text??'';
   if(!markdown.trim())return '';
   const title=markdown.match(/^\s{0,3}#{1,6}\s+(.+)$/m)?.[1]?.trim()||'Proposed plan';

@@ -1,4 +1,5 @@
 import type {FolderLink} from '../projects/folder-link';
+import {same} from '../storage/shared-settings';
 
 /** A vault location is independent of any T3 project or thread workspace. */
 export interface VaultHost {connectionId:string;environmentId?:string;workspaceRoot:string}
@@ -17,6 +18,5 @@ export function vaultHost(settings:{vaultHost?:VaultHost;folderLinks:FolderLink[
 
 /** The machine and its path form one choice; concurrent edits cannot mix them. */
 export function mergeVaultHost(baseline:VaultHost|undefined,disk:VaultHost|undefined,intended:VaultHost|undefined):VaultHost|undefined {
-  const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
   return same(baseline,intended)?disk:same(baseline,disk)||same(disk,intended)?intended:disk;
 }

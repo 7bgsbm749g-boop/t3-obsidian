@@ -10,15 +10,16 @@ import {applyThreadItem,initialRegion,regionBody} from '../src/conversations/inl
 import {installPaletteChat} from '../src/conversations/palette-chat';
 import {loadSmartSend} from '../src/notes/smart-send';
 import {sendDirect} from '../src/connection/direct';
+import {resolveJobOptions} from '../src/conversations/job-options';
 
-const require=createRequire(import.meta.url);
-const compiled=build({stdin:{contents:"export {default} from './src/app/main'; export {RequestDeliveryError} from './src/app/bridge'; export {nativeResponses} from './src/responses/native-response-manager'; export {InlineChatManager} from './src/conversations/inline-chat';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',external:['obsidian'],write:false});
+const require=createRequire(import.meta.url),jobOptions=resolveJobOptions({enabled:true});
+const compiled=build({stdin:{contents:"export {default} from './src/app/main'; export {RequestDeliveryError} from './src/app/bridge'; export {nativeResponses} from './src/responses/native-response-manager'; export {InlineChatManager} from './src/conversations/inline-chat';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
 async function fixture(document='First paragraph.\n\nLater paragraph.'){
   class Base{}
   class Plugin extends Base{async loadData(){return null;}}
   const notices:string[]=[];
   class Notice{constructor(text:string){notices.push(text);}}
-  const api={Plugin,MarkdownView:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice,Platform:{isMobile:false}};
+  const api={Plugin,MarkdownView:Base,Modal:Base,FuzzySuggestModal:Base,ItemView:Base,PluginSettingTab:Base,Notice,Platform:{isMobile:false}};
   const module={exports:{} as any};
   runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?api:require(id),process,Buffer,Uint8Array,console,TextEncoder,TextDecoder,crypto:webcrypto,URL,setTimeout,clearTimeout,setInterval,clearInterval,performance,AbortController});
   let value=document,disk=document,cursor=document.indexOf('Later')-1,mode='source',active=true,selection: [number,number]|undefined;
@@ -26,7 +27,7 @@ async function fixture(document='First paragraph.\n\nLater paragraph.'){
   const editor={getValue:()=>value,getCursor:(which?:string)=>selection?(which==='from'?selection[0]:selection[1]):cursor,getSelection:()=>selection?value.slice(...selection):'',posToOffset:(position:number)=>position,offsetToPos:(offset:number)=>offset,replaceRange:(text:string,from:number,to=from)=>{value=value.slice(0,from)+text+value.slice(to);}};
   const view={file,editor,getViewData:()=>value,setViewData:(text:string)=>{value=text;},getMode:()=>mode,requestSave:()=>{},save:async()=>{disk=view.getViewData();}};
   const app={loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},workspace:{getActiveFile:()=>file,getActiveViewOfType:()=>active?view:undefined,getLeavesOfType:()=>[{view}]},vault:{adapter:{getFullPath:(path:string)=>'/vault/'+path},getName:()=> 'Synthetic',getFileByPath:()=>file,read:async()=>disk}};
-  const plugin=new module.exports.default();plugin.app=app;plugin.settings={inlineStreaming:{enabled:true},noteThreads:[]};plugin.save=async()=>{};
+  const plugin=new module.exports.default();plugin.app=app;plugin.settings={inlineStreaming:{enabled:true},noteThreads:[],folderLinks:[],vaultLocations:[]};plugin.sessionFor=async()=>({expiresAt:Number.MAX_SAFE_INTEGER});plugin.save=async()=>{};
   return {plugin,app,view,editor,file,notices,exports:module.exports,value:()=>value,cursor:(offset:number)=>{cursor=offset;selection=undefined;},select:(from:number,to:number)=>{selection=[from,to];},active:(yes:boolean)=>{active=yes;},mode:(next:string)=>{mode=next;}};
 }
 
@@ -47,7 +48,7 @@ test('whole-note Send shows Preparing before discovery, keeps Sending after sele
 test('Inline Off does not create a preparation block',async()=>{
   const h=await fixture(),original=h.value();
   h.plugin.sendPreviews={preparing:()=>()=>{},begin:()=>assert.fail('Disabled inline streaming must not create a preview')};
-  h.plugin.chatTarget=async()=>{throw Error('Synthetic cancellation');};
+  h.plugin.chatTarget=async()=>({project:{id:'scratch'},link:{}});h.plugin.projectReadinessError=()=>undefined;h.plugin.send=async()=>{throw Error('Synthetic cancellation');};
   await assert.rejects(h.plugin.sendNote(h.file,undefined,undefined,true,undefined,{inline:{enabled:false,intermediateMode:'collapse',finalAnswerFormat:'formatted'}}),/Synthetic cancellation/);
   assert.equal(h.value(),original);
 });
@@ -68,12 +69,12 @@ test('cleanup replay removes only the unchanged failed-send placeholder',async()
 });
 
 test('Ask waits for its destination then shows the indicator and hands off to one real block',async()=>{
-  const h=await fixture(),original=h.value(),events:string[]=[],manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined);
+  const h=await fixture(),original=h.value(),events:string[]=[],manager=new h.exports.InlineChatManager(h.app,'jobs');
   h.plugin.sendPreviews={begin:()=>{events.push('show');return ()=>events.push('clear');},hide:()=>events.push('handoff')};
-  manager.prepare=async()=>{};manager.start=()=>{};h.plugin.inlineChat=manager;
+  manager.prepare=async()=>{};h.plugin.inlineChat=manager;
   let ready!:()=>void;const gate=new Promise<void>(resolve=>{ready=resolve;});
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>{await gate;options.onTargetResolved();assert.deepEqual(events,['show']);await options.onPrepared({id:options.requestId,title:'Synthetic'});};
-  const sending=h.plugin.sendInlineChat('Explain',{path:h.file.path},{editor:h.editor,view:h.view,insertion:captureCursorInsertion(original,3)},{newThread:true});
+  const sending=h.plugin.sendInlineChat('Explain',{path:h.file.path},{editor:h.editor,view:h.view,insertion:captureCursorInsertion(original,3)},{newThread:true,jobOptions});
   assert.deepEqual(events,[]);assert.equal(h.value(),original);
   ready();await sending;
   assert.deepEqual(events,['show','handoff','clear']);assert.equal(h.value().split('<!-- t3-inline:start:').length-1,1);
@@ -81,41 +82,28 @@ test('Ask waits for its destination then shows the indicator and hands off to on
 });
 
 test('Ask leaves the reply available when T3 loses the send acknowledgement',async()=>{
-  const h=await fixture(),manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined);
+  const h=await fixture(),manager=new h.exports.InlineChatManager(h.app,'jobs');
   h.plugin.sendPreviews={begin:()=>()=>{},hide:()=>{}};
   manager.prepare=async()=>{};
   manager.deliveryFailed=async()=>assert.fail('Unconfirmed delivery must preserve the reply');
   h.plugin.inlineChat=manager;
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>{
     await options.onPrepared({id:options.requestId,title:'Synthetic'});
-    throw new h.exports.RequestDeliveryError('Delivery unconfirmed',false,true,true);
+    throw new h.exports.RequestDeliveryError('Delivery unconfirmed',true,true);
   };
-  await assert.rejects(h.plugin.sendInlineChat('Ask',{path:h.file.path},{editor:h.editor,view:h.view},{newThread:true}),/Delivery unconfirmed/);
-  assert.match(h.value(),/t3-inline:start:/);
-  manager.dispose();
-});
-
-test('a reader startup failure does not discard an acknowledged Ask reply',async()=>{
-  const h=await fixture(),manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined);
-  h.plugin.sendPreviews={hide:()=>{}};
-  manager.prepare=async()=>{};
-  manager.start=()=>{throw Error('Reader failed');};
-  manager.deliveryFailed=async()=>assert.fail('The message was already delivered');
-  h.plugin.inlineChat=manager;
-  h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>options.onPrepared({id:options.requestId,title:'Synthetic'});
-  await h.plugin.sendInlineChat('Ask',{path:h.file.path},{editor:h.editor,view:h.view},{newThread:true});
+  await assert.rejects(h.plugin.sendInlineChat('Ask',{path:h.file.path},{editor:h.editor,view:h.view},{newThread:true,jobOptions}),/Delivery unconfirmed/);
   assert.match(h.value(),/t3-inline:start:/);
   manager.dispose();
 });
 
 for(const question of ['', 'Why this passage?'])test(`palette selection ${question?'questions':'sends'} stay below the selected occurrence after focus clears it`,async()=>{
   const passage='Repeated passage.',document=passage+'\n\nBetween paragraphs.\n\n'+passage+'\n\nLater paragraph.',h=await fixture(document),start=document.lastIndexOf(passage);
-  const manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined),errors:unknown[]=[];
-  manager.prepare=async()=>{};manager.start=()=>{};h.plugin.inlineChat=manager;
+  const manager=new h.exports.InlineChatManager(h.app,'jobs'),errors:unknown[]=[];
+  manager.prepare=async()=>{};h.plugin.inlineChat=manager;
   h.plugin.recoverSmartReplies=async()=>{};h.plugin.smartData=()=>loadSmartSend(undefined);
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>options.onPrepared({id:randomUUID(),title:'Synthetic'});
   let sending:Promise<void>|undefined;
-  h.plugin.openChatWithNote=(note:any,prompt:any,context:any)=>h.plugin.sendInlineChat(prompt,note,context,{newThread:true});
+  h.plugin.openChatWithNote=(note:any,prompt:any,context:any)=>h.plugin.sendInlineChat(prompt,note,context,{newThread:true,jobOptions});
   const modal={inputEl:Object.assign(new EventTarget(),{value:question}),getSuggestions:()=>[],renderSuggestion:()=>{},selectSuggestion(row:any,event:any){h.cursor(document.length);return this.onChooseSuggestion(row,event);},onChooseSuggestion:(_row:any,_event:any)=>{},onOpen:()=>{h.cursor(document.length);}};
   h.select(start,start+passage.length);
   const hook=installPaletteChat({internalPlugins:{getPluginById:()=>({instance:{modal}})}},(prompt,selection,choose,source)=>sending=h.plugin.openPaletteAction(prompt,selection,choose,source),{captureSource:()=>h.plugin.capturePaletteSource(),onError:error=>errors.push(error)});
@@ -140,20 +128,20 @@ test('a changed selection without a captured anchor cannot silently append a res
 });
 
 test('a selection used as reference keeps its position instead of falling back to the note end',async()=>{
-  const prefix='Earlier material.\n'.repeat(12),h=await fixture(prefix+'First paragraph.\n\nLater paragraph.'),manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined);
+  const prefix='Earlier material.\n'.repeat(12),h=await fixture(prefix+'First paragraph.\n\nLater paragraph.'),manager=new h.exports.InlineChatManager(h.app,'jobs');
   h.select(prefix.length,prefix.length+'First paragraph.'.length);
   h.plugin.settings.smartSendEnabled=true;
   const context=h.plugin.capturePaletteSource().context.editor;context.referenceSelection=true;
-  manager.prepare=async()=>{};manager.start=()=>{};h.plugin.inlineChat=manager;
+  manager.prepare=async()=>{};h.plugin.inlineChat=manager;
   const data=loadSmartSend(undefined),sent:any[]=[];h.plugin.settings.pending=[];
   h.plugin.chatTarget=async()=>({project:{id:'scratch'},link:{}});h.plugin.projectReadinessError=()=>undefined;
   h.plugin.connection=()=>({});h.plugin.assertNoteMode=async()=>{};h.plugin.recoverSmartReplies=async()=>{};
-  h.plugin.smartData=()=>data;h.plugin.smartKey=async()=> 'synthetic';h.plugin.requestTitle=async()=> 'Synthetic';
+  h.plugin.smartData=()=>data;h.plugin.smartKey=()=> 'synthetic';h.plugin.requestTitle=async()=> 'Synthetic';
   h.plugin.prepareImages=async(markdown:string)=>({markdown,attachments:[]});h.plugin.noteThreadIntent=()=>undefined;h.plugin.folderLinkIntent=()=>({});
   h.plugin.prepareNoteSteering=async()=>false;h.plugin.dispatch=async(request:any)=>{sent.push(request);};
   h.plugin.openChatWithNote=(note:any,prompt:any,current:any)=>{
     assert.equal(current.smartDocument.slice(...current.smartScope),'First paragraph.');
-    return h.plugin.sendInlineChat(prompt,note,current,{newThread:true});
+    return h.plugin.sendInlineChat(prompt,note,current,{newThread:true,jobOptions});
   };
   h.editor.replaceRange('New preceding text.\n',0);h.cursor(h.value().length);
   await h.plugin.openManualAction(h.file,'Explain','First paragraph.',context);
@@ -169,10 +157,10 @@ test('selecting a projected response places a new answer outside that response a
   const start=h.value().indexOf('Selected generated');h.select(start,start+'Selected generated passage.'.length);
   const context=h.plugin.capturePaletteSource().context.editor;
   assert.equal(context.referenceSelection,true);
-  const manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined);
-  manager.prepare=async()=>{};manager.start=()=>{};h.plugin.inlineChat=manager;
+  const manager=new h.exports.InlineChatManager(h.app,'jobs');
+  manager.prepare=async()=>{};h.plugin.inlineChat=manager;
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>options.onPrepared({id:randomUUID(),title:'Synthetic'});
-  await h.plugin.sendInlineChat('Explain',{path:h.file.path},context,{newThread:true});
+  await h.plugin.sendInlineChat('Explain',{path:h.file.path},context,{newThread:true,jobOptions});
   const at=h.value().indexOf('<!-- t3-inline:start:');
   assert.ok(at>h.value().indexOf('More generated text.'));
   assert.ok(h.value().indexOf('t3-inline:end:')<h.value().indexOf('Later paragraph.'));
@@ -190,8 +178,7 @@ for(const question of ['', 'Explain'])test(`palette ${question?'questions withou
 for(const remembered of [false,true])test(`whole-note ${remembered?'continued':'new'} sends retain the cursor from activation across async routing`,async()=>{
   const h=await fixture(),initial=h.value(),offset=initial.indexOf('Later')-1;
   let ready!:()=>void;const gate=new Promise<void>(resolve=>{ready=resolve;}),sent:any[]=[];
-  // Exercise dispatch after confirmation; first-send chooser coverage is separate.
-  h.plugin.destinationContext=()=>({hasConfirmedNoteSend:()=>true,getDefaultProjectKey:()=> 'project',getDefaultThread:()=>remembered?'thread':undefined,getNotePath:()=>h.file.path});
+  h.plugin.destinationContext=()=>({getDefaultProjectKey:()=> 'project',getDefaultThread:()=>remembered?'thread':undefined,getNotePath:()=>h.file.path});
   h.plugin.hasSmartContent=async()=>{await gate;return true;};
   h.plugin.sendNote=async(...args:any[])=>{sent.push(args);};
   const sending=h.plugin.openNoteSend(h.file);h.cursor(initial.length);ready();await sending;
@@ -204,7 +191,7 @@ test('file and reading-view sends have no cursor hint, even if another editor op
   h.active(true);h.mode('preview');assert.equal(h.plugin.noteSendInsertion(h.file),null);
   h.mode('source');assert.equal(h.plugin.noteSendInsertion({...h.file,path:'Other.md'}),null);
   let ready!:()=>void;const gate=new Promise<void>(resolve=>{ready=resolve;}),sent:any[]=[];
-  h.active(false);h.plugin.destinationContext=()=>({hasConfirmedNoteSend:()=>true,getDefaultThread:()=>undefined,getNotePath:()=>h.file.path});
+  h.active(false);h.plugin.destinationContext=()=>({getDefaultThread:()=>undefined,getNotePath:()=>h.file.path});
   h.plugin.hasSmartContent=async()=>{await gate;return true;};h.plugin.sendNote=async(...args:any[])=>{sent.push(args);};
   const sending=h.plugin.openNoteSend(h.file);h.active(true);ready();await sending;assert.equal(sent[0][6],null);
 });
@@ -223,11 +210,11 @@ test('whole-note cursor offsets use saved text after a projected response and st
 
 test('an Ask without selection reserves at its captured cursor, with a separate paragraph on each side',async()=>{
   const h=await fixture(),original=h.value(),insertion=captureCursorInsertion(original,3),id=randomUUID();
-  const manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined);
-  manager.prepare=async()=>{};manager.start=()=>{};h.plugin.inlineChat=manager;
+  const manager=new h.exports.InlineChatManager(h.app,'jobs');
+  manager.prepare=async()=>{};h.plugin.inlineChat=manager;
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>options.onPrepared({id,title:'Synthetic'});
   h.cursor(original.length);
-  await h.plugin.sendInlineChat('Explain',{path:h.file.path},{editor:h.editor,view:h.view,insertion},{newThread:true});
+  await h.plugin.sendInlineChat('Explain',{path:h.file.path},{editor:h.editor,view:h.view,insertion},{newThread:true,jobOptions});
   assert.match(h.value(),/^First paragraph\.\n\n<!-- t3-inline:start:/);
   assert.ok(h.value().indexOf('t3-inline:end:')<h.value().indexOf('Later paragraph.'));
   manager.dispose();
@@ -248,7 +235,6 @@ for(const state of ['completed','running'])for(const cursor of [3,'First paragra
   const once=h.value();assert.equal((await h.plugin.importRun(h.file.path,project,threadId,messageId,false,insertion)).duplicate,true);
   assert.equal(h.value(),once);assert.equal(registered.length,2);assert.equal(registered[0].id,registered[1].id);
 });
-
 
 test('verified No project reuse is exact and invalidates on removal, workspace or identity changes',async()=>{
   const h=await fixture(),p=h.plugin;
@@ -293,7 +279,7 @@ test('only matching per-send title metadata skips the duplicate read; other path
 });
 
 for(const race of ['unchanged','approval','stopped','draft-storage'])test(`a prepared title keeps fresh dispatch authority when ${race}`,async()=>{
-  const h=await fixture(),project={id:'p',title:'P',workspaceRoot:'/'},connection={connectionId:'c',environmentId:'e',host:'direct',executable:''};
+  const h=await fixture(),project={id:'p',title:'P',workspaceRoot:'/'},connection={connectionId:'c',environmentId:'e',host:'direct'};
   const thread={id:'t',projectId:'p',title:'Selected title',session:{status:'ready'}};
   const preparation=h.plugin.titlePreparation(connection,thread);
   h.plugin.settings.pending=[];h.plugin.chatTarget=async()=>({project,link:{}});h.plugin.connection=()=>connection;
@@ -330,11 +316,11 @@ for(const selected of [false,true])for(const ask of ['', 'Explain this.'])test(`
  if(selected){h.plugin.hasSmartContent=()=>assert.fail('An explicit selection must stay sendable when the note is unchanged');assert.equal(await host.hasNewContent({}),true);}
  h.cursor(original.length);
  const destination={threadId:'chosen-thread',projectKey:'project',label:'Chosen'};
- await host.sendChat(ask,'project',()=>options,undefined,destination);
+ await host.sendChat(ask,'project',()=>options,destination);
  assert.equal(calls.length,1);
  if(!selected&&!ask){assert.equal(calls[0].kind,'note');assert.equal(calls[0].args[1],'chosen-thread');assert.equal(calls[0].args[5],options);}
  else{
-  const [text,note,context,,route]=calls[0].args;assert.equal(calls[0].kind,'chat');assert.equal(note.path,h.file.path);assert.equal(route.threadId,'chosen-thread');assert.equal(route.jobOptions,options);
+  const [text,note,context,route]=calls[0].args;assert.equal(calls[0].kind,'chat');assert.equal(note.path,h.file.path);assert.equal(route.threadId,'chosen-thread');assert.equal(route.jobOptions,options);
   if(selected){assert.equal(text,ask?`Selected text:\nFirst paragraph.\n\n**USER ASKS:**\n${ask}`:'First paragraph.');assert.ok(context.anchor);}
   else {assert.equal(text,ask);assert.ok(resolveCursorInsertion(original,context.insertion)<original.length);}
  }
@@ -346,6 +332,13 @@ for(const kind of ['mention','skill'])for(const target of ['new','existing'])tes
  const context={version:1,records:[{version:1,contextId:'selected-context',kind,label:'Reference',path:kind==='mention'?'README.md':'/skills/review/SKILL.md',...(kind==='skill'?{name:'review'}:{})}]};
  const options={version:1,providerCommand:'feedback',modelSelection:{instanceId:'codex',model:'model'},context,inline:{enabled:true,intermediateMode:'collapse',finalAnswerFormat:'formatted'}};
  const host=h.plugin.noteComposerHost(h.file,'',{view:h.view,editor:h.editor});const prompt='/feedback Test report '+(kind==='mention'?'@README.md':'$review');
- await assert.rejects(target==='new'?host.sendToNew(prompt,'project',()=>options):host.sendChat(prompt,'project',()=>options,undefined,{threadId:'existing-thread',projectKey:'project',label:'Existing'}),target==='new'?/Start a Codex thread first/:/do not support file or skill references/);
+ await assert.rejects(target==='new'?host.sendToNew(prompt,'project',()=>options):host.sendChat(prompt,'project',()=>options,{threadId:'existing-thread',projectKey:'project',label:'Existing'}),target==='new'?/Start a Codex thread first/:/do not support file or skill references/);
  assert.equal(h.plugin.settings.pending,undefined);assert.equal(options.context.records.length,1);
+});
+
+test('a renewed session of one machine keeps the retry pause of the others',async()=>{
+ const {plugin}=await fixture();plugin.pairedSessions={};
+ for(const machine of ['renewed','offline'])plugin.commandRetries.failed(machine);
+ plugin.replacePairedSession('connection',{environmentId:'renewed'});
+ assert.deepEqual(['renewed','offline'].map(machine=>plugin.commandRetries.ready(machine)),[true,false]);
 });

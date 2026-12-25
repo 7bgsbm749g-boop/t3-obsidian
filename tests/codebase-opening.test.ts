@@ -2,18 +2,11 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
-import {readFile} from 'node:fs/promises';
 
-const editorExternals=['obsidian','@codemirror/state','@codemirror/view','@codemirror/language','@codemirror/commands','@codemirror/autocomplete','@lezer/common','@lezer/lr','@lezer/highlight'];
-const bundled=build({entryPoints:['src/projects/codebase-native.ts'],bundle:true,write:false,platform:'browser',format:'cjs',external:editorExternals});
+const bundled=build({entryPoints:['src/projects/codebase-native.ts'],bundle:true,write:false,platform:'browser',format:'cjs'});
 const scope={environmentId:'env',projectId:'project',root:'/outside',title:'Project'};
 
-test('the isolated native opening lab compiles with the production bridge',async()=>{
-  const source=await readFile('tests/native/codebase-lab.ts','utf8');
-  const result=await build({stdin:{contents:source,resolveDir:process.cwd()+'/tests/native',loader:'ts'},bundle:true,write:false,platform:'browser',format:'cjs',external:['obsidian','node:*','@electron/remote',...editorExternals]});
-  assert.ok(result.outputFiles[0].text.includes('runFileOpeningLab'));
-});
-function deferred<T>(){let resolve!:(value:T)=>void,reject!:(error:Error)=>void;const promise=new Promise<T>((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
+function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done;});return {promise,resolve};}
 async function until(check:()=>boolean){for(let i=0;i<100&&!check();i++)await new Promise(resolve=>setImmediate(resolve));assert.ok(check(),'The expected opening stage was not reached');}
 async function fixture(){
   class Base{}class File{constructor(public vault:any,public path:string){}}
@@ -26,13 +19,13 @@ async function fixture(){
   }
   const notices:Notice[]=[],nativeLinks:string[]=[],local=new Map<string,unknown>();let click:any;
   const io:any={catalog:async()=>[scope],read:async()=> 'Project text',resource:async()=>({url:'https://signed.example/file',expiresAt:Date.now()+300000})};
-  const leaf:any={view:new View(),detach(){},setViewState:async(state:any)=>{leaf.view.file=app.vault.getFileByPath(state.state.file);leaf.view.value=await app.vault.read(leaf.view.file);}};
+  const leaf:any={view:new View(),setViewState:async(state:any)=>{leaf.view.file=app.vault.getFileByPath(state.state.file);leaf.view.value=await app.vault.read(leaf.view.file);}};
   const app:any={loadLocalStorage:(key:string)=>local.get(key),saveLocalStorage:(key:string,value:unknown)=>local.set(key,value),
     vault:{configDir:'.obsidian',adapter:{read:async()=>{throw Error('missing');}},getFileByPath:()=>null,getAbstractFileByPath:()=>null,read:async()=>'',cachedRead:async()=>''},
     metadataCache:{getFirstLinkpathDest:()=>null,getCache:()=>null},
     workspace:{openLinkText:async(link:string)=>{nativeLinks.push(link);},getLeaf:()=>leaf,getLeavesOfType:()=>[],iterateAllLeaves:(run:any)=>run({view:{file:{path:'Reference.md'},containerEl:{contains:()=>true}}}),on:()=>({}),offref(){},onLayoutReady(){}}};
-  const plugin={registerView(){},registerInterval(){},registerEditorSuggest(){},registerEvent(){},addCommand(){},registerDomEvent:(_target:any,event:string,handler:any)=>{if(event==='click')click=handler;}};
-  const module={exports:{} as any};runInNewContext((await bundled).outputFiles[0].text,{module,exports:module.exports,require:()=>({EditorSuggest:Base,ItemView:Base,MarkdownView:View,TFile:File,TFolder:File,FuzzySuggestModal:Base,Notice}),window:{setInterval:()=>0},document:{addEventListener(event:string,handler:any){if(event==='click')click=handler;},removeEventListener(){},createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},TextEncoder,URL,setTimeout,clearTimeout,performance});
+  const plugin={registerView(){},registerInterval(){},registerEvent(){},addCommand(){},registerDomEvent(){}};
+  const module={exports:{} as any};runInNewContext((await bundled).outputFiles[0].text,{module,exports:module.exports,require:()=>({ItemView:Base,MarkdownView:View,TFile:File,TFolder:File,FuzzySuggestModal:Base,Notice}),window:{setInterval:()=>0},document:{addEventListener(event:string,handler:any){if(event==='click')click=handler;},removeEventListener(){},createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},TextEncoder,URL,setTimeout,clearTimeout,performance});
   const bridge=new module.exports.CodebaseBridge(app,plugin,io,()=>[],'opening',{environments:()=>['env'],load:()=>undefined,save:async()=>{}});await bridge.install();
   return {bridge,app,io,leaf,notices,nativeLinks,get click(){return click;},progress:()=>notices.filter(notice=>notice.classes.has('send-to-t3-file-opening'))};
 }

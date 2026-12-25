@@ -1,13 +1,14 @@
-import {isRecord} from '../shared/values';
+import {errorText,isRecord} from '../shared/values';
 import {MarkdownView,TextFileView,Keymap,Notice,type App,type MarkdownPreviewView,type ViewState,type ViewStateResult,type Menu,type TFile,type WorkspaceLeaf} from 'obsidian';
 import {EditorState,Compartment,Prec,type Extension,type Transaction} from '@codemirror/state';
 import {EditorView,keymap,lineNumbers} from '@codemirror/view';
 import {language,syntaxHighlighting,HighlightStyle,indentOnInput,foldGutter,type LanguageSupport} from '@codemirror/language';
 import {insertNewlineAndIndent,indentMore,indentLess} from '@codemirror/commands';
 import {tags} from '@lezer/highlight';
-import {codeLanguage,codeReadingFence,rawCodeChange,codeTabSize,MAX_CODE_PARSE_LENGTH,type CodeViewType} from './code-language';
+import {codeLanguage,codeReadingFence,codeTabSize,MAX_CODE_PARSE_LENGTH,type CodeViewType} from './code-language';
 import type {NativeLanguageViews} from './language-views';
 import {codePlaintext} from './language-plaintext';
+import {changedInterval} from '../shared/changed-interval';
 
 interface NativeLanguageApp extends App {vault:App['vault']&{getConfig(name:string):unknown}}
 interface NativeEditMode {
@@ -63,7 +64,7 @@ class NativeCodeView extends MarkdownView {
     // Core's incremental setter splits on /\r?\n/ and drops CR bytes. Keep its
     // initialization lifecycle, but apply exact raw changes on this code instance.
     const nativeEditSet=edit.set.bind(edit);
-    edit.set=(text:string,clear=false)=>{if(clear||!edit.cmInit)return nativeEditSet(text,clear);const change=rawCodeChange(edit.cm.state.doc.toString(),text);if(change)edit.cm.dispatch({changes:change,userEvent:'set'});};
+    edit.set=(text:string,clear=false)=>{if(clear||!edit.cmInit)return nativeEditSet(text,clear);const change=changedInterval(edit.cm.state.doc.toString(),text);if(change)edit.cm.dispatch({changes:{from:change.from,to:change.to,insert:change.text},userEvent:'set'});};
     edit.sourceMode=true;
     // Presentation text never enters getViewData, native data, or lastSavedData.
     const nativeSet=preview.set.bind(preview),nativeClear=preview.clear.bind(preview);
@@ -77,7 +78,7 @@ class NativeCodeView extends MarkdownView {
     preview.applyScroll=(scroll:number)=>nativeApplyScroll(scroll+1);
     preview.setEphemeralState=(state:CodeEphemeralState)=>nativeState({...state,...(typeof state.scroll==='number'?{scroll:state.scroll+1}:{}),...(typeof state.line==='number'&&state.line>=0?{line:state.line+1}:{}),...(state.match?{match:{...state.match,content:'\n'+state.match.content,matches:state.match.matches.map(([from,to]:[number,number])=>[from+1,to+1])}}:{})});
     preview.onResize=()=>{const scroll=this.scroll;this.scroll=scroll==null?scroll:scroll+1;try{nativeResize();}finally{this.scroll=scroll;}};
-    this.register(()=>{this.closed=true;this.generation++;});
+    this.register(()=>{this.closed=true;});
   }
   private live(){return !this.closed&&this.registry.active()&&this.leaf.view===this;}
   private syntaxExtensions(length=this.rawLength):Extension {
@@ -89,7 +90,7 @@ class NativeCodeView extends MarkdownView {
     if(transaction.startState.facet(language)===wanted)return null;
     return {effects:this.compartment.reconfigure(this.syntaxExtensions(length))};
   }
-  private configure(){const edit=nativeEdit(this);if(!edit.cmInit||!this.live())return;edit.cm.dispatch({effects:this.compartment.reconfigure(this.syntaxExtensions(edit.cm.state.doc.length))});}
+  private configure(){const edit=nativeEdit(this);if(!edit.cmInit)return;edit.cm.dispatch({effects:this.compartment.reconfigure(this.syntaxExtensions(edit.cm.state.doc.length))});}
   setViewData(text:string,clear:boolean){this.rawLength=text.length;super.setViewData(text,clear);}
   async onLoadFile(file:TFile){
     if(codeLanguage(file.extension)?.type!==this.type)throw Error('This native code view cannot open this file type.');
@@ -101,7 +102,7 @@ class NativeCodeView extends MarkdownView {
     const grammar=codeLanguage(file.extension)?.grammar;
     if(!grammar)return;
     try{const support=await this.registry.grammars.get(grammar);if(!current())return;this.support=support;this.configure();}
-    catch(error){if(current())new Notice(`Syntax highlighting is unavailable. The native editor remains plain text: ${error instanceof Error?error.message:String(error)}`,10000);}
+    catch(error){if(current())new Notice(`Syntax highlighting is unavailable. The native editor remains plain text: ${errorText(error)}`,10000);}
   }
   async onUnloadFile(file:TFile){this.generation++;await super.onUnloadFile(file);}
   async setState(state:unknown,result:ViewStateResult){return super.setState({...isRecord(state)?state:{},source:true},result);}

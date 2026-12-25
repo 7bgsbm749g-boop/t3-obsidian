@@ -1,6 +1,5 @@
-import * as cmView from '@codemirror/view';
+import {ViewPlugin,type EditorView,type ViewUpdate} from '@codemirror/view';
 import type {Extension,StateField} from '@codemirror/state';
-import type {EditorView,ViewUpdate} from '@codemirror/view';
 import type {MarkdownFileInfo} from 'obsidian';
 import {replyReferences} from '../responses/reply-assets';
 const sourceCache=new Map<string,ReturnType<typeof replyReferences>>();
@@ -47,7 +46,6 @@ export function originalLinkAt(line:string,offset:number){
 }
 /** Observe only this editor's rendered viewport; never the vault or document body. */
 export function codebaseMediaExtension(info:StateField<MarkdownFileInfo>,render:MediaRender,fileLink?:FileLink,livePreview?:StateField<boolean>):Extension {
-  const {ViewPlugin}=cmView;
   return ViewPlugin.fromClass(class {
     private stopped=false;
     private queued=false;
@@ -68,7 +66,7 @@ export function codebaseMediaExtension(info:StateField<MarkdownFileInfo>,render:
     constructor(private view:EditorView){
       if(fileLink){view.dom.addEventListener('mousedown',this.linkEvent,true);view.dom.addEventListener('click',this.linkEvent,true);}
       const Observer=view.dom.ownerDocument.defaultView!.MutationObserver;
-      this.observer=new Observer((records=[])=>{if(!records.length||records.some(record=>record.type!=='attributes'||nativeMediaSource((record.target as Element).getAttribute('src')??'')))this.schedule();});
+      this.observer=new Observer(records=>{if(records.some(record=>record.type!=='attributes'||nativeMediaSource((record.target as Element).getAttribute('src')??'')))this.schedule();});
       this.observer.observe(view.contentDOM,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});
       this.schedule();
     }

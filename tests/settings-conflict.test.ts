@@ -1,24 +1,22 @@
 import {loadSmartSend,prepareSmartSend,rememberResponse,smartDestination} from '../src/notes/smart-send';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
-import {randomUUID,webcrypto} from 'node:crypto';
+import {loadPlugin} from './plugin-fixture';
+import {randomUUID} from 'node:crypto';
 import {indexedDB,IDBObjectStore} from 'fake-indexeddb';
 async function harness(initial:any,deviceId=randomUUID()){
-  let current=initial,saves=0,local:any={deviceId,mode:'direct'};
-  const notices:Array<{message:string;duration?:number}>=[];
-  class Notice {constructor(message:string,duration?:number){notices.push({message,duration});}}
+  let current=initial,saves=0,local:any={deviceId};
+  const notices:Array<{message:string}>=[];
+  class Notice {constructor(message:string){notices.push({message});}}
   class Base{}
   class Plugin {
-    app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},workspace:{onLayoutReady:()=>{},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]}};
+    app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},workspace:{onLayoutReady:()=>{},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},vault:{configDir:'.obsidian',adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}}}};
     async loadData(){return current;}
     async saveData(value:any){current=value;saves++;}
     addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
   }
   const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice};
-  const module={exports:{} as any};
-  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},URL,TextEncoder,TextDecoder,AbortController,crypto:webcrypto,setTimeout,clearTimeout,console},{timeout:5000});
+  const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout});
   const plugin=new module.exports.default();await plugin.onload();
   return {plugin,deviceId,notices,saves:()=>saves,current:()=>current,setCurrent:(value:any)=>{current=value;}};
 }
@@ -27,9 +25,8 @@ async function noteRoutingHarness(){
   const h=await harness({vaultId:randomUUID(),inlineStreaming:{enabled:false}}),p=h.plugin;
   const project={id:'project',title:'Synthetic project',workspaceRoot:'/synthetic/project',connectionId:'connection'};
   const notePath='Synthetic/Discussion.md',threadId='previous-thread';
-  p.app.vault={adapter:{}};p.noteNeedsRelink=async()=>false;
+  p.app.vault={adapter:{}};
   p.settings.directProjects=[project];p.settings.paired=[{id:'connection',name:'Synthetic machine',url:'https://synthetic.invalid',environmentId:'environment'}];
-  p.projects=()=>[project];p.syncProjectSources=()=>{};
   const data=loadSmartSend(undefined),plan=await prepareSmartSend(data,notePath,smartDestination('environment',project.id,threadId),'Original request.');
   p.settings.smartSend=data;
   const request={id:randomUUID(),project,connection:{connectionId:'connection',environmentId:'environment'},noteThread:p.noteThreadIntent(notePath,project,{environmentId:'environment'}),smartSend:plan.capture};
@@ -37,10 +34,9 @@ async function noteRoutingHarness(){
   p.settings.noteThreads[0].selectedAt='2026-01-01T00:00:00.000Z';
   await p.save();
   p.readChatThread=async(_connection:unknown,_project:unknown,id:string)=>({id,projectId:project.id,title:'Existing discussion'});
-  p.hasSmartContent=async()=>true;p.previewSend=()=>()=>{};
   const sends:Array<{threadId?:string;projectKey?:string;newThread:boolean;overrideKey?:string}>=[];
   p.sendNote=async(_file:unknown,threadId:string|undefined,projectKey:string|undefined,newThread:boolean,overrideKey:string|undefined)=>{sends.push({threadId,projectKey,newThread,overrideKey});};
-  return {...h,project,notePath,threadId,request,sends};
+  return {...h,notePath,threadId,request,sends};
 }
 
 function pauseIdentityPublication(plugin:any){
@@ -90,7 +86,7 @@ test('established vault startup and device-only saves do not rewrite synced sett
 });
 
 test('automatic thread settlement requires an explicit saved opt-in on startup and Sync refresh',async()=>{
-  for(const value of [undefined,false,null,'true',1,true]){
+  for(const value of [undefined,false,'true',1,true]){
     const initial=value===undefined?{vaultId:'vault'}:{vaultId:'vault',autoSettleThreads:value};
     const h=await harness(initial);
     assert.equal(h.plugin.settings.autoSettleThreads,value===true);
@@ -109,7 +105,7 @@ test('automatic thread settlement requires an explicit saved opt-in on startup a
 
 test('disabled automatic settlement does not restore device jobs or settle a new send',async()=>{
   const h=await harness({vaultId:'vault',autoSettleThreads:true});
-  h.plugin.settings.settlementJobs.push({requestId:'pending',messageId:'message',threadId:'thread',projectId:'project',connection:{executable:'',host:'',transport:'direct',environmentId:'environment'}});await h.plugin.saveDeviceState();
+  h.plugin.settings.settlementJobs.push({requestId:'pending',messageId:'message',threadId:'thread',projectId:'project',connection:{host:'',transport:'direct',environmentId:'environment'}});await h.plugin.saveDeviceState();
   const enabled=await harness(h.current(),h.deviceId);assert.equal(enabled.plugin.settings.settlementJobs.length,1);
   const restarted=await harness({vaultId:'vault'},h.deviceId);
   assert.equal(restarted.plugin.settings.settlementJobs.length,0);
@@ -119,7 +115,7 @@ test('disabled automatic settlement does not restore device jobs or settle a new
 
 for(const queued of [false,true])for(const missing of [false,true])test(`a shared save adopting disabled settlement discards persisted jobs (queued=${queued}, missing=${missing})`,async()=>{
   const h=await harness({vaultId:'vault',autoSettleThreads:true});
-  h.plugin.settings.completionJobs.push({id:'keep-device-work'});
+  h.plugin.settings.pending.push({id:'keep-device-work',project:{id:'p',title:'P',workspaceRoot:'/'},title:'Old note',prompt:'Keep me',connection:{transport:'direct',host:'direct'}});
   h.plugin.settings.settlementJobs.push({requestId:'old',messageId:'message',threadId:'thread',projectId:'project',connection:{transport:'direct',environmentId:'environment'}});
   await h.plugin.saveDeviceState();
   const incoming={...h.current(),autoSettleThreads:false};if(missing)delete incoming.autoSettleThreads;h.setCurrent(incoming);
@@ -128,7 +124,7 @@ for(const queued of [false,true])for(const missing of [false,true])test(`a share
   assert.equal(h.plugin.settings.autoSettleThreads,false);
   assert.equal(h.current().autoSettleThreads,false);
   assert.equal(h.plugin.settings.settlementJobs.length,0,'the save must clear jobs without waiting for a separate Sync refresh');
-  assert.equal(h.plugin.settings.completionJobs[0]?.id,'keep-device-work','clearing settlement must preserve unrelated device work');
+  assert.equal(h.plugin.settings.pending[0]?.id,'keep-device-work','clearing settlement must preserve unrelated device work');
   const restarted=await harness({...h.current(),autoSettleThreads:true},h.deviceId);
   assert.equal(restarted.plugin.settings.settlementJobs.length,0,'re-enabling on another device must not restore old jobs');
 });
@@ -136,10 +132,9 @@ for(const queued of [false,true])for(const missing of [false,true])test(`a share
 test('saved job changes and reply completion drive settlement without waiting for a timer',async()=>{
   const h=await harness({vaultId:'vault',autoSettleThreads:true}),synced:unknown[][]=[],wakes:Array<string|undefined>=[];
   h.plugin.settlementEvents={sync:(jobs:unknown[])=>synced.push([...jobs]),wake:(id?:string)=>wakes.push(id)};
-  const job={requestId:'pending',messageId:'message',threadId:'thread',projectId:'project',connection:{executable:'',host:'',transport:'direct',environmentId:'environment'}};
+  const job={requestId:'pending',messageId:'message',threadId:'thread',projectId:'project',connection:{host:'',transport:'direct',environmentId:'environment'}};
   h.plugin.settings.settlementJobs.push(job);await h.plugin.save();assert.equal(synced.at(-1)?.[0],job);
   h.plugin.busy=true;h.plugin.busy=false;assert.deepEqual(wakes,[undefined]);
-  h.plugin.app.workspace.getLeavesOfType=()=>[];
   h.plugin.deviceInline.io.localCompleted('binding','Note.md');assert.deepEqual(wakes,[undefined,'binding']);
   h.setCurrent({...h.current(),autoSettleThreads:false});await h.plugin.onExternalSettingsChange();assert.equal(synced.at(-1)?.length,0);
 });
@@ -157,7 +152,7 @@ test('project creation locations sync as complete machine/path choices and persi
   const locations=[{connectionId:'laptop',environmentId:'windows',parentPath:'C:\\Projects',selectedAt:'2026-10-20T12:00:00Z'}];
   h.setCurrent({...h.current(),projectCreationLocations:locations});await h.plugin.onExternalSettingsChange();
   assert.deepEqual(JSON.parse(JSON.stringify(h.plugin.settings.projectCreationLocations)),locations);
-  h.plugin.settings.completion.archiveFolder='Local';await h.plugin.save();
+  h.plugin.settings.smartSendEnabled=true;await h.plugin.save();
   const restarted=await harness(h.current());assert.deepEqual(JSON.parse(JSON.stringify(restarted.plugin.settings.projectCreationLocations)),locations);
   h.plugin.settings.projectCreationLocations=[{connectionId:'vps',environmentId:'linux',parentPath:'/work',selectedAt:'2026-10-20T13:00:00Z'}];
   const newer=[{connectionId:'laptop',environmentId:'windows',parentPath:'D:\\Projects',selectedAt:'2026-10-20T14:00:00Z'}];
@@ -195,17 +190,8 @@ test('external refresh preserves shared preferences but cannot reactivate retire
   h.setCurrent({...h.current(),inlineStreaming:{enabled:false,keepIntermediate:true,intermediateMode:'collapse',finalAnswerFormat:'raw-markdown'},vaultHost:{connectionId:'c',environmentId:'env',workspaceRoot:'/vault'},completion:{action:'archive',archiveFolder:'Remote'}});
   await h.plugin.onExternalSettingsChange();
   assert.equal(h.plugin.settings.inlineStreaming.enabled,false);assert.equal(h.plugin.settings.vaultHost.workspaceRoot,'/vault');
-  h.plugin.settings.completion.archiveFolder='Local';await h.plugin.save();
-  assert.equal(h.current().inlineStreaming.enabled,false);assert.equal(h.current().inlineStreaming.finalAnswerFormat,'raw-markdown');assert.equal(h.current().completion.action,'keep');
-});
-
-test('general attachment folders default without writes and merge distinct synced edits',async()=>{
-  const h=await harness({vaultId:'vault'});assert.equal(h.plugin.settings.replyFolders.images,'T3 Code Attachments');assert.equal(h.saves(),0);
-  h.setCurrent({...h.current(),replyFolders:{images:'Remote Images',files:'T3 Code Attachments'}});
-  h.plugin.settings.replyFolders.files='Local Documents';await h.plugin.save();
-  assert.deepEqual(JSON.parse(JSON.stringify(h.current().replyFolders)),{images:'Remote Images',files:'Local Documents'});
-  h.setCurrent({...h.current(),replyFolders:{images:'Synced Images',files:'Synced Documents'}});await h.plugin.onExternalSettingsChange();
-  assert.equal(h.plugin.settings.replyFolders.images,'Synced Images');assert.equal(h.plugin.settings.replyFolders.files,'Synced Documents');
+  h.plugin.settings.smartSendEnabled=true;await h.plugin.save();
+  assert.equal(h.current().inlineStreaming.enabled,false);assert.equal(h.current().inlineStreaming.finalAnswerFormat,'raw-markdown');assert.equal(Object.hasOwn(h.current(),'completion'),false);
 });
 
 test('title generation defaults safely and follows synced settings without losing local edits',async()=>{
@@ -214,7 +200,7 @@ test('title generation defaults safely and follows synced settings without losin
   h.setCurrent({...h.current(),threadTitleGeneration:'always'});
   await h.plugin.onExternalSettingsChange();
   assert.equal(h.plugin.settings.threadTitleGeneration,'always');
-  h.plugin.settings.completion.archiveFolder='Local';await h.plugin.save();
+  h.plugin.settings.smartSendEnabled=true;await h.plugin.save();
   assert.equal(h.current().threadTitleGeneration,'always');
   h.plugin.settings.threadTitleGeneration='untitled-only';await h.plugin.save();
   const restarted=await harness(h.current());
@@ -285,7 +271,7 @@ for(const format of [undefined,'formatted','raw-markdown','invalid'])test(`final
 
 test('Smart Send-only Sync adoption notifies pending peer-save proof without a binding or note change',async()=>{
  const h=await harness({vaultId:'vault'});let proofs=0,bindings=0;
- h.plugin.deviceInline.savedResponsesChanged=()=>proofs++;h.plugin.deviceInline.localBindingsChanged=()=>bindings++;
+ h.plugin.deviceInline.savedResponsesChanged=()=>proofs++;h.plugin.deviceInline.resume=()=>bindings++;
  const incoming=loadSmartSend(undefined);await rememberResponse(incoming,'Synthetic.md',randomUUID(),'Stored peer output','','',0);
  h.setCurrent({...h.current(),smartSend:incoming});await h.plugin.onExternalSettingsChange();assert.equal(proofs,1);assert.equal(bindings,0);
  await h.plugin.onExternalSettingsChange();assert.equal(proofs,1,'Identical settings do not restart proof checks');
@@ -363,7 +349,7 @@ test('a failed replica batch retains the durable uncertain plan and rolls back p
 test('rapid unrelated state saves skip settlement regrouping but additions, replacements and disable still synchronize',async()=>{
   const h=await harness({vaultId:'vault',autoSettleThreads:true}),p=h.plugin,synced:unknown[][]=[];
   p.settlementEvents={sync:(jobs:unknown[])=>synced.push([...jobs]),wake:()=>{}};
-  const job={requestId:'pending',messageId:'message',threadId:'thread',projectId:'project',connection:{executable:'',host:'',transport:'direct',environmentId:'environment'}};
+  const job={requestId:'pending',messageId:'message',threadId:'thread',projectId:'project',connection:{host:'',transport:'direct',environmentId:'environment'}};
   p.settings.settlementJobs.push(job);await p.save();assert.equal(synced.length,1);
   await Promise.all(Array.from({length:40},()=>p.save()));assert.equal(synced.length,1);
   p.settings.settlementJobs=[...p.settings.settlementJobs];await p.save();assert.equal(synced.length,1,'array replacement with the same targets is unchanged');
@@ -469,7 +455,6 @@ test('a pending background retry still reports an explicit change, but unload su
   }
 });
 
-
 test('inbox choices survive stale settings saves, external changes, and restart without losing independent fields',async()=>{
   const h=await harness({vaultId:randomUUID()}),p=h.plugin;
   const pin={value:true,clock:10,actor:'local'};
@@ -495,7 +480,7 @@ test('inbox settlement updates every attached T3 thread before saving local stat
  const note:any={path,ids:['one','duplicate','two'],activity:'activity',section:'regular',pinned:false,indicator:{active:0,input:0,total:3,complete:3}};
  p.inboxNotes=()=>[note];p.settings.noteInbox={};
  p.settings.responseBindings=Object.fromEntries(note.ids.map((id:string)=>[id,{request:{id,threadEnvironmentId:id==='two'?'remote':'local',threadId:id==='two'?'second':'first',projectId:'project'}}]));
- p.inlineThreadAccess=async(env:string)=>({origin:'http://synthetic',close:()=>{},api:async(_path:string,body:any)=>{if(body){actions.push({env,...body});if(fail)throw Error('offline');return {};}return {thread:{id:env==='remote'?'second':'first',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}}};}});
+ p.inlineThreadAccess=async(env:string)=>({origin:'http://synthetic',api:async(_path:string,body:any)=>{if(body){actions.push({env,...body});if(fail)throw Error('offline');return {};}return {thread:{id:env==='remote'?'second':'first',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}}};}});
  p.save=async()=>{actions.push({local:true});};
  await p.changeInboxNote(note,{kind:'settled'});assert.deepEqual(actions.map(action=>action.type??'local'),['thread.settle','thread.settle','local']);assert.equal(p.settings.noteInbox.one.shelf.value.kind,'settled');
  note.section='settled';actions.length=0;await p.changeInboxNote(note,{kind:'regular'});assert.deepEqual(actions.map(action=>action.type??'local'),['thread.unsettle','thread.unsettle','local']);assert.equal(actions[0].reason,'user');

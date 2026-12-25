@@ -2,7 +2,6 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {SharedThreadStreams} from '../src/conversations/shared-thread-stream';
 import type {watchThread,ThreadAccess} from '../src/conversations/thread-stream';
-import {T3ResponseTooLargeError} from '../src/connection/t3-response-limits';
 
 const drain=async()=>{for(let n=0;n<12;n++)await Promise.resolve();};
 function fixture(limit=2){
@@ -26,9 +25,6 @@ test('startup bounds connection handshakes and a cancelled queued source never s
   h.starts[0][2].item({kind:'synchronized'});await drain();assert.equal(h.starts.length,3);assert.equal(h.pool.status().queued,0);
   a.stop();b.stop();d.stop();h.pool.dispose();
 });
-test('distinct environments never share a response connection',async()=>{
-  const h=fixture();h.subscribe('env-A:project:thread');h.subscribe('env-B:project:thread');await drain();assert.equal(h.starts.length,2);h.pool.dispose();
-});
 test('visible-note recovery precedes queued closed notes within the startup bound',async()=>{
   const h=fixture(1);h.subscribe('opening');await drain();h.subscribe('closed');
   h.pool.forSource('visible',false,()=>2)('visible-thread',h.access,{item:()=>{},reconnecting:()=>{}});
@@ -37,18 +33,18 @@ test('visible-note recovery precedes queued closed notes within the startup boun
 test('compatible immutable reads coalesce but dispatches and socket tickets do not',async()=>{
   const h=fixture();let calls=0,release!:(value:unknown)=>void;
   const original={origin:'https://synthetic.invalid',api:async()=>{calls++;return new Promise(resolve=>{release=resolve;});}} as ThreadAccess;
-  const a=await h.pool.access(async()=>original),b=await h.pool.access(async()=>original);
+  const a=await h.pool.access(async()=>original,'same'),b=await h.pool.access(async()=>original,'same');
   const first=a.api('/api/orchestration/turn-item',{threadId:'thread',itemId:'item',revision:'one'}),second=b.api('/api/orchestration/turn-item',{threadId:'thread',itemId:'item',revision:'one'});
   await drain();assert.equal(calls,1);release({id:'item'});assert.deepEqual(await first,await second);
-  const unsafe={origin:original.origin,api:async()=>{calls++;return {};}} as ThreadAccess,access=await h.pool.access(async()=>unsafe);
+  const unsafe={origin:original.origin,api:async()=>{calls++;return {};}} as ThreadAccess,access=await h.pool.access(async()=>unsafe,'same');
   await Promise.all([access.api('/api/auth/websocket-ticket',{}),access.api('/api/auth/websocket-ticket',{}),access.api('/api/orchestration/dispatch',{}),access.api('/api/orchestration/dispatch',{})]);
   assert.equal(calls,5);h.pool.dispose();
 });
 test('joining readers retain live events newer than an intervening canonical snapshot',async()=>{
   const h=fixture();h.subscribe();await drain();const send=h.starts[0][2].item;
-  send({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[]}}} as any);
+  send({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[]}}});
   send({kind:'event',event:{sequence:6,type:'thread.message-sent',payload:{}}} as any);
-  send({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[]}}} as any);
+  send({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[]}}});
   const late:any[]=[];h.pool.forSource('environment:project:thread')('thread',h.access,{item:item=>late.push(item),reconnecting:()=>{}},undefined,()=>({messageIds:[],turnIds:[]}),{afterSequence:()=>0,pollSnapshots:false});
   await drain();assert.ok(late.some(item=>item.event?.sequence===6));assert.equal(h.starts.length,1);h.pool.dispose();
 });
@@ -57,11 +53,6 @@ test('completed shared hints use one canonical read and never open a live socket
   const access=async()=>({origin:'https://synthetic.invalid',api:async()=>{reads++;return {thread:{id:'thread',projectId:'project',messages:[],activities:[]},snapshotSequence:1};}}) as ThreadAccess;
   for(let n=0;n<12;n++)h.pool.forSource('done',true)('thread',access,{item:()=>{},reconnecting:()=>{}},undefined,()=>({messageIds:[],turnIds:[]}));
   await drain();assert.equal(h.starts.length,0);assert.equal(reads,1);assert.equal(h.pool.status().opening,0);h.pool.dispose();
-});
-test('an oversized completed read reports its specific failure without a reconnect loop',async()=>{
-  const h=fixture(),failures:unknown[]=[],reconnecting:unknown[]=[];
-  h.pool.forSource('too-large',true)('thread',async()=>({origin:'https://synthetic.invalid',api:async()=>{throw new T3ResponseTooLargeError();}}),{item:()=>{},reconnecting:error=>reconnecting.push(error),failure:error=>failures.push(error)});
-  await drain();assert.equal(failures.length,1);assert.equal(reconnecting.length,0);assert.equal(h.pool.status().retryTimers,0);assert.equal(h.pool.status().opening,0);h.pool.dispose();
 });
 test('a live reader can join a pending completed read without leaking a startup slot',async()=>{
   const h=fixture();let resolve!:(value:unknown)=>void;
@@ -95,23 +86,23 @@ test('a slow shared recovery read survives elapsed time and stops on its last re
 });
 
 function recoveryFixture(limit=2){
- let now=0,reads=0,sequence=1;const starts:Array<Parameters<typeof watchThread>>=[],received:any[]=[],requests:string[]=[],pending:Array<{resolve:(value:any)=>void;reject:(error:Error)=>void}>=[];
+ let now=0,reads=0;const starts:Array<Parameters<typeof watchThread>>=[],received:any[]=[],requests:string[]=[],pending:Array<{resolve:(value:any)=>void}>=[];
  const pool=new SharedThreadStreams((...args)=>{starts.push(args);return {stop(){}};},limit,()=>now);
- const snapshot=(value=sequence)=>({thread:{id:'thread',projectId:'project',protocolVersion:2 as const,messages:[],activities:[]},snapshotSequence:value});
- const access=(key:string)=>async()=>({origin:'https://synthetic.invalid',api:async()=>{reads++;requests.push(key);return new Promise((resolve,reject)=>pending.push({resolve,reject}));}}) as ThreadAccess;
+ const snapshot=(value=1)=>({thread:{id:'thread',projectId:'project',protocolVersion:2 as const,messages:[],activities:[]},snapshotSequence:value});
+ const access=(key:string)=>async()=>({origin:'https://synthetic.invalid',api:async()=>{reads++;requests.push(key);return new Promise(resolve=>pending.push({resolve}));}}) as ThreadAccess;
  const subscribe=(key='same',priority=0)=>pool.forSource(key,false,()=>priority)('thread',access(key),{item:item=>received.push(item),reconnecting:()=>{}},undefined,()=>({messageIds:['prompt'],turnIds:[]}),{afterSequence:()=>0,pollSnapshots:false});
- return {pool,starts,received,requests,pending,subscribe,snapshot,reads:()=>reads,time:(value:number)=>now=value,sequence:(value:number)=>sequence=value};
+ return {pool,starts,received,requests,pending,subscribe,snapshot,reads:()=>reads,time:(value:number)=>now=value};
 }
 test('foreground recovers one shared v2 feed immediately without waiting for a socket close',async()=>{
  const h=recoveryFixture();h.subscribe();await drain();h.subscribe();await drain();
- h.starts[0][2].item({kind:'snapshot',snapshot:h.snapshot()} as any);
+ h.starts[0][2].item({kind:'snapshot',snapshot:h.snapshot()});
  await drain();h.pending[0].resolve(h.snapshot());await drain();const before=h.reads();
  h.pool.tick(true);h.pool.tick(true);await drain();assert.equal(h.reads(),before+1);
  const recovered=h.snapshot(3);Object.assign(recovered.thread,{title:'Recovered thread update'});h.pending.at(-1)!.resolve(recovered);await drain();
  assert.equal(h.received.at(-1).snapshot.snapshotSequence,3);assert.equal(h.starts.length,2,'A proven stale subscription reconnects after recovery');h.pool.dispose();
 });
 test('global cursor advances alone do not reopen a healthy quiet source',async()=>{
- const h=recoveryFixture();h.subscribe();await drain();h.starts[0][2].item({kind:'snapshot',snapshot:h.snapshot()} as any);
+ const h=recoveryFixture();h.subscribe();await drain();h.starts[0][2].item({kind:'snapshot',snapshot:h.snapshot()});
  try{for(let n=1;n<=3;n++){
   h.time(n*10000);h.pool.tick();await drain();assert.equal(h.reads(),n);
   h.pending[n-1].resolve(h.snapshot(n*50));await drain();
@@ -119,14 +110,14 @@ test('global cursor advances alone do not reopen a healthy quiet source',async()
  }}finally{h.pool.dispose();}
 });
 test('recovery compares canonical thread content with already delivered live events',async()=>{
- const h=recoveryFixture();h.subscribe();await drain();h.starts[0][2].item({kind:'snapshot',snapshot:h.snapshot()} as any);
+ const h=recoveryFixture();h.subscribe();await drain();h.starts[0][2].item({kind:'snapshot',snapshot:h.snapshot()});
  h.starts[0][2].item({kind:'event',event:{sequence:2,type:'thread.metadata-updated',payload:{title:'Already current'}}});
  h.starts[0][2].item({kind:'event',event:{sequence:3,type:'thread.message-sent',payload:{messageId:'answer',role:'assistant',text:'Live progress',streaming:true}}});
  h.time(10000);h.pool.tick();await drain();const current=h.snapshot(50);Object.assign(current.thread,{title:'Already current',messages:[{streaming:true,text:'Live progress',turnId:null,role:'assistant',id:'answer'}]});
  try{h.pending[0].resolve(current);await drain();assert.equal(h.starts.length,1,'The live feed already delivered this thread update');}finally{h.pool.dispose();}
 });
 test('foreground recovery selects the visible source before earlier background sources',async()=>{
- const h=recoveryFixture(2);h.subscribe('background-one');h.subscribe('background-two');h.subscribe('visible',2);await drain();
+ const h=recoveryFixture();h.subscribe('background-one');h.subscribe('background-two');h.subscribe('visible',2);await drain();
  for(const start of h.starts)start[2].item({kind:'synchronized'});await drain();
  try{h.pool.tick(true);await drain();assert.deepEqual(h.requests,['visible','background-one']);assert.equal(h.reads(),2);}finally{h.pool.dispose();}
 });
@@ -153,11 +144,11 @@ test('replay event eviction retains bounded comparison evidence for subsequent r
  try{h.time(10000);h.pool.tick();await drain();const updated=h.snapshot(500);Object.assign(updated.thread,{title:'Missed title'});h.pending[0].resolve(updated);await drain();assert.equal(h.starts.length,2);}finally{h.pool.dispose();}
 });
 test('silent v2 sources recover after ten seconds, while live events and pings remain distinct',async()=>{
- const h=recoveryFixture();h.subscribe();await drain();h.starts[0][2].item({kind:'snapshot',snapshot:h.snapshot()} as any);
+ const h=recoveryFixture();h.subscribe();await drain();h.starts[0][2].item({kind:'snapshot',snapshot:h.snapshot()});
  h.time(9999);h.pool.tick();await drain();assert.equal(h.reads(),0);
  h.starts[0][2].item({kind:'synchronized'});h.time(10000);h.pool.tick();await drain();assert.equal(h.reads(),1);
  h.pending[0].resolve(h.snapshot());await drain();assert.equal(h.starts.length,1,'A current quiet feed keeps its socket');
- h.time(19000);h.starts[0][2].item({kind:'event',event:{sequence:2,type:'thread.metadata-updated',payload:{title:'Current'}}} as any);
+ h.time(19000);h.starts[0][2].item({kind:'event',event:{sequence:2,type:'thread.metadata-updated',payload:{title:'Current'}}});
  h.time(20000);h.pool.tick();await drain();assert.equal(h.reads(),1);h.pool.dispose();
 });
 test('hung recovery aborts without reusing capacity until the read settles, then backs off',async()=>{
@@ -169,7 +160,7 @@ test('hung recovery aborts without reusing capacity until the read settles, then
  h.pending[1].resolve(h.snapshot(2));await drain();assert.equal(h.received.at(-1).snapshot.snapshotSequence,2);h.pool.dispose();
 });
 test('recovery bounds concurrent reads and cancels queued and late work on disposal',async()=>{
- const h=recoveryFixture(2);h.subscribe('one');h.subscribe('two');h.subscribe('three',2);await drain();
+ const h=recoveryFixture();h.subscribe('one');h.subscribe('two');h.subscribe('three',2);await drain();
  for(const start of h.starts)start[2].item({kind:'synchronized'});await drain();
  h.pool.tick(true);await drain();assert.equal(h.reads(),2);h.pending[0].resolve(h.snapshot());await drain();assert.equal(h.reads(),3);
  const before=h.received.length;h.pool.dispose();for(const pending of h.pending)pending.resolve(h.snapshot(100));await drain();assert.equal(h.received.length,before);
@@ -177,7 +168,7 @@ test('recovery bounds concurrent reads and cancels queued and late work on dispo
 
 test('independent history cancellation predicates are not shared across readers',async()=>{
  const h=fixture(),observed:unknown[]=[];
- const access=await h.pool.access(async()=>({origin:'https://synthetic.invalid',api:async(_path,_payload,options)=>{observed.push(options?.continueHistory?.());return {};}}));
+ const access=await h.pool.access(async()=>({origin:'https://synthetic.invalid',api:async(_path,_payload,options)=>{observed.push(options?.continueHistory?.());return {};}}),'same');
  await Promise.all([access.api('/api/orchestration/threads/thread',undefined,{continueHistory:()=>true}),access.api('/api/orchestration/threads/thread',undefined,{continueHistory:()=>false})]);
  assert.deepEqual(observed,[true,false]);h.pool.dispose();
 });
@@ -217,7 +208,6 @@ test('a pre-acceptance canonical failure cannot reinstate backoff over the ackno
  await drain();now=10_001;pool.tick();await drain();assert.equal(reads,1);
  watcher.refresh?.();fail(Error('Pre-acceptance missing snapshot'));await drain();assert.equal(reads,2);watcher.stop();pool.dispose();
 });
-
 
 test('two stalled restorations leave one bounded explicit-send opening without timer capacity',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});

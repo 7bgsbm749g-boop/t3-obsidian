@@ -1,1 +1,0 @@
-../skills/obsidian-t3/SKILL.md

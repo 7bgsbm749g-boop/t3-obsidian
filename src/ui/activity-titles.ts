@@ -1,9 +1,9 @@
 import type {NoteIndicator} from '../responses/explorer-responses';
 
-/** Fold active notes into their ancestor folders once per indicator refresh. */
-export function activeResponseFolders(notes:Map<string,NoteIndicator>):Set<string> {
+/** Fold active or unread notes into their ancestor folders once per indicator refresh. */
+export function noteFolders(notes:Map<string,NoteIndicator>,flag:'active'|'unread'):Set<string> {
   const folders=new Set<string>();
-  for(const [path,note] of notes)if(note.active){
+  for(const [path,note] of notes)if(note[flag]){
     let at=path.lastIndexOf('/');
     while(at>0){folders.add(path.slice(0,at));at=path.lastIndexOf('/',at-1);}
   }
@@ -14,7 +14,7 @@ export function setActiveTitle(element:HTMLElement|null,active:boolean):void {
   if(active){if(element.getAttribute('data-t3-active-title')!=='true')element.setAttribute('data-t3-active-title','true');}
   else if(element.hasAttribute('data-t3-active-title'))element.removeAttribute('data-t3-active-title');
 }
-export interface ActivityTab {path?:string;title:HTMLElement|null}
+interface ActivityTab {path?:string;title:HTMLElement|null}
 export interface ActivityLeaf {view:{file?:{path:string}};getViewState?:()=>{type:string;state?:unknown}}
 /** Obsidian restores background Markdown tabs as deferred views after reload. */
 export function activityLeafPath(leaf:ActivityLeaf):string|undefined {

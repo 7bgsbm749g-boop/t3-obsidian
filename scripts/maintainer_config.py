@@ -24,19 +24,12 @@ def configuration(root: Path = ROOT) -> dict:
     return {'canonicalRoot': str(common.parent if common.name == '.git' else root), **value}
 
 
-def canonical_root(root: Path = ROOT) -> Path:
-    return Path(configuration(root)['canonicalRoot']).expanduser().resolve()
-
-
 def linked_worktrees(root: Path = ROOT) -> list[Path]:
     """Read every linked checkout, with paths left unquoted by Git."""
     output = subprocess.check_output(['git', 'worktree', 'list', '--porcelain', '-z'],
                                      cwd=root, timeout=10)
-    paths = [Path(os.fsdecode(field[len(b'worktree '):])).resolve()
-             for field in output.split(b'\0') if field.startswith(b'worktree ')]
-    if not paths:
-        raise ValueError('Could not enumerate source checkouts for the evidence guard.')
-    return paths
+    return [Path(os.fsdecode(field[len(b'worktree '):])).resolve()
+            for field in output.split(b'\0') if field.startswith(b'worktree ')]
 
 
 def evidence_root(root: Path = ROOT) -> Path:

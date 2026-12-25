@@ -1,9 +1,8 @@
-import {readMetadataSnapshot} from '../src/connection/wire-readers';
 import {expectSnapshot,expectRecord} from './wire-fixture';
 import {readThreadSnapshot} from '../src/connection/wire-types';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {restoreCompactSnapshot,normalizeV2Snapshot as normalizeUnknownSnapshot,normalizeV2StreamItem,normalizeV2TitleItem,v2Command} from '../src/connection/orchestration-v2';
+import {restoreCompactSnapshot,normalizeV2Snapshot as normalizeUnknownSnapshot,normalizeV2StreamItem,v2Command} from '../src/connection/orchestration-v2';
 const normalizeV2Snapshot=(value:unknown)=>readThreadSnapshot(normalizeUnknownSnapshot(value));
 import {applyThreadItem,restoreInlineBindings,inlineBindingCheckpoint,turnForMessage,turnPhase} from '../src/conversations/inline-thread';
 import {pendingQuestions} from '../src/interaction/questions';
@@ -48,18 +47,6 @@ test('HTML attachment URLs use the existing authenticated asset RPC',async()=>{
  assert.deepEqual(await api('/api/assets/create-url',payload),{relativeUrl:'/api/assets/page',expiresAt:123});assert.deepEqual(calls,[{tag:'assets.createUrl',payload}]);
 });
 
-test('title normalization does not inspect duplicate history or unrelated event payloads',()=>{
- const forbidden=()=>{throw Error('Title listener read transcript data');};
- const projection={thread:{id:'thread',projectId:'project',title:'Only title'},get messages(){return forbidden();},get runs(){return forbidden();},get turnItems(){return forbidden();},get runtimeRequests(){return forbidden();}};
- const item=normalizeV2TitleItem({kind:'snapshot',snapshotSequence:17,projection});
- assert.deepEqual(item,{kind:'snapshot',snapshot:{snapshotSequence:17,thread:{id:'thread',projectId:'project',title:'Only title',protocolVersion:2,messages:[]}}});
- const unrelated=normalizeV2TitleItem({kind:'event',sequence:18,event:{type:'turn-item.updated',get payload(){return forbidden();}}});
- assert.deepEqual(unrelated,{kind:'event',event:{sequence:18,type:'v2.unknown',payload:{}}});
- assert.equal(normalizeV2TitleItem({kind:'unknown-event',sequence:19}).event.sequence,19);
- assert.deepEqual(normalizeV2TitleItem({kind:'event',sequence:20,event:{type:'thread.updated',payload:{title:'Changed',output:'unused'}}}).event,{sequence:20,type:'thread.metadata-updated',payload:{title:'Changed'}});
- assert.throws(()=>normalizeV2TitleItem({kind:'snapshot',projection:{thread:{id:'thread'}}}),/invalid title snapshot/);
-});
-
 test('native v2 sender identity survives snapshots and live absolute message replacements',()=>{
  const senderThreadId='2c9cb7b6-a4c9-5746-b9b7-bc463c5024fa';
  const input={...message,createdBy:'agent',senderThreadId,senderThreadTitle:'Orchestrator v2 upgrade'};
@@ -82,6 +69,29 @@ test('sender titles use only exact same-environment shell IDs and survive paged 
  expectSnapshot(await api('/api/orchestration/threads/thread'));assert.equal(calls.filter(path=>path==='/api/orchestration/shell').length,1);
 });
 
+test('sender titles come from exact rows when the machine can leave threads out of its list',async()=>{
+ const senderThreadId='2c9cb7b6-a4c9-5746-b9b7-bc463c5024fa',calls:string[]=[],families:string[]=[];
+ const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{assert.equal(tag,'orchestration.getThreadFamily');families.push(payload.threadId);return {threads:[{id:'parent',title:'Wrong source'},{id:senderThreadId,title:'Source thread'}]};});
+ const api=t3Api(async path=>{calls.push(path);if(path==='/api/auth/websocket-ticket')return {ticket:'synthetic'};return snapshot({messages:[{...message,createdBy:'agent',senderThreadId}]});},'https://t3.example',url=>new Socket(url) as any,Infinity,undefined,true);
+ try{
+  for(let index=0;index<2;index++)assert.equal(incomingLabel(expectSnapshot(await api('/api/orchestration/threads/thread?turnLimit=1')).thread.messages[0]),'Agent · Source thread');
+  assert.deepEqual(families,[senderThreadId]);assert.ok(!calls.some(path=>path.startsWith('/api/orchestration/shell')));
+ }finally{api.disposeUnaryRpc!();}
+});
+
+test('an archived or refused sender costs few reads and leaves the other titles current',async context=>{
+ context.mock.timers.enable({apis:['Date'],now:1_000_000});
+ const [archived,refused,active]=[1,2,3].map(n=>`2c9cb7b6-a4c9-5746-b9b7-bc463c5024f${n}`),families:string[]=[];let title='First title',refuse=false;
+ const Socket=settingsSocket(undefined,undefined,(_tag,{threadId})=>{families.push(threadId);if(threadId===refused&&refuse)throw Object.assign(Error('refused'),{kind:'OrchestrationV2GetShellSnapshotError'});return {threads:threadId===archived?[]:[{id:threadId,title}]};});
+ const api=t3Api(async path=>path==='/api/auth/websocket-ticket'?{ticket:'synthetic'}:snapshot({messages:[archived,refused,active].map((senderThreadId,index)=>({...message,id:'m'+index,createdBy:'agent',senderThreadId}))}),'https://t3.example',url=>new Socket(url) as any,Infinity,undefined,true);
+ const labels=async()=>{families.length=0;return expectSnapshot(await api('/api/orchestration/threads/thread?turnLimit=1')).thread.messages.map((item:any)=>item.senderThreadTitle);};
+ try{
+  assert.deepEqual(await labels(),[undefined,'First title','First title']);assert.deepEqual([...families].sort(),[archived,refused,active]);
+  title='Renamed';refuse=true;context.mock.timers.tick(30_000);
+  assert.deepEqual(await labels(),[undefined,'First title','Renamed']);assert.deepEqual([...families].sort(),[refused,active],'An archived sender is not read again at each interval');
+  refuse=false;context.mock.timers.tick(270_000);assert.deepEqual(await labels(),[undefined,'Renamed','Renamed']);assert.deepEqual([...families].sort(),[archived,refused,active]);
+ }finally{api.disposeUnaryRpc!();}
+});
 test('unavailable or deleted sender metadata preserves canonical input and uses a source ID label',async()=>{
  const senderThreadId='2c9cb7b6-a4c9-5746-b9b7-bc463c5024fa';
  for(const unavailable of [true,false]){
@@ -177,7 +187,7 @@ test('v2 mutations use RPC, server delivery policy, runtime IDs, and the separat
 });
 
 test('v2 attachment uploads remap context asset IDs and retain the saved request for an identical retry',async()=>{
-  const wire:any[]=[],Socket=settingsSocket(undefined,undefined,(tag,payload)=>{wire.push(payload);return {};});
+  const wire:any[]=[],Socket=settingsSocket(undefined,undefined,(_tag,payload)=>{wire.push(payload);return {};});
   const api=t3Api(async()=>({ticket:'ticket'}),'https://t3.example',url=>new Socket(url) as any);
   const command={type:'thread.turn.start',commandId:'command',threadId:'thread',message:{messageId:'prompt',text:'[image](t3-context://context)',attachments:[{type:'image',id:'local-image',name:'a.png',mimeType:'image/png',sizeBytes:1,dataUrl:'data:image/png;base64,YQ=='}],context:{version:1,records:[{contextId:'context',attachmentId:'local-image'}]}}};
   const before=structuredClone(command);await api('/api/orchestration/dispatch',command);await api('/api/orchestration/dispatch',command);
@@ -250,15 +260,6 @@ test('import previews retain HTML references without retaining huge tool inputs 
  assert.ok(JSON.stringify(result).length<5000);assert.equal(expectRecord(result.thread.activities[0].payload).itemId,'html');
 });
 
-test('a saved v1 request with a lost receipt checks migrated history before any resend',async()=>{
-  const command={type:'thread.turn.start',commandId:'command',threadId:'thread',__legacyV1:true,message:{messageId:'old',text:'Original',attachments:[]}};
-  let dispatches=0;
-  const Socket=settingsSocket(undefined,undefined,()=>{dispatches++;return {};});
-  const api=t3Api(async path=>path.endsWith('/bounded?compactTurnItems=1')?{...snapshot({messages:[]}),historyCursor:'older',hasMoreHistory:true}:path.includes('/history?')?{items:[{item:{type:'user_message',messageId:'old',text:'Original'}}],hasMoreHistory:false}:{ticket:'ticket'},'https://t3.example',url=>new Socket(url) as any);
-  await api('/api/orchestration/dispatch',command);assert.equal(dispatches,0);
-  await assert.rejects(api('/api/orchestration/dispatch',{...command,message:{...command.message,text:'Changed'}}),/different content/);assert.equal(dispatches,0);
-});
-
 test('omitted tool output is fetched by exact revision and cached without changing reply state',async()=>{
   const item={id:'tool',type:'command_execution',runId:run.id,ordinal:2,status:'completed',input:'echo test',outputOmitted:true,updatedAt:at};let reads=0;
   const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{assert.equal(tag,'orchestration.getTurnItem');assert.deepEqual(payload,{threadId:'thread',itemId:'tool',revision:at});reads++;return {item:{...item,output:'test',outputOmitted:false}};});
@@ -318,4 +319,10 @@ test('history recovery stops between pages on newer exact evidence and retains i
   assert.equal(pages,resolveLive?1:3);assert.equal(result.page?.hasMore,resolveLive);
   assert.equal(result.snapshotSequence,10,'Partial recovery must not advance the live replay cursor');
  }
+});
+
+for(const query of ['','?controlOnly=true','?turnLimit=20','?importRuns=true'])test('a thread answer with an empty projection returns its metadata'+(query&&' for '+query),async()=>{
+  const body={snapshotSequence:7,projection:null,thread:{id:'thread',projectId:'project',messages:[],activities:[]}};
+  const api=t3Api(async()=>structuredClone(body),'https://t3.example');
+  assert.deepEqual(await api('/api/orchestration/threads/thread'+query),body);
 });

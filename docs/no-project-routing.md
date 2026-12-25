@@ -1,25 +1,27 @@
 # Threads without a vault project
 
-New unlinked sends use T3's native `projects.ensureScratch` operation through
-an authenticated API connection. The returned ID remains part of thread,
-response, history, import and retry identities. The plugin does not register a
-project at the vault root or move old conversations.
+New unlinked sends use T3's `projects.ensureScratch` through an authenticated API
+connection. The returned ID is part of thread, response, history, import and retry
+identities. The plugin does not register a project at the vault root and does not
+move old conversations.
 
-A remembered thread wins over a linked folder. The nearest explicit folder link
-wins for a new conversation. Otherwise the destination is No project, with an
-explicit machine choice in the chooser. An authenticated loopback connection is
-preferred when configured; otherwise the selected or sole connected machine is
-used. Explicit machine choices, existing threads, saved retries and linked
-projects keep their exact environment. A failed explicit selection cannot send
-on a different machine.
+A remembered thread wins over a linked folder. For a new conversation, the nearest
+explicit folder link wins. Otherwise the destination is No project, with an
+explicit machine choice. A configured loopback connection is preferred; otherwise
+the selected or only connected machine is used. Explicit machine choices, existing
+threads, saved retries and linked projects keep their exact environment. A failed
+explicit choice cannot send on a different machine.
 
-Sends, reads, controls, reply following and Codebase share environment routing.
-Candidates must identify the selected environment and pass an authenticated
-read before being exposed. A broken saved endpoint can fall back while opening
-access. No caller send, write or control operation is replayed through another
-endpoint. Valid device credentials and current discovery state select among
-duplicate connections. The plugin does not discover runtime files or execute
-the T3 CLI. Account-free manual pairing remains available.
+The ID that T3 returned is used again only while its exact connection, account,
+environment, endpoint, vault and catalog workspace still match. A removed or
+changed catalog entry forces a new check.
 
-New project remains an explicit choice for an unlinked folder. Empty notes and
-cancelled choosers dispatch no thread. Missing linked projects remain errors.
+Sends, reads, controls, reply following and Codebase share the environment routing.
+A route must identify the selected environment and pass an authenticated read
+before it is used. A broken saved endpoint can fall back only while access opens.
+No send, write or control operation is repeated through another endpoint. The
+plugin does not look for runtime files or run the T3 CLI. Manual pairing works
+without an account.
+
+**New project** is an explicit choice for an unlinked folder. An empty note and a
+cancelled chooser start no thread. A missing linked project is an error.

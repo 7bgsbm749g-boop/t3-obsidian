@@ -8,7 +8,7 @@ function history():InlineThreadState {
   return restoreInlineBindings(applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{thread:{
     messages:[message('prompt','user',null),message('final','assistant','original','Original answer'),message('late-progress','assistant','original','Old progress arriving late'),message('later-prompt','user',null),{...message('later-answer','assistant','later'),streaming:true}],
     activities:[],latestTurn:{turnId:'later',state:'running'},session:{status:'running',activeTurnId:'later'},
-    checkpoints:[{turnId:'original',status:'ready',checkpointRef:'refs/t3/checkpoints/thread/turn/1',assistantMessageId:'final'}],
+    turns:{original:{turnId:'original',state:'completed',assistantMessageId:'final'}},
   }}}).state,{bindings:{prompt:{turnId:'original',kind:'start'}}});
 }
 
@@ -39,21 +39,13 @@ test('a projected explicit user turn ID and a remembered requestedAt remain auth
   assert.equal(turnPhase(next,'original'),'complete');
 });
 
-test('historical progress and provider-diff placeholders do not prove completion',()=>{
-  const state=history();
-  assert.equal(turnPhase({...state,checkpoints:[]},'original'),'running');
-  assert.equal(turnPhase({...state,checkpoints:[{...state.checkpoints![0],checkpointRef:'provider-diff:event'}]},'original'),'running');
-  assert.equal(turnPhase({...state,messages:state.messages.map(m=>m.id==='final'?{...m,streaming:true}:m)},'original'),'running');
-  assert.equal(turnPhase({...state,checkpoints:[{...state.checkpoints![0],assistantMessageId:'not-yet-projected'}]},'original'),'running');
-});
-
 test('a later failed session cannot change an earlier completion or supply its error text',()=>{
   const state={...history(),session:{status:'error',activeTurnId:null,lastError:'Unrelated failure'},latestTurn:{turnId:'later',state:'error'}};
   assert.equal(turnPhase(state,'original'),'complete');
-  const failed={...state,checkpoints:[{...state.checkpoints![0],status:'error'}]};
+  const failed={...state,turns:{original:{turnId:'original',state:'error'}}};
   assert.equal(turnPhase(failed,'original'),'error');
   assert.doesNotMatch(renderInlineTurn(failed,'original','thread','error'),/Unrelated failure/);
-  assert.equal(turnPhase({...state,checkpoints:[{...state.checkpoints![0],status:'missing'}]},'original'),'interrupted');
+  assert.equal(turnPhase({...state,turns:{original:{turnId:'original',state:'interrupted'}}},'original'),'interrupted');
 });
 
 test('recovery reads beyond the recent 20 prompts and validates the destination',async()=>{
@@ -62,7 +54,7 @@ test('recovery reads beyond the recent 20 prompts and validates the destination'
   const full={snapshotSequence:51,thread:{id:'thread',projectId:'project',...state}};
   const access:ThreadAccess={origin:'https://t3.example',api:async path=>{paths.push(path);return path.includes('turnLimit=20')?recent:full;}};
   const snapshot=await readInlineSnapshot(access,'thread','project',{messageIds:['prompt'],turnIds:[]});
-  assert.deepEqual(paths,['/api/orchestration/threads/thread?reasoningMessages=true&turnLimit=20','/api/orchestration/threads/thread?reasoningMessages=true']);
+  assert.deepEqual(paths,['/api/orchestration/threads/thread?turnLimit=20','/api/orchestration/threads/thread?']);
   assert.equal(turnForMessage(applyThreadItem({messages:[],activities:[],bindings:state.bindings},{kind:'snapshot',snapshot}).state,'prompt'),'original');
   await assert.rejects(readInlineSnapshot(access,'thread','wrong-project'),/requested T3 thread/);
 });
@@ -74,9 +66,9 @@ test('normal polling does not fetch full history for a prompt already bound to t
   assert.equal(paths.length,1);
 });
 
-test('projects without Git checkpoints finalize an older response at a confirmed newer primary turn',()=>{
+test('a response without its own turn record finalizes at a confirmed newer primary turn',()=>{
   const oldTime='2026-09-30T12:00:00.000Z',newTime='2026-09-30T12:01:00.000Z';
-  const state={...history(),checkpoints:[],latestTurn:{turnId:'later',state:'running',requestedAt:newTime},messages:history().messages.map(m=>({...m,createdAt:m.id==='later-prompt'||m.turnId==='later'?newTime:oldTime}))};
+  const state={...history(),turns:{},latestTurn:{turnId:'later',state:'running',requestedAt:newTime},messages:history().messages.map(m=>({...m,createdAt:m.id==='later-prompt'||m.turnId==='later'?newTime:oldTime}))};
   assert.equal(turnPhase(state,'original'),'complete');
   assert.equal(turnPhase({...state,historyComplete:false},'original'),'running');
   assert.equal(turnPhase({...state,messages:state.messages.filter(m=>m.id!=='later-prompt')},'original'),'running');
@@ -84,8 +76,6 @@ test('projects without Git checkpoints finalize an older response at a confirmed
   assert.equal(turnPhase({...state,messages:state.messages.map(m=>m.turnId==='original'?{...m,createdAt:newTime}:m)},'original'),'running');
   assert.equal(turnPhase({...state,messages:state.messages.map(m=>m.turnId==='original'?{...m,createdAt:undefined}:m)},'original'),'running');
   assert.equal(turnPhase({...state,turns:{original:{turnId:'original',state:'error'}}},'original'),'error');
-  assert.equal(turnPhase({...state,activities:[{id:'err',turnId:'original',kind:'runtime.error',summary:'Provider failed',createdAt:oldTime}]},'original'),'error');
-  assert.equal(turnPhase({...state,activities:[{id:'err',turnId:'original',kind:'runtime.error',summary:'Provider failed',createdAt:'2026-09-30T11:59:59.000Z'}]},'original'),'complete');
   assert.equal(turnPhase({...state,activities:[{id:'question',turnId:'original',kind:'user-input.requested',summary:'Answer needed',payload:{requestId:'q',questions:[{id:'q',header:'Q',question:'Which?',options:[]}]}}]},'original'),'running');
 });
 

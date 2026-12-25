@@ -2,7 +2,7 @@ import {toError} from '../shared/values';
 import {contentHash} from './completion';
 import {scheduleTimeout as setTimeout} from '../shared/clock';
 import {DirectInlinePreview,type DirectInlineUpdate} from './direct-inline-preview';
-import {localResponseBindings,localResponseRange,withoutLocalResponseBinding} from './local-response-binding';
+import {localResponseBindings,localResponseRange,storedBindingIndex,withoutLocalResponseBinding} from './local-response-binding';
 import {responseIds} from './response-container';
 import {compactResponseBinding} from './response-binding-data';
 import type {ResponseRequest} from './response-model';
@@ -26,11 +26,11 @@ export interface LocalFinalNoteIO {
   missing?(path:string):Promise<boolean>;
   compareAndSet(path:string,before:string,after:string,guard?:()=>boolean,checkBinding?:()=>Promise<boolean>):Promise<boolean>;
 }
-type Runtime={request:ResponseRequest;record:ResponseRecord;preview:DirectInlinePreview;update?:DirectInlineUpdate;restoring?:boolean;retained?:Promise<void>;work?:Promise<void>;stopped?:boolean;stopBody?:string;stopAcknowledged?:boolean;done?:boolean;saved?:boolean;detached?:boolean;pendingSave?:LocalSavePendingReason;retryAt:number;watchWanted?:boolean;attemptRevision?:number;diagnosticState?:string};
+type Runtime={request:ResponseRequest;record:ResponseRecord;preview:DirectInlinePreview;update?:DirectInlineUpdate;restoring?:boolean;retained?:Promise<void>;work?:Promise<void>;stopped?:boolean;stopBody?:string;stopAcknowledged?:boolean;done?:boolean;saved?:boolean;detached?:boolean;pendingSave?:LocalSavePendingReason;watchWanted?:boolean;attemptRevision?:number;diagnosticState?:string};
 type NoteCache={document:string;bindings:ResponseRequest[];references:Map<string,ResponseRequest|undefined>};
 type RecoveryNote={requests:ResponseRequest[];version:number;pending:boolean;retryAt:number};
-/** A saved anchor and its synced settings record reconnect independently of
- * any remote writer. Identical device final writes converge through Sync. */
+/** A saved anchor and its synced settings record are enough to reconnect.
+ * Identical device final writes converge through Sync. */
 export class LocalResponseManager {
   private jobs=new Map<string,Runtime>();
   private freshRegistrations=new Map<string,string>();
@@ -40,8 +40,6 @@ export class LocalResponseManager {
   private migrations=new Map<string,Promise<void>>();
   private documents=new Map<string,NoteCache[]>();
   private recoveryStored?:readonly ResponseRequest[];
-  private indexedStored?:readonly ResponseRequest[];
-  private storedIndex=new Map<string,ResponseRequest>();
   private recoveryNotes=new Map<string,RecoveryNote>();
   private recoveryWork?:Promise<void>;
   private stoppedIds:Set<string>;
@@ -54,19 +52,16 @@ export class LocalResponseManager {
   private finalWaiters=new Map<Runtime,()=>void>();
   private noteVersions=new Map<string,number>();
   private noteWrites=new Map<string,Promise<unknown>>();
-  constructor(private actor:string,private vaultId:string,private io:DeviceResponseIO,private notes:LocalFinalNoteIO,private now=()=>Date.now(),private makePreview=(record:ResponseRecord,access:()=>ReturnType<DeviceResponseIO['access']>,receive:(update:DirectInlineUpdate)=>void,connection:(issue?:ResponseConnectionIssue)=>void)=>new DirectInlinePreview(record,access,receive,this.sources.forSource(JSON.stringify([record.request.threadEnvironmentId,record.request.projectId,record.request.threadId]),this.io.knownCompleted?.(record.request),()=>this.explicitMessages.get(record.request.id)===(record.request.localMessageId??record.request.messageId)?3:this.io.isVisible?.(record.request.notePath)?2:this.io.isOpen(record.request.notePath)?1:0),undefined,connection)){this.sources=io.threadSources??new SharedThreadStreams();const stopped=io.loadStops?.();this.stoppedIds=new Set(Array.isArray(stopped)?stopped:[]);}
-  has(id:string){return this.jobs.has(id);}
-  request(id:string){return this.jobs.get(id)?.request;}
+  constructor(private vaultId:string,private io:DeviceResponseIO,private notes:LocalFinalNoteIO,private now=()=>Date.now(),private makePreview=(record:ResponseRecord,access:()=>ReturnType<DeviceResponseIO['access']>,receive:(update:DirectInlineUpdate)=>void,connection:(issue?:ResponseConnectionIssue)=>void)=>new DirectInlinePreview(record,access,receive,this.sources.forSource(JSON.stringify([record.request.threadEnvironmentId,record.request.projectId,record.request.threadId]),this.io.knownCompleted?.(record.request),()=>this.explicitMessages.get(record.request.id)===(record.request.localMessageId??record.request.messageId)?3:this.io.isVisible?.(record.request.notePath)?2:this.io.isOpen(record.request.notePath)?1:0),undefined,connection)){this.sources=io.threadSources??new SharedThreadStreams();this.stoppedIds=new Set(io.loadStops?.());}
   record(id:string){return this.jobs.get(id)?.record;}
   private stored(){return this.io.localBindings?.()??[];}
-  private index(stored:readonly ResponseRequest[]){if(stored!==this.indexedStored){this.indexedStored=stored;this.storedIndex=new Map(stored.map(request=>[request.id,request]));}return this.storedIndex;}
   private range(document:string,id:string){return localResponseRange(document,id,this.stored());}
   private destination(request:ResponseRequest){const move=this.moves.get(request.id);return move?.from.has(request.notePath)?move.to:request.notePath;}
-  private watch(runtime:Runtime,open:boolean){
-    this.reportState(runtime);runtime.watchWanted=open;
+  private watch(runtime:Runtime){
+    this.reportState(runtime);runtime.watchWanted=true;
     if(runtime.restoring||this.pendingThreadCreation.has(runtime.request.id))return;
     if(runtime.done||runtime.stopped||runtime.detached||runtime.update?.completionVerified&&!runtime.update.questionsPending){runtime.preview.suspend();return;}
-    runtime.preview.tick(open);
+    runtime.preview.tick(true);
   }
   private current(runtime:Runtime){const stored=this.stored().find(request=>request.id===runtime.request.id);return !stored||JSON.stringify(compactResponseBinding({...stored,notePath:this.destination(stored)}))===JSON.stringify(compactResponseBinding(runtime.request));}
   private adopt(request:ResponseRequest){
@@ -74,18 +69,18 @@ export class LocalResponseManager {
     const retained=this.jobs.get(request.id);
     if(retained?.done){if(localFinalIdentity(retained.request)===localFinalIdentity(request))return retained;retained.preview.dispose();this.jobs.delete(request.id);}
     const old=this.jobs.get(request.id);if(old){
-      old.preview.pendingSend?.(this.unsentMessages.get(request.id));
+      old.preview.pendingSend(this.unsentMessages.get(request.id));
       old.detached=false;
       if(JSON.stringify(compactResponseBinding(old.request))!==JSON.stringify(compactResponseBinding(request))){
         const changed=localFinalIdentity(old.request)!==localFinalIdentity(request);
         old.attemptRevision=undefined;old.request=request;old.record={...old.record,revision:old.record.revision+1,request,state:{...old.record.state!,notePath:request.notePath,messageId:request.localMessageId??request.messageId,steering:request.localSteering}};old.preview.update(old.record);
-        void Promise.resolve(this.io.receiveCoordinated?.(old.record)).catch(error=>logFailure('response.local.update',error,{bindingId:request.id}));
+        void Promise.resolve(this.io.receiveCoordinated?.(old.record)).catch(()=>{});
         if(changed){old.update=undefined;if(!this.pendingThreadCreation.has(request.id))old.preview.reconnect(this.io.isOpen(request.notePath));}
       }
       return old;
     }
-    const record:ResponseRecord={request,epoch:1,revision:1,owner:this.actor,expiresAt:0,coordinated:true,state:{...request.localResume,requestHash:'',accepted:true,notePath:request.notePath,messageId:request.localMessageId??request.messageId,steering:request.localSteering,status:'waiting',hashes:[],updatedAt:request.createdAt}};
-    const runtime={request,record,retryAt:0,restoring:true} as Runtime;
+    const record:ResponseRecord={request,epoch:1,revision:1,state:{...request.localResume,notePath:request.notePath,messageId:request.localMessageId??request.messageId,steering:request.localSteering,status:'waiting'}};
+    const runtime={request,record,restoring:true} as Runtime;
     runtime.preview=this.makePreview(record,()=>this.sources.access(()=>this.io.access(request.threadEnvironmentId),JSON.stringify([request.threadEnvironmentId,request.projectId,request.threadId])),update=>{
       if(this.closed||runtime.done||runtime.stopped)return;
       const same=runtime.update?.completionVerified&&update.completionVerified&&runtime.update.turnId===update.turnId&&runtime.update.messageId===update.messageId&&runtime.update.body===update.body&&runtime.update.phase===update.phase&&runtime.update.questionsPending===update.questionsPending;
@@ -94,18 +89,17 @@ export class LocalResponseManager {
       if(!same)runtime.update=update;this.io.receiveDirect?.(update);
       runtime.record.state={...runtime.record.state!,...update.resume,body:update.body,status:update.phase==='error'?'error':update.phase??'running',turnId:update.turnId,bindingCheckpoint:update.checkpoint};
       streamMemory.sample('sample',()=>{const status=this.sources.status();return {bindingId:request.id,threadId:request.threadId,turnId:update.turnId,bodyLength:update.body.length,sourceCount:status.sources,readerCount:status.readers,openingCount:status.opening,queuedCount:status.queued,canonicalReadCount:status.canonicalReads,cacheCharacters:status.cacheCharacters,attachmentCount:this.jobs.size,saveWorkerCount:this.finalWorkers.size,saveQueueCount:this.finalQueues.size};});
-      if(update.questionActivities)this.io.localQuestions?.(update);
       if(update.completionVerified&&['complete','interrupted'].includes(update.phase??'')){
-        if(!same)runtime.retained=this.io.retainLocalFinal?.(update).catch(error=>logFailure('response.local.final-cache',error,{bindingId:request.id}));
+        if(!same)runtime.retained=this.io.retainLocalFinal?.(update).catch(()=>{});
         if(!update.questionsPending)runtime.preview.suspend();
         logEvent('response.lifecycle.result-ready',{bindingId:request.id,threadId:request.threadId,turnId:update.turnId,questionsPending:update.questionsPending});
         this.finish(runtime);
       }
     },issue=>{if(!this.closed&&!runtime.done&&!runtime.stopped)this.io.localConnection?.(request.id,issue);});
-    runtime.preview.pendingSend?.(this.unsentMessages.get(request.id));
+    runtime.preview.pendingSend(this.unsentMessages.get(request.id));
     this.jobs.set(request.id,runtime);
     if(diagnosticEnabled('response.recovery.adopted'))logEvent('response.recovery.adopted',{bindingId:request.id,noteAlias:contentHash(request.notePath),environmentId:request.threadEnvironmentId,projectId:request.projectId,threadId:request.threadId,messageId:request.localMessageId??request.messageId,open:this.io.isOpen(request.notePath)});
-    void Promise.resolve(this.io.receiveCoordinated?.(record)).catch(error=>logFailure('response.local.adopt',error,{bindingId:request.id}));
+    void Promise.resolve(this.io.receiveCoordinated?.(record)).catch(()=>{});
     // This identity was created for this send and has never been dispatched.
     // Saved/replayed/imported identities retain the full receipt recovery path.
     if(this.freshRegistrations.get(request.id)===localFinalIdentity(request)){runtime.restoring=false;return runtime;}
@@ -120,8 +114,8 @@ export class LocalResponseManager {
       if(receipt&&!this.closed&&!runtime.stopped){this.explicitMessages.delete(request.id);runtime.done=true;runtime.saved=receipt.saved;runtime.preview.dispose();this.io.localCompleted?.(request.id,request.notePath);logEvent('response.recovery.retired',{bindingId:request.id,saved:receipt.saved});return;}
       if(!update||this.closed||runtime.done||runtime.stopped)return;
       if(!runtime.update){runtime.update={...update,request:runtime.record.request};runtime.record.state={...runtime.record.state!,...update.resume,body:update.body,bindingCheckpoint:update.checkpoint};runtime.preview.update(runtime.record);this.io.receiveDirect?.(runtime.update);}
-      runtime.preview.restore?.(update.resume);
-    }).catch(error=>logFailure('response.local.final-restore',error,{bindingId:request.id})).finally(()=>{runtime.restoring=false;if(runtime.watchWanted)this.watch(runtime,true);this.finish(runtime);});
+      runtime.preview.restore(update.resume);
+    }).catch(()=>{}).finally(()=>{runtime.restoring=false;if(runtime.watchWanted)this.watch(runtime);this.finish(runtime);});
     return runtime;
   }
   async register(request:ResponseRequest,explicitLocation=false,importedSnapshot?:ThreadSnapshot,unsentMessageId?:string,options:{freshIdentity?:boolean;explicitSend?:boolean;pendingThreadCreation?:boolean}={}){
@@ -148,21 +142,21 @@ export class LocalResponseManager {
       await this.io.saveLocalNote?.(request.notePath);
     }
     if(this.closed||this.stoppedIds.has(request.id))throw Error('This response was stopped before registration completed.');
-    this.documents.set(request.notePath,[{document:after,bindings:localResponseBindings(after,this.stored()),references:new Map(responseIds(after).map(id=>[id,this.index(this.stored()).get(id)]))}]);
-    const runtime=this.adopt(request);if(importedSnapshot)runtime.preview.seedImport?.(importedSnapshot);this.watch(runtime,true);this.sources.priorityChanged();
+    this.documents.set(request.notePath,[{document:after,bindings:localResponseBindings(after,this.stored()),references:new Map(responseIds(after).map(id=>[id,storedBindingIndex(this.stored()).get(id)]))}]);
+    const runtime=this.adopt(request);if(importedSnapshot)runtime.preview.seedImport(importedSnapshot);this.watch(runtime);this.sources.priorityChanged();
     }catch(error){this.explicitMessages.delete(request.id);this.attempted(request.id);throw error;}finally{this.freshRegistrations.delete(request.id);}
   }
   attempted(id:string){
     this.unsentMessages.delete(id);
     const waiting=this.pendingThreadCreation.delete(id),runtime=this.jobs.get(id);
-    runtime?.preview.pendingSend?.();
-    if(waiting&&runtime&&runtime.watchWanted)this.watch(runtime,true);
+    runtime?.preview.pendingSend();
+    if(waiting&&runtime&&runtime.watchWanted)this.watch(runtime);
   }
   delivered(id:string,delivery:InlineStartRequest){if(this.unsentMessages.get(id)===delivery.messageId)this.unsentMessages.delete(id);this.jobs.get(id)?.preview.delivery(delivery);}
   accepted(id:string,messageId:string){if(this.unsentMessages.get(id)===messageId)this.attempted(id);this.jobs.get(id)?.preview.accepted(messageId);}
   resume(){
     if(this.closed)return;
-    const documents=this.io.openedNotes?.()??[],locations=new Map<string,ResponseRequest[]>(),stored=this.stored(),byId=this.index(stored),blocked=new Set<string>(),paneCounts=new Map<string,number>();
+    const documents=this.io.openedNotes?.()??[],locations=new Map<string,ResponseRequest[]>(),stored=this.stored(),byId=storedBindingIndex(stored),blocked=new Set<string>(),paneCounts=new Map<string,number>();
     for(const path of this.documents.keys())if(!documents.some(note=>note.path===path)){this.documents.delete(path);const note=this.recoveryNotes.get(path);if(note){note.version++;note.pending=true;note.retryAt=0;}}
     for(const {path,document} of documents){
       const pane=paneCounts.get(path)??0;paneCounts.set(path,pane+1);const panes=this.documents.get(path)??[];let cached=panes[pane];
@@ -173,7 +167,7 @@ export class LocalResponseManager {
       if(document.includes(`<!-- t3-response-binding:${binding.id}:`)){
         if(!this.migrations.has(binding.id)){
           const request=stored.find(request=>request.id===binding.id)??binding;
-          const work=this.register({...request,notePath:path}).catch(error=>logFailure('response.local.migration',error,{bindingId:binding.id})).finally(()=>this.migrations.delete(binding.id));
+          const work=this.register({...request,notePath:path}).catch(()=>{}).finally(()=>this.migrations.delete(binding.id));
           this.migrations.set(binding.id,work);
         }
         continue;
@@ -183,10 +177,10 @@ export class LocalResponseManager {
     for(const [path,count] of paneCounts)this.documents.get(path)!.length=count;
     for(const [id,bindings] of locations){
       if(bindings.length!==1){this.jobs.get(id)?.preview.suspend();continue;}
-      const runtime=this.adopt(bindings[0]);if(!runtime.done&&!runtime.stopped)this.watch(runtime,true);
+      const runtime=this.adopt(bindings[0]);if(!runtime.done&&!runtime.stopped)this.watch(runtime);
     }
     for(const runtime of this.jobs.values()){
-      const latest=this.index(stored).get(runtime.request.id);
+      const latest=storedBindingIndex(stored).get(runtime.request.id);
       if(!runtime.done&&!runtime.work&&latest&&this.io.savedResponse&&this.io.knownCompleted?.(latest)&&localFinalIdentity(latest)===localFinalIdentity(runtime.request))this.adopt(latest);
       // Note and completion metadata can arrive in either order. A new shared
       // receipt invalidates the earlier refusal even when disk did not change.
@@ -196,7 +190,7 @@ export class LocalResponseManager {
         // A temporary missing editor projection is not evidence of deletion.
         // Keep recovery text and let an exact returning anchor reattach it.
         if(documents.some(note=>note.path===runtime.request.notePath)&&!runtime.work&&!this.migrations.has(runtime.request.id))this.detach(runtime);
-        if(!runtime.done&&!runtime.stopped&&(!runtime.update?.completionVerified||runtime.update.questionsPending))this.watch(runtime,true);
+        if(!runtime.done&&!runtime.stopped&&(!runtime.update?.completionVerified||runtime.update.questionsPending))this.watch(runtime);
         else runtime.preview.suspend();
         // A final commit removes the anchor before its file IO resolves. Let
         // that pending commit report its own success or conflict.
@@ -222,7 +216,7 @@ export class LocalResponseManager {
       this.recoveryNotes=next;
     }
     if(this.recoveryWork||![...this.recoveryNotes.values()].some(note=>note.pending&&note.retryAt<=this.now()))return;
-    this.recoveryWork=this.recoverNotes().catch(error=>logFailure('response.local.recovery',error)).finally(()=>{this.recoveryWork=undefined;});
+    this.recoveryWork=this.recoverNotes().catch(()=>{}).finally(()=>{this.recoveryWork=undefined;});
   }
   private async recoverNotes(){
     while(!this.closed){
@@ -243,9 +237,9 @@ export class LocalResponseManager {
           if(this.stoppedIds.has(binding.id)||binding.vaultId!==this.vaultId)continue;
           // Legacy descriptor migration keeps its existing loaded-editor path.
           if(document.includes(`<!-- t3-response-binding:${binding.id}:`))continue;
-          const runtime=this.adopt({...binding,notePath:path});if(!runtime.done&&!runtime.stopped)this.watch(runtime,true);
+          const runtime=this.adopt({...binding,notePath:path});if(!runtime.done&&!runtime.stopped)this.watch(runtime);
         }
-      }catch(error){if(this.recoveryNotes.get(path)===note){note.pending=true;note.retryAt=this.now()+5000;}logFailure('response.local.recovery-read',error,{notePath:path});}
+      }catch{if(this.recoveryNotes.get(path)===note){note.pending=true;note.retryAt=this.now()+5000;}}
       // Yield between files so large saved histories cannot monopolize startup.
       await new Promise<void>(resolve=>setTimeout(resolve,0));
     }
@@ -278,7 +272,7 @@ export class LocalResponseManager {
     return {saved:false,reason:runtime.pendingSave??'saving'};
   }
   /** A blocked save reports its state; active saves retain their checked write. */
-  async waitForSave(id:string,_legacyWait?:number):Promise<LocalResponseSaveResult>{
+  async waitForSave(id:string):Promise<LocalResponseSaveResult>{
     for(;;){
       const runtime=this.jobs.get(id);if(runtime)this.finish(runtime);
       const result=this.saveResult(runtime);
@@ -295,7 +289,7 @@ export class LocalResponseManager {
   }
   private finish(runtime:Runtime){
     this.reportState(runtime);
-    if(this.closed||runtime.done||(runtime.stopped||runtime.detached)&&!this.io.savedResponse||runtime.restoring||runtime.work||this.now()<runtime.retryAt)return;
+    if(this.closed||runtime.done||(runtime.stopped||runtime.detached)&&!this.io.savedResponse||runtime.restoring||runtime.work)return;
     const update=runtime.update,proofOnly=!!this.io.savedResponse&&(runtime.stopped||runtime.detached);if((!update?.completionVerified||update.questionsPending)&&!proofOnly)return;
     const path=runtime.request.notePath,revision=this.noteVersions.get(path)??0;
     if(runtime.attemptRevision===revision)return;
@@ -326,13 +320,13 @@ export class LocalResponseManager {
     const work=(this.noteWrites.get(path)??Promise.resolve()).catch(()=>{}).then(operation);
     this.noteWrites.set(path,work);void work.finally(()=>{if(this.noteWrites.get(path)===work)this.noteWrites.delete(path);}).catch(()=>{});return work;
   }
-  private async settle(runtime:Runtime,saved:boolean,localWrite=true,savedBody?:string){
+  private async settle(runtime:Runtime,saved:boolean,savedBody?:string){
     runtime.done=true;runtime.saved=saved;runtime.preview.dispose();this.io.localCompleted?.(runtime.request.id,runtime.request.notePath);
-    try{await this.io.retainLocalCompletion?.(runtime.request,saved,localWrite?runtime.update:undefined,localWrite?savedBody:undefined);}catch(error){logFailure('response.lifecycle.receipt-failed',error,{bindingId:runtime.request.id,saved});}
+    try{await this.io.retainLocalCompletion?.(runtime.request,saved,savedBody===undefined?undefined:runtime.update,savedBody);}catch(error){logFailure('response.lifecycle.receipt-failed',error,{bindingId:runtime.request.id,saved});}
     runtime.request=compactResponseBinding(runtime.request);
     const turn=runtime.update?.turnId?runtime.update.checkpoint?.turns?.[runtime.update.turnId]:undefined,checkpoint=turn?{turns:{[turn.turnId]:turn}}:undefined;
     if(runtime.update)runtime.update={...runtime.update,request:runtime.request,body:'',resume:undefined,questionActivities:undefined,checkpoint};
-    runtime.record={...runtime.record,state:{requestHash:'',accepted:true,notePath:runtime.request.notePath,status:runtime.update?.phase??'complete',hashes:[],updatedAt:runtime.request.createdAt,bindingCheckpoint:checkpoint}};
+    runtime.record={...runtime.record,state:{notePath:runtime.request.notePath,status:runtime.update?.phase??'complete',bindingCheckpoint:checkpoint}};
     logEvent('response.lifecycle.settled',{bindingId:runtime.request.id,saved});
   }
   private async saveBatch(path:string,batch:Runtime[]){
@@ -348,7 +342,7 @@ export class LocalResponseManager {
       // missing anchors alone never prove a save or removal.
       const proofRequest=runtime.request;
       if(!this.closed&&!runtime.done&&proofRequest.notePath===path&&this.current(runtime)&&await this.io.savedResponse?.(proofRequest,current)){
-        if(await this.notes.read(path)===current&&!this.closed&&runtime.request===proofRequest&&this.current(runtime))await this.settle(runtime,true,false);
+        if(await this.notes.read(path)===current&&!this.closed&&runtime.request===proofRequest&&this.current(runtime))await this.settle(runtime,true);
         continue;
       }
       if(this.closed||runtime.stopped||runtime.done||runtime.detached||runtime.request.notePath!==path||!this.current(runtime)||!update?.completionVerified||update.questionsPending){runtime.pendingSave='note-changed';continue;}
@@ -370,8 +364,8 @@ export class LocalResponseManager {
     if(diagnosticEnabled('response.save.prepared'))logEvent('response.save.prepared',{noteAlias:contentHash(path),bindingIds:changes.map(change=>change.runtime.request.id),attachments:changes.length,documentLength:current.length,proposedLength:document.length,elapsedMs:Date.now()-started});
     if(!guard()||!await this.notes.compareAndSet(path,current,document,guard)){for(const {runtime} of changes)runtime.pendingSave='note-changed';if(diagnosticEnabled('response.save.pending'))logEvent('response.save.pending',{noteAlias:contentHash(path),bindingIds:changes.map(change=>change.runtime.request.id),reason:'note-changed',attachments:changes.length});return;}
     for(const {runtime,body} of changes){
-      if(runtime.request.localStage)await this.io.localEditSaved?.(runtime.request,document).catch(error=>logFailure('response.edit.receipt',error,{bindingId:runtime.request.id}));
-      await this.settle(runtime,true,true,body);
+      if(runtime.request.localStage)await this.io.localEditSaved?.(runtime.request,document).catch(()=>{});
+      await this.settle(runtime,true,body);
     }
     streamMemory.sample('save',()=>({documentLength:document.length,attachmentCount:changes.length,elapsedMs:Date.now()-started,saveWorkerCount:this.finalWorkers.size,saveQueueCount:this.finalQueues.size}));
     if(diagnosticEnabled('response.save.verified'))logEvent('response.save.verified',{noteAlias:contentHash(path),bindingIds:changes.map(change=>change.runtime.request.id),attachments:changes.length,elapsedMs:Date.now()-started});
@@ -389,7 +383,7 @@ export class LocalResponseManager {
     let saveFailure:unknown;
     try{await this.saveStopped(runtime,runtime.stopBody);}catch(error){saveFailure=error;}
     let failure:unknown;
-    try{if(!runtime.stopAcknowledged&&!runtime.update?.completionVerified)await interruptStoppedResponse(()=>this.io.access(runtime.request.threadEnvironmentId),id,runtime.request.threadId,turnId,10_000,runtime.request.localMessageId??runtime.request.messageId,runtime.request.projectId,runtime.request.createdAt);runtime.stopAcknowledged=true;}catch(error){failure=error;}
+    try{if(!runtime.stopAcknowledged&&!runtime.update?.completionVerified)await interruptStoppedResponse(()=>this.io.access(runtime.request.threadEnvironmentId),id,runtime.request.threadId,turnId,runtime.request.localMessageId??runtime.request.messageId,runtime.request.projectId,runtime.request.createdAt);runtime.stopAcknowledged=true;}catch(error){failure=error;}
     if(failure)throw toError(failure);
     if(saveFailure)throw toError(saveFailure);
     return this.status(id)!;
@@ -454,13 +448,13 @@ export class LocalResponseManager {
       if(prior&&localFinalIdentity(prior.request)!==localFinalIdentity(binding))throw Error('The response binding changed.');
       const runtime=this.adopt(binding);
       if(!this.current(runtime)||JSON.stringify(compactResponseBinding(runtime.request))!==JSON.stringify(compactResponseBinding(binding)))throw Error('The response binding changed.');
-      await this.settle(runtime,true,false);return this.saveResult(runtime);
+      await this.settle(runtime,true);return this.saveResult(runtime);
     }
     const prior=this.jobs.get(binding.id),body=prior?.stopBody??frozenBody;
     if(prior?.stopped&&body===undefined)throw Error('The frozen reply is unavailable on this device.');
     const runtime=this.adopt(binding);
     if(body!==undefined){runtime.stopBody=body;this.stopLocally(binding.id);await this.saveStopped(runtime,body,expectedHash);return this.saveResult(runtime);}
-    runtime.retryAt=0;runtime.attemptRevision=undefined;this.finish(runtime);return this.waitForSave(binding.id);
+    runtime.attemptRevision=undefined;this.finish(runtime);return this.waitForSave(binding.id);
   }
   private async saveStopped(runtime:Runtime,body:string,expectedHash?:string){
     await runtime.work;if(runtime.done)return;
@@ -477,8 +471,8 @@ export class LocalResponseManager {
     if(range)await this.io.rememberResponse?.(runtime.request,body,document.slice(0,range.from),document.slice(range.to),range.from);
     const after=range?document.slice(0,range.from)+body+document.slice(range.to):document;
     if(range&&!await this.notes.compareAndSet(path,current,after))throw Error('The frozen response is waiting for its local save.');
-    if(range?.request.localStage)await this.io.localEditSaved?.(range.request,after).catch(error=>logFailure('response.edit.receipt',error));
-    await this.settle(runtime,!!range,true,body);
+    if(range?.request.localStage)await this.io.localEditSaved?.(range.request,after).catch(()=>{});
+    await this.settle(runtime,!!range,body);
   }
   private async changeBinding(id:string,change:(request:ResponseRequest)=>ResponseRequest){
     const runtime=this.jobs.get(id);if(!runtime||runtime.done||runtime.stopped)throw Error('The response is no longer active.');
@@ -487,12 +481,12 @@ export class LocalResponseManager {
     if(!this.io.saveLocalBinding)throw Error('Shared response storage is unavailable.');
     await this.io.saveLocalBinding(next);this.adopt(next);
   }
-  follow(id:string,messageId:string,_path?:string,previousMessageId?:string){return this.changeBinding(id,request=>{if(previousMessageId&&previousMessageId!==(request.localMessageId??request.messageId))throw Error('The response has advanced to another message.');return {...request,localMessageId:messageId};});}
+  follow(id:string,messageId:string,previousMessageId?:string){return this.changeBinding(id,request=>{if(previousMessageId&&previousMessageId!==(request.localMessageId??request.messageId))throw Error('The response has advanced to another message.');return {...request,localMessageId:messageId};});}
   steer(id:string,input:SteeringInput){
     if(!validSteeringInput(input))throw Error('Invalid response steering input.');
     const existing=this.jobs.get(id)?.request.localSteering?.find(item=>item.messageId===input.messageId);
     if(existing){if(existing.text!==input.text||JSON.stringify([existing.selection,existing.selections,existing.sourceResponseId])!==JSON.stringify([input.selection,input.selections,input.sourceResponseId]))throw Error('This steering ID already belongs to another message.');return Promise.resolve();}
-    return this.changeBinding(id,request=>({...request,localSteering:[...request.localSteering??[],{...input,confirmed:false,before:this.jobs.get(id)?.preview.steeringProse?.()??[]}]}));
+    return this.changeBinding(id,request=>({...request,localSteering:[...request.localSteering??[],{...input,confirmed:false,before:this.jobs.get(id)?.preview.steeringProse()??[]}]}));
   }
   private async discardInput(id:string,change:(request:ResponseRequest)=>ResponseRequest){
     if(this.closed)throw Error('Failed send cleanup is waiting for Obsidian to reopen.');
@@ -511,9 +505,9 @@ export class LocalResponseManager {
     return this.discardInput(id,request=>request.localMessageId===messageId?{...request,localMessageId:previousMessageId}:request);
   }
   renamed(before:string,after:string){
-    for(const request of [...this.stored(),...[...this.jobs.values()].map(runtime=>runtime.request)]){const path=this.destination(request);if(path===before||path.startsWith(before+'/')){const old=this.moves.get(request.id),from=old?.from??new Set<string>();from.add(request.notePath);from.add(path);this.moves.set(request.id,{from,to:after+path.slice(before.length)});}}for(const [path,note] of [...this.recoveryNotes])if(path===before||path.startsWith(before+'/')){note.version++;this.recoveryNotes.delete(path);this.recoveryNotes.set(after+path.slice(before.length),{...note,pending:true,retryAt:0});}for(const runtime of this.jobs.values())if(runtime.request.notePath===before||runtime.request.notePath.startsWith(before+'/')){runtime.request={...runtime.request,notePath:after+runtime.request.notePath.slice(before.length)};runtime.retryAt=0;}}
+    for(const request of [...this.stored(),...[...this.jobs.values()].map(runtime=>runtime.request)]){const path=this.destination(request);if(path===before||path.startsWith(before+'/')){const old=this.moves.get(request.id),from=old?.from??new Set<string>();from.add(request.notePath);from.add(path);this.moves.set(request.id,{from,to:after+path.slice(before.length)});}}for(const [path,note] of [...this.recoveryNotes])if(path===before||path.startsWith(before+'/')){note.version++;this.recoveryNotes.delete(path);this.recoveryNotes.set(after+path.slice(before.length),{...note,pending:true,retryAt:0});}for(const runtime of this.jobs.values())if(runtime.request.notePath===before||runtime.request.notePath.startsWith(before+'/')){runtime.request={...runtime.request,notePath:after+runtime.request.notePath.slice(before.length)};}}
   deleted(path:string){for(const [notePath,note] of this.recoveryNotes)if(notePath===path||notePath.startsWith(path+'/')){note.version++;note.pending=false;}for(const runtime of this.jobs.values())if(runtime.request.notePath===path||runtime.request.notePath.startsWith(path+'/'))this.stopLocally(runtime.request.id);}
-  responses(){return [...this.jobs.values()].filter(runtime=>!runtime.stopped&&!runtime.detached&&(!runtime.done||runtime.update?.completionVerified&&runtime.update.phase==='complete')).map(runtime=>({id:runtime.request.id,notePath:runtime.request.notePath,epoch:1,revision:1,completionId:JSON.stringify([runtime.update?.messageId??runtime.request.localMessageId??runtime.request.messageId,runtime.update?.turnId??'']),completion:completionSource(runtime.request,runtime.update?.turnId?runtime.update.checkpoint?.turns?.[runtime.update.turnId]??(runtime.request.importTurn?.turnId===runtime.update.turnId?runtime.request.importTurn:undefined):undefined),active:!runtime.update?.completionVerified&&runtime.update?.phase!=='error',input:!!runtime.update?.questionsPending||!runtime.update?.completionVerified&&!!runtime.update?.questionActivities?.length,complete:!!runtime.update?.completionVerified&&!runtime.update.questionsPending&&runtime.update.phase==='complete'}));}
+  responses(){return [...this.jobs.values()].filter(runtime=>!runtime.stopped&&!runtime.detached&&(!runtime.done||runtime.update?.completionVerified&&runtime.update.phase==='complete')).map(runtime=>({id:runtime.request.id,notePath:runtime.request.notePath,completionId:JSON.stringify([runtime.update?.messageId??runtime.request.localMessageId??runtime.request.messageId,runtime.update?.turnId??'']),completion:completionSource(runtime.request,runtime.update?.turnId?runtime.update.checkpoint?.turns?.[runtime.update.turnId]??(runtime.request.importTurn?.turnId===runtime.update.turnId?runtime.request.importTurn:undefined):undefined),active:!runtime.update?.completionVerified&&runtime.update?.phase!=='error',input:!!runtime.update?.questionsPending||!runtime.update?.completionVerified&&!!runtime.update?.questionActivities?.length,complete:!!runtime.update?.completionVerified&&!runtime.update.questionsPending&&runtime.update.phase==='complete'}));}
   health(){return {...this.sources.status(),attachments:this.jobs.size,saveQueued:[...this.finalQueues.values()].reduce((n,queue)=>n+queue.size,0),saveWorkers:this.finalWorkers.size,pending:[...this.jobs.values()].filter(runtime=>!runtime.done).map(runtime=>({bindingId:runtime.request.id,reason:this.saveResult(runtime)})).slice(0,64)};}
   dispose(){this.closed=true;if(!this.io.threadSources)this.sources.dispose();for(const resolve of this.finalWaiters.values())resolve();this.finalWaiters.clear();for(const runtime of this.jobs.values())runtime.preview.dispose();this.jobs.clear();this.unsentMessages.clear();this.pendingThreadCreation.clear();this.explicitMessages.clear();this.freshRegistrations.clear();}
 }

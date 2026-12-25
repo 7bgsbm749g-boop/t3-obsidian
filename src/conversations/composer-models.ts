@@ -1,4 +1,5 @@
 import {isRecord,records} from '../shared/values';
+import {acquireT3UnaryRpc,type T3Api} from '../connection/t3-rpc';
 import type {ModelSelection,RuntimeMode} from './model-defaults';
 export interface ComposerOption {id:string;label:string;type:'select'|'boolean';role?:string;currentValue?:string|boolean;options:{id:string;label:string;isDefault?:boolean}[]}
 export interface ComposerModel {selection:ModelSelection;label:string;provider:string;driver?:string;isLegacy?:boolean;isFavorite?:boolean;disabled?:boolean;options:ComposerOption[];runtimeModes:RuntimeMode[];plan:boolean;commands:{name:string;description?:string}[];skills:{name:string;path:string;description?:string;displayName?:string;scope?:string}[]}
@@ -12,6 +13,10 @@ export async function readComposerModels(rpc:{call(method:string,input:Record<st
   try{await rpc.call('server.refreshProviders',{modelCatalogOnly:true});config=await rpc.call('server.getConfig',{});}catch{/* Keep the last server catalog, as T3 does when its background refresh fails. */}
  }
  return composerModels(config,cwd);
+}
+export async function searchWorkspaceFiles(access:{api:T3Api;origin:string},cwd:string,query:string):Promise<string[]>{
+ const rpc=await acquireT3UnaryRpc(access.api,access.origin);
+ try{const result=await rpc.call('projects.searchEntries',{cwd,query:query.slice(0,256),limit:100,kind:'file'});return isRecord(result)?records(result.entries).flatMap(row=>typeof row.path==='string'?[row.path]:[]):[];}finally{rpc.close();}
 }
 /** Only server-advertised model capabilities become controls. No invented
  * effort values, provider IDs, skills, or permission modes. The T3-only usage
@@ -27,13 +32,15 @@ export function composerModels(config:unknown,cwd?:string):ComposerModel[]{
    const settings=isRecord(config.settings)?config.settings:{},preferences=isRecord(settings.providerModelPreferences)?settings.providerModelPreferences[provider.instanceId as string]:undefined;
    if(isRecord(preferences)&&Array.isArray(preferences.hiddenModels)&&preferences.hiddenModels.includes(model.slug))return [];
    const options=descriptors.flatMap((option):ComposerOption[]=>typeof option.id==='string'&&typeof option.label==='string'&&(option.type==='select'||option.type==='boolean')?[{id:option.id,label:option.label,type:option.type,role:typeof option.role==='string'?option.role:undefined,currentValue:typeof option.currentValue==='string'||typeof option.currentValue==='boolean'?option.currentValue:undefined,options:records(option.options).flatMap(choice=>typeof choice.id==='string'&&typeof choice.label==='string'?[{id:choice.id,label:choice.label,isDefault:choice.isDefault===true}]:[])}]:[]);
-   return [{isLegacy:model.isLegacy===true,isFavorite:records(settings.favorites).some(favorite=>favorite.provider===provider.instanceId&&favorite.model===model.slug),disabled:provider.availability==='unavailable'||(provider.status==='error'||provider.status==='disabled')||model.isUnavailable===true,selection:{instanceId:provider.instanceId as string,model:model.slug},label:typeof model.shortName==='string'?model.shortName:typeof model.name==='string'?model.name:model.slug,driver:typeof provider.driver==='string'?provider.driver:undefined,provider:typeof provider.displayName==='string'?provider.displayName:String(provider.driver??provider.instanceId),options,runtimeModes:Array.isArray(provider.supportedRuntimeModes)?provider.supportedRuntimeModes.filter((mode):mode is RuntimeMode=>modes.includes(mode as RuntimeMode)):modes,plan:provider.showInteractionModeToggle===true,commands:commands.flatMap(row=>typeof row.name==='string'&&row.name!=='usage-limits'?[{name:row.name,description:typeof row.description==='string'?row.description:undefined}]:[]),skills:skills.flatMap(row=>row.enabled&&row.userInvocable!==false&&typeof row.name==='string'&&typeof row.path==='string'?[{name:row.name,path:row.path,...(typeof row.shortDescription==='string'?{description:row.shortDescription}:typeof row.description==='string'?{description:row.description}:{}),...(typeof row.displayName==='string'?{displayName:row.displayName}:{}),...(typeof row.scope==='string'?{scope:row.scope}:{})}]:[])}];
+   return [{isLegacy:model.isLegacy===true,isFavorite:records(settings.favorites).some(favorite=>favorite.provider===provider.instanceId&&favorite.model===model.slug),disabled:provider.availability==='unavailable'||provider.status==='error'||provider.status==='disabled'||model.isUnavailable===true,selection:{instanceId:provider.instanceId as string,model:model.slug},label:typeof model.shortName==='string'?model.shortName:typeof model.name==='string'?model.name:model.slug,driver:typeof provider.driver==='string'?provider.driver:undefined,provider:typeof provider.displayName==='string'?provider.displayName:String(provider.driver??provider.instanceId),options,runtimeModes:Array.isArray(provider.supportedRuntimeModes)?provider.supportedRuntimeModes.filter((mode):mode is RuntimeMode=>modes.includes(mode as RuntimeMode)):modes,plan:provider.showInteractionModeToggle===true,commands:commands.flatMap(row=>typeof row.name==='string'&&row.name!=='usage-limits'?[{name:row.name,description:typeof row.description==='string'?row.description:undefined}]:[]),skills:skills.flatMap(row=>row.enabled&&row.userInvocable!==false&&typeof row.name==='string'&&typeof row.path==='string'?[{name:row.name,path:row.path,...(typeof row.shortDescription==='string'?{description:row.shortDescription}:typeof row.description==='string'?{description:row.description}:{}),...(typeof row.displayName==='string'?{displayName:row.displayName}:{}),...(typeof row.scope==='string'?{scope:row.scope}:{})}]:[])}];
   });
  });
 }
+export const composerModel=(models:ComposerModel[],selection?:ModelSelection)=>models.find(model=>model.selection.instanceId===selection?.instanceId&&model.selection.model===selection?.model);
+export const isReasoning=(option:ComposerOption)=>option.role==='reasoning'||/effort|reasoning|thought/i.test(option.id);
 export function composerModelLabel(selection:ModelSelection|undefined,models:ComposerModel[]):string {
- if(!selection)return 'Choose model';const model=models.find(model=>model.selection.instanceId===selection.instanceId&&model.selection.model===selection.model);
- const reasoning=model?.options.filter(option=>option.role==='reasoning'||/effort|reasoning|thought/i.test(option.id))??[];
+ if(!selection)return 'Choose model';const model=composerModel(models,selection);
+ const reasoning=model?.options.filter(isReasoning)??[];
  const labels=reasoning.flatMap(option=>{const raw=selection.options?.find(value=>value.id===option.id)?.value;const value=(typeof raw==='string'||typeof raw==='boolean'?raw:undefined)??option.currentValue??option.options.find(choice=>choice.isDefault)?.id;return value===undefined?[]:[option.options.find(choice=>choice.id===value)?.label??String(value)];});
  if(!model)for(const value of selection.options??[])if(/effort|reasoning|thought/i.test(value.id))labels.push(String(value.value));
  return [model?.label??selection.model,...labels].join(' ');

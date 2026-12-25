@@ -5,8 +5,8 @@ import {contentHash} from '../src/responses/completion';
 import {completeResponseBinding,updateResponseBindingData,responseBindingRequests,type ResponseBindingData} from '../src/responses/response-binding-data';
 import {savedResponseProof} from '../src/responses/saved-response-proof';
 import {LocalResponseManager} from '../src/responses/local-response-manager';
-import {localResponseBindings,localResponseRange,withLocalResponseBinding} from '../src/responses/local-response-binding';
-import {localSyncReady} from '../src/storage/local-sync-state';
+import {localResponseBindings,localResponseRange} from '../src/responses/local-response-binding';
+import {withLocalResponseBinding} from './fixtures/legacy-response-binding';
 import {responseAnchor} from '../src/responses/native-response-projection';
 import {NativeResponseView} from '../src/responses/native-response-view';
 import {checkedStageDraft,editPath} from '../src/notes/checked-note-edits';
@@ -17,10 +17,10 @@ import {loadSmartSend,rememberNoteEdits,rememberResponse,prepareSmartSend} from 
 import {SharedThreadStreams} from '../src/conversations/shared-thread-stream';
 
 function request():ResponseRequest{return {version:4,localOnly:true,nativeProjection:true,responseContainer:true,independent:true,id:randomUUID(),initialOwner:randomUUID(),vaultId:'vault',host:{environmentId:'env',workspaceRoot:'/synthetic',directory:'.obsidian/t3-code/inline/v1'},notePath:'Test.md',threadId:randomUUID(),projectId:randomUUID(),messageId:randomUUID(),threadEnvironmentId:'env',initialHash:contentHash(''),createdAt:'2026-10-14T00:00:00Z'};}
-function fixture(binding=request(),initial?:string,records:ResponseBindingData={},stops?:unknown){
-  let document=initial??`Before\n\n${responseAnchor(binding.id)}\n\nAfter`,open=true,ready=true,hold=false,now=0,writes=0;
+function fixture(binding=request(),initial?:string,records:ResponseBindingData={},stops?:string[]){
+  let document=initial??`Before\n\n${responseAnchor(binding.id)}\n\nAfter`,open=true,hold=false,now=0,writes=0;
   const callbacks=new Map<string,(update:DirectInlineUpdate)=>void>(),registered:any[]=[],errors:any[]=[],finished:string[]=[];
-  const io:any={localBindings:()=>responseBindingRequests(records),saveLocalBinding:async(request:ResponseRequest)=>{records=updateResponseBindingData(records,request,'test');},openedNotes:()=>open?[{path:binding.notePath,document}]:[],readNote:async()=>document,updateNote:async(_path:string,change:(text:string)=>string)=>document=change(document),saveLocalNote:async()=>{},syncReady:()=>ready,isOpen:()=>open,access:async()=>{throw Error('No host or T3 access needed by this replay.');},receiveCoordinated:(record:any)=>registered.push(record),receiveDirect:()=>{},localCompleted:(id:string)=>finished.push(id),completionFailed:(error:any)=>errors.push(error)};
+  const io:any={localBindings:()=>responseBindingRequests(records),saveLocalBinding:async(request:ResponseRequest)=>{records=updateResponseBindingData(records,request,'test');},openedNotes:()=>open?[{path:binding.notePath,document}]:[],readNote:async()=>document,updateNote:async(_path:string,change:(text:string)=>string)=>document=change(document),isOpen:()=>open,access:async()=>{throw Error('No host or T3 access needed by this replay.');},receiveCoordinated:(record:any)=>registered.push(record),localCompleted:(id:string)=>finished.push(id),completionFailed:(error:any)=>errors.push(error)};
   io.rewriteLocalBinding=async(id:string,change:(value:ResponseRequest)=>ResponseRequest)=>{
     const before=records[id]?.request;
     if(before)records=updateResponseBindingData(records,change(before),'test');
@@ -28,15 +28,17 @@ function fixture(binding=request(),initial?:string,records:ResponseBindingData={
   };
   io.loadStops=()=>stops;
   const notes={read:async(_path?:string):Promise<string|undefined>=>document,missing:async(_path:string)=>false,compareAndSet:async(_path:string,before:string,after:string,guard?:()=>boolean,checkBinding?:()=>Promise<boolean>)=>{if(checkBinding&&!await checkBinding()||hold||document!==before||guard?.()===false)return false;document=after;writes++;return true;}};
-  const manager=new LocalResponseManager(randomUUID(),'vault',io,notes,()=>now,(record,_access,receive)=>{callbacks.set(record.request.id,receive);return {tick:()=>{},update:()=>{},delivery:()=>{},reconnect:()=>{},suspend:()=>{},dispose:()=>{}} as any;});
-  return {binding,manager,io,notes,records:()=>records,receiveRecords:(value:ResponseBindingData)=>records=value,callbacks,registered,errors,finished,read:()=>document,write:(text:string)=>document=text,open:(value:boolean)=>open=value,ready:(value:boolean)=>ready=value,hold:(value:boolean)=>{hold=value;if(!value)manager.changed(binding.notePath);},advance:()=>now+=1100,writes:()=>writes,emit:(body='Final answer',verified=true,messageId=binding.messageId)=>callbacks.get(binding.id)!({request:binding,messageId,sequence:5,body,turnId:'exact-turn',phase:'complete',completionVerified:verified})};
+  const manager=new LocalResponseManager('vault',io,notes,()=>now,(record,_access,receive)=>{callbacks.set(record.request.id,receive);return {pendingSend:()=>{},restore:()=>{},steeringProse:()=>[],tick:()=>{},update:()=>{},delivery:()=>{},reconnect:()=>{},suspend:()=>{},dispose:()=>{}} as any;});
+  return {binding,manager,io,notes,records:()=>records,receiveRecords:(value:ResponseBindingData)=>records=value,callbacks,registered,errors,finished,read:()=>document,write:(text:string)=>document=text,open:(value:boolean)=>open=value,hold:(value:boolean)=>{hold=value;if(!value)manager.changed(binding.notePath);},advance:()=>now+=1100,writes:()=>writes,emit:(body='Final answer',verified=true,messageId=binding.messageId)=>callbacks.get(binding.id)!({request:binding,messageId,sequence:5,body,turnId:'exact-turn',phase:'complete',completionVerified:verified})};
 }
+const adopted=(h:ReturnType<typeof fixture>,id:string):ResponseRequest|undefined=>(h.manager as any).jobs.get(id)?.request;
 const drain=async()=>{for(let n=0;n<8;n++)await new Promise(resolve=>setImmediate(resolve));};
+const runningAccess=(binding:ResponseRequest,sent:unknown[])=>async()=>({origin:'https://synthetic.invalid',api:async(_path:string,payload:unknown)=>{if(payload){sent.push(payload);return {};}return {thread:{id:binding.threadId,projectId:binding.projectId,messages:[],activities:[],latestTurn:{turnId:'exact-turn',state:'running',requestedAt:binding.createdAt},session:{status:'running',activeTurnId:'exact-turn'}}};}});
 const recover=async(h:ReturnType<typeof fixture>)=>{h.manager.resume();await (h.manager as any).recoveryWork;await drain();};
 
 test('failure before response registration removes only its prepared anchor',async()=>{
   const h=fixture();
-  assert.equal(h.manager.has(h.binding.id),false);
+  assert.equal(h.manager.record(h.binding.id),undefined);
   h.write(h.read()+'\nUser edit');
   await h.manager.cancel(h.binding);
   assert.doesNotMatch(h.read(),new RegExp(h.binding.id));
@@ -62,7 +64,7 @@ test('failed-send cleanup preserves the anchor if a newer peer message wins befo
   assert.equal(h.manager.responses()[0].active,true);
   h.receiveRecords(updateResponseBindingData(h.records(),peer,'peer'));
   await recover(h);
-  assert.equal(h.manager.request(h.binding.id)?.localMessageId,peer.localMessageId);
+  assert.equal(adopted(h,h.binding.id)?.localMessageId,peer.localMessageId);
   assert.equal(h.manager.responses()[0].active,true);
   h.manager.dispose();
 });
@@ -89,10 +91,10 @@ test('failed follow-up restores the previous response only if it still owns the 
   await h.manager.register(h.binding);
   await h.manager.follow(h.binding.id,failed);
   await h.manager.discardFollow(h.binding.id,failed,h.binding.messageId);
-  assert.equal(h.manager.request(h.binding.id)?.localMessageId,h.binding.messageId);
+  assert.equal(adopted(h,h.binding.id)?.localMessageId,h.binding.messageId);
   await h.manager.follow(h.binding.id,newer);
   await h.manager.discardFollow(h.binding.id,failed,h.binding.messageId);
-  assert.equal(h.manager.request(h.binding.id)?.localMessageId,newer);
+  assert.equal(adopted(h,h.binding.id)?.localMessageId,newer);
   assert.equal(h.writes(),0);
   h.manager.dispose();
 });
@@ -104,7 +106,7 @@ test('failed follow-up cleanup preserves a newer saved peer binding than the loa
   h.receiveRecords(updateResponseBindingData(h.records(),{...h.binding,localMessageId:newer},'peer'));
   await h.manager.discardFollow(h.binding.id,failed,h.binding.messageId);
   assert.equal(h.records()[h.binding.id].request.localMessageId,newer);
-  assert.equal(h.manager.request(h.binding.id)?.localMessageId,newer);
+  assert.equal(adopted(h,h.binding.id)?.localMessageId,newer);
   h.manager.dispose();
 });
 
@@ -119,7 +121,7 @@ test('startup can discard failed input from a saved binding without loading its 
   const [clean]=responseBindingRequests(h.records());
   assert.equal(clean.localMessageId,binding.messageId);
   assert.deepEqual(clean.localSteering?.map(input=>input.messageId),[kept]);
-  assert.equal(h.manager.has(binding.id),false);
+  assert.equal(h.manager.record(binding.id),undefined);
   assert.equal(h.writes(),0);
   h.manager.dispose();
 });
@@ -137,7 +139,7 @@ test('reload restores Working and its watch before the saved note is opened',asy
 test('a verified note write remains saved when device receipt storage fails',async()=>{
   const h=fixture();h.io.retainLocalCompletion=async()=>{throw Error('Device storage unavailable');};
   await h.manager.register(h.binding);h.emit();await drain();
-  assert.deepEqual(await h.manager.waitForSave(h.binding.id,0),{saved:true});assert.equal(h.writes(),1);
+  assert.deepEqual(await h.manager.waitForSave(h.binding.id),{saved:true});assert.equal(h.writes(),1);
   for(let n=0;n<10;n++)h.manager.tick();await drain();assert.equal(h.writes(),1);h.manager.dispose();
 });
 test('settled responses release transcript bodies and retain only exact completion metadata',async()=>{
@@ -174,7 +176,7 @@ test('an explicit reconnect restarts one shared source for all of its readers',a
   let starts=0,stops=0;
   const pool=new SharedThreadStreams(()=>{starts++;return {stop:()=>{stops++;}};});
   h.io.access=async()=>({origin:'https://synthetic.invalid',api:async()=>({thread:{id:first.threadId,projectId:first.projectId,messages:[]},snapshotSequence:1})});
-  const manager=new LocalResponseManager(randomUUID(),'vault',h.io,h.notes);(manager as any).sources=pool;
+  const manager=new LocalResponseManager('vault',h.io,h.notes);(manager as any).sources=pool;
   await manager.register(first);await manager.register(second);await drain();assert.equal(starts,1);assert.equal(pool.status().readers,2);
   manager.reconnect();await drain();assert.equal(stops,1);assert.equal(starts,2);assert.equal(pool.status().readers,2);
   manager.dispose();h.manager.dispose();
@@ -182,7 +184,7 @@ test('an explicit reconnect restarts one shared source for all of its readers',a
 test('reconnect waits for local retirement recovery before opening any source',async()=>{
   const h=fixture();let resolve!:(value:{saved:boolean})=>void,starts=0;
   h.io.loadLocalCompletion=()=>new Promise(done=>resolve=done);
-  const manager=new LocalResponseManager(randomUUID(),'vault',h.io,h.notes);
+  const manager=new LocalResponseManager('vault',h.io,h.notes);
   (manager as any).sources=new SharedThreadStreams(()=>{starts++;return {stop:()=>{}};});
   await manager.register(h.binding);manager.reconnect();await drain();assert.equal(starts,0);
   resolve({saved:true});await drain();assert.equal(starts,0);assert.equal(manager.status(h.binding.id)?.finalSaved,true);
@@ -195,7 +197,7 @@ test('note and sidebar readers share the supplied source without disposing each 
   h.io.threadSources=pool;h.io.access=async()=>({origin:'https://synthetic.invalid',api:async()=>({thread:{id:h.binding.threadId,projectId:h.binding.projectId,messages:[]},snapshotSequence:1})});
   const key=JSON.stringify([h.binding.threadEnvironmentId,h.binding.projectId,h.binding.threadId]);
   const sidebar=pool.forSource(key,false,()=>3)(h.binding.threadId,()=>h.io.access(),{item(){},reconnecting(){}});
-  const manager=new LocalResponseManager(randomUUID(),'vault',h.io,h.notes);
+  const manager=new LocalResponseManager('vault',h.io,h.notes);
   await manager.register(h.binding);await drain();assert.equal(starts,1);assert.equal(pool.status().readers,2);
   manager.dispose();assert.equal(stops,0);assert.equal(pool.status().readers,1);
   sidebar.stop();assert.equal(stops,1);assert.equal(pool.status().readers,0);pool.dispose();h.manager.dispose();
@@ -204,20 +206,20 @@ test('note and sidebar readers share the supplied source without disposing each 
 test('an observed rename cannot move a new response created at the reused old path',async()=>{
   const h=fixture();await h.manager.register(h.binding);h.manager.renamed(h.binding.notePath,'Moved.md');
   const next=request();h.write(responseAnchor(next.id));await h.manager.register(next);
-  assert.equal(h.manager.request(h.binding.id)?.notePath,'Moved.md');assert.equal(h.manager.request(next.id)?.notePath,'Test.md');h.manager.dispose();
+  assert.equal(adopted(h,h.binding.id)?.notePath,'Moved.md');assert.equal(adopted(h,next.id)?.notePath,'Test.md');h.manager.dispose();
 });
 test('an explicit checked destination choice can return an attachment to its previous path',async()=>{
   const h=fixture();await h.manager.register(h.binding);h.manager.renamed(h.binding.notePath,'Moved.md');
-  await h.manager.register(h.binding,true);assert.equal(h.manager.request(h.binding.id)?.notePath,'Test.md');h.manager.dispose();
+  await h.manager.register(h.binding,true);assert.equal(adopted(h,h.binding.id)?.notePath,'Test.md');h.manager.dispose();
 });
 test('an imported answer seed waits for local recovery and reaches the first preview tick',async()=>{
   const h=fixture(),events:string[]=[];
   let restore!:(value:undefined)=>void;
   h.io.loadLocalCompletion=()=>new Promise(resolve=>restore=resolve);
   const snapshot={thread:{id:h.binding.threadId,projectId:h.binding.projectId,messages:[],activities:[]},snapshotSequence:1};
-  const manager=new LocalResponseManager('test','vault',h.io,h.notes,undefined,()=>({
+  const manager=new LocalResponseManager('vault',h.io,h.notes,undefined,()=>({
     seedImport:(value:unknown)=>{assert.equal(value,snapshot);events.push('seed');},tick:()=>events.push('tick'),
-    update:()=>{},delivery:()=>{},reconnect:()=>{},suspend:()=>{},dispose:()=>{},
+    pendingSend:()=>{},update:()=>{},delivery:()=>{},reconnect:()=>{},suspend:()=>{},dispose:()=>{},
   }) as any);
   await manager.register(h.binding,false,snapshot);assert.deepEqual(events,['seed']);
   restore(undefined);await drain();assert.deepEqual(events,['seed','tick']);manager.dispose();h.manager.dispose();
@@ -234,7 +236,7 @@ test('unchanged different panes retain separate parse caches without invalidatin
 test('closed recovery reads a shared note once and skips historical, missing and stopped anchors',async()=>{
   const active=request(),second={...request(),notePath:active.notePath},historical={...request(),notePath:active.notePath},missing={...request(),notePath:'Missing.md'},stopped={...request(),notePath:'Stopped.md'};
   let records:ResponseBindingData={};for(const binding of [active,second,historical,missing,stopped])records=updateResponseBindingData(records,binding,'A');
-  const document=responseAnchor(active.id)+'\n'+responseAnchor(second.id),h=fixture(active,document,records);h.open(false);h.io.loadStops=()=>[stopped.id];
+  const document=responseAnchor(active.id)+'\n'+responseAnchor(second.id),h=fixture(active,document,records);h.open(false);
   // Stops recorded after construction are also honored before an in-flight read attaches.
   h.manager.stopLocally(stopped.id);
   const reads:string[]=[];h.io.readNote=async(path:string)=>{reads.push(path);return path===active.notePath?document:undefined;};
@@ -244,9 +246,9 @@ test('closed recovery reads a shared note once and skips historical, missing and
   assert.equal(h.writes(),0);h.manager.dispose();
 });
 
-test('persisted stops prevent startup recovery and malformed stop storage uses an empty list',async()=>{
+test('persisted stops prevent startup recovery',async()=>{
   for(const stopped of [true,false]){
-    const binding=request(),h=fixture(binding,undefined,updateResponseBindingData({},binding,'A'),stopped?[binding.id]:{});h.open(false);
+    const binding=request(),h=fixture(binding,undefined,updateResponseBindingData({},binding,'A'),stopped?[binding.id]:[]);h.open(false);
     await recover(h);assert.equal(h.registered.length,stopped?0:1);h.manager.dispose();
   }
 });
@@ -289,7 +291,7 @@ test('closed recovery replaces an in-flight stale settings read and limits file 
   h.io.readNote=async(path:string)=>{reading++;peak=Math.max(peak,reading);try{if(reads++===0)return await new Promise<string>(resolve=>release=resolve);return path===binding.notePath?h.read():responseAnchor(other.id);}finally{reading--;}};
   h.manager.resume();const next={...binding,localMessageId:randomUUID()};
   h.receiveRecords(updateResponseBindingData(updateResponseBindingData({},next,'B'),other,'B'));h.manager.resume();release(h.read());await recover(h);
-  assert.equal(peak,1);assert.equal(h.manager.request(binding.id)?.localMessageId,next.localMessageId);assert.equal(h.registered.length,2);h.manager.dispose();
+  assert.equal(peak,1);assert.equal(adopted(h,binding.id)?.localMessageId,next.localMessageId);assert.equal(h.registered.length,2);h.manager.dispose();
 });
 
 test('closed read failures back off and saved note checks never run again on unchanged timer ticks',async()=>{
@@ -305,7 +307,7 @@ test('a refresh between final note replacement and save completion waits for the
  let release!:()=>void,entered=false;const pending=new Promise<void>(resolve=>release=resolve),save=h.notes.compareAndSet;
  h.notes.compareAndSet=async(...args)=>{const result=await save(...args);entered=true;h.manager.tick();await pending;return result;};
  h.emit();await drain();assert.equal(entered,true);assert.equal(h.writes(),1);assert.equal(h.manager.status(h.binding.id)?.finalSaved,false);
- const result=h.manager.waitForSave(h.binding.id,1000);release();assert.deepEqual(await result,{saved:true});assert.equal(h.writes(),1);h.manager.dispose();
+ const result=h.manager.waitForSave(h.binding.id);release();assert.deepEqual(await result,{saved:true});assert.equal(h.writes(),1);h.manager.dispose();
 });
 
 test('staged edits persist their Smart Send exclusions before final write and keep later user additions',async()=>{
@@ -352,19 +354,11 @@ test('two independent devices produce exactly identical final notes',async()=>{
   a.emit();b.emit();await drain();assert.equal(a.read(),b.read());assert.equal(a.writes(),1);assert.equal(b.writes(),1);
   assert.equal(localResponseBindings(a.read()).length,0);a.manager.dispose();b.manager.dispose();
 });
-test('completion saves while legacy Sync hints remain busy',async()=>{
-  const h=fixture();await h.manager.register(h.binding);h.ready(false);h.emit();await drain();
-  assert.equal(h.writes(),1);assert.deepEqual(await h.manager.waitForSave(h.binding.id),{saved:true});h.manager.dispose();
-});
-test('final saving never reads legacy Sync permission hints',async()=>{
-  const h=fixture();await h.manager.register(h.binding);h.io.syncReady=()=>assert.fail('Sync must not gate local writes');
-  h.emit();await drain();assert.equal(h.writes(),1);h.manager.dispose();
-});
 test('an actual note update at the write boundary prevents an obsolete final save',async()=>{
   const h=fixture();await h.manager.register(h.binding);const compare=h.notes.compareAndSet;
   h.notes.compareAndSet=async(...args)=>{h.write(h.read().replace('Before','Incoming ordinary edit'));return compare(...args);};
   h.emit();await drain();assert.equal(h.writes(),0);assert.equal(h.manager.status(h.binding.id)?.pendingSaveReason,'note-changed');
-  h.notes.compareAndSet=compare;h.advance();h.manager.tick();await drain();
+  h.notes.compareAndSet=compare;h.manager.tick();await drain();
   assert.equal(h.writes(),1);assert.match(h.read(),/^Incoming ordinary edit/);h.manager.dispose();
 });
 test('renaming a destination while a final write waits invalidates its old path guard',async()=>{
@@ -380,32 +374,21 @@ test('ordinary closed notes finish through checked file IO without reopening',as
   const h=fixture();await h.manager.register(h.binding);h.open(false);h.emit();await drain();assert.equal(h.writes(),1);assert.match(h.read(),/Final answer/);
   h.open(true);h.manager.tick();await drain();assert.equal(h.writes(),1);h.manager.dispose();
 });
-test('an imported completed run saves through checked note IO after its tab closes',async()=>{
-  const h=fixture();h.binding.importTurn={turnId:'exact-turn',messageId:h.binding.messageId,state:'completed',requestedAt:h.binding.createdAt,completedAt:h.binding.createdAt};
-  await h.manager.register(h.binding);h.open(false);h.emit('Imported final');await drain();
-  assert.equal(h.writes(),1);assert.match(h.read(),/Imported final/);assert.doesNotMatch(h.read(),/:::send-to-t3-response/);
-  assert.deepEqual(await h.manager.waitForSave(h.binding.id,0),{saved:true});h.manager.dispose();
-});
-test('a closed imported response saves without waiting for Sync',async()=>{
-  const h=fixture();h.binding.importTurn={turnId:'exact-turn',messageId:h.binding.messageId,state:'completed',requestedAt:h.binding.createdAt,completedAt:h.binding.createdAt};
-  await h.manager.register(h.binding);h.open(false);h.ready(false);h.emit();await drain();
-  assert.equal(h.writes(),1);assert.deepEqual(await h.manager.waitForSave(h.binding.id),{saved:true});h.manager.dispose();
-});
 test('import completion reports missing verification and waits for a checked write without a deadline',async()=>{
   const h=fixture();await h.manager.register(h.binding);
-  const start=Date.now(),unverified=await h.manager.waitForSave(h.binding.id,20);
-  assert.deepEqual(unverified,{saved:false,reason:'verification'});assert.ok(Date.now()-start<1000);assert.equal(h.writes(),0);
+  let unverified:unknown;void h.manager.waitForSave(h.binding.id).then(result=>{unverified=result;});
+  await drain();assert.deepEqual(unverified,{saved:false,reason:'verification'});assert.equal(h.writes(),0);
   const compare=h.notes.compareAndSet;let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
   h.notes.compareAndSet=async(...args)=>{await gate;return compare(...args);};
-  h.emit();await drain();let completed=false;const wait=h.manager.waitForSave(h.binding.id,0).then(result=>{completed=true;return result;});
+  h.emit();await drain();let completed=false;const wait=h.manager.waitForSave(h.binding.id).then(result=>{completed=true;return result;});
   await drain();assert.equal(completed,false);assert.equal(h.writes(),0);release();
   assert.deepEqual(await wait,{saved:true});assert.equal(h.writes(),1);h.manager.dispose();
 });
 test('a refused final write reports a pending note change and a deleted response is not certified as saved',async()=>{
   const h=fixture();await h.manager.register(h.binding);h.notes.compareAndSet=async()=>false;
-  h.emit();await drain();assert.deepEqual(await h.manager.waitForSave(h.binding.id,0),{saved:false,reason:'note-changed'});assert.equal(h.writes(),0);h.manager.dispose();
+  h.emit();await drain();assert.deepEqual(await h.manager.waitForSave(h.binding.id),{saved:false,reason:'note-changed'});assert.equal(h.writes(),0);h.manager.dispose();
   const removed=fixture();await removed.manager.register(removed.binding);removed.write('The response was removed.');removed.emit();await drain();
-  assert.deepEqual(await removed.manager.waitForSave(removed.binding.id,0),{saved:false,reason:'note-changed'});assert.equal(removed.writes(),0);removed.manager.dispose();
+  assert.deepEqual(await removed.manager.waitForSave(removed.binding.id),{saved:false,reason:'note-changed'});assert.equal(removed.writes(),0);removed.manager.dispose();
 });
 test('a closed response keeps its completion watch and projects only verified success for the explorer',async()=>{
   const h=fixture();await h.manager.register(h.binding);await drain();
@@ -434,7 +417,7 @@ test('explicit Stop saves its frozen local text after a refused local completion
 });
 test('a stale response block cannot restart a settled response or overwrite later Undo',async()=>{
   const h=fixture();await h.manager.register(h.binding);const original=h.read();h.emit();await drain();
-  h.write(original);h.advance();h.manager.resume();h.emit();await drain();assert.equal(h.read(),original);assert.equal(h.writes(),1);h.manager.dispose();
+  h.write(original);h.manager.resume();h.emit();await drain();assert.equal(h.read(),original);assert.equal(h.writes(),1);h.manager.dispose();
 });
 test('verified final recovery survives reload without another T3 read and rejects another binding',async()=>{
   const first=fixture();await first.manager.register(first.binding);first.hold(true);
@@ -443,15 +426,9 @@ test('verified final recovery survives reload without another T3 read and reject
   assert.equal(restoredLocalFinal(saved,{...first.binding,messageId:randomUUID()}),undefined);
   assert.equal(restoredLocalFinal({...saved,bodyHash:'0'.repeat(64)},first.binding),undefined);first.manager.dispose();next.manager.dispose();
 });
-test('final saves preserve current ordinary edits and incoming final text stops local writes',async()=>{
+test('final saves preserve current ordinary edits',async()=>{
   const h=fixture();await h.manager.register(h.binding);h.write(h.read().replace('Before','Edited before'));h.emit();await drain();assert.match(h.read(),/^Edited before/);assert.equal(h.writes(),1);
-  const other=fixture();await other.manager.register(other.binding);other.write('Already saved on another device');other.emit();await drain();assert.equal(other.read(),'Already saved on another device');assert.equal(other.writes(),0);
-  h.manager.dispose();other.manager.dispose();
-});
-test('an intervening save fails the local compare-and-set and retries against the latest note',async()=>{
-  const h=fixture();await h.manager.register(h.binding);const compare=h.notes.compareAndSet;let raced=false;
-  h.notes.compareAndSet=async(path,before,after)=>{if(!raced){raced=true;h.write(h.read().replace('After','Later edit'));}return compare(path,before,after);};
-  h.emit();await drain();assert.equal(h.writes(),0);h.advance();h.manager.tick();await drain();assert.equal(h.writes(),1);assert.match(h.read(),/Later edit$/);h.manager.dispose();
+  h.manager.dispose();
 });
 test('a copied, malformed, foreign-vault, or fenced binding cannot start a response',()=>{
   const binding=request(),document=withLocalResponseBinding(responseAnchor(binding.id),binding);
@@ -459,10 +436,6 @@ test('a copied, malformed, foreign-vault, or fenced binding cannot start a respo
   assert.equal(localResponseBindings(document+'\n'+responseAnchor(binding.id)).length,0);
   assert.equal(localResponseBindings(document.replace(binding.id,randomUUID())).length,0);
   const h=fixture({...binding,vaultId:'other'},document.replace(encodeURIComponent('"vaultId":"vault"'),encodeURIComponent('"vaultId":"other"')));h.manager.resume();assert.equal(h.registered.length,0);h.manager.dispose();
-});
-test('all Sync states permit the independent checked local save path',()=>{
-  assert.equal(localSyncReady({}),true);
-  for(const status of ['synced','syncing','paused','error','disconnected'])assert.equal(localSyncReady({internalPlugins:{getEnabledPluginById:()=>({vaultId:'remote',getStatus:()=>status})}}),true);
 });
 test('a synced local final answer is adopted without host evidence and keeps an unrelated editor edit',()=>{
   const binding=request(),document=`Before\n\n${responseAnchor(binding.id)}\n\nAfter`;
@@ -518,20 +491,20 @@ test('completion and Stop save checked proposals with the reply before marking t
     const h=fixture({...binding,localStage},document),saved:any[]=[],files={read:async(path:string)=>path===editPath(localStage,'original')?document:path===editPath(localStage,'proposed')?proposed:undefined,write:async()=>{},list:async()=>[]};
 h.io.localFinalDraft=(text:string,request:ResponseRequest)=>checkedStageDraft(text,request,files);h.io.localEditSaved=async(_request:any,text:string)=>{assert.equal(text,h.read());saved.push(text);};
     await h.manager.register(h.binding);h.hold(true);h.emit('Final reply');await drain();assert.equal(saved.length,0);h.write(h.read().replace('Before','Typed before'));
-    if(stop){h.hold(false);await h.manager.stop(binding.id,'Frozen reply');}else{h.hold(false);h.advance();h.manager.tick();await drain();}
+    if(stop){h.hold(false);await h.manager.stop(binding.id,'Frozen reply');}else{h.hold(false);h.manager.tick();await drain();}
     assert.equal(saved.length,1);assert.match(h.read(),/Typed before/);assert.match(h.read(),/Agent edit after/);assert.ok(h.read().includes(stop?'Frozen reply':'Final reply'));assert.ok(!h.read().includes(responseAnchor(binding.id)));h.manager.dispose();
   }
 });
 
 test('a merge conflict still sends Stop and never records the proposal as saved',async()=>{
   const h=fixture(),commands:any[]=[],saved:any[]=[];h.io.localFinalDraft=async()=>{throw Error('Checked proposal overlap');};h.io.localEditSaved=async()=>saved.push(true);
-  h.io.access=async()=>({origin:'https://synthetic.invalid',api:async(_path:string,payload:unknown)=>{if(payload){commands.push(payload);return {};}return {thread:{id:h.binding.threadId,projectId:h.binding.projectId,messages:[],activities:[],latestTurn:{turnId:'exact-turn',state:'running',requestedAt:h.binding.createdAt},session:{status:'running',activeTurnId:'exact-turn'}}};}});
+  h.io.access=runningAccess(h.binding,commands);
   await h.manager.register(h.binding);h.emit('Live reply',false);await drain();const before=h.read();await assert.rejects(h.manager.stop(h.binding.id,'Frozen reply'),/overlap/);assert.equal(commands.length,1);assert.equal(commands[0].type,'thread.turn.interrupt');assert.equal(h.read(),before);assert.equal(saved.length,0);assert.equal(h.manager.status(h.binding.id)?.finalSaved,false);h.manager.dispose();
 });
 test('reviewed frozen-save retry preserves user text and does not repeat the remote interrupt',async()=>{
  const h=fixture(),commands:any[]=[];let conflict=true;
  h.io.localFinalDraft=async(text:string)=>{if(conflict)throw Error('proposal overlap');return text;};
- h.io.access=async()=>({origin:'https://synthetic.invalid',api:async(_path:string,payload:unknown)=>{if(payload){commands.push(payload);return {};}return {thread:{id:h.binding.threadId,projectId:h.binding.projectId,messages:[],activities:[],latestTurn:{turnId:'exact-turn',state:'running',requestedAt:h.binding.createdAt},session:{status:'running',activeTurnId:'exact-turn'}}};}});
+ h.io.access=runningAccess(h.binding,commands);
  await h.manager.register(h.binding);h.emit('Live reply',false);await drain();await assert.rejects(h.manager.stop(h.binding.id,'Frozen reply'),/overlap/);
  h.write(h.read().replace('Before','User retained'));const reviewed=contentHash(h.read());
  await assert.rejects(h.manager.retrySave(h.binding,'a'.repeat(64)),/reviewed note changed/);assert.equal(commands.length,1);
@@ -549,13 +522,13 @@ test('a refused steering preparation removes only its pending input and keeps th
   await h.manager.register(h.binding);const before=h.read(),pending={messageId:randomUUID(),text:'Pending addition.'};
   await h.manager.steer(h.binding.id,pending);
   await h.manager.steer(h.binding.id,pending);
-  assert.equal(h.manager.request(h.binding.id)!.localSteering!.length,2);
+  assert.equal(adopted(h,h.binding.id)!.localSteering!.length,2);
   assert.throws(()=>h.manager.steer(h.binding.id,{...pending,text:'Different input.'}),/already belongs/);
   await h.manager.discardSteering(h.binding.id,pending.messageId);
-  assert.deepEqual(h.manager.request(h.binding.id)!.localSteering!.map(input=>input.messageId),[confirmed.messageId]);
+  assert.deepEqual(adopted(h,h.binding.id)!.localSteering!.map(input=>input.messageId),[confirmed.messageId]);
   assert.equal(h.read(),before);assert.equal(h.manager.responses().length,1);
   await h.manager.discardSteering(h.binding.id,confirmed.messageId);
-  assert.equal(h.manager.request(h.binding.id)!.localSteering!.length,1);
+  assert.equal(adopted(h,h.binding.id)!.localSteering!.length,1);
   h.emit('Original response still completes.');await drain();assert.match(h.read(),/Original response still completes/);
  }finally{h.manager.dispose();}
 });
@@ -565,7 +538,7 @@ test('a verified final with a pending question retains one attachment, recovery 
   const pending:DirectInlineUpdate={request:h.binding,messageId:h.binding.messageId,sequence:5,body:'Final text and question',turnId:'source',phase:'complete',completionVerified:true,questionsPending:true,resume:{turnIds:['source'],prose:[],questionFollows:[{requestId:'q',turnId:'source',responseMode:'message',questions:[]}]}};
   h.callbacks.get(h.binding.id)!(pending);await drain();
   assert.equal(h.writes(),0);assert.equal(retained?.questionsPending,true);assert.equal(h.manager.responses()[0].input,true);assert.equal(h.manager.responses()[0].complete,false);assert.equal(h.manager.responses()[0].active,false);
-  assert.deepEqual(await h.manager.waitForSave(h.binding.id,0),{saved:false,reason:'answer'});
+  assert.deepEqual(await h.manager.waitForSave(h.binding.id),{saved:false,reason:'answer'});
   let ticks=0;const runtime=(h.manager as any).jobs.get(h.binding.id);runtime.preview.tick=()=>ticks++;h.open(false);h.manager.tick();assert.equal(ticks,1);
   h.open(true);h.callbacks.get(h.binding.id)!({...pending,sequence:6,body:'Original final\nAnswer\nFollow-up final',turnId:'follow-up',questionsPending:false});await drain();
   assert.equal(h.writes(),1);assert.equal(h.finished.length,1);assert.match(h.read(),/Original final\nAnswer\nFollow-up final/);h.manager.dispose();
@@ -600,8 +573,8 @@ test('live completion cannot write before the local question checkpoint has load
 test('opening a copied anchor cannot move the recorded response or redirect its final write',async()=>{
  const h=fixture();await h.manager.register(h.binding);await drain();
  const original=h.read();h.io.openedNotes=()=>[{path:'Copy.md',document:original}];h.io.isOpen=(path:string)=>path==='Copy.md';
- h.manager.resume();await drain();assert.equal(h.manager.request(h.binding.id)?.notePath,h.binding.notePath);
- h.emit();await drain();assert.equal(h.writes(),1);assert.match(h.read(),/Final answer/);assert.equal(h.manager.request(h.binding.id)?.notePath,h.binding.notePath);h.manager.dispose();
+ h.manager.resume();await drain();assert.equal(adopted(h,h.binding.id)?.notePath,h.binding.notePath);
+ h.emit();await drain();assert.equal(h.writes(),1);assert.match(h.read(),/Final answer/);assert.equal(adopted(h,h.binding.id)?.notePath,h.binding.notePath);h.manager.dispose();
 });
 test('a copied historical anchor stays inert when the original has already completed',async()=>{
  const binding=request(),h=fixture(binding,undefined,updateResponseBindingData({},binding,'A'));
@@ -668,7 +641,7 @@ test('checked peer-save recovery adopts a moved stopped binding only with unchan
   const moved={...h.binding,notePath:'Moved.md',...(changed?{messageId:randomUUID()}:{})};h.receiveRecords(updateResponseBindingData(h.records(),moved,'peer'));
   const document='Saved peer output and user edits';h.notes.read=async(path?:string)=>path===moved.notePath?document:undefined;h.io.savedResponse=async()=>true;
   if(changed)await assert.rejects(h.manager.retrySave(moved,contentHash(document)),/binding changed/);
-  else{assert.deepEqual(await h.manager.retrySave(moved,contentHash(document)),{saved:true});assert.equal(h.manager.request(h.binding.id)?.notePath,moved.notePath);}
+  else{assert.deepEqual(await h.manager.retrySave(moved,contentHash(document)),{saved:true});assert.equal(adopted(h,h.binding.id)?.notePath,moved.notePath);}
   assert.equal(h.writes(),0);h.manager.dispose();
  }
 });
@@ -676,15 +649,15 @@ test('a peer receipt updates a stopped destination before automatic output verif
  const h=fixture();await h.manager.register(h.binding);h.hold(true);h.emit();await drain();h.manager.stopLocally(h.binding.id);
  const moved={...h.binding,notePath:'Moved.md'};h.receiveRecords(updateResponseBindingData(h.records(),moved,'peer'));
  h.io.knownCompleted=()=>true;h.io.savedResponse=async(request:ResponseRequest)=>request.notePath===moved.notePath;h.notes.read=async(path?:string)=>path===moved.notePath?'Peer output':undefined;
- h.hold(false);h.manager.resume();await drain();assert.equal(h.manager.status(h.binding.id)?.finalSaved,true);assert.equal(h.manager.request(h.binding.id)?.notePath,moved.notePath);assert.equal(h.writes(),0);h.manager.dispose();
+ h.hold(false);h.manager.resume();await drain();assert.equal(h.manager.status(h.binding.id)?.finalSaved,true);assert.equal(adopted(h,h.binding.id)?.notePath,moved.notePath);assert.equal(h.writes(),0);h.manager.dispose();
 });
 
 test('a stopped unverified reply confirms a peer save without enabling any local write',async()=>{
- const h=fixture();let proof=false,checks=0,interrupts=0;
+ const h=fixture(),interrupts:unknown[]=[];let proof=false,checks=0;
  h.io.savedResponse=async()=>{checks++;return proof;};h.io.knownCompleted=()=>true;
- h.io.access=async()=>({origin:'https://synthetic.invalid',api:async(_path:string,payload:unknown)=>{if(payload){interrupts++;return {};}return {thread:{id:h.binding.threadId,projectId:h.binding.projectId,messages:[],activities:[],latestTurn:{turnId:'exact-turn',state:'running',requestedAt:h.binding.createdAt},session:{status:'running',activeTurnId:'exact-turn'}}};}});
+ h.io.access=runningAccess(h.binding,interrupts);
  await h.manager.register(h.binding);h.emit('Still running',false);h.notes.compareAndSet=async()=>false;
- await assert.rejects(h.manager.stop(h.binding.id,'Frozen running reply'),/waiting for its local save/);assert.equal(interrupts,1);assert.equal(h.manager.status(h.binding.id)?.runTerminal,false);
+ await assert.rejects(h.manager.stop(h.binding.id,'Frozen running reply'),/waiting for its local save/);assert.equal(interrupts.length,1);assert.equal(h.manager.status(h.binding.id)?.runTerminal,false);
  h.write('Peer saved reply with user edits');h.manager.changed(h.binding.notePath);await drain();assert.equal(h.manager.status(h.binding.id)?.finalSaved,false);assert.ok(checks>0,'Unverified stopped reply never checked peer output');
  const before=checks;for(let n=0;n<10;n++)h.manager.tick();await drain();assert.equal(checks,before,'Unchanged failed proof does not spin');
  proof=true;h.notes.compareAndSet=async()=>{throw Error('Read-only reconciliation attempted a write');};h.manager.savedResponsesChanged();await drain();
@@ -721,7 +694,7 @@ test('an immediate checked retry queued while the previous worker exits cannot b
 
 test('unsent evidence reaches adoption before a settings notification and is never persisted',async()=>{
  const h=fixture(),hints:Array<string|undefined>=[];let ticks=0,reconnects=0;
- const manager=new LocalResponseManager('test','vault',h.io,h.notes,undefined,()=>({
+ const manager=new LocalResponseManager('vault',h.io,h.notes,undefined,()=>({
   pendingSend:(id?:string)=>hints.push(id),tick:()=>{ticks++;},update:()=>{},delivery:()=>{},reconnect:()=>{reconnects++;},suspend:()=>{},dispose:()=>{},
  }) as any);
  const save=h.io.saveLocalBinding;h.io.saveLocalBinding=async(request:ResponseRequest)=>{await save(request);manager.resume();};
@@ -759,12 +732,12 @@ for(const mode of ['retry','stored','resume','continuation','import','wrong-mess
 test('Stop during a fresh durable registration prevents source opening and rejects dispatch preparation',async()=>{
  const h=fixture();let release!:()=>void;h.io.saveLocalBinding=()=>new Promise<void>(resolve=>release=resolve);
  const registration=h.manager.register(h.binding,false,undefined,h.binding.messageId,{freshIdentity:true,explicitSend:true});await drain();h.manager.stopLocally(h.binding.id);release();
- await assert.rejects(registration,/stopped/);assert.equal(h.manager.has(h.binding.id),false);assert.equal(h.manager.health().readers,0);assert.equal(h.writes(),0);h.manager.dispose();
+ await assert.rejects(registration,/stopped/);assert.equal(h.manager.record(h.binding.id),undefined);assert.equal(h.manager.health().readers,0);assert.equal(h.writes(),0);h.manager.dispose();
 });
 test('a disabled plugin during registration rejects preparation without watching or changing the note',async()=>{
  const h=fixture();let release!:()=>void;const before=h.read();h.io.saveLocalBinding=()=>new Promise<void>(resolve=>release=resolve);
  const registration=h.manager.register(h.binding,false,undefined,h.binding.messageId,{freshIdentity:true,explicitSend:true});await drain();h.manager.dispose();release();
- await assert.rejects(registration,/stopped/);assert.equal(h.manager.has(h.binding.id),false);assert.equal(h.read(),before);
+ await assert.rejects(registration,/stopped/);assert.equal(h.manager.record(h.binding.id),undefined);assert.equal(h.read(),before);
 });
 test('explicit priority survives Sending and unknown updates, then ends at the exact bound message',async()=>{
  const h=fixture();await h.manager.register(h.binding,false,undefined,h.binding.messageId,{freshIdentity:true,explicitSend:true});
@@ -778,13 +751,13 @@ test('explicit priority survives Sending and unknown updates, then ends at the e
 
 test('saved or uncertain registrations never enable pending-creation suppression',async()=>{
  for(const unsent of [undefined,'wrong-message']){
-  const h=fixture(),sending:string[]=[],hints:Array<string|undefined>=[];
-  const manager=new LocalResponseManager('test','vault',h.io,h.notes,undefined,()=>({
-   sending:(id:string)=>sending.push(id),pendingSend:(id?:string)=>hints.push(id),tick:()=>{},update:()=>{},delivery:()=>{},reconnect:()=>{},suspend:()=>{},dispose:()=>{},
+  const h=fixture(),hints:Array<string|undefined>=[];
+  const manager=new LocalResponseManager('vault',h.io,h.notes,undefined,()=>({
+   pendingSend:(id?:string)=>hints.push(id),tick:()=>{},update:()=>{},delivery:()=>{},reconnect:()=>{},suspend:()=>{},dispose:()=>{},
   }) as any);
   try{
    await manager.register(h.binding,false,undefined,unsent,{explicitSend:true});
-   assert.deepEqual(sending,[]);assert.ok(hints.every(id=>id===undefined));
+   assert.ok(hints.every(id=>id===undefined));
   }finally{manager.dispose();h.manager.dispose();}
  }
 });

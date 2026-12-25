@@ -4,14 +4,14 @@ import {changeNoteInbox,inboxNotes,mergeNoteInbox,type NoteInboxData} from '../s
 import type {ResponseRequest} from '../src/responses/response-model';
 import type {NoteIndicator} from '../src/responses/explorer-responses';
 const binding=(id:string,path='Project/Note.md',extra:Partial<ResponseRequest>={}):ResponseRequest=>({id,notePath:path,vaultId:'vault',createdAt:'2026-01-01T00:00:00Z',messageId:'message-'+id,...extra} as ResponseRequest);
-const indicator=(extra:Partial<NoteIndicator>={}):NoteIndicator=>({active:0,input:0,complete:0,total:1,...extra});
+const indicator=(extra:Partial<NoteIndicator>):NoteIndicator=>({active:0,input:0,complete:0,total:1,...extra});
 const project=(bindings:ResponseRequest[],data:NoteInboxData={},indicators=new Map<string,NoteIndicator>(),now=100)=>inboxNotes(bindings,[],indicators,data,'vault',path=>path!=='Deleted.md',now);
 
 test('only streamed Markdown notes enter; history survives Stop and removal; duplicates collapse',()=>{
  const bindings=[binding('first'),binding('second'),binding('deleted','Deleted.md'),binding('other','Other.md',{vaultId:'other'}),binding('image','Image.png')];
  const notes=project(bindings);assert.equal(notes.length,1);assert.deepEqual(notes[0].ids,['first','second']);assert.equal(notes[0].section,'regular');
  assert.deepEqual(project([]),[],'unbound sends and folder links cannot create rows');
- const stopped=inboxNotes(bindings,[{id:'first',notePath:'Project/Note.md',epoch:1,revision:2,deleted:true,active:false,input:false,complete:false}],new Map(),{},'vault',()=>true);
+ const stopped=inboxNotes(bindings,[{id:'first',notePath:'Project/Note.md',active:false,input:false,complete:false,completionId:'run'}],new Map(),{},'vault',()=>true);
  assert.equal(stopped.find(note=>note.path==='Project/Note.md')?.ids.length,2,'persistent binding retains stream history');
 });
 test('working and input come from live note indicators, pin takes precedence and finishing never settles',()=>{

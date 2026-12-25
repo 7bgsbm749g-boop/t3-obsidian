@@ -1,7 +1,5 @@
 import {isRecord,records} from '../shared/values';
-import {loadReplyFolders,type ReplyFolders} from '../responses/reply-locations';
 export interface FolderLink {
-  replyFolders?:ReplyFolders;
   id:string;
   folderPath:string;
   connectionId:string;
@@ -18,14 +16,14 @@ function cleanPath(value:string){return value.trim().replace(/\\/g,'/').replace(
 export function normalizeFolderPath(value:string){
   if(value.trim().replace(/\\/g,'/')==='/')return '/';
   const path=cleanPath(value);
-  if(!path||path.split('/').some(part=>!part||part==='.'||part==='..'))throw Error('Choose a folder inside the vault.');
+  if(!path||path.split('/').some(part=>part==='.'||part==='..'))throw Error('Choose a folder inside the vault.');
   return path;
 }
 
 /** The nearest saved association owns a note. */
 export function folderLinkForPath(links:FolderLink[],path:string):FolderLink|undefined{
   return links.filter(link=>link.folderPath!=='/'&&path.startsWith(link.folderPath+'/'))
-    .sort((a,b)=>(b.folderPath==='/'?0:b.folderPath.length)-(a.folderPath==='/'?0:a.folderPath.length))[0];
+    .sort((a,b)=>b.folderPath.length-a.folderPath.length)[0];
 }
 
 export function sameWorkspacePath(a:string,b:string):boolean{
@@ -39,7 +37,6 @@ export function normalizeFolderLink(value:FolderLink):FolderLink{
   if(!link.id||!link.projectId||!link.projectTitle||!link.workspaceRoot)throw Error('The folder link is incomplete.');
   if(typeof value.vaultId==='string'&&value.vaultId)link.vaultId=value.vaultId;
   if(typeof value.environmentId==='string'&&value.environmentId)link.environmentId=value.environmentId;
-  if(value.replyFolders!==undefined)link.replyFolders=loadReplyFolders(value.replyFolders);
   return link;
 }
 

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {htmlRenderFromToolItem,readHtmlRenderReference,readHtmlResult,htmlResultBlocks,htmlResultFrameHeight,renderHtmlResult,type HtmlResultReference} from '../src/responses/html-results';
+import {htmlRenderFromToolItem,readHtmlRenderReference,readHtmlResult,htmlResultFrameHeight,parseHtmlResult} from '../src/responses/html-results';
 import {itemActivities,normalizeV2Snapshot,normalizeV2StreamItem} from '../src/connection/orchestration-v2';
 import {applyThreadItem,renderInlineTurn,inlineBindingCheckpoint,restoreInlineBindings,type InlineThreadState} from '../src/conversations/inline-thread';
 import {responseTools} from '../src/responses/response-tools';
@@ -24,11 +24,6 @@ test('reference validation bounds identity, title and measured widths, and prese
  for(const update of [{attachmentId:'../secret'},{runId:''},{version:2},{revision:'x\ny'}])assert.equal(readHtmlResult({...reference,...update}),undefined);
  assert.equal(readHtmlRenderReference({...reference,heights:[[0,4]]})?.heights,undefined);
 });
-test('only top-level complete generated fences become editor widgets',()=>{
- const block=renderHtmlResult(reference),doc='Before\n\n'+block+'\n\nAfter';
- const found=htmlResultBlocks(doc);assert.equal(found.length,1);assert.equal(doc.slice(found[0].from,found[0].to),block);
- for(const example of ['````md\n'+block+'\n````','> '+block.split('\n').join('\n> '),'<pre>\n'+block+'\n</pre>','```t3-html\n'+JSON.stringify(reference),'```t3-html\n{}\n```'])assert.equal(htmlResultBlocks(example).length,0,example);
-});
 test('inline sizing fits full content at narrow widths and ignores saved scroll caps',()=>{
  assert.equal(htmlResultFrameHeight(reference,375),500);assert.equal(htmlResultFrameHeight(reference,375,640),640);
  assert.equal(htmlResultFrameHeight({...reference,height:200},375,640),640);
@@ -46,10 +41,10 @@ test('HTML is a separate result, stays outside tool folds and survives final-onl
  const current=state();assert.equal(responseTools(current,['run']).length,0);
  for(const mode of ['remove','keep','collapse'] as const)for(const format of ['formatted','raw-markdown'] as const){
   const body=renderInlineTurn(current,'run','thread','complete',mode,'environment',undefined,undefined,undefined,undefined,format);
-  assert.equal(htmlResultBlocks(body).length,1,mode);assert.ok(body.indexOf('```t3-html')<body.indexOf('Final answer'));assert.doesNotMatch(body,/send-to-t3-tool-output/);
+  const blocks=[...body.matchAll(/^```t3-html\n(.*)\n```$/gm)];assert.equal(blocks.length,1,mode);assert.deepEqual(parseHtmlResult(blocks[0][1]),reference);assert.ok(body.indexOf('```t3-html')<body.indexOf('Final answer'));assert.doesNotMatch(body,/send-to-t3-tool-output/);
   if(mode==='collapse')assert.ok(streamBlocks(body)[0].to<body.indexOf('```t3-html'));
  }
- assert.equal(htmlResultBlocks(renderInlineTurn(current,'other-run','thread','complete','remove','environment')).length,0);
+ assert.doesNotMatch(renderInlineTurn(current,'other-run','thread','complete','remove','environment'),/t3-html/);
 });
 test('snapshots and live item events give the same HTML result without duplicate tool entries',()=>{
  const snapshot={snapshotSequence:1,projection:{thread:{id:'thread',projectId:'project'},messages:[],runs:[],turnItems:[tool()],runtimeRequests:[]}};

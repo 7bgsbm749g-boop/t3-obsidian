@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {IDBFactory} from 'fake-indexeddb';
-import {deviceState,writeDeviceStates,deleteDeviceState,retainDeviceState} from '../src/storage/device-state';
+import {deviceState,writeDeviceStates} from '../src/storage/device-state';
 import {sharedStateDatabase,closeSharedStateDatabase} from '../src/storage/local-state';
 
 function setup(t:import('node:test').TestContext){
@@ -26,7 +26,6 @@ test('batched replicas commit together and a clone failure rolls back all earlie
   closeSharedStateDatabase();
   assert.deepEqual(await deviceState('bindings'),{destinations:['First.md','Second.md']});
   assert.deepEqual(await deviceState('history'),{revision:1});
-  await deleteDeviceState('bindings');assert.equal(await deviceState('bindings'),undefined);
 });
 test('aborted durable checkpoints reject and do not erase the last replayable command',async t=>{
   setup(t);await deviceState('pending',{phase:'prepared',messageId:'stable'});
@@ -55,15 +54,4 @@ test('closing with a live transaction preserves its final save and unrelated opa
   transaction.objectStore('devices').put({pending:[],unknown:{nested:['preserve',7]}},'final');
   closeSharedStateDatabase();await complete;
   assert.deepEqual(await deviceState('final'),{pending:[],unknown:{nested:['preserve',7]}});
-});
-
-test('shared storage retains bounded private journals without pruning pending work or other owners',async t=>{
-  setup(t);const limits={records:1,bytes:4096,ttl:1000};
-  await deviceState('other-task',{unknownSetting:{keep:true}});
-  await retainDeviceState('journal','pending',{messageId:'same'},limits,true);
-  await assert.rejects(retainDeviceState('journal','next',{messageId:'next'},limits),/storage is full/);
-  closeSharedStateDatabase();
-  assert.deepEqual(await deviceState('journal:pending'),{messageId:'same'});
-  assert.equal(await deviceState('journal:next'),undefined);
-  assert.deepEqual(await deviceState('other-task'),{unknownSetting:{keep:true}});
 });

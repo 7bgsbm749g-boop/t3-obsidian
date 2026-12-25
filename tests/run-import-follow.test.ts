@@ -1,8 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
-import {webcrypto,randomUUID} from 'node:crypto';
+import {loadPlugin} from './plugin-fixture';
+import {randomUUID} from 'node:crypto';
 import {displayCommand,type ThreadDisplay} from '../src/conversations/thread-display';
 import type {InlineThreadState} from '../src/conversations/inline-thread';
 
@@ -11,8 +10,7 @@ const state:InlineThreadState={historyComplete:true,activities:[],messages:['ear
 async function fixture(displays:ThreadDisplay[]=[]){
   class Base{}
   const api={Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base,Platform:{isMobile:true}};
-  const module={exports:{} as any},commands:any[]=[];
-  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(id:string)=>{assert.equal(id,'obsidian');return api;},crypto:webcrypto,URL,TextEncoder,TextDecoder,console,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
+  const module=await loadPlugin(api),commands:any[]=[];
   const plugin=new module.exports.default();
   plugin.executeAgentCommand=async(command:any)=>{commands.push(command);return displayCommand(displays,command,{readThread:async()=>state,validateDestination:async()=>{},responseBindings:async()=>[],prepareDisplay:async()=>{throw Error('unexpected');},attachDisplay:async()=>{},save:async()=>{}},0);};
   return {commands,displays,follow:(messageId='selected')=>plugin.followImportedThread(source,notePath,messageId,state)};

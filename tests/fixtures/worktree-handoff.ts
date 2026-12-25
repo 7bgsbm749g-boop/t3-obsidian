@@ -1,4 +1,4 @@
-export const handoffAt='2026-10-20T20:00:01.000Z';
+const handoffAt='2026-10-20T20:00:01.000Z';
 export const handoffPrompt='Continue the bounded synthetic task and reply HANDOFF_READY.';
 export const handoffMessageId='message:mcp:11111111-1111-4111-8111-111111111111:worktree-continuation:22222222-2222-4222-8222-222222222222';
 export const handoffSource={id:'source',ordinal:1,status:'interrupted',userMessageId:'prompt',requestedAt:'2026-10-20T20:00:00.000Z',completedAt:'2026-10-20T20:00:03.000Z'};

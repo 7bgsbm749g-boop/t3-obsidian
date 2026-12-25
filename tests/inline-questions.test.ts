@@ -56,10 +56,10 @@ test('a completed same-turn async answer repairs an old running checkpoint and s
   assert.equal(restarted.waiting,false);assert.equal(inlineQuestionPhase(state,'turn',restarted.follows),'complete');
 });
 
-test('same-turn answer recovery uses the source completion checkpoint while unrelated work is running',()=>{
+test('same-turn answer recovery uses the completed source turn while unrelated work is running',()=>{
   const state=steeredQuestion();
   state.latestTurn={turnId:'unrelated',state:'running'};state.session={status:'running',activeTurnId:'unrelated'};
-  state.checkpoints=[{turnId:'turn',status:'ready',checkpointRef:'refs/t3/checkpoints/thread/turn/1',assistantMessageId:'after',completedAt:at(30)}];
+  state.turns={turn:{turnId:'turn',state:'completed',requestedAt:at(0),completedAt:at(30),assistantMessageId:'after'}};
   const followed=followInlineQuestions(state,['turn']);
   assert.equal(followed.follows[0].replyTurnId,'turn');assert.deepEqual(followed.turnIds,['turn']);assert.equal(followed.waiting,false);
 });
@@ -91,11 +91,4 @@ test('an exact new-turn binding takes precedence over source-turn timing evidenc
   const state=steeredQuestion();state.messages[1].turnId='follow-up';
   const followed=followInlineQuestions(state,['turn']);
   assert.equal(followed.follows[0].replyTurnId,'follow-up');assert.deepEqual(followed.turnIds,['turn','follow-up']);
-});
-
-test('local source-only tracking detaches an already accepted late answer without keeping the old run Working',()=>{
- const state=steeredQuestion();state.messages[1].createdAt=at(40);state.messages[1].turnId='new-turn';
- const followed=followInlineQuestions(state,['turn'],[{requestId:'steered',turnId:'turn',responseMode:'message',completed:true,answered:true}],[],false);
- assert.deepEqual(followed.turnIds,['turn']);assert.equal(followed.follows[0].detached,true);assert.equal(followed.waiting,false);
- assert.equal(inlineQuestionPhase(state,'turn',followed.follows),'complete');assert.equal(questionConversationInputs(state,[],followed.follows,state.messages).length,0);
 });

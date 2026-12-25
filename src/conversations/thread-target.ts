@@ -1,6 +1,8 @@
 import type {TurnStartCommand} from '../connection/send-contracts';
 import {isRecord} from '../shared/values';
 
+export interface ThreadTarget {threadId:string;projectId:string;environmentId:string}
+export const threadTargetKey=(target:ThreadTarget)=>JSON.stringify([target.environmentId,target.projectId,target.threadId]);
 export interface ThreadChoice {id:string;projectId:string;title:string;updatedAt:string;status:'Active'|'Idle';branch?:string;lineage?:{relationshipToParent?:string;sideChat?:boolean}}
 export interface ThreadSummary {
   id:string;projectId:string;title?:string;updatedAt?:string;archivedAt?:string|null;deletedAt?:string|null;

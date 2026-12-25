@@ -38,9 +38,9 @@ test('an upload started by the composer is reused by the send; changed text uplo
 test('a refused or foreign upload is not cached, and the message goes without the note',async t=>{
  t.after(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();});
  const s=server(),file=noteFileAttachment('Note.md','Text\n')!,image={type:'image',id:'image',name:'a.png',mimeType:'image/png',sizeBytes:1,dataUrl:'data:image/png;base64,YQ=='};
- s.fail(500);const errors:unknown[]=[];
- const sent=await uploadNoteFiles({attachments:[image,file]},s.createUrl,origin,error=>errors.push(error));
- assert.deepEqual(sent.attachments,[image]);assert.match(String(errors[0]),/HTTP 500/);
+ s.fail(500);
+ const sent=await uploadNoteFiles({attachments:[image,file]},s.createUrl,origin);
+ assert.deepEqual(sent.attachments,[image]);
  s.fail(204);const retried=await uploadNoteFiles({attachments:[file]},s.createUrl,origin);
  assert.deepEqual(retried.attachments.map((a:any)=>a.id),['pending-2-md']);assert.ok(!JSON.stringify(retried).includes('Text'));
  const foreign=async()=>({attachmentId:'pending-x',relativeUrl:'https://other.example/api/attachments/upload/x'});
@@ -59,7 +59,7 @@ test('a direct send uploads the note and dispatches only its T3 file identity',a
  }) as any;
  const url='https://t3.example',eid='environment';
  const fetcher:any=async(u:string)=>new Response(JSON.stringify(u.endsWith('/environment')?{environmentId:eid,label:'Computer',orchestrationProtocolVersion:2}:u.endsWith('/shell')?{projects:[{id:'p'}]}:{ticket:'test'}));
- const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf3',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',url,environmentId:eid,host:'direct',executable:''},title:'Named note',prompt:'Prompt',attachments:[noteFileAttachment('Folder/Named note.md','# Named note\n')!]};
+ const request:Request={id:'98e4d70e-cbd5-4a23-aad0-a50732a59bf3',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',url,environmentId:eid,host:'direct'},title:'Named note',prompt:'Prompt',attachments:[noteFileAttachment('Folder/Named note.md','# Named note\n')!]};
  await sendDirect(request,{url,environmentId:eid,token:'device-token',expiresAt:Date.now()+600000},async()=>{},fetcher);
  assert.deepEqual(posted,[url+'/api/attachments/upload/abc.sig # Named note\n']);
  assert.deepEqual(commands.map(c=>c.type),['thread.create','message.dispatch']);
@@ -73,9 +73,9 @@ test('selections, Inline agent edits, steers and provider commands do not attach
 
 test('a stalled upload does not hold the message',async t=>{
  t.after(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();});
- setNoteAttachmentPost(async()=>({status:204}));const errors:unknown[]=[];
- const sent=await uploadNoteFiles({attachments:[noteFileAttachment('Slow.md','Slow\n')!]},()=>new Promise(()=>{}),origin,error=>errors.push(error),20);
- assert.deepEqual(sent.attachments,[]);assert.match(String(errors[0]),/too long/);
+ setNoteAttachmentPost(async()=>({status:204}));
+ const sent=await uploadNoteFiles({attachments:[noteFileAttachment('Slow.md','Slow\n')!]},()=>new Promise(()=>{}),origin,20);
+ assert.deepEqual(sent.attachments,[]);
 });
 
 test('a message to a running thread leaves the note file out',async()=>{
@@ -86,7 +86,7 @@ test('a message to a running thread leaves the note file out',async()=>{
    if(path.includes('controlOnly'))return {thread:{id:'thread',projectId:'p',title:'T',session:{status,activeTurnId:status==='running'?'turn-1':null}}};
    dispatched.push(payload);return {sequence:1};
   };
-  const request:Request={id:'5f0a8a43-62d4-4d61-9d60-55a6b0a2c1f7',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',url:origin,environmentId:'environment',host:'direct',executable:''},title:'T',prompt:'Prompt',threadId:'thread',attachments:[image,note]};
+  const request:Request={id:'5f0a8a43-62d4-4d61-9d60-55a6b0a2c1f7',project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',url:origin,environmentId:'environment',host:'direct'},title:'T',prompt:'Prompt',threadId:'thread',attachments:[image,note]};
   await sendDirect(request,undefined,async()=>{},undefined,{api,origin} as any);
   assert.deepEqual(dispatched.at(-1).message.attachments.map((a:any)=>a.id),status==='running'?['image']:['image',note.id],status);
  }

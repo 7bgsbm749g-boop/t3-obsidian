@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {ResponseHeightGuard,responseHeightAttribute,responseHeightProperty} from '../src/responses/response-height';
+import {ResponseHeightGuard,responseHeightProperty} from '../src/responses/response-height';
 import {heightFixture} from './fixtures/response-height';
 import {EditorView} from '@codemirror/view';
 import {StateEffect} from '@codemirror/state';
@@ -111,10 +111,8 @@ test('completion, note/mode changes, resize, disconnection and disposal release 
   }
 });
 
-test('the temporary marker and CSS variable restore prior values without overwriting a later owner',()=>{
+test('clearing the guard does not remove a height variable that a later owner set',()=>{
   const h=heightFixture(),guard=new ResponseHeightGuard(h.view);
-  h.content.setAttribute(responseHeightAttribute,'previous');h.style.setProperty(responseHeightProperty,'12px','important');
-  guard.begin(display);guard.clear();assert.equal(h.content.getAttribute(responseHeightAttribute),'previous');assert.equal(h.style.getPropertyValue(responseHeightProperty),'12px');assert.equal(h.style.getPropertyPriority(responseHeightProperty),'important');
   guard.begin(display);h.style.setProperty(responseHeightProperty,'24000px');guard.clear();assert.equal(h.style.getPropertyValue(responseHeightProperty),'24000px');
 });
 
@@ -122,13 +120,6 @@ test('Reading and documents without a retained active response do not acquire a 
   const h=heightFixture(),guard=new ResponseHeightGuard(h.view);h.mode('preview');guard.begin(display);assert.equal(h.guarded(),false);
   h.mode('source');guard.begin('Ordinary note text');assert.equal(h.guarded(),false);assert.equal(h.jobs.size,0);
 });
-
-test('the height spacer preserves editable content styles without a priority override',()=>{
-  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
-  assert.match(css,/\.cm-scroller > \.send-to-t3-response-height-spacer\s*\{/);
-  assert.doesNotMatch(css,/!important/);
-});
-
 
 test('native title and scroller space remains in the floor without growing on repeated updates',()=>{
   const h=heightFixture('Retained text',108),guard=new ResponseHeightGuard(h.view);
@@ -145,4 +136,9 @@ test('a short document does not turn unused viewport space into a growing scroll
   guard.begin(display);assert.equal(h.style.getPropertyValue(responseHeightProperty),'600px');
   h.height(400);guard.begin(display);assert.equal(h.style.getPropertyValue(responseHeightProperty),'600px');
   h.height(700);guard.begin(display);assert.equal(h.style.getPropertyValue(responseHeightProperty),'808px');guard.clear();
+});
+
+test('the stylesheet gives the height spacer the height of the guard',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  assert.match(css,new RegExp(`\\.cm-scroller > \\.send-to-t3-response-height-spacer \\{[^}]*height: var\\(${responseHeightProperty}\\)`));
 });

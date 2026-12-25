@@ -1,22 +1,27 @@
+import {RECENT_THREAD_LIST,omitsThreads,readThreadRows} from '../connection/thread-list';
 import {isRecord,records,parseJson,optionalString} from '../shared/values';
 import type {CompletionSource,ExplorerResponse,NoteIndicator} from './explorer-responses';
 import type {ResponseRequest} from './response-model';
-import type {ThreadAccess,ThreadAccessCloseReason} from '../conversations/thread-stream';
+import type {ThreadAccess} from '../conversations/thread-stream';
 import {ThreadAccessCache} from '../conversations/thread-access-cache';
+import {threadTargetKey} from '../conversations/thread-target';
 
-export interface CompletionReceipt {id:string;completionId:string;notePath:string;completion?:CompletionSource;deleted?:boolean}
+interface CompletionReceipt {id:string;completionId:string;notePath:string;completion?:CompletionSource;deleted?:boolean}
 interface ThreadReadState {id:string;projectId:string;lastVisitedAt?:string;latestRunId?:string;latestRunCompletedAt?:string;status?:string}
-interface EnvironmentRead {threads:Map<string,ThreadReadState>;nextRead:number;work?:Promise<void>}
+interface EnvironmentRead {threads:Map<string,ThreadReadState>;nextRead:number;checked:Map<string,number>;work?:Promise<void>}
 interface Viewing {path:string;since:number;acknowledged:Set<string>;commands:Map<string,{type:'thread.visit';commandId:string;threadId:string;visitedAt:string}>}
-export interface CompletionGlowIO {
-  access(environmentId:string,reason?:ThreadAccessCloseReason):Promise<ThreadAccess>;
+interface CompletionGlowIO {
+  access(environmentId:string):Promise<ThreadAccess>;
   changed():void;
 }
 export const COMPLETION_READ_INTERVAL_MS=15_000;
+/** Threads that a recent list leaves out change only when someone opens them in
+ * T3. One that is unread here can be read there at any time. */
+export const UNLISTED_READ_INTERVAL_MS=300_000;
+const UNREAD_CHECKS=16;
 const timestamp=(value:unknown)=>typeof value==='string'?Date.parse(value):NaN;
 const validSource=(value:unknown):value is CompletionSource=>isRecord(value)&&['environmentId','projectId','threadId','runId'].every(key=>typeof value[key]==='string'&&value[key].length>0)&&
   (value.completedAt===undefined||Number.isFinite(timestamp(value.completedAt)));
-const threadKey=(source:CompletionSource)=>JSON.stringify([source.environmentId,source.projectId,source.threadId]);
 const completionKey=(receipt:CompletionReceipt)=>JSON.stringify([receipt.id,receipt.completionId]);
 
 /** Receipts retain note/run identity only. T3 owns every read watermark. */
@@ -31,7 +36,7 @@ export class CompletionGlow {
   constructor(saved:unknown,private save:(receipts:CompletionReceipt[])=>void,private io:CompletionGlowIO,private now=Date.now){
     this.access=new ThreadAccessCache(environmentId=>io.access(environmentId),now);
     for(const value of records(saved))if(typeof value.id==='string'&&typeof value.completionId==='string'&&typeof value.notePath==='string'&&(value.deleted===undefined||typeof value.deleted==='boolean')){
-      // Discard the retired device-local viewed bit, including on migration.
+      // Older receipts also hold a device-local viewed bit; leave it out.
       this.receipts.set(value.id,{id:value.id,completionId:value.completionId,notePath:value.notePath,
         ...(validSource(value.completion)?{completion:{...value.completion}}:{}),...(value.deleted?{deleted:true}:{})});
     }
@@ -41,13 +46,13 @@ export class CompletionGlow {
     if(this.stopped)return;
     let changed=false;
     for(const response of responses){
-      if(response.deleted||!response.complete||response.active||response.input)continue;
-      const completionId=response.completionId??response.id,old=this.receipts.get(response.id);
+      if(!response.complete||response.active||response.input)continue;
+      const completionId=response.completionId,old=this.receipts.get(response.id);
       const completion=validSource(response.completion)?response.completion:undefined;
       if(old?.completionId===completionId){
         if(completion){
           const next={...completion};
-          if(!next.completedAt&&old.completion?.completedAt&&threadKey(next)===threadKey(old.completion)&&next.runId===old.completion.runId)next.completedAt=old.completion.completedAt;
+          if(!next.completedAt&&old.completion?.completedAt&&threadTargetKey(next)===threadTargetKey(old.completion)&&next.runId===old.completion.runId)next.completedAt=old.completion.completedAt;
           if(JSON.stringify(next)!==JSON.stringify(old.completion)){old.completion=next;changed=true;}
         }
         continue;
@@ -81,20 +86,22 @@ export class CompletionGlow {
   }
   private async read(environmentId:string,force=false):Promise<void>{
     let entry=this.environments.get(environmentId);
-    if(!entry){entry={threads:new Map(),nextRead:0};this.environments.set(environmentId,entry);}
+    if(!entry){entry={threads:new Map(),nextRead:0,checked:new Map()};this.environments.set(environmentId,entry);}
     if(entry.work){const previous=entry.work;await previous;if(!force||this.stopped)return;if(entry.work!==undefined&&entry.work!==previous){await entry.work;return;}}
     if(this.stopped||!force&&this.now()<entry.nextRead)return;
     entry.nextRead=this.now()+COMPLETION_READ_INTERVAL_MS;
     const current=entry;
     const work=Promise.resolve().then(async()=>{
       const access=await this.access.get(environmentId);
-      const shell:unknown=await access.api('/api/orchestration/shell');
+      const shell:unknown=await access.api(RECENT_THREAD_LIST);
       if(!isRecord(shell)||!Array.isArray(shell.threads))throw Error('T3 did not return thread read state.');
       if(this.stopped)return;
       const sources=[...this.receipts.values()].filter(receipt=>!receipt.deleted&&receipt.completion?.environmentId===environmentId);
       const ids=new Set(sources.map(receipt=>receipt.completion!.threadId));
+      const rows=records(shell.threads),retained=omitsThreads(shell)?await this.unlisted(current,access,ids,rows,force):[];
+      if(this.stopped)return;
       // Keep no transcript or unrelated thread metadata after this read.
-      current.threads=new Map(records(shell.threads).flatMap(thread=>{if(typeof thread.id!=='string'||!ids.has(thread.id)||typeof thread.projectId!=='string')return [];const value:ThreadReadState={id:thread.id,projectId:thread.projectId,lastVisitedAt:optionalString(thread.lastVisitedAt),latestRunId:optionalString(thread.latestRunId),latestRunCompletedAt:optionalString(thread.latestRunCompletedAt),status:optionalString(thread.status)};return [[thread.id,value] as [string,ThreadReadState]];}));
+      current.threads=new Map([...retained,...rows].flatMap(thread=>{if(typeof thread.id!=='string'||!ids.has(thread.id)||typeof thread.projectId!=='string')return [];const value:ThreadReadState={id:thread.id,projectId:thread.projectId,lastVisitedAt:optionalString(thread.lastVisitedAt),latestRunId:optionalString(thread.latestRunId),latestRunCompletedAt:optionalString(thread.latestRunCompletedAt),status:optionalString(thread.status)};return [[thread.id,value] as [string,ThreadReadState]];}));
       let changed=false;
       for(const receipt of sources){
         const source=receipt.completion!,state=this.state(receipt);
@@ -105,7 +112,23 @@ export class CompletionGlow {
     }).catch(()=>{/* Keep the last confirmed server state. Offline is never a local read receipt. */});
     current.work=work;try{await work;}finally{if(current.work===work)current.work=undefined;}
   }
-  /** At most one small shell read per machine per interval, shared by all notes. */
+  /** Read states that a recent list leaves out, from exact reads. Unread threads
+   * are checked each time, in turns if there are many. The rest keep their state
+   * between slower checks. */
+  private async unlisted(entry:EnvironmentRead,access:ThreadAccess,ids:ReadonlySet<string>,rows:readonly Record<string,unknown>[],force:boolean):Promise<Record<string,unknown>[]>{
+    const now=this.now(),listed=new Set(rows.map(row=>row.id)),missing=[...ids].filter(id=>!listed.has(id));
+    const age=(id:string)=>now-(entry.checked.get(id)??-Infinity);
+    const unread=new Set([...this.receipts.values()].filter(receipt=>this.unread(receipt)).map(receipt=>receipt.completion!.threadId));
+    const turn=missing.filter(id=>unread.has(id)).sort((a,b)=>age(b)-age(a)).slice(0,force?undefined:UNREAD_CHECKS);
+    const wanted=new Set([...turn,...missing.filter(id=>age(id)>=UNLISTED_READ_INTERVAL_MS)]);
+    let read:Record<string,unknown>[]=[],confirmed:ReadonlySet<string>=new Set();
+    try{
+      const answered=new Set(wanted);read=await readThreadRows(access,[...wanted],undefined,id=>answered.delete(id));confirmed=answered;
+      entry.checked=new Map(missing.map(id=>[id,answered.has(id)?now:entry.checked.get(id)??-Infinity]));
+    }catch{/* The recent rows are still current. The next read tries these again. */}
+    return [...missing.flatMap(id=>{const state=confirmed.has(id)?undefined:entry.threads.get(id);return state?[{...state}]:[];}),...read];
+  }
+  /** At most one recent-thread read per machine per interval, shared by all notes. */
   async refresh(force=false):Promise<void>{
     const environments=new Set([...this.receipts.values()].filter(receipt=>!receipt.deleted&&receipt.completion).map(receipt=>receipt.completion!.environmentId));
     // Sequential reads bound work when several saved machines are offline.
@@ -140,7 +163,7 @@ export class CompletionGlow {
       // bound completion actually displayed here, once for each thread.
       const selected=new Map<string,CompletionReceipt>();
       for(const receipt of this.receipts.values())if(receipt.notePath===view.path&&this.unread(receipt)&&!view.acknowledged.has(completionKey(receipt))){
-        const key=threadKey(receipt.completion!),old=selected.get(key);
+        const key=threadTargetKey(receipt.completion!),old=selected.get(key);
         if(!old||timestamp(receipt.completion!.completedAt)>timestamp(old.completion!.completedAt))selected.set(key,receipt);
       }
       for(const receipt of selected.values()){
@@ -148,14 +171,14 @@ export class CompletionGlow {
         const source=receipt.completion!,visitedAt=source.completedAt!;
         const access=await this.access.get(source.environmentId);
         if(this.stopped||this.viewing!==view||this.receipts.get(receipt.id)!==receipt||receipt.deleted||!this.unread(receipt))continue;
-        const key=JSON.stringify([threadKey(source),visitedAt]);
+        const key=JSON.stringify([threadTargetKey(source),visitedAt]);
         let command=view.commands.get(key);
         if(!command){command={type:'thread.visit',commandId:crypto.randomUUID(),threadId:source.threadId,visitedAt};view.commands.set(key,command);}
         await access.api('/api/orchestration/dispatch',command);
         if(this.stopped)return;
         // Do not re-visit an explicit mark-unread while this same note remains
         // focused. A new completion, note switch or focus starts another visit.
-        for(const other of this.receipts.values())if(other.notePath===view.path&&other.completion&&threadKey(other.completion)===threadKey(source)&&timestamp(other.completion.completedAt)<=timestamp(visitedAt))view.acknowledged.add(completionKey(other));
+        for(const other of this.receipts.values())if(other.notePath===view.path&&other.completion&&threadTargetKey(other.completion)===threadTargetKey(source)&&timestamp(other.completion.completedAt)<=timestamp(visitedAt))view.acknowledged.add(completionKey(other));
         // Dispatch acknowledgement is not read-state evidence. Re-read after
         // any older in-flight read; only confirmed server state clears a glow.
         await this.read(source.environmentId,true);
@@ -180,14 +203,5 @@ export class CompletionGlow {
     }
     if(changed)this.persist();
   }
-  dispose(){this.stopped=true;this.viewing=undefined;this.environments.clear();void this.access.dispose();}
-}
-
-export function unreadCompletionFolders(notes:Map<string,NoteIndicator>):Set<string> {
-  const folders=new Set<string>();
-  for(const [path,note] of notes)if(note.unread){
-    let at=path.lastIndexOf('/');
-    while(at>0){folders.add(path.slice(0,at));at=path.lastIndexOf('/',at-1);}
-  }
-  return folders;
+  dispose(){this.stopped=true;this.viewing=undefined;this.environments.clear();this.access.dispose();}
 }

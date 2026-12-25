@@ -1,21 +1,19 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
-import {webcrypto} from 'node:crypto';
+import {loadPlugin} from './plugin-fixture';
 import {settingsSocket} from './rpc-fixture';
 async function fixture(mobile=false,intercept?:(url:string,options:any)=>Promise<Response|undefined>,socket?:unknown){
  const requests:Array<{url:string;method:string;token?:string}>=[],sessions:string[]=[];let rejectDispatch=false;
  class Base{}
- const module={exports:{} as any},api={Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base,Platform:{isMobile:mobile}};
- runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian','No native connection module may load');return api;},
+ const api={Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base,Platform:{isMobile:mobile}};
+ const module=await loadPlugin(api,{
  fetch:async(url:string,options:any)=>{const origin=new URL(url).origin,token=options?.headers?.Authorization;requests.push({url,method:options?.method??'GET',token});
   const intercepted=await intercept?.(url,options);if(intercepted)return intercepted;
   if(url.endsWith('/.well-known/t3/environment'))return new Response(JSON.stringify({environmentId:origin.includes('other')?'other':'target',label:'Synthetic',orchestrationProtocolVersion:2}));
   if(token==='Bearer revoked'||rejectDispatch&&options?.method==='POST')return new Response('{}',{status:401});
   if(url.endsWith('/shell'))return new Response(JSON.stringify({projects:[],threads:[]}));
   return new Response(JSON.stringify({thread:{id:'thread',projectId:'project',messages:[{role:'assistant',text:'Remote reply'}]}}));
- },WebSocket:socket,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},URL,URLSearchParams,Headers,Response,AbortController,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,console});
+ },WebSocket:socket,URLSearchParams,Headers,Response,setTimeout,clearTimeout});
  const plugin=new module.exports.default(),remote={id:'remote',environmentId:'target',name:'Target',url:'https://remote.example'},tokens:Record<string,string>={remote:'valid'};
  plugin.settings={paired:[remote],folderLinks:[],connection:{}};
  plugin.sessionFor=async(id:string)=>{sessions.push(id);const connection=plugin.settings.paired.find((value:any)=>value.id===id),stored=plugin.pairedSessions[id];if(!tokens[id])return undefined;if(stored?.token===tokens[id]&&stored.url===connection.url&&stored.environmentId===connection.environmentId)return stored;return plugin.pairedSessions[id]={token:tokens[id],expiresAt:Date.now()+600_000,environmentId:connection.environmentId,url:connection.url};};
@@ -24,7 +22,7 @@ async function fixture(mobile=false,intercept?:(url:string,options:any)=>Promise
 for(const mobile of [false,true])test(`${mobile?'mobile':'desktop without a local T3 process'} uses authenticated remote access`,async()=>{
  const f=await fixture(mobile),access=await f.plugin.inlineThreadAccess('target'),result=await access.api('/api/orchestration/threads/thread?turnLimit=20');assert.equal(result.thread.messages[0].text,'Remote reply');assert.equal(access.origin,f.remote.url);assert.ok(f.requests.some(request=>request.url.endsWith('/shell')),'authorization must be checked before exposing the route');assert.deepEqual(f.sessions,['remote']);
 });
-test('an authenticated loopback endpoint wins without CLI access; stale credentials fall back only to the same machine',async()=>{
+test('an authenticated loopback endpoint wins; stale credentials fall back only to the same machine',async()=>{
  for(const token of ['valid','revoked']){const f=await fixture();f.plugin.settings.paired.push({...f.remote,id:'local',url:'http://127.0.0.1:3773'});f.tokens.local=token;
   const access=await f.plugin.inlineThreadAccess('target');assert.equal(access.origin,token==='valid'?'http://127.0.0.1:3773':f.remote.url);assert.deepEqual(f.sessions,token==='valid'?['local']:['local','remote']);
  }

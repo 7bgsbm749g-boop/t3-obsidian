@@ -7,12 +7,12 @@ import {updateTitle,type UpdateState} from '../src/app/plugin-updates';
 const compiled=build({entryPoints:['src/app/update-banner.ts'],bundle:true,platform:'browser',format:'cjs',write:false});
 async function fixture(body='Release description.\n\n## What’s Changed\n- **Fix** a saved reply.\n- [Full changelog](https://github.com/example/repo/compare/1...2)'){
  const {document}=parseHTML('<html><body><main><article>Existing note</article></main></body></html>'),module={exports:{} as any};let sanitized=0;
- runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,document,TextEncoder,TextDecoder,require:()=>({sanitizeHTMLToDom:(html:string)=>{sanitized++;return document.createRange().createContextualFragment(html);}})});
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,document,require:()=>({sanitizeHTMLToDom:(html:string)=>{sanitized++;return document.createRange().createContextualFragment(html);}})});
  const root=document.querySelector('main')!;let updates=0,dismissals=0;
  const banner=new module.exports.UpdateBanner(root,()=>{updates++;},()=>{dismissals++;});const state:UpdateState={release:{version:'0.0.451',tag:'0.0.451',body,assets:{} as any},busy:false,message:updateTitle('0.0.451')};
  return {root,banner,state,sanitized:()=>sanitized,updates:()=>updates,dismissals:()=>dismissals,buttons:()=>Array.from(root.querySelectorAll('button'))};
 }
-test('banner uses exact requested heading and renders GitHub prose, headings and bullets below it',async()=>{
+test('banner shows the update heading and renders GitHub prose, headings and bullets below it',async()=>{
  const f=await fixture();f.banner.render(f.state);
  assert.equal(f.root.firstElementChild!.getAttribute('aria-label'),'T3 Code update');
  assert.equal(f.root.querySelector('.t3-update-banner-title')!.textContent,'Update available for t3-obsidian (v0.0.451)');
@@ -27,7 +27,7 @@ test('actions and status remain separate from the heading and notes during updat
  for(const [busy,message] of [[true,'Updating…'],[false,'Update failed. Try again.']] as const){
   f.banner.render({...f.state,busy,message});assert.equal(f.root.querySelectorAll('.t3-update-banner').length,1);assert.equal(f.root.querySelector('.t3-update-banner-title')!.textContent,updateTitle('0.0.451'));assert.equal(f.root.querySelector('[role="status"]')!.textContent,message);assert.ok(f.buttons().every(button=>button.disabled===busy));assert.equal(f.root.querySelectorAll('li').length,2);
  }
- f.banner.dispose();assert.equal(f.root.textContent,'Existing note');
+ f.banner.render(null);assert.equal(f.root.textContent,'Existing note');
 });
 test('missing notes have a clear fallback; long release descriptions retain every item',async()=>{
  const f=await fixture('   ');f.banner.render(f.state);assert.match(f.root.textContent!,/No release notes were provided/);assert.equal(f.sanitized(),0);

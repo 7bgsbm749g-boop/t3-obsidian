@@ -19,7 +19,7 @@ test('frozen body and tiny index survive a new store instance and identical body
   IDBObjectStore.prototype.put=function(value:any,key?:IDBValidKey){if(key===h.bodyKey)bodyWrites++;return put.call(this,value,key);};
   try{await h.store.write(h.stop);await h.store.write({...h.stop,path:'Moved.md'});}
   finally{IDBObjectStore.prototype.put=put;}
-  assert.equal(bodyWrites,1);assert.deepEqual(await nativeStoppedStore(h.device,h.vault).readAll(),[{...h.stop,path:'Moved.md'}]);
+  assert.equal(bodyWrites,1);assert.deepEqual(await nativeStoppedStore(h.device,h.vault).readAll([h.stop.id]),[{...h.stop,path:'Moved.md'}]);
   const index=await deviceState<{entries:{hash:string;length:number}[]}>(h.indexKey);assert.ok(index);assert.ok(JSON.stringify(index).length<512);assert.doesNotMatch(JSON.stringify(index),/Preserved tool output/);assert.equal(index.entries[0].hash,contentHash(h.stop.body));assert.equal(index.entries[0].length,h.stop.body.length);
 });
 
@@ -28,23 +28,23 @@ test('an index-write failure aborts both the new body and its index, then a retr
   IDBObjectStore.prototype.put=function(value:any,key?:IDBValidKey){if(key===h.indexKey)throw Error('Synthetic index write failure');return put.call(this,value,key);};
   try{await assert.rejects(h.store.write(h.stop),/Synthetic index write failure/);}
   finally{IDBObjectStore.prototype.put=put;}
-  assert.equal(await deviceState(h.indexKey),undefined);assert.equal(await deviceState(h.bodyKey),undefined);assert.deepEqual(await h.store.readAll(),[]);
-  await h.store.write(h.stop);assert.deepEqual(await h.store.readAll(),[h.stop]);
+  assert.equal(await deviceState(h.indexKey),undefined);assert.equal(await deviceState(h.bodyKey),undefined);assert.deepEqual(await h.store.readAll([h.stop.id]),[]);
+  await h.store.write(h.stop);assert.deepEqual(await h.store.readAll([h.stop.id]),[h.stop]);
 });
 
 test('a missing or changed retained body blocks restore and keeps the index available for recovery',async()=>{
   const h=fixture();await h.store.write(h.stop);const index=await deviceState(h.indexKey);await deviceState(h.bodyKey,'Changed body');
-  await assert.rejects(h.store.readAll(),/body needs recovery/);assert.deepEqual(await deviceState(h.indexKey),index);assert.equal(await deviceState(h.bodyKey),'Changed body');
+  await assert.rejects(h.store.readAll([h.stop.id]),/body needs recovery/);assert.deepEqual(await deviceState(h.indexKey),index);assert.equal(await deviceState(h.bodyKey),'Changed body');
 });
 
 test('index lookup, selective restore, and closed-note rename never read unrelated bodies',async()=>{
   const h=fixture(),other={...h.stop,id:randomUUID(),path:'Other.md',body:'Other frozen output'};
   await h.store.write(h.stop);await h.store.write(other);
   await deviceState(h.bodyKey,'Corrupt unrelated historical body');
-  assert.deepEqual((await h.store.list!()).map(stop=>stop.id).sort(),[h.stop.id,other.id].sort());
+  assert.deepEqual((await h.store.list()).map(stop=>stop.id).sort(),[h.stop.id,other.id].sort());
   assert.deepEqual(await h.store.readAll([other.id]),[other]);
-  await h.store.relocate!('Other.md','Moved/Other.md');
-  assert.equal((await h.store.list!()).find(stop=>stop.id===other.id)!.path,'Moved/Other.md');
+  await h.store.relocate('Other.md','Moved/Other.md');
+  assert.equal((await h.store.list()).find(stop=>stop.id===other.id)!.path,'Moved/Other.md');
   assert.deepEqual(await h.store.readAll([other.id]),[{...other,path:'Moved/Other.md'}]);
   await assert.rejects(h.store.readAll([h.stop.id]),/body needs recovery/);
 });
@@ -54,7 +54,7 @@ test('the manager loads only open stopped anchors and releases bodies on close, 
   await h.store.write(h.stop);await h.store.write(other);
   let leaves:any[]=[];const makeView=(stop:typeof h.stop)=>{let text=responseAnchor(stop.id);return {file:{path:stop.path},getMode:()=> 'preview',getViewData:()=>text,setViewData:(value:string)=>{text=value;},requestSave(){},save:async()=>{}};};
   const existing=new Set([h.stop.path,other.path]),app:any={loadLocalStorage:()=>undefined,saveLocalStorage(){},workspace:{getLeavesOfType:()=>leaves},vault:{getFileByPath:(path:string)=>existing.has(path)?{path}:null}};
-  const reads:string[][]=[],store={...h.store,readAll:async(ids?:readonly string[])=>{reads.push([...(ids??[])]);return h.store.readAll(ids);}};
+  const reads:string[][]=[],store={...h.store,readAll:async(ids:readonly string[])=>{reads.push([...ids]);return h.store.readAll(ids);}};
   const manager=new NativeResponseManager(app);manager.configurePreviewCache(h.vault,undefined,async()=>{});await manager.configureStoppedStore(store);
   assert.deepEqual(reads,[]);assert.equal(manager.stoppedBody(h.stop.id),undefined);assert.equal(manager.stoppedBody(other.id),undefined);
   const view=makeView(h.stop);leaves=[{view}];manager.refresh();for(let n=0;n<12;n++)await new Promise(resolve=>setImmediate(resolve));

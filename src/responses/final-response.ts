@@ -3,14 +3,14 @@ import {contentHash} from './completion';
 import {inlineTurnMessages,turnPhase,type InlineThreadState} from '../conversations/inline-thread';
 import type {ThreadAccess} from '../conversations/thread-stream';
 import {logEvent} from '../app/diagnostics';
-import {delegatedWork} from '../conversations/inline-delegation';
+import {delegatedWork,turnById} from '../conversations/inline-delegation';
 
 /** Completion is an exact persisted run, not a ready connection or replay end. */
 interface CompletionOptions {historicalImport?:boolean}
 export function finalResponseKey(state:InlineThreadState,turnId:string,options:CompletionOptions={}):string|undefined {
   const delegated=delegatedWork(state,[turnId]);
   if(delegated.waiting||delegated.running||delegated.handoffFailed||delegated.turnId!==turnId)return;
-  const turn=state.turns?.[turnId]??(state.latestTurn?.turnId===turnId?state.latestTurn:undefined);
+  const turn=turnById(state,turnId);
   if(turn?.state!=='completed')return;
   const message=inlineTurnMessages(state,turnId).at(-1);
   if(!message||message.streaming||!message.itemId)return;
@@ -39,6 +39,6 @@ export async function checkFinalResponse(access:ThreadAccess,threadId:string,sta
   if(!isRecord(item)||item.updatedAt!==undefined&&typeof item.updatedAt!=='string'||item.id!==message.itemId||item.threadId!==threadId||item.runId!==turnId||item.messageId!==message.id||item.type!=='assistant_message'||item.streaming!==false||item.status!=='completed'||typeof item.text!=='string')throw Error('T3 did not return the final reply for this response.');
   if(message.updatedAt&&(!item.updatedAt||item.updatedAt<message.updatedAt))throw Error('T3 returned an older final reply.');
   logEvent('response.lifecycle.verification',{threadId,turnId,messageId:message.id,itemId:message.itemId,elapsedMs:Date.now()-started,characters:item.text.length,corrected:item.text!==message.text});
-  const corrected={...message,text:item.text,updatedAt:typeof item.updatedAt==='string'?item.updatedAt:undefined,streaming:false};
+  const corrected={...message,text:item.text,updatedAt:item.updatedAt,streaming:false};
   return {state:{...state,messages:state.messages.map(m=>m.id===message.id?corrected:m)},verified:true};
 }

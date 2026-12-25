@@ -4,6 +4,7 @@ import {performance} from 'node:perf_hooks';
 import {EditorState,type StateField} from '@codemirror/state';
 import {ContainerMarkerIndex} from '../src/responses/container-marker-index';
 import {hiddenInlineMarkerExtension,type ContainerMarkerDecorations} from '../src/conversations/inline-markers';
+import {renderProposedPlan} from '../src/responses/response-plan';
 import {containerBody,containerStart,containerEnd,responseBoundaries} from '../src/responses/response-container';
 import {markdownCodeCacheStatus} from '../src/responses/reply-html';
 
@@ -19,6 +20,23 @@ test('incremental marker visibility preserves CommonMark code and native HTML co
     '> ```md\n'+marker.split('\n').map(line=>'> '+line).join('\n')+'\n> ```\n\n'+marker,
     '\\'+marker+'\n\n'+marker];
   for(const source of documents)check(source,ContainerMarkerIndex.create(EditorState.create({doc:source}).doc));
+});
+
+test('an HTML code tag that a reply only names hides no container boundary',()=>{
+  const reply=(text:string)=>containerBody(id,text)+'\n\n<code>saved</code> and </code>';
+  for(const text of ['Use `<code>` here.','Use \\<code> here.','```html\n<pre>\n```','Use `<pre>` or \\<code>, then `</code>`.']){
+    const source=reply(text);check(source,ContainerMarkerIndex.create(EditorState.create({doc:source}).doc));
+    assert.deepEqual(responseBoundaries(source).map(token=>token.kind),['start','end'],text);
+  }
+});
+test('HTML code keeps literal boundaries, whatever backticks, backslashes and partial tags stand before it',()=>{
+  const plan='A stray ` here.\n\n```\na ` b\n'+containerEnd+'\n```';
+  for(const output of ['<pre><code>echo `date</code></pre><pre><code>now` '+containerEnd+'</code></pre>',renderProposedPlan('plan',{markdown:plan}),
+    '<div>A ` here <pre><code>'+containerEnd+' ` b</code></pre></div>','<div>C:\\<code>'+containerEnd+'</code></div>',
+    'Use `<pre` then <code>'+containerEnd+'</code>','<code>a </code-block> '+containerEnd+' b</code>']){
+    const source=containerBody(id,output);
+    assert.deepEqual(responseBoundaries(source).map(token=>token.from),[0,source.length-containerEnd.length],output);
+  }
 });
 
 test('marker edits, line joins, undo and code-context edits update the complete hidden ranges',()=>{

@@ -8,19 +8,10 @@ import {stoppedResponseBody} from '../src/responses/response-stop';
 const target:ApprovalTarget={environmentId:'original-machine',threadId:'original-thread',requestId:'command:123'};
 const opened=(requestId=target.requestId,turnId='turn',kind='command')=>({id:'opened-'+requestId,kind:'approval.requested',summary:'Command approval requested',turnId,payload:{requestId,requestKind:kind,detail:'printf "hello"'}});
 const resolved=(requestId=target.requestId)=>({id:'resolved-'+requestId,kind:'approval.resolved',summary:'Resolved',turnId:'turn',payload:{requestId}});
-const failure=(detail:string,id='failed')=>({id,kind:'provider.approval.respond.failed',summary:'Failed',turnId:'turn',payload:{requestId:target.requestId,detail}});
 
-test('resolved and stale approvals never reappear, including out-of-order activities',()=>{
-  for(const activities of [[opened(),resolved()],[resolved(),opened()],[opened(),failure('Stale pending approval request: command:123')],[opened(),failure('Unknown pending Codex approval request: command:123')]])assert.deepEqual(pendingApprovals(activities),[]);
-  assert.equal(pendingApprovals([opened(),resolved('other'),failure('Provider unavailable')]).length,1);
-});
-test('lifecycle abandonment remains terminal across late requests, provider failures and a newer active turn',()=>{
-  const abandoned={id:'abandoned',kind:'approval.abandoned',summary:'Command approval abandoned',turnId:'turn',payload:{requestId:target.requestId,reason:'session-stop'}};
-  for(const activities of [[opened(),abandoned,failure('No active provider session is bound to this thread.'),opened()], [abandoned,opened(),failure('Provider unavailable')]]){
-    assert.deepEqual(pendingApprovals([...activities,opened('new','later')]).map(request=>request.requestId),['new']);
-    const text=renderInlineTurn({messages:[],activities,session:{status:'running',activeTurnId:'later'}},'turn',target.threadId,'running','keep',target.environmentId);
-    assert.doesNotMatch(text,/t3-approval:|Action needed/);
-  }
+test('resolved approvals never reappear, including out-of-order activities',()=>{
+  for(const activities of [[opened(),resolved()],[resolved(),opened()]])assert.deepEqual(pendingApprovals(activities),[]);
+  assert.equal(pendingApprovals([opened(),resolved('other')]).length,1);
 });
 
 test('approval links bind exact IDs; command text and examples stay literal',()=>{
@@ -31,7 +22,7 @@ test('approval links bind exact IDs; command text and examples stay literal',()=
   assert.equal(parseApprovalUrl('t3-approval:%bad/accept'),undefined);
   assert.deepEqual(approvalTargets(section),[unusual]);assert.match(section,/````sh\necho `<script>/);
   assert.deepEqual(approvalTargets('```text\n'+section+'\n```'),[]);
-  const cleared=clearApprovalControls(section,unusual);assert.doesNotMatch(cleared,/Action needed|\[Deny\]|t3-approval:start/);assert.match(cleared,/echo `<script>/);
+  const cleared=clearApprovalControls(section,unusual);assert.doesNotMatch(cleared,/Action needed|\[Decline\]|t3-approval:start/);assert.match(cleared,/echo `<script>/);
   const live=`<!-- t3-inline:start:25158e9b-7a9b-40bb-9866-e777549652b4 -->\n${section}\n<!-- t3-inline:end:25158e9b-7a9b-40bb-9866-e777549652b4 -->`;
   assert.equal(clearApprovalControls(live,unusual),live,'Live response hashes belong to the writer');
   const stopped=stoppedResponseBody(section+'\n\n`````text\n'+section+'\n`````');
@@ -66,7 +57,7 @@ test('closed turns clear only their approvals while stopped sessions clear their
 test('stopped-session controls are cleaned after restart and cannot dispatch a stale decision',async()=>{
   let saved:ApprovalRecord[]=[{target,command:{type:'thread.approval.respond',commandId:'old',threadId:target.threadId,requestId:target.requestId,decision:'accept',createdAt:'2026-10-03T14:00:00Z'},uncertain:true}];
   const dispatched:any[]=[];
-  const access=async()=>({origin:'https://example',api:async(_path:string,payload?:any)=>{if(payload)dispatched.push(payload);return {thread:{id:target.threadId,activities:[opened(),failure('No active provider session is bound to this thread.')],session:{status:'stopped'},latestTurn:{turnId:'turn',state:'interrupted'}}};}});
+  const access=async()=>({origin:'https://example',api:async(_path:string,payload?:any)=>{if(payload)dispatched.push(payload);return {thread:{id:target.threadId,activities:[opened()],session:{status:'stopped'},latestTurn:{turnId:'turn',state:'interrupted'}}};}});
   const controller=new ApprovalController(access,{load:()=>saved,save:records=>{saved=structuredClone(records);}},()=> 'new');
   await controller.refresh([target]);
   assert.equal(controller.view(target).status,'resolved');assert.equal(saved[0].command,undefined);assert.equal(saved[0].uncertain,undefined);
@@ -87,15 +78,15 @@ test('a session stopping between approval refresh and command creation prevents 
 
 function harness(){
   let saved:ApprovalRecord[]=[],offline=false,throwDispatch=false,resolveDispatch=false,failSave=false,id=0;
-  const activities:any[]=[opened()],dispatches:any[]=[],accesses:string[]=[],order:string[]=[];
-  const store={load:()=>structuredClone(saved),save:(records:ApprovalRecord[])=>{if(failSave)throw Error('Storage unavailable');saved=structuredClone(records);order.push('save');}};
+  const activities:any[]=[opened()],dispatches:any[]=[],accesses:string[]=[];
+  const store={load:()=>structuredClone(saved),save:(records:ApprovalRecord[])=>{if(failSave)throw Error('Storage unavailable');saved=structuredClone(records);}};
   const access=async(environmentId:string)=>{accesses.push(environmentId);return {origin:'https://t3.example',api:async(path:string,payload?:any)=>{
     if(offline)throw Error('Disconnected');
-    if(payload){order.push('dispatch');dispatches.push(structuredClone(payload));assert.equal(saved[0].command?.commandId,payload.commandId);if(resolveDispatch)activities.push(resolved());if(throwDispatch)throw Error('Lost acknowledgement');return {};}
+    if(payload){dispatches.push(structuredClone(payload));assert.equal(saved[0].command?.commandId,payload.commandId);if(resolveDispatch)activities.push(resolved());if(throwDispatch)throw Error('Lost acknowledgement');return {};}
     assert.equal(path,'/api/orchestration/threads/original-thread');return {thread:{id:target.threadId,activities}};
   }};};
   const create=()=>new ApprovalController(access,store,()=>`command-${++id}`,()=> '2026-10-03T14:00:00Z');
-  return {create,dispatches,accesses,order,activities,get saved(){return saved;},offline:(v:boolean)=>{offline=v;},throwDispatch:(v:boolean)=>{throwDispatch=v;},resolveDispatch:(v:boolean)=>{resolveDispatch=v;},failSave:(v:boolean)=>{failSave=v;}};
+  return {create,dispatches,accesses,activities,get saved(){return saved;},offline:(v:boolean)=>{offline=v;},throwDispatch:(v:boolean)=>{throwDispatch=v;},resolveDispatch:(v:boolean)=>{resolveDispatch=v;},failSave:(v:boolean)=>{failSave=v;}};
 }
 
 test('refresh never submits; one click persists its decision before dispatch and waits for provider resolution',async()=>{
@@ -114,18 +105,10 @@ test('lost acknowledgement survives restart; only an explicit retry resends the 
 });
 
 test('another device resolving, stale IDs, offline reads and failed storage prevent dispatch',async()=>{
-  for(const terminal of [resolved(),failure('Stale pending approval request: command:123')]){
-    const h=harness(),c=h.create();await c.refresh([target]);h.activities.push(terminal);await c.submit(target,'accept');assert.equal(h.dispatches.length,0);assert.equal(c.view(target).status,'resolved');
-  }
+  const closed=harness(),other=closed.create();await other.refresh([target]);closed.activities.push(resolved());await other.submit(target,'accept');assert.equal(closed.dispatches.length,0);assert.equal(other.view(target).status,'resolved');
   const h=harness(),c=h.create();await c.refresh([target]);h.offline(true);await assert.rejects(c.submit(target,'accept'),/Disconnected/);assert.equal(h.dispatches.length,0);
   h.offline(false);h.failSave(true);await assert.rejects(c.submit(target,'accept'),/Storage unavailable/);assert.equal(h.dispatches.length,0);
   h.failSave(false);h.activities.splice(0);await assert.rejects(c.submit(target,'accept'),/unavailable/);assert.equal(h.dispatches.length,0);
-});
-
-test('provider failures permit a new decision without old failure events poisoning it',async()=>{
-  const h=harness(),c=h.create();await c.submit(target,'accept');h.activities.push(failure('Provider disconnected'));await c.refresh([target]);assert.equal(c.view(target).status,'error');
-  await c.submit(target,'decline');assert.equal(h.dispatches.length,2);assert.notEqual(h.dispatches[0].commandId,h.dispatches[1].commandId);assert.equal(h.dispatches[1].decision,'decline');
-  await c.refresh([target]);assert.equal(c.view(target).status,'submitting');
 });
 
 test('file changes use checked decisions and corrupt saved commands stay rejected',async()=>{

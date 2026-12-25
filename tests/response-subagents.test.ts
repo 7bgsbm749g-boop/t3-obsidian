@@ -61,7 +61,7 @@ test('structured delivery inputs use their task rows while unknown notifications
  assert.match(renderSubagent({...child,remoteChild:{environmentId:'other',threadId:'remote',label:'Remote machine'}},source),/on Remote machine/);
 });
 
-test('note and sidebar work retain images beside subagents after merging streamed image support',()=>{
+test('note and sidebar work retain images beside subagents',()=>{
  const current=snapshot();current.messages=current.messages.filter(message=>message.role==='user');
  current.activities.push(...itemActivities({id:'image',runId:'run',type:'dynamic_tool',toolName:'view_image',input:{path:'/fixture/synthetic.png'},status:'completed',ordinal:3,startedAt:at(3),updatedAt:at(3)}));
  const note=renderInlineTurn(current,'run','parent','running','collapse',source.environmentId);

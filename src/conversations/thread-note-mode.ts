@@ -16,11 +16,9 @@ export function oneToOneNoteThreads(entries:NoteThread[]):NoteThread[]{
     .filter(entry=>{const key=identity(entry);if(notes.has(entry.notePath)||threads.has(key))return false;notes.add(entry.notePath);threads.add(key);return true;});
 }
 
-/** Check before writing a response or sending input. An unpaired note can
- * create a thread or select an unpaired thread. Existing pairs continue only.
- * Free mode retains the full historical graph and all destination choices. */
-export function assertThreadNoteMode(mode:ThreadNoteMode,entries:NoteThread[],notePath:string|undefined,target:ModeThread,destinations:string[]=[]):void{
-  if(mode!=='one-to-one')return;
+/** 1:1 mode only: check before writing a response or sending input. An unpaired note can
+ * create a thread or select an unpaired thread. Existing pairs continue only. */
+export function assertThreadNoteMode(entries:NoteThread[],notePath:string|undefined,target:ModeThread,destinations:string[]=[]):void{
   if(destinations.length>1||notePath&&destinations.some(path=>path!==notePath))throw Error('1:1 mode sends replies only to the source note. Switch to Free mode to use other destinations.');
   const path=notePath??destinations[0];if(!path)return;
   const pairs=oneToOneNoteThreads(entries),note=pairs.find(entry=>entry.notePath===path);

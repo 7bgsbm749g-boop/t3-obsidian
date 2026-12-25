@@ -32,13 +32,12 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parent.parent
 CACHE = maintainer_config.evidence_root() / 'checks'
-RELEASE_FILES = ('manifest.json', 'versions.json', 'styles.css', 'README.md', 'LICENSE')
 RUNNER_INPUTS = {'tests/fixtures/desktop-sdk.cjs', 'tests/desktop-sdk-port.mjs', 'scripts/change_checks.py', 'scripts/test-impact.json', 'scripts/lint.mjs',
                  'eslint.config.mjs', 'scripts/check-platform-boundaries.mjs',
                  'scripts/check-review-styles.mjs', 'scripts/build-review-linter.mjs', 'esbuild.config.d.mts'}
-CODE_SUFFIXES = {'.ts', '.tsx', '.js', '.mjs', '.cjs', '.py', '.css'}
+CODE_SUFFIXES = {'.ts', '.js', '.mjs', '.cjs', '.py', '.css'}
 IMPORTS = re.compile(r'''(?:\bfrom\s+|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)["']([^"']+)''')
-FILE_READS = re.compile(r'''(?:\breadFile(?:Sync)?|\bnew\s+URL|\.with_name)\s*\(\s*["'`]([^"'`\r\n]+)["'`]''')
+FILE_READS = re.compile(r'''(?:\breadFile(?:Sync)?|\bnew\s+URL)\s*\(\s*["'`]([^"'`\r\n]+)["'`]''')
 ENTRY_POINTS = re.compile(r'\bentryPoints\s*:\s*\[([^\]]*)\]', re.DOTALL)
 QUOTED_PATH = re.compile(r'''["'`]([^"'`\r\n]+)["'`]''')
 
@@ -107,7 +106,7 @@ def resolve_reference(owner: str, reference: str, names: set[str]) -> set[str]:
     result = set()
     for base in (Path(owner).parent, Path('.')):
         candidate = os.path.normpath(str(base / reference)).replace(os.sep, '/')
-        for suffix in ('', '.ts', '.tsx', '.js', '.mjs', '.json', '/index.ts', '/index.js'):
+        for suffix in ('', '.ts', '.js', '.mjs', '.json'):
             if candidate + suffix in names:
                 result.add(candidate + suffix)
     return result
@@ -250,9 +249,9 @@ def checked_command(root: Path, command: list[str], log: Path, timeout: int = 90
 
 def cached_review_checks(root: Path, files: dict[str, bytes], context: dict, cache: Path) -> Path:
     inputs = {name: digest(value) for name, value in files.items()
-              if name.endswith(('.ts', '.tsx')) or name in RUNNER_INPUTS or name in
+              if name.endswith('.ts') or name in RUNNER_INPUTS or name in
               ('package.json', 'package-lock.json', 'tsconfig.json', 'manifest.json', 'styles.css', 'LICENSE')}
-    key = digest(json_bytes({'inputs': inputs, 'context': context, 'reviewPolicy': 1}))
+    key = digest(json_bytes({'inputs': inputs, 'context': context}))
     directory = cache / 'review' / key
     with lock(cache / 'locks' / ('review-' + key)):
         if not directory.exists():
@@ -275,7 +274,7 @@ def cached_build(root: Path, files: dict[str, bytes], context: dict, cache: Path
     # Retain the type-check inputs and include the builder's transitive reads.
     dependencies = closure({'esbuild.config.mjs'}, dependency_graph(files))
     inputs = {name: digest(value) for name, value in files.items()
-              if name in dependencies or name.endswith(('.ts', '.tsx', '.mts', '.cts', '.mjs')) or name in
+              if name in dependencies or name.endswith(('.ts', '.mts', '.mjs')) or name in
               ('package.json', 'package-lock.json', 'manifest.json', 'tsconfig.json')}
     key = digest(json_bytes({'inputs': inputs, 'context': context}))
     directory = cache / 'builds' / key
@@ -314,7 +313,7 @@ def run_validation(root: Path = ROOT, *, base: str | None = None, all_tests: boo
     cache.mkdir(parents=True, exist_ok=True)
     graph = plan.pop('graph')
     validation_key = digest(json_bytes({'source': snapshot_hash(files), 'context': context,
-                                        'base': base, 'scope': plan['scope'], 'build': require_build, 'reviewPolicy': 1}))
+                                        'base': base, 'scope': plan['scope'], 'build': require_build}))
     with lock(cache / 'locks' / ('validation-' + validation_key)):
         receipt = cache / 'validations' / (validation_key + '.json')
         if receipt.exists():
@@ -323,9 +322,9 @@ def run_validation(root: Path = ROOT, *, base: str | None = None, all_tests: boo
             return receipt
         run_directory = Path(tempfile.mkdtemp(prefix='run-', dir=cache))
         review = cached_review_checks(root, files, context, cache)
-        # Bundle consumers need the production bundle. A release always does.
+        # Bundle consumers need the production bundle.
         needs_build = require_build or any('dist/main.js' in closure({test}, graph) for test in plan['testFiles'])
-        needs_build = needs_build or any(name.endswith(('.ts', '.tsx')) for name in plan['changedFiles'])
+        needs_build = needs_build or any(name.endswith('.ts') for name in plan['changedFiles'])
         bundle, build_reused = cached_build(root, files, context, cache) if needs_build else (None, False)
         test_keys = {}
         for test in plan['testFiles']:
@@ -352,10 +351,9 @@ def run_validation(root: Path = ROOT, *, base: str | None = None, all_tests: boo
             commands = []
             javascript = [name for name in pending if name.endswith('.ts')]
             python = [name for name in pending if name.endswith('.py')]
-            if javascript:
-                for offset in range(0, len(javascript), 8):
-                    batch = javascript[offset:offset + 8]
-                    commands.append((batch, ['node', str(root / 'node_modules/tsx/dist/cli.mjs'), '--import', './tests/desktop-sdk-port.mjs', '--test', '--test-concurrency=2', *batch]))
+            for offset in range(0, len(javascript), 8):
+                batch = javascript[offset:offset + 8]
+                commands.append((batch, ['node', str(root / 'node_modules/tsx/dist/cli.mjs'), '--import', './tests/desktop-sdk-port.mjs', '--test', '--test-concurrency=2', *batch]))
             if python:
                 commands.append((python, [sys.executable, '-m', 'unittest', *[name.removesuffix('.py').replace('/', '.') for name in python]]))
             for index, (tests, command) in enumerate(commands):
@@ -370,12 +368,11 @@ def run_validation(root: Path = ROOT, *, base: str | None = None, all_tests: boo
                     with path.open('xb') as output:
                         output.write(json_bytes({'test': test, 'status': 'passed', 'log': str(log), 'logSha256': log_hash}))
         if snapshot_hash(source_files(root)) != snapshot_hash(files) or dependency_hash(root) != context['dependenciesSha256']:
-            raise SystemExit('Source or dependencies changed during validation. No release proof was created.')
+            raise SystemExit('Source or dependencies changed during validation.')
         result = {'schema': 1, 'createdAt': dt.datetime.now(dt.timezone.utc).isoformat(),
                   'sourceSha256': snapshot_hash(files), 'context': context, 'sourceRoot': str(root),
                   'review': str(review), 'reviewSha256': digest(review.read_bytes()),
                   'bundle': str(bundle) if bundle else None, 'bundleSha256': digest(bundle.read_bytes()) if bundle else None,
-                  'releaseInputsSha256': {name: digest(files[name]) for name in RELEASE_FILES if name in files},
                   'testSuite': {'status': 'passed', 'baseCommit': base, **plan, 'executed': pending, 'reused': reused},
                   'testResultsSha256': {str(cache / 'tests' / (key + '.json')):
                                        digest((cache / 'tests' / (key + '.json')).read_bytes()) for key in test_keys.values()},
@@ -389,19 +386,18 @@ def run_validation(root: Path = ROOT, *, base: str | None = None, all_tests: boo
 
 def verify_validation(path: Path, root: Path = ROOT, *, require_build: bool = False) -> dict:
     result = json.loads(path.read_bytes())
-    if result.get('review'):
-        review = Path(result['review'])
-        if digest(review.read_bytes()) != result['reviewSha256']:
-            raise SystemExit('Review evidence changed.')
-        proof = json.loads(review.read_bytes())
-        if proof.get('status') != 'passed' or digest(review.with_name('lint.log').read_bytes()) != proof['logSha256']:
-            raise SystemExit('Review evidence changed.')
+    review = Path(result['review'])
+    if digest(review.read_bytes()) != result['reviewSha256']:
+        raise SystemExit('Review evidence changed.')
+    proof = json.loads(review.read_bytes())
+    if proof.get('status') != 'passed' or digest(review.with_name('lint.log').read_bytes()) != proof['logSha256']:
+        raise SystemExit('Review evidence changed.')
     if result.get('schema') != 1 or result.get('testSuite', {}).get('status') != 'passed':
         raise SystemExit('Validation proof does not record successful checks.')
     if result['sourceSha256'] != snapshot_hash(source_files(root)):
-        raise SystemExit('Source changed after validation. Prepare the changed candidate again.')
+        raise SystemExit('Source changed after validation. Run the checks again.')
     if result['context'] != {'environment': environment(), 'dependenciesSha256': dependency_hash(root)}:
-        raise SystemExit('Dependencies or runtime changed after validation. Prepare again.')
+        raise SystemExit('Dependencies or runtime changed after validation. Run the checks again.')
     if require_build and not result.get('bundle'):
         raise SystemExit('Validation has no plugin build. Run npm run build and repeat validation with require_build=True.')
     if result.get('bundle') and digest(Path(result['bundle']).read_bytes()) != result['bundleSha256']:

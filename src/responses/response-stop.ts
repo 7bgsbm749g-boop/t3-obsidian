@@ -1,20 +1,20 @@
 import {elapsedRun} from './response-presentation';
-import {markdownCodeRanges} from './reply-html';
+import {inRanges,markdownCodeRanges} from './reply-html';
 import {contentHash} from './completion';
-import {applyThreadItem,finalizeRegion,regionBody,turnForMessage} from '../conversations/inline-thread';
+import {snapshotState,finalizeRegion,regionBody,turnForMessage,type InlineTurn} from '../conversations/inline-thread';
 import {readInlineSnapshot} from '../conversations/thread-stream';
 import {parseQuestionToken} from '../interaction/questions';
 import {clearApprovalControls} from '../interaction/approvals';
 import {commandId} from '../connection/direct';
 import type {ThreadAccess} from '../conversations/thread-stream';
-import {delegatedWork} from '../conversations/inline-delegation';
+import {delegatedWork,turnById} from '../conversations/inline-delegation';
 import {stopWorktreeSetup} from '../projects/worktree-setup';
 
 /** Seal the visible transcript, without rebuilding it from a possibly stale stream. */
 export function stoppedResponseBody(body:string):string {
   body=clearApprovalControls(body);
   const protectedCode=markdownCodeRanges(body);
-  const questions=[...body.matchAll(/^<!-- t3-question:start:([^\n]+) -->\n([\s\S]*?)\n<!-- t3-question:end:\1 -->$/gm)].filter(match=>parseQuestionToken(match[1])&&!protectedCode.some(([from,to])=>match.index>=from&&match.index<to));
+  const questions=[...body.matchAll(/^<!-- t3-question:start:([^\n]+) -->\n([\s\S]*?)\n<!-- t3-question:end:\1 -->$/gm)].filter(match=>parseQuestionToken(match[1])&&!inRanges(protectedCode,match.index));
   for(const match of questions.reverse()){
     let text=match[2].split('\n').filter(line=>line!=='> **T3 · Question pending**'&&line!=='> **T3 · Answer needed**'&&line!==`> [Answer](t3-question:${match[1]})`).join('\n');
     if(match[2].startsWith('<div class="send-to-t3-question" data-t3-question="'+match[1]+'">'))text=match[2].slice(match[2].indexOf('</div>')+6,-6);
@@ -24,7 +24,7 @@ export function stoppedResponseBody(body:string):string {
   const beforeStop=markdownCodeRanges(body);let stopOffset=0;
   body=body.split('\n').map(line=>{
     const position=stopOffset;stopOffset+=line.length+1;
-    if(beforeStop.some(([from,to])=>position>=from&&position<to))return line;
+    if(inRanges(beforeStop,position))return line;
     line=stopWorktreeSetup(line);
     if(/^(?:> )?<span class="send-to-t3-context" data-t3-emission-id="/.test(line))return line
       .replace(/ <span class="send-to-t3-inline-spinner" aria-label="Loading"><\/span>/,'')
@@ -46,7 +46,7 @@ export function stoppedResponseBody(body:string):string {
   let offset=0;
   const lines=body.split('\n').filter(line=>{
     const position=offset;offset+=line.length+1;
-    return code.some(([from,to])=>position>=from&&position<to)||!(/^(?:> )?<(?:span|button)[^>]*class="send-to-t3-response-activity"[^>]*>.*<\/(?:span|button)>$/.test(line)||/^\*\*[^\n]+ · (?:Sending…?|Importing|Working(?: for)?|Reconnecting|Moving to worktree|Waiting for subagents|Stopped|Interrupted|Error)\*\*(?: <span class="send-to-t3-run-timer"[^>]*>[^<]*<\/span>)?(?: <span class="send-to-t3-inline-spinner" aria-label="Loading"><\/span>)?\s*$/.test(line));
+    return inRanges(code,position)||!(/^(?:> )?<(?:span|button)[^>]*class="send-to-t3-response-activity"[^>]*>.*<\/(?:span|button)>$/.test(line)||/^\*\*[^\n]+ · (?:Sending…?|Importing|Working(?: for)?|Reconnecting|Moving to worktree|Waiting for subagents|Stopped|Interrupted|Error)\*\*(?: <span class="send-to-t3-run-timer"[^>]*>[^<]*<\/span>)?(?: <span class="send-to-t3-inline-spinner" aria-label="Loading"><\/span>)?\s*$/.test(line));
   });
   // Rendered replies normally already close fences; also repair old/broken output.
   let fence:{mark:string;prefix:string}|undefined;
@@ -65,46 +65,35 @@ export function stopResponseEdit(document:string,id:string){
   return region?finalizeRegion(document,id,contentHash(region.body),stoppedResponseBody(region.body)):null;
 }
 
-export async function interruptStoppedResponse(accessFor:()=>Promise<ThreadAccess>,requestId:string,threadId:string,turnId?:string,_legacyWait?:number,messageId?:string,projectId?:string,createdAt=new Date().toISOString(),knownTerminal=false){
+export async function interruptStoppedResponse(accessFor:()=>Promise<ThreadAccess>,requestId:string,threadId:string,turnId?:string,messageId?:string,projectId?:string,createdAt=new Date().toISOString(),knownTerminal=false){
   if(knownTerminal)return;
-  let access:ThreadAccess|undefined;
-  let closed=false;
-  const close=(reason:'stop-complete'|'stop-timeout')=>{if(!access||closed)return;closed=true;try{void Promise.resolve(access.close?.(reason)).catch(()=>{});}catch{/* Cleanup must not change the stop result. */}};
-  const work=(async()=>{
-    access=await accessFor();
-    try{
-      if(!turnId&&!messageId)throw Error('The stopped response has no bound T3 turn.');
-      const snapshot=await readInlineSnapshot(access,threadId,projectId,{messageIds:messageId?[messageId]:[],turnIds:turnId?[turnId]:[]});
-      const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
-      turnId??=turnForMessage(state,messageId!);
-      if(!turnId)throw Error('T3 has not identified the stopped response turn.');
-      const continuation=delegatedWork(state,[turnId]);
-      turnId=continuation.turnId??turnId;
-      let turn=state.turns?.[turnId]??(state.latestTurn?.turnId===turnId?state.latestTurn:undefined);
-      if(continuation.moving&&turn?.state==='interrupted')throw Error('T3 has not identified the worktree continuation to stop. Retry Stop.');
-      if(turn?.state==='queued'){
+  const access=await accessFor();
+  if(!turnId&&!messageId)throw Error('The stopped response has no bound T3 turn.');
+  const read=async()=>snapshotState(await readInlineSnapshot(access,threadId,projectId,{messageIds:messageId?[messageId]:[],turnIds:turnId?[turnId]:[]}));
+  const ended=(turn?:InlineTurn)=>turn&&['completed','interrupted','cancelled','error'].includes(turn.state);
+  const state=await read();
+  turnId??=turnForMessage(state,messageId!);
+  if(!turnId)throw Error('T3 has not identified the stopped response turn.');
+  const continuation=delegatedWork(state,[turnId]);
+  turnId=continuation.turnId??turnId;
+  let turn=turnById(state,turnId);
+  if(continuation.moving&&turn?.state==='interrupted')throw Error('T3 has not identified the worktree continuation to stop. Retry Stop.');
+  if(turn?.state==='queued'){
+    // Cancel only this verified continuation. If it starts concurrently,
+    // re-read its exact identity and interrupt that run instead.
+    try{await access.api('/api/orchestration/dispatch',{type:'queued-run.cancel',commandId:commandId(requestId,'cancel:'+turnId),threadId,runId:turnId});}catch{/* Re-read the exact queued run after an uncertain cancellation. */}
+    turn=turnById(await read(),turnId);
+    if(!turn||turn.state==='queued')throw Error('T3 did not confirm cancellation of the worktree continuation. Retry Stop.');
+  }
+  if(ended(turn))return;
+  if(turn?.state!=='running'&&state.session?.activeTurnId&&state.session.activeTurnId!==turnId)throw Error('The response turn is no longer active; its final state is waiting for confirmation.');
 
-        // Cancel only this verified continuation. If it starts concurrently,
-        // re-read its exact identity and interrupt that run instead.
-        try{await access.api('/api/orchestration/dispatch',{type:'queued-run.cancel',commandId:commandId(requestId,'cancel:'+turnId),threadId,runId:turnId});}catch{/* Re-read the exact queued run after an uncertain cancellation. */}
-        const latest=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:await readInlineSnapshot(access,threadId,projectId,{messageIds:messageId?[messageId]:[],turnIds:[turnId]})}).state;
-        turn=latest.turns?.[turnId]??(latest.latestTurn?.turnId===turnId?latest.latestTurn:undefined);
-        if(!turn||turn.state==='queued')throw Error('T3 did not confirm cancellation of the worktree continuation. Retry Stop.');
-      }
-      if(turn&&['completed','interrupted','cancelled','error'].includes(turn.state)||state.checkpoints?.some(checkpoint=>checkpoint.turnId===turnId&&checkpoint.status==='ready'&&!!checkpoint.completedAt))return;
-      if(turn?.state!=='running'&&state.session?.activeTurnId&&state.session.activeTurnId!==turnId)throw Error('The response turn is no longer active; its final state is waiting for confirmation.');
-
-      const handedOff=Object.values(state.worktreeHandoffs??{}).some(handoff=>handoff.turnId===turnId);
-      try{await access.api('/api/orchestration/dispatch',{type:'thread.turn.interrupt',commandId:commandId(requestId,handedOff?'interrupt:'+turnId:'interrupt'),threadId,turnId,createdAt});}
-      catch(error){
-        // The exact run can finish between the read and interrupt. Confirm that
-        // outcome with a read; never replay the interrupt or touch a newer run.
-        const latest=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:await readInlineSnapshot(access,threadId,projectId,{messageIds:messageId?[messageId]:[],turnIds:[turnId]})}).state;
-        const finished=latest.turns?.[turnId]??(latest.latestTurn?.turnId===turnId?latest.latestTurn:undefined);
-        if(finished&&['completed','interrupted','cancelled','error'].includes(finished.state)||latest.checkpoints?.some(checkpoint=>checkpoint.turnId===turnId&&checkpoint.status==='ready'&&!!checkpoint.completedAt))return;
-        throw error;
-      }
-    }finally{close('stop-complete');}
-  })();
-  await work;
+  const handedOff=Object.values(state.worktreeHandoffs??{}).some(handoff=>handoff.turnId===turnId);
+  try{await access.api('/api/orchestration/dispatch',{type:'thread.turn.interrupt',commandId:commandId(requestId,handedOff?'interrupt:'+turnId:'interrupt'),threadId,turnId,createdAt});}
+  catch(error){
+    // The exact run can finish between the read and interrupt. Confirm that
+    // outcome with a read; never replay the interrupt or touch a newer run.
+    if(ended(turnById(await read(),turnId)))return;
+    throw error;
+  }
 }

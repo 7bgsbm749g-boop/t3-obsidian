@@ -2,38 +2,25 @@
 
 ## Repository layout
 
-- `src/app/`: plugin entry point, commands, subscriptions, and lifecycle.
+- `src/app/`: plugin entry point, commands, diagnostics, updates, and lifecycle.
+- `src/agents/`: setup of the bundled agent skill and MCP server on T3 machines.
 - `src/connection/`: T3 connections, authentication, network, and protocol adapters.
 - `src/conversations/`: chat, threads, imports, and inline conversation state.
 - `src/interaction/`: agent questions and approvals.
-- `src/notes/`: note commands, selection context, images, and Smart Send.
+- `src/notes/`: note commands, checked note edits, note inbox, images, and Smart Send.
 - `src/projects/`: folder links, project files, language views, and worktrees.
 - `src/responses/`: streaming, presentation, delivery, recovery, and result views.
+- `src/shared/`: small helpers without feature state.
 - `src/storage/`: private storage and device/synced state.
 - `src/ui/`: shared activity effects.
+- `agent/` and `skills/`: the MCP server and the agent skill that the plugin bundles.
 - `tests/`: automated regression checks and fixtures.
-- `tests/native/`: native Obsidian test fixtures. Keep lab-only code here so
-  the directory scanner applies its documented test exclusions; ship all runtime
-  code from `src/`.
 - `scripts/`: build, validation, and release tools.
 - `docs/`: design notes, reference material, and product screenshots.
 
 `manifest.json`, `versions.json`, and `styles.css` stay at the repository root.
 The build bundles `src/app/main.ts` into `dist/main.js`; source folders are not
 copied into an installed plugin.
-
-## Start with current main
-
-Keep T3 Auto-pull enabled for the project. In its main checkout, fetch with
-`git fetch --no-tags origin main`, then use `git merge --ff-only origin/main`
-while on a clean `main`. Do this before creating new worktrees. Do not reset
-branches or overwrite local edits to update them.
-
-Each developing agent must fetch and check its worktree before editing. A clean
-new branch without task commits can fast-forward to `origin/main`. Merge the
-fetched target into an existing task branch and resolve conflicts while keeping
-its work. Fetch again before final validation and PR creation. Auto-pull does
-not update existing worktrees.
 
 ## Commands
 
@@ -47,43 +34,28 @@ The installed plugin needs `main.js`, `manifest.json`, and `styles.css` in the
 releases use **t3-obsidian VERSION**; the release title does not set the
 Obsidian display name.
 
-## Complete work with a PR
+[AGENTS.md](../AGENTS.md) holds the working rules for a change.
+[Review and release checks](review-and-release.md) describes the checks, the pull
+request and the release.
 
-Fetch the PR target, inspect `npm run test:plan`, and run the affected checks in
-this development run. The default baseline is the merge-base of `HEAD` with
-`origin/main`, with local `main` as a fallback. For another target, pass its
-merge-base through `--base COMMIT` to both commands. No installed plugin or
-release receipt is needed to select development checks.
+## Design notes
 
-The developing agent also owns required integration and native behavior checks,
-including the isolated Sync lab for Sync changes. Respect each machine's GUI
-rules. Keep synthetic fixtures in a separate test vault, retain results and
-cleanup proof outside the checkout, and report any untested platform. If a
-required check cannot run, open a draft PR with that limit. Do not defer it to
-release work.
+Read the note of a subject before you change it.
 
-Review the final diff, commit all intended changes, push the task branch with
-an explicit refspec and tag following disabled, then open a PR against `main`
-(or the specified target). Include the problem, resulting behavior and validation.
-Do not cherry-pick into a shared integration checkout or install into a real
-vault as a completion step. See [Review and release checks](review-and-release.md).
-
-Every PR needs validation and aligned numeric metadata. Keep its source version
-unchanged during development and test builds. GitHub Actions assigns an unused
-version and PR receipt automatically after merge, including merges performed by
-the user. Agents do not run a pre-merge bump. See
-[automatic version assignment](review-and-release.md#automatic-post-merge-version-assignment).
-After each merge, GitHub tags the completed version assignment and immediately
-starts its build, attestation and publication. Retry a failed build at its tag.
-Follow the [alpha policy](versioning.md).
-
-Personal-vault delivery runs only when the user explicitly asks to try changes.
-It is separate from PRs, merges, releases and agent validation. Use isolated
-test vaults for agent tests. The retired release queue and workers stay removed.
-
-## References
-
-- [Response delivery](coordinated-response-delivery.md)
-- [Project file bridge](codebase-bridge.md)
-- [Agent commands and note editing](obsidian-t3-SKILL.md)
-- [Bundled dependency licenses](../THIRD_PARTY_NOTICES.md)
+- Connections: [orchestration protocol](orchestrator-v2.md), [sign-in recovery](sign-in-recovery.md),
+  [threads without a project](no-project-routing.md)
+- Sending: [send and composer](sending.md), [Smart Send](smart-send.md),
+  [worktrees](worktrees.md)
+- Running responses: [timeline](response-timeline.md), [controls](response-controls.md),
+  [questions](questions.md), [subagents](subagents.md),
+  [continuation after an error](automatic-error-continuation.md),
+  [feeds and connections](stream-freshness-recovery.md)
+- Results: [records and final saves](response-saves.md), [HTML](html-results.md),
+  [images](streaming-images.md), [unread glow](completion-glow.md)
+- Editor: [performance](editor-performance.md), [activity shine](activity-shine.md)
+- Project files: [Codebase bridge](codebase-bridge.md), [language views](language-views.md)
+- Agents: [setup, vault folders and checked edits](checked-note-edits.md),
+  [bundled skill](../skills/obsidian-t3/SKILL.md)
+- Diagnostics: [log files](stream-memory-diagnostics.md), [Android test device](android-lab.md)
+- Maintenance: [local setup](maintainer-setup.md), [versions](versioning.md),
+  [bundled dependency licenses](../THIRD_PARTY_NOTICES.md)

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {EditorState} from '@codemirror/state';
 import {EditorView,type DecorationSet} from '@codemirror/view';
 import {sendPreviewBody,sendPreviewField,SendPreviews,type SendPreview} from '../src/responses/send-preview';
-import {activeInlineIds,initialRegion,renameInlineHeader} from '../src/conversations/inline-thread';
+import {activeInlineIds,initialRegion} from '../src/conversations/inline-thread';
 import {stoppedResponseBody} from '../src/responses/response-stop';
 import {responseConnectionBody} from '../src/connection/sign-in-state';
 
@@ -20,12 +20,11 @@ test('the pending state has the real response fold, timer, activity body, and es
 test('a prepared Sending response remains active, accepts its thread title, and stops cleanly',()=>{
   const id='11111111-2222-4333-8444-555555555555';
   for(const mode of ['collapse','remove'] as const){
-    const region=initialRegion(id,undefined,'Note',mode,{startedAt:preview.startedAt},'sending');
-    assert.deepEqual(activeInlineIds(region.text),[id]);
-    const renamed=renameInlineHeader(region.text,'Actual thread');assert.match(renamed,/Actual thread · Sending/);
-    const stopped=stoppedResponseBody(renamed);assert.doesNotMatch(stopped,/ · Sending|inline-spinner|response-activity/);
+    const {text}=initialRegion(id,undefined,'Actual thread',mode,{startedAt:preview.startedAt},'sending');
+    assert.deepEqual(activeInlineIds(text),[id]);assert.match(text,/Actual thread · Sending/);
+    const stopped=stoppedResponseBody(text);assert.doesNotMatch(stopped,/ · Sending|inline-spinner|response-activity/);
     if(mode==='collapse')assert.match(stopped,/Actual thread · Interrupted/);
-    const signedOut=responseConnectionBody(renamed,{kind:'sign-in-required'},id);
+    const signedOut=responseConnectionBody(text,{kind:'sign-in-required'},id);
     assert.match(signedOut,/Sign in required/);assert.match(signedOut,/Sign in to resume/);
     assert.doesNotMatch(signedOut,/ · Sending|<span>Sending<\/span>|inline-spinner/);
   }
@@ -57,6 +56,11 @@ test('nested send scopes share one block and clear it only after the last scope'
   assert.equal(h.count(),1);assert.equal(h.cm.state.doc.toString(),'Note text');
   first();first();assert.equal(h.count(),1);second();assert.equal(h.count(),0);
   assert.equal(h.cm.state.selection.main.anchor,2);
+});
+
+test('an embedded editor without a view mode shows and clears its pending block',()=>{
+  const h=fixture(),previews=new SendPreviews();delete h.view.getMode;
+  const close=previews.begin(h.view,3);assert.equal(h.count(),1);close();assert.equal(h.count(),0);
 });
 
 test('handoff removes the pending block and old completions cannot clear a later send',()=>{

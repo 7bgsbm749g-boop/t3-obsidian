@@ -1,6 +1,5 @@
 import {hasControlCharacters,isRecord,records} from '../shared/values';
-import type {FolderLink} from './folder-link';
-import {folderLinkForPath} from './folder-link';
+import {folderLinkForPath,type FolderLink} from './folder-link';
 export const CODEBASE_PREFIX='__t3_codebase__/';
 export interface CodebaseScope {environmentId:string;projectId:string;title:string;root:string;threadId?:string;filesystem?:true}
 export interface CodebaseEntry {path:string;kind:'file'|'directory'}
@@ -10,10 +9,10 @@ export function changeCodebaseProjectLinks(links:FolderLink[],scope:CodebaseScop
   return change.deleted?links.filter(link=>!matches(link)):links.map(link=>matches(link)?{...link,projectTitle:change.title!}:link);
 }
 export interface CodebaseIO {
-  timings?:Array<{operation:string;milliseconds:number}>;
   dispose?():void|Promise<void>;
   catalog?(environmentId:string):Promise<CodebaseScope[]>;
-  workspaces?(scope:CodebaseScope):Promise<CodebaseScope[]>;
+  /** With `since`, only a list that was requested at or after that time counts. */
+  workspaces?(scope:CodebaseScope,since?:number):Promise<CodebaseScope[]>;
   list(scope:CodebaseScope,directory:string):Promise<{entries:CodebaseEntry[];truncated:boolean}>;
   search(scope:CodebaseScope,name:string):Promise<CodebaseEntry[]>;
   read(scope:CodebaseScope,path:string):Promise<string>;

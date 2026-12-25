@@ -2,7 +2,7 @@ import type {PairedConnection} from '../connection/direct';
 import {localRoute} from '../connection/routes';
 
 /** The vault's saved machine: a route ID, an environment ID, or both. */
-export interface VaultMachine {connectionId:string;environmentId?:string}
+interface VaultMachine {connectionId:string;environmentId?:string}
 
 /** The route for No project, chosen as T3 chooses its machine, so opening the composer never asks.
  * `routes` are in Connection settings order. This computer's machine comes first, then the

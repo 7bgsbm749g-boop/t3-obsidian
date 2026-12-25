@@ -7,7 +7,7 @@ export function deviceState<T=unknown>(key:string):Promise<T|undefined>;
 export function deviceState(key:string,value:unknown):Promise<void>;
 export async function deviceState(key:string, value?:unknown):Promise<unknown> {
   const db=await sharedStateDatabase();
-  return await new Promise((resolve,reject)=>{
+  return new Promise((resolve,reject)=>{
     const transaction=db.transaction('devices',value===undefined?'readonly':'readwrite');
     const store=transaction.objectStore('devices');
     const request=value===undefined?store.get(key):store.put(value,key);
@@ -31,11 +31,6 @@ export async function writeDeviceStates(entries:ReadonlyArray<readonly [string,u
   });
 }
 
-export async function deleteDeviceState(key:string):Promise<void>{
-  const db=await sharedStateDatabase();
-  await new Promise<void>((resolve,reject)=>{const transaction=db.transaction('devices','readwrite');transaction.objectStore('devices').delete(key);transaction.oncomplete=()=>resolve();transaction.onabort=transaction.onerror=()=>reject(Error('Cannot retire an expired device record.'));});
-}
-
 /** Keep bounded private records and their index in one IndexedDB transaction.
  * Pending edits/ambiguous commands are retained until explicitly resolved. */
 export async function retainDeviceState(namespace:string,id:string,value:unknown,limits:{records:number;bytes:number;ttl:number},pending=false):Promise<void>{
@@ -54,19 +49,4 @@ export async function retainDeviceState(namespace:string,id:string,value:unknown
     };
     transaction.oncomplete=()=>resolve();transaction.onabort=transaction.onerror=()=>reject(failure??Error('Cannot retain private command state.'));
   });
-}
-
-/** Remove diagnostic buffers only; credentials, requests and other vaults survive. */
-export async function clearDeviceDiagnostics(vaultId:string):Promise<void> {
-  const db=await sharedStateDatabase();
-  await new Promise<void>((resolve,reject)=>{
-      const transaction=db.transaction('devices','readwrite');
-      const request=transaction.objectStore('devices').openCursor();
-      request.onsuccess=()=>{const cursor=request.result;if(!cursor)return;
-        if(typeof cursor.key==='string'&&cursor.key.startsWith(`diagnostics:${vaultId}:`))cursor.delete();
-        cursor.continue();
-      };
-      transaction.oncomplete=()=>resolve();
-      transaction.onabort=transaction.onerror=()=>reject(new Error('Cannot clear local plugin diagnostics.'));
-    });
 }

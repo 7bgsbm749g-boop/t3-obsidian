@@ -4,17 +4,17 @@ import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
 import {EditorState} from '@codemirror/state';
-import {approvalUrl,renderApproval} from '../src/interaction/approvals';
+import {approvalOptions,approvalUrl,renderApproval} from '../src/interaction/approvals';
 
 const target={environmentId:'env',threadId:'thread',requestId:'request'};
 class Element {
-  textContent='';disabled=false;title='';events:Record<string,Function>={};attributes:Record<string,string>={};
+  textContent='';disabled=false;title='';events:Record<string,Function>={};
   addEventListener(name:string,callback:Function){this.events[name]=callback;}
-  setAttribute(name:string,value:string){this.attributes[name]=value;}
+  setAttribute(){}
   click(){if(!this.disabled)this.events.click({preventDefault(){},stopPropagation(){}});}
 }
 async function harness(){
-  const result=await build({stdin:{contents:"export * from './src/interaction/approval-ui'; export * from './src/interaction/approval-controller';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false,external:['obsidian','@codemirror/state','@codemirror/view']});
+  const result=await build({stdin:{contents:"export * from './src/interaction/approval-ui'; export * from './src/interaction/approval-controller';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
   const module={exports:{} as any},realRequire=createRequire(import.meta.url),notices:string[]=[];
   runInNewContext(result.outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Notice:class{constructor(text:string){notices.push(text);}}}:realRequire(id),document:{createElement:()=>new Element()},console});
   const activities:any[]=[{id:'opened',kind:'approval.requested',summary:'Command approval requested',turnId:'turn',payload:{requestId:'request',requestKind:'command',detail:'printf hello'}}];
@@ -44,7 +44,7 @@ test('lost acknowledgement offers only the saved decision as a retry',async()=>{
 });
 
 test('Live Preview controls are inline and exclude fenced examples; source mode retains Markdown',async()=>{
-  const h=await harness(),section=renderApproval({requestId:'request',turnId:'turn',kind:'command',summary:'Command approval requested',detail:'printf hello'},target),text=section+'\n\n```text\n'+section+'\n```';
+  const h=await harness(),section=renderApproval({requestId:'request',turnId:'turn',kind:'command',summary:'Command approval requested',detail:'printf hello',options:approvalOptions(undefined)},target),text=section+'\n\n```text\n'+section+'\n```';
   const extension=h.module.exports.approvalEditorExtension(h.controller),plugin=extension[0];
   const view=(live:boolean)=>({state:EditorState.create({doc:text}),contentDOM:{closest:()=>({classList:{contains:()=>live}})}});
   const instance=plugin.create(view(true)),ranges:string[]=[];instance.decorations.between(0,text.length,(from:number,to:number)=>ranges.push(text.slice(from,to)));

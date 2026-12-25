@@ -2,10 +2,9 @@ import { indexedDB } from 'fake-indexeddb';
 import { deviceState } from '../src/storage/device-state';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
+import {loadPlugin} from './plugin-fixture';
 import {webcrypto,createHash} from 'node:crypto';
-import {contentHash,initialMessageId} from '../src/responses/completion';
+import {contentHash} from '../src/responses/completion';
 import {settingsSocket} from './rpc-fixture';
 import type {DirectPlan} from '../src/connection/direct';
 import {SEND_ACKNOWLEDGEMENT_MS} from '../src/connection/t3-api';
@@ -19,23 +18,19 @@ test('mobile upgrade removes old credentials and ends uncertain sends without re
  const localValues=new Map<string,unknown>();
  class Base{}
  class Plugin{
-  app={loadLocalStorage:(key:string)=>key==='send-to-t3-code-device-v1'?local:localValues.get(key),saveLocalStorage:(key:string,v:any)=>{if(key==='send-to-t3-code-device-v1')local=v;else localValues.set(key,v);},workspace:{onLayoutReady:()=>{},on:()=>{}}};
+  app={loadLocalStorage:(key:string)=>key==='send-to-t3-code-device-v1'?local:localValues.get(key),saveLocalStorage:(key:string,v:any)=>{if(key==='send-to-t3-code-device-v1')local=v;else localValues.set(key,v);},workspace:{getLeavesOfType:()=>[],onLayoutReady:()=>{},on:()=>{}}};
   async loadData(){return {remote:{url:'https://old.example'},remoteProjects:[{id:'p'}],remoteSelected:['laptop:p']};}
   async saveData(d:any){shared.push(d);}addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
  }
  const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};
- const module={exports:{} as any};runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},URL,TextEncoder,TextDecoder,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout,clearTimeout,console},{timeout:5000});
- const p=new module.exports.default();await p.onload();assert.equal(p.mode,'direct');assert.equal(p.settings.pending.length,0);assert.equal(p.settings.completionJobs.length,0);assert.equal(p.settings.completion.action,'keep');
- assert.equal(typeof p.retry,'undefined');assert.equal((await deviceState<{pending:unknown[]}>(local.deviceId))!.pending.length,0);assert.ok(!(localValues.get(`t3-send-failures-v1:${p.settings.vaultId}`) as any[])?.some(e=>e.stage==='failure-save'));
+ const module=await loadPlugin(api,{indexedDB,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout,clearTimeout});
+ const p=new module.exports.default();await p.onload();assert.equal(p.settings.pending.length,0);
+ assert.equal((await deviceState<{pending:unknown[]}>(local.deviceId))!.pending.length,0);assert.ok(!(localValues.get(`t3-send-failures-v1:${p.settings.vaultId}`) as any[])?.some(e=>e.stage==='failure-save'));
  assert.ok(!('tokens' in local));for(const d of shared){assert.ok(!('remote' in d));assert.ok(!('remoteProjects' in d));assert.ok(!JSON.stringify(d).includes('old-secret'));}
 });
 
 test('portable fingerprints stay compatible with existing desktop jobs',()=>{
  assert.equal(contentHash('café 🧪\r\n'),createHash('sha256').update('café 🧪\r\n').digest('hex'));
- const id='50b38c2e-24bf-47fc-a934-461977de14d1';
- const hash=createHash('sha1').update(Buffer.from(id.replace(/-/g,''),'hex')).update('message').digest().subarray(0,16);
- hash[6]=(hash[6]&15)|80;hash[8]=(hash[8]&63)|128;
- assert.equal(initialMessageId(id).replace(/-/g,''),hash.toString('hex'));
 });
 
 test('direct pairing works in mobile bundle, keeps sessions local, and never replays a failed send',async()=>{
@@ -53,7 +48,7 @@ test('direct pairing works in mobile bundle, keeps sessions local, and never rep
  const localValues=new Map<string,unknown>();
  class Base{};class File{path='direct.md';name='direct.md';basename='direct';extension='md';stat={ctime:123,size:50};};const file=new File();
  class Plugin{
-  app={loadLocalStorage:(key:string)=>key==='send-to-t3-code-device-v1'?local:localValues.get(key),saveLocalStorage:(key:string,v:any)=>{if(key==='send-to-t3-code-device-v1')local=v;else localValues.set(key,v);},workspace:{onLayoutReady:()=>{},on:()=>{},getLeavesOfType:()=>[]},vault:{read:async()=>markdown,readBinary:async()=>Uint8Array.from(Buffer.from(png,'base64')).buffer,getName:()=> 'Notes'},metadataCache:{getFirstLinkpathDest:()=>file}};
+  app={loadLocalStorage:(key:string)=>key==='send-to-t3-code-device-v1'?local:localValues.get(key),saveLocalStorage:(key:string,v:any)=>{if(key==='send-to-t3-code-device-v1')local=v;else localValues.set(key,v);},workspace:{onLayoutReady:()=>{},on:()=>{},getLeavesOfType:()=>[]},vault:{getFileByPath:()=>null,read:async()=>markdown,readBinary:async()=>Uint8Array.from(Buffer.from(png,'base64')).buffer,getName:()=> 'Notes'},metadataCache:{getFirstLinkpathDest:()=>file}};
   async loadData(){return {paired:[{id:'c',name:'Laptop',url:'https://t3.example',environmentId:'env'}],directScanId:'c',directProjects:[project],directSelected:['c:p']};}
   async saveData(d:any){shared.push(d);}addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
  }
@@ -82,9 +77,9 @@ test('direct pairing works in mobile bundle, keeps sessions local, and never rep
    else super.send(data);
   }
  }
- const module={exports:{} as any};runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},fetch:fetcher,WebSocket:PausableSocket,AbortController,URLSearchParams,URL,TextEncoder,TextDecoder,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout:schedule,clearTimeout,console},{timeout:5000});
- const p=new module.exports.default();await p.onload();assert.equal(p.mode,'direct');assert.equal(p.projects()[0].connectionId,'c');await p.send(file,project);assert.equal(p.settings.pending.length,0);assert.equal(commands[0].title,file.basename);const sent=commands[1];assert.ok(sent.text.startsWith('# Mobile 🧪\nBefore\n'));assert.equal(sent.text.split('t3-context://').length-1,2);p.onunload();
- const q=new module.exports.default();await q.onload();assert.equal(commands.length,2);assert.equal(typeof q.retry,'undefined');assert.equal(q.settings.pending.length,0);
+ const module=await loadPlugin(api,{indexedDB,fetch:fetcher,WebSocket:PausableSocket,URLSearchParams,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout:schedule,clearTimeout});
+ const p=new module.exports.default();await p.onload();assert.equal(p.projects()[0].connectionId,'c');p.settings.inlineStreaming.enabled=false;await assert.rejects(p.send(file,project),/T3 did not confirm delivery/);assert.equal(p.settings.pending.length,0);assert.equal(commands[0].title,file.basename);const sent=commands[1];assert.ok(sent.text.startsWith('# Mobile 🧪\nBefore\n'));assert.equal(sent.text.split('t3-context://').length-1,2);p.onunload();
+ const q=new module.exports.default();await q.onload();assert.equal(commands.length,2);assert.equal(q.settings.pending.length,0);
  const cleanup:string[]=[],recovery:string[]=[];
  q.captureNoteContext=async()=>{};
  q.deviceInline.register=async()=>{};
@@ -151,8 +146,7 @@ test('direct pairing works in mobile bundle, keeps sessions local, and never rep
  resumeStaleUpload();await stale.failure;
  const forgotten=startUpload(/pairing was removed or changed before sending/);
  const resumeForgottenUpload=await forgotten.uploading;
- q.refreshProjectsInBackground=()=>{};
- await q.forgetPairing('c');
+ await q.removeConnection('c');
  await forgotten.failure;resumeForgottenUpload();
  assert.equal(commands.length,4);
  assert.equal(local.pairedSessions.c,undefined);
@@ -168,10 +162,11 @@ test('direct pairing works in mobile bundle, keeps sessions local, and never rep
  assert.equal((localValues.get(`t3-send-failures-v1:${q.settings.vaultId}`) as any[]).at(-1).delivery,'not-started');
 });
 
-test('mobile OAuth sign-in discovers machines, persists credentials locally and ignores a cancelled response',async()=>{
- let local:any={};const shared:any[]=[];const timers=new Map<number,{fn:()=>any;delay:number}>();let next=1;let tokenReply:((r:Response)=>void)|undefined;let delayToken=false;
+test('a saved mobile account discovers machines, persists credentials locally and ignores a cancelled response',async()=>{
+ const expired=()=>({accessToken:'oauth-expired',refreshToken:'refresh-old',expiresAt:0,identity:'T3 account'});
+ let local:any={cloudAccount:expired()};const shared:any[]=[];let next=1;let tokenReply:((r:Response)=>void)|undefined;let delayToken=false;
  class Base{};class Plugin{
-  app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,v:any)=>{local=v;},workspace:{onLayoutReady:()=>{},on:()=>{}}};
+  app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,v:any)=>{local=v;},workspace:{getLeavesOfType:()=>[],onLayoutReady:()=>{},on:()=>{}}};
   async loadData(){return {}; }async saveData(d:any){shared.push(d);}addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
  }
  const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};
@@ -179,14 +174,12 @@ test('mobile OAuth sign-in discovers machines, persists credentials locally and 
  const token=()=>result({access_token:'oauth-private',refresh_token:'refresh-private',expires_in:3600,token_type:'Bearer'});
  const fetcher=async(url:string,o:any)=>{
   assert.equal(o.credentials,'omit');assert.equal(o.redirect,'error');
-  if(url.endsWith('/device_authorization'))return result({device_code:'device-private',user_code:'ABCD',verification_uri:'https://accounts.t3.codes/device',expires_in:600,interval:5});
   if(url.endsWith('/oauth/token'))return delayToken?new Promise<Response>(r=>tokenReply=r):token();
   assert.ok(url.endsWith('/v1/environments'));assert.equal(o.headers.Authorization,'Bearer oauth-private');return result({environments:[{environmentId:'env',label:'Laptop',endpoint:{httpBaseUrl:'https://t3.example'}}]});
  };
- const module={exports:{} as any};runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},fetch:fetcher,WebSocket:settingsSocket(),AbortController,URLSearchParams,URL,TextEncoder,TextDecoder,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout:(fn:()=>any,delay:number)=>{const id=next++;timers.set(id,{fn,delay});return id;},clearTimeout:(id:number)=>timers.delete(id),console},{timeout:5000});
- const p=new module.exports.default();await p.onload();let pollWork:Promise<void>|undefined;const runPoll=p.pollCloudLogin.bind(p);p.pollCloudLogin=(...args:unknown[])=>{pollWork=runPoll(...args);return pollWork;};await p.startCloudLogin();assert.equal(p.cloudLogin.userCode,'ABCD');assert.equal(local.cloudAccount,null);p.cloudLogin.nextPollAt=0;
- let poll=[...timers].find(([,t])=>t.delay<30000)!;timers.delete(poll[0]);await poll[1].fn();await pollWork;assert.equal(p.cloudMachines[0].name,'Laptop');assert.equal(local.cloudAccount.refreshToken,'refresh-private');
- for(const d of shared)assert.ok(!JSON.stringify(d).match(/oauth-private|refresh-private|device-private/));
+ const module=await loadPlugin(api,{indexedDB,fetch:fetcher,WebSocket:settingsSocket(),URLSearchParams,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout:()=>next++,clearTimeout:()=>{}});
+ const p=new module.exports.default();await p.onload();await p.refreshMachines();assert.equal(p.cloudMachines[0].name,'Laptop');assert.equal(local.cloudAccount.refreshToken,'refresh-private');
+ for(const d of shared)assert.ok(!JSON.stringify(d).match(/oauth-private|refresh-private/));
  await p.signOutCloud();assert.equal(local.cloudAccount,null);assert.equal(p.cloudMachines.length,0);
- await p.startCloudLogin();p.cloudLogin.nextPollAt=0;delayToken=true;poll=[...timers].find(([,t])=>t.delay<30000)!;timers.delete(poll[0]);poll[1].fn();const pending=pollWork;await new Promise(r=>setImmediate(r));await p.signOutCloud();tokenReply!(token());await pending;assert.equal(p.cloudAccount,null);assert.equal(local.cloudAccount,null);p.onunload();
+ p.cloudAccount=expired();delayToken=true;const pending=p.refreshMachines();await new Promise(r=>setImmediate(r));await p.signOutCloud();tokenReply!(token());await pending;assert.equal(p.cloudAccount,null);assert.equal(local.cloudAccount,null);p.onunload();
 });

@@ -2,10 +2,10 @@ import {SharedThreadStreams} from '../conversations/shared-thread-stream';
 import {subscribeToReleases} from './release-stream';
 import {PluginUpdates,latestRelease} from './plugin-updates';
 import {UpdateBanner} from './update-banner';
-import {installedVersion,requestRelease,updatePlugin,updateStorage} from './update-install';
+import {installedVersion,requestRelease,updatePlugin} from './update-install';
 import {nativeMarkdownView} from '../shared/native-editor';
-import {pendingQuestions} from '../interaction/questions';
-import {pendingApprovals,approvalOptions} from '../interaction/approvals';
+import {pendingQuestions,questionTargets,parseQuestionToken,questionKey,removeQuestions,type QuestionTarget} from '../interaction/questions';
+import {pendingApprovals,approvalTargets,parseApprovalUrl,clearApprovalControls,type ApprovalTarget} from '../interaction/approvals';
 import {SidebarThreads,type SidebarHost} from '../conversations/sidebar-thread-view';
 import {InlineAgentEdit} from '../conversations/inline-agent-edit';
 import {SidebarThreadTransport,type SidebarTarget} from '../conversations/sidebar-thread-model';
@@ -15,6 +15,7 @@ import {readImportThreads,readImportRuns,readImportRun,readImportPreview,importH
 import {readImportAccess} from '../conversations/import-access';
 import {orderedRoutes,routeGroups,routePairing,routeMethod,localRoute,routeNames,type ConnectionMethod} from '../connection/routes';
 import {forEachBounded} from '../shared/bounded-work';
+import {RetryDelay} from '../shared/retry-delay';
 import {AgentSetup,type AgentProvider} from '../agents/setup';
 import {agentAssets,agentBundleHash} from '../agents/assets';
 import {AgentToolsSettings} from '../agents/settings';
@@ -23,17 +24,17 @@ import {connectAgentFiles,connectCommandFiles,connectDiagnosticFiles} from '../n
 import {CheckedNoteEdits,isNoteEditCommand,checkedStageDraft,checkMoveSource,type EditSnapshot} from '../notes/checked-note-edits';
 import {acquireT3UnaryRpc,connectT3Rpc,T3RpcError,T3UnaryRpcOwner,type T3Api} from '../connection/t3-rpc';
 import {ThreadDisplays,isThreadCommand,type ThreadDisplayResult} from '../conversations/thread-displays';
-import type {ThreadTarget as EventTarget} from '../conversations/thread-display';
+import {threadTargetKey,type ThreadTarget,projectThreads,type ThreadChoice,threadIsActive,responseOwnsActiveTurn} from '../conversations/thread-target';
 import {readPrivateStorageRoute} from '../storage/private-storage';
-import {DesktopClientMaintenance} from './client-maintenance-desktop';
-import * as cmState from '@codemirror/state';
-import {loadQuestionRecords} from '../interaction/question-controller';
-import {loadApprovalRecords} from '../interaction/approval-controller';
+import {EditorState} from '@codemirror/state';
+import {loadQuestionRecords,QuestionController} from '../interaction/question-controller';
+import {loadApprovalRecords,ApprovalController} from '../interaction/approval-controller';
 import {readThreadList} from '../connection/wire-readers';
 import {nativeHost} from '../shared/native-host';
-import {readThreadSnapshot,type ThreadSnapshot,type NormalizedThread} from '../connection/wire-types';
+import {readThreadSnapshot,type NormalizedThread} from '../connection/wire-types';
 import {workspaceDocument,watchWorkspaceDocuments} from '../ui/workspace-documents';
-import {isRecord,jsonClone,parseJson} from '../shared/values';
+import {errorText as message,isRecord,jsonClone,parseJson} from '../shared/values';
+import {randomId} from '../shared/uuid';
 import {scheduleTimeout as setTimeout,cancelTimeout as clearTimeout} from '../shared/clock';
 import {SendPreviews} from '../responses/send-preview';
 import {savedToDisplay} from '../responses/native-response-projection';
@@ -44,16 +45,16 @@ import {ImageResultStore} from '../responses/image-result-store';
 import {installImageResults} from '../responses/image-result-view';
 import {HtmlResultStore} from '../responses/html-result-store';
 import {HtmlResultViews} from '../responses/html-result-view';
-import {hasResponseMarkers} from '../conversations/inline-thread';
+import {hasResponseMarkers,snapshotState,quoteResponse,type InlineThreadState,activeInlineIds,inlineTargetAt,inlineSteeringTarget,selectionOverlapsInlineResponse,selectionAnchor,initialRegion,insertionOffset,endInsertionOffset,failedInlineIds,regionBody,finalizeRegion,type SelectionAnchor} from '../conversations/inline-thread';
 import {responseIds,responseFrame} from '../responses/response-container';
 import {noteSteeringTarget} from '../notes/note-steering';
 import {interruptStoppedResponse} from '../responses/response-stop';
 import {localResponseBindings,localResponseRange} from '../responses/local-response-binding';
 import {loadResponseBindingData,mergeResponseBindingData,updateResponseBindingData,completeResponseBinding,responseBindingRequests,type ResponseBindingData} from '../responses/response-binding-data';
 import {localSyncEvidence} from '../storage/local-sync-state';
-import {rewriteReplyReferences} from '../responses/reply-assets';
+import {replyReferences} from '../responses/reply-assets';
 import {isClientCommand} from './client-command';
-import {markdownCodeCacheStatus,escapeReplyHtml} from '../responses/reply-html';
+import {escapeReplyHtml} from '../responses/reply-html';
 import pluginManifest from '../../manifest.json';
 import {appendSendFailure,sendFailureLog,type SendFailure} from '../responses/send-failures';
 import {PLUGIN_PERMISSIONS,AGENT_SETUP_PERMISSIONS,hasPluginPermissions} from '../connection/environment-permissions';
@@ -61,25 +62,23 @@ import {REAUTHENTICATE_MESSAGE,SignInRequiredError,signInRequired} from '../conn
 import {T3HttpError} from '../conversations/thread-access-cache';
 import {mergeSharedSettingsExcept} from '../storage/shared-settings';
 import {noteThreadTitle,threadTitleGeneration,type ThreadTitleGeneration} from '../conversations/thread-title';
-import {ResponseLocationModal} from '../responses/response-location-ui';
 import {obsidianFooter} from '../notes/obsidian-prompt';
 import {attachesNote,noteFileAttachment,setNoteAttachmentPost,uploadNoteFile,discardNoteUpload,clearNoteUploads,type NoteFileAttachment} from '../connection/note-attachment';
 import {isNoteContextCommand,noteContext,mergeNoteContexts,contextBindingIds,type NoteContextRecord} from '../notes/note-context';
-import {isResponseCommand,validateResponseCommand} from '../responses/response-command';
+import {isResponseCommand} from '../responses/response-command';
 import {installStreamBlockControls} from '../responses/stream-block-controls';
 import {responseMoveHistory} from '../responses/response-move';
-import {incomingLabel} from '../conversations/inline-steering';
+import {incomingLabel,selectionRange} from '../conversations/inline-steering';
 import {installSubagentLinks} from '../responses/response-subagents';
 import {isT3MessageId} from '../connection/t3-message-id';
 import {ProjectDiscovery,type ProjectSource,type ProjectSnapshot} from '../projects/project-discovery';
 import {composerFeedback} from '../conversations/composer-feedback';
-import {readComposerSettings,composerModels} from '../conversations/composer-models';
+import {readComposerSettings,composerModels,searchWorkspaceFiles} from '../conversations/composer-models';
 import {resolveNewThreadModel} from '../conversations/model-defaults';
 import {resolveJobOptions,type ResolvedJobOptions} from '../conversations/job-options';
 import {intermediateMode,installResponsePresentation,finalAnswerFormat,type FinalAnswerFormat,type IntermediateMode} from '../responses/response-presentation';
 import {installActivityShine} from '../ui/activity-shine';
 import {activityLeafPath,decorateActivityTabs,decorateMobileActivityTabs,type ActivityLeaf} from '../ui/activity-titles';
-import {applyThreadItem,quoteResponse} from '../conversations/inline-thread';
 import {readInlineSnapshot,watchThread,type ThreadAccess} from '../conversations/thread-stream';
 import {isRecoveryCommand} from '../responses/recovery-command';
 import {abortableRead,requestAborted} from '../connection/t3-api';
@@ -88,26 +87,25 @@ import {attachAllImportRuns,importRuns,importBindingId,importFollowId,runImportR
 import {renderRunImportPreview} from '../conversations/run-import-preview';
 import {findRunImport,runImportReceipt} from '../conversations/run-import-receipt';
 import {openRunImport,ImportStreamsModal,openResponseCatchUp} from '../conversations/run-import-ui';
-import {noteCatchUpThreads,catchUpRuns,catchUpThreadKey,type CatchUpThread} from '../conversations/response-catch-up';
-import {type InlineThreadState} from '../conversations/inline-thread';
+import {noteCatchUpThreads,catchUpRuns,requestMessageIds,type CatchUpThread} from '../conversations/response-catch-up';
 import {nativeResponses} from '../responses/native-response-manager';
 import {editorStream} from '../responses/editor-stream';
 import {captureCursorInsertion,resolveCursorInsertion,type CursorInsertion} from '../notes/cursor-insertion';
 import {continueQuestionAnswer} from '../interaction/question-continuation';
 import {validateNoteCommand,validateAgentCommand,type NoteCommand,type NoteCommandResult} from '../notes/note-command';
-import {isFolderCommand,executeFolderCommand,type FolderCommand} from '../projects/folder-command';
+import {isFolderCommand,executeFolderCommand,type FolderCommand,type FolderCommandJournal} from '../projects/folder-command';
 import {configureDiagnostics,logEvent,logFailure,EventJournal,diagnosticPreferences,diagnosticCategory,connectionDiagnosticPolicy,type DiagnosticCategory} from './diagnostics';
 import {diagnosticMachine} from './diagnostic-machine';
 import {DiagnosticArchive} from './diagnostic-archive';
 import {streamMemory} from './stream-memory-diagnostics';
-import {beginLogin,pollLogin,refreshAccount,discoverMachines,connectMachine,type CloudAccount,type DeviceLogin,type CloudMachine} from '../connection/cloud';
+import {refreshAccount,discoverMachines,connectMachine,type CloudAccount,type CloudMachine} from '../connection/cloud';
 import {beginEmailLogin,verifyEmailLogin,nativeRelayAccount,revokeNativeAccount,SignInRateLimitError,type NativeAccount,type EmailLogin} from '../connection/native-account';
 import {pair,readDirect,commandId,environmentApi,endpoint,type PairedConnection,type PairedSession} from '../connection/direct';
 import {RouteAuthorizationCache,verifyOrchestrationRead} from '../connection/route-authorization';
 import {environmentAccess} from '../connection/environment-access';
 import {connectionDeadline,setupFetcher,ConnectionPreparation,ConnectionSetupTimeout,type SessionSetupStage} from '../connection/connection-setup';
 import {browserFetch} from '../connection/browser-fetch';
-import {setIcon, App, FileSystemAdapter, Menu, MenuItem, Modal, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, MarkdownView, Platform, FuzzySuggestModal, type SettingDefinition,type SettingDefinitionItem,type TAbstractFile, type Editor, type MarkdownFileInfo, MarkdownRenderChild, MarkdownRenderer,  requestUrl } from 'obsidian';
+import {setIcon, App, FileSystemAdapter, Menu, MenuItem, Modal, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, MarkdownView, Platform, FuzzySuggestModal, type SettingDefinition,type SettingDefinitionItem,type TAbstractFile, type Editor, type Hotkey, type MarkdownFileInfo, MarkdownRenderChild, MarkdownRenderer,  requestUrl } from 'obsidian';
 import { Buffer } from 'buffer/';
 import { deviceState,retainDeviceState,writeDeviceStates } from '../storage/device-state';
 import {closeSharedStateDatabase} from '../storage/local-state';
@@ -118,15 +116,13 @@ import { collectImages, imageReferenceDefinitions, MAX_IMAGE_BYTES } from '../no
 import {vaultHost,loadVaultHost,mergeVaultHost,type VaultHost} from './vault-host';
 import {ensureNoProject,verifiedNoProject,NO_PROJECT,isNoProjectKey,noProjectKey,noProjectMachine} from '../projects/no-project';
 import {machineRoute,pickNoProjectRoute} from '../projects/no-project-machine';
-import {CompletionSettings,CompletionJob,contentHash} from '../responses/completion';
+import {contentHash} from '../responses/completion';
 import {Connection,Project,Request,RequestDeliveryError,acceptedRequestThread,parseProjects,runBridge,prepareSend,sendRequest,configureBridge,retiredConnection,projectKey,projectLabel} from './bridge';
 import {loadFolderLinks,upsertFolderLink,folderLinkForPath,sameWorkspacePath,type FolderLink} from '../projects/folder-link';
 import {loadFolderLinkChanges,mergeFolderLinkChanges,applyFolderLinkChanges,changedFolderLinks,mergeLegacyFolderLinks,type FolderLinkChange} from '../projects/folder-link-sync';
 import {installPaletteChat,type PaletteChatController} from '../conversations/palette-chat';
 import {SendGesture} from '../responses/send-gesture';
 import {NoteSendDestination,SendComposer,openChatFlow,openNoteSendFlow,type ChatHost,type ChatDestination,type SendPreparation} from '../conversations/chat-ui';
-import {selectionRange} from '../conversations/inline-steering';
-import {projectThreads,type ThreadChoice} from '../conversations/thread-target';
 import {assertThreadNoteMode,oneToOneNoteThreads,threadNoteMode,type ThreadNoteMode,type ModeThread} from '../conversations/thread-note-mode';
 import {lastUsedNoteThread,loadNoteThreads,mergeNoteThreads,mutateNoteThreads,previousNoteThreads,bindNoteThreadIds,resolveNoteThreadPaths,type NoteThread} from '../notes/note-threads';
 import {noteIndicators,type NoteIndicator} from '../responses/explorer-responses';
@@ -136,53 +132,50 @@ import {changeInboxThreads,inboxThreadTargets} from '../notes/note-inbox-threads
 import {CompletionGlow} from '../responses/completion-glow';
 import {folderNotePath,type FolderNotesSettings} from '../projects/folder-note-adapter';
 import {installFolderIndicators,type FolderIndicatorController} from '../projects/folder-indicator';
-import {observeDocumentChanges,isProgressFold} from '../ui/dom-changes';
+import {observeDocumentChanges,PROGRESS_FOLD,isProgressFold} from '../ui/dom-changes';
 import {connectVaultRemote,loadVaultLocations,vaultIdentity,vaultRegistration,waitForVaultNote,type VaultLocation,type VaultRegistration} from '../connection/vault-connection';
-import {loadProjectCreationLocations,rememberProjectCreationLocation,projectCreationDefaults,workspaceParentPath,type ProjectCreationLocation} from '../projects/workspace-picker';
+import {loadProjectCreationLocations,rememberProjectCreationLocation,projectCreationDefaults,joinWorkspacePath,workspaceParentPath,type ProjectCreationLocation} from '../projects/workspace-picker';
 import {ProjectCreateModal,ProjectCreationCancelled,workspaceInsideVault,NEW_FOLDER_PROJECT,isNewProjectKey,newProjectKey,newProjectMachine,type ProjectLocation} from '../projects/project-create-ui';
 import {VaultSetupModal,VaultSetupCancelled,type VaultMachine} from '../connection/vault-setup-ui';
-import {threadIsActive,responseOwnsActiveTurn} from '../conversations/thread-target';
 import {DeviceResponseManager} from '../responses/device-local-responses';
 import {deviceNoteIO,deviceFinalNoteIO} from '../conversations/inline-note-io';
-import {projectReplyReference as resolveReplyReference} from '../projects/project-reference';
 import {type CodebaseState,CodebaseBridge} from '../projects/codebase-native';
 import {codebaseTransport} from '../projects/codebase-transport';
-import {changeCodebaseProjectLinks} from '../projects/codebase-core';
-import {loadReplyFolders,type ReplyFolders} from '../responses/reply-locations';
+import {changeCodebaseProjectLinks,type CodebaseScope} from '../projects/codebase-core';
 import {InlineChatManager,captureEditorSelection,type InlineJob} from '../conversations/inline-chat';
-import {type ResponseRequest,type ResponseStorageTarget,} from '../responses/response-model';
+import {type ResponseRequest,type ResponseStorageTarget} from '../responses/response-model';
 import {type ResponseRecord} from '../responses/response-record';
 import {hiddenInlineMarkerExtension,hideResponseContainerBoundaries} from '../conversations/inline-markers';
-import {activeInlineIds,inlineTargetAt,inlineSteeringTarget,selectionOverlapsInlineResponse,selectionAnchor,initialRegion,insertionOffset,endInsertionOffset,failedInlineIds,regionBody,finalizeRegion,type SelectionAnchor} from '../conversations/inline-thread';
-import {QuestionController} from '../interaction/question-controller';
 import {closeNoteTabPanel} from '../notes/note-tab-panel';
 import {QuestionModal,questionButton,questionEditorExtension,installQuestionLinks} from '../interaction/question-ui';
-import {questionTargets,parseQuestionToken,clearResolvedQuestion,removeDismissedQuestions,type QuestionTarget} from '../interaction/questions';
-import {ApprovalController} from '../interaction/approval-controller';
 import {approvalButton,approvalEditorExtension} from '../interaction/approval-ui';
-import {approvalTargets,parseApprovalUrl,clearApprovalControls,type ApprovalTarget} from '../interaction/approvals';
 import {settlementState,type ThreadSettlementJob} from '../conversations/thread-settlement';
 import {ThreadSettlementEvents} from '../conversations/thread-settlement-events';
 import {ThreadVisibility,threadHiding} from '../conversations/thread-visibility';
 type EarlyNoteUpload={environmentId:string;origin:string;file:NoteFileAttachment};
 type NoteFileUse={environmentId?:string;file?:NoteFileAttachment};
 type EditorChatContext={editor:Editor;view:MarkdownView|MarkdownFileInfo;anchor?:SelectionAnchor;canonicalAnchor?:SelectionAnchor;insertion?:CursorInsertion;referenceSelection?:boolean;initialQuestion?:string;responseId?:string;snapshot?:string;smartDocument?:string;smartScope?:Span;smartQuestion?:string};
+const directConnection=(paired:PairedConnection):Connection&{connectionId:string;environmentId:string}=>({transport:'direct',host:'direct',url:paired.url,connectionId:paired.id,environmentId:paired.environmentId});
 /** A send of selected text only: it does not carry the whole note. */
 const scopedSend=(context?:EditorChatContext,prompt?:string)=>!!(context?.anchor||context?.canonicalAnchor||context?.smartScope||context?.referenceSelection)||!!prompt?.startsWith('Selected text:\n');
 type SteeringSource={document:string;ranges:Span[]};
+type ChatRoute={preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions};
 type PaletteActionContext={file:TFile;editor?:EditorChatContext;insertion:CursorInsertion|null};
 interface InlineStreamingSettings {enabled:boolean;keepIntermediate:boolean;intermediateMode?:IntermediateMode;finalAnswerFormat?:FinalAnswerFormat}
-type PreparedNote={content:string;images:Awaited<ReturnType<typeof collectImages>>};
-interface Settings {noteInbox?:NoteInboxData;threadNoteMode:ThreadNoteMode;projectCreationLocations:ProjectCreationLocation[];noteContexts?:NoteContextRecord[];smartSend?:SmartSendData;responseBindings?:ResponseBindingData;codebase?:CodebaseState; replyFolders:ReplyFolders;threadTitleGeneration:ThreadTitleGeneration; paired:PairedConnection[];directProjects:Project[];directSelected:string[];directScanId:string; connection: Connection; projects: Project[]; selected: string[]; pending: Request[]; vaultHost?:VaultHost; inlineStreaming:InlineStreamingSettings; completion: CompletionSettings; completionJobs: CompletionJob[]; settlementJobs:ThreadSettlementJob[];autoSettleThreads:boolean;smartSendEnabled:boolean;hideObsidianThreads?:boolean; folderLinks:FolderLink[];folderLinkChanges:FolderLinkChange[];noteThreads:NoteThread[];vaultId:string;vaultLocations:VaultLocation[] }
-type SharedSettings=Omit<Settings,'pending'|'completionJobs'|'settlementJobs'|'connection'|'projects'|'directProjects'|'selected'|'directSelected'|'directScanId'>;
+interface Settings {noteInbox?:NoteInboxData;threadNoteMode:ThreadNoteMode;projectCreationLocations:ProjectCreationLocation[];noteContexts?:NoteContextRecord[];smartSend?:SmartSendData;responseBindings?:ResponseBindingData;codebase?:CodebaseState;threadTitleGeneration:ThreadTitleGeneration; paired:PairedConnection[];directProjects:Project[]; pending: Request[]; vaultHost?:VaultHost; inlineStreaming:InlineStreamingSettings; settlementJobs:ThreadSettlementJob[];autoSettleThreads:boolean;smartSendEnabled:boolean;hideObsidianThreads?:boolean; folderLinks:FolderLink[];folderLinkChanges:FolderLinkChange[];noteThreads:NoteThread[];vaultId:string;vaultLocations:VaultLocation[] }
+type SharedSettings=Omit<Settings,'pending'|'settlementJobs'|'directProjects'>;
 type StoredSettings=Omit<Partial<Settings>,'inlineStreaming'>&{inlineStreaming?:Partial<InlineStreamingSettings>&{askT3?:boolean;sendToT3?:boolean}};
-interface DeviceSettings {connectionMethod?:ConnectionMethod;routeOrder?:string[];noProjectMachine?:string;noProjectIds?:Record<string,string>;deviceId?:string;mode?:'direct'|'desktop';connection?:Connection;pairedSessions?:Record<string,PairedSession>;cloudAccount?:CloudAccount|null;nativeAccount?:NativeAccount|null;signInEmail?:string;signInExpired?:boolean;signInRetryAt?:number;vaultRegistrations?:Record<string,VaultRegistration>}
+interface DeviceSettings {connectionMethod?:ConnectionMethod;routeOrder?:string[];noProjectMachine?:string;noProjectIds?:Record<string,string>;deviceId?:string;pairedSessions?:Record<string,PairedSession>;cloudAccount?:CloudAccount|null;nativeAccount?:NativeAccount|null;signInEmail?:string;signInExpired?:boolean;signInRetryAt?:number;vaultRegistrations?:Record<string,VaultRegistration>}
 function storedSettings(value:unknown):StoredSettings|null{return isRecord(value)?value:null;}
+function readSharedSettings(data:StoredSettings|null,newVaultId:string):SharedSettings {
+  return {noteInbox:mergeNoteInbox(data?.noteInbox),threadNoteMode:threadNoteMode(data?.threadNoteMode),projectCreationLocations:loadProjectCreationLocations(data?.projectCreationLocations),noteContexts:mergeNoteContexts(data?.noteContexts),codebase:data?.codebase,threadTitleGeneration:threadTitleGeneration(data?.threadTitleGeneration),paired:data?.paired??[],vaultHost:loadVaultHost(data?.vaultHost),
+    inlineStreaming:{finalAnswerFormat:finalAnswerFormat(data?.inlineStreaming?.finalAnswerFormat),enabled:data?.inlineStreaming?.enabled??(data?.inlineStreaming?.askT3!==false&&data?.inlineStreaming?.sendToT3!==false),keepIntermediate:data?.inlineStreaming?.keepIntermediate===true,...(data?.inlineStreaming?.intermediateMode?{intermediateMode:intermediateMode(data.inlineStreaming.intermediateMode,data.inlineStreaming.keepIntermediate)}:{})},
+    autoSettleThreads:data?.autoSettleThreads===true,smartSendEnabled:data?.smartSendEnabled===true,hideObsidianThreads:threadHiding(data?.hideObsidianThreads),folderLinks:loadFolderLinks(data),folderLinkChanges:loadFolderLinkChanges(data?.folderLinkChanges),noteThreads:loadNoteThreads(data?.noteThreads),vaultId:vaultIdentity(data)??newVaultId,vaultLocations:loadVaultLocations(data)};
+}
 interface VisibilityFailure { environmentId:string; message:string }
 export default class SendToT3 extends Plugin {
   private settingsTab?:T3Settings;
   declare settings: Settings;
-  mode: 'desktop'|'direct' = 'desktop';
   connectionMethod:ConnectionMethod='connect';
   routeOrder:string[]=[];
   /** The machine last chosen for No project on this device (an environment ID). */
@@ -227,11 +220,9 @@ export default class SendToT3 extends Plugin {
   private codebase?:CodebaseBridge;
   private projectListeners=new Set<()=>void>();
   private refreshRun=0;
-  cloudLogin:DeviceLogin|null=null;
   cloudMachines:CloudMachine[]=[];
   cloudError='';
   cloudChanged:(()=>void)|undefined;
-  private cloudTimer:ReturnType<typeof setTimeout>|undefined;
   private cloudGeneration=0;
   private cloudRefreshing:Promise<CloudAccount>|undefined;
   private readonly localKey = 'send-to-t3-code-device-v1';
@@ -249,7 +240,7 @@ export default class SendToT3 extends Plugin {
     if(this.sending===value)return;
     this.sending=value;
     if(!value)this.settlementEvents?.wake();
-    for(const listener of this.busyListeners)try{listener();}catch(error){logFailure('ui.destination.busy-update',error);}
+    for(const listener of this.busyListeners)try{listener();}catch{/* One failed listener must not stop the others. */}
   }
   private settlementEvents?:ThreadSettlementEvents;
   private threadVisibility?:ThreadVisibility;
@@ -263,12 +254,14 @@ export default class SendToT3 extends Plugin {
   private projectCreateModal?:ProjectCreateModal;
   private commandHosts=new Map<string,{host:ConnectCommandHost;rpc:Awaited<ReturnType<typeof connectT3Rpc>>;files:CommandFiles}>();
   private commandProjects=new Map<string,Project>();
+  private commandRetries=new RetryDelay(4000,29_000);
   private verifiedConnections=new RouteAuthorizationCache<{api:T3Api;authority:string}>();
   private unaryCredentialKey(paired:PairedConnection,session:PairedSession|undefined){return JSON.stringify([paired.url,paired.environmentId,session?.token,session?.expiresAt,session?.dpopKeyId,session?.accountId,session?.permissions]);}
   private unaryOwners=new Map<string,{key:string;pool:T3UnaryRpcOwner}>();
   private sendPairings=new Map<string,{preparing:AbortController}>();
   private sendAuthority(session:PairedSession|undefined){return JSON.stringify([session?.accountId,[...new Set(session?.permissions)].sort()]);}
   private replacePairedSession(id:string,session:PairedSession){
+    this.commandRetries.retry(session.environmentId);
     const pairing=this.sendPairings.get(id);
     const previous=this.pairedSessions[id];
     this.pairedSessions[id]=session;
@@ -290,7 +283,7 @@ export default class SendToT3 extends Plugin {
   private noteEdits?:CheckedNoteEdits;
   private threadDisplays?:ThreadDisplays;
   private threadDisplayOpening?:Promise<void>;
-  private clientMaintenance?:DesktopClientMaintenance;
+  private clientMaintenance={client:{instanceId:randomId(),loadedVersion:pluginManifest.version}};
   private saving = Promise.resolve();
   private sharedBaseline='';
   private smartPreparationSettingsRevision=0;
@@ -340,7 +333,7 @@ export default class SendToT3 extends Plugin {
   private memoryCheckpoint(checkpoint:'manual'|'enabled'){
     streamMemory.sample(checkpoint,()=>{
       const health=this.deviceInline?.health();
-      return {...nativeResponses(this.app).memoryStatus(),...markdownCodeCacheStatus(),sourceCount:health?.sources,readerCount:health?.readers,queuedCount:health?.queued,saveQueuedCount:health?.saveQueued,saveWorkerCount:health?.saveWorkers,cacheCharacters:health?.cacheCharacters};
+      return {...nativeResponses(this.app).memoryStatus(),sourceCount:health?.sources,readerCount:health?.readers,queuedCount:health?.queued,saveQueuedCount:health?.saveQueued,saveWorkerCount:health?.saveWorkers,cacheCharacters:health?.cacheCharacters};
     });
   }
   private diagnosticLog(since?:string){this.memoryCheckpoint('manual');const diagnostics=this.diagnostics?.snapshot(since);return {...sendFailureLog(this.app.loadLocalStorage(this.failureKey()),pluginManifest.version,this.deviceId,since),...(diagnostics?{diagnostics:{...diagnostics,enabled:{...this.diagnosticLogging},responseHealth:this.deviceInline?.health(),syncEvidence:localSyncEvidence(this.app)}}:{})};}
@@ -382,7 +375,7 @@ export default class SendToT3 extends Plugin {
     for(const binding of bindings){
       try{
         if(this.deviceInline&&binding.localOnly&&binding.nativeProjection){
-          if(await this.deviceInline.failResponse(binding)!==false)cleanedBindings.add(binding.id);
+          if(await this.deviceInline.failResponse(binding))cleanedBindings.add(binding.id);
           continue;
         }
         const owns=(latest?:ResponseRequest)=>!latest||localFinalIdentity(latest)===localFinalIdentity(binding);
@@ -397,8 +390,8 @@ export default class SendToT3 extends Plugin {
           if(saved===undefined&&!await io.missing(path))throw Error('The response note is temporarily unavailable.');
         }
         if(!owns(await this.latestResponseBinding(binding.id)))continue;
-        if(this.deviceInline&&binding.localOnly){if(await this.deviceInline.failResponse(binding)===false)continue;}
-        else await this.stopHostedInline(binding.id,binding.host);
+        if(this.deviceInline&&binding.localOnly){if(!await this.deviceInline.failResponse(binding))continue;}
+        else await this.stopHostedInline(binding.id);
         cleanedBindings.add(binding.id);
       }catch(cleanupError){cleanupFailed=true;this.recordSendFailure(request,cleanupError,'failure-cleanup',startedAt);}
     }
@@ -406,13 +399,11 @@ export default class SendToT3 extends Plugin {
     if(request.inlineSteering){
       for(const target of request.inlineSteering.targets??[request.inlineSteering])try{
         if(target.host)await this.deviceInline?.discardSteering(target.jobId,request.inlineSteering.input.messageId);
-        else {const job=this.inlineChat?.find(target.jobId);if(job)this.inlineChat!.discardSteering(job,request.inlineSteering.input.messageId);}
       }catch(cleanupError){cleanupFailed=true;this.recordSendFailure(request,cleanupError,'steering-input-cleanup',startedAt);}
     }
     const attached=request.inlineFollow;
     if(attached)try{
       if(attached.host)await this.deviceInline?.discardFollow(attached.jobId,attached.messageId,attached.previousMessageId);
-      else this.inlineChat?.discardFollow(attached.jobId,attached.messageId,attached.previousMessageId);
     }catch(cleanupError){cleanupFailed=true;this.recordSendFailure(request,cleanupError,'follow-cleanup',startedAt);}
     const job=this.inlineChat?.find(request.id);
     if(job)try{
@@ -433,8 +424,8 @@ export default class SendToT3 extends Plugin {
     const banner=new UpdateBanner(this.app.workspace.containerEl,()=>void this.pluginUpdates?.update(),()=>this.pluginUpdates?.dismiss());
     const dismissalKey=`t3-dismissed-update:${this.settings.vaultId}:${this.deviceId}`;
     this.pluginUpdates=new PluginUpdates({
-      installed:()=>installedVersion(updateStorage(this.app,this.manifest),this.manifest.id),running:()=>pluginManifest.version,latest:()=>latestRelease(requestRelease),
-      dismissed:()=>{const value:unknown=this.app.loadLocalStorage(dismissalKey);return value;},dismiss:version=>this.app.saveLocalStorage(dismissalKey,version),
+      installed:()=>installedVersion(this.app,this.manifest),running:()=>pluginManifest.version,latest:()=>latestRelease(requestRelease),
+      dismissed:()=>this.app.loadLocalStorage(dismissalKey) as unknown,dismiss:version=>this.app.saveLocalStorage(dismissalKey,version),
       render:state=>banner.render(state),report:text=>{new Notice(text,10000);},
       install:async release=>{
         if(this.busy)throw Error('A send or note operation is in progress. Try again when it finishes.');
@@ -449,18 +440,18 @@ export default class SendToT3 extends Plugin {
         },()=>!this.stopped);}finally{this.busy=false;}
       }
     });
-    const updates=this.pluginUpdates;this.register(()=>{updates.dispose();banner.dispose();});
+    const updates=this.pluginUpdates;this.register(()=>updates.dispose());
     this.register(subscribeToReleases(version=>updates.announced(version),()=>void updates.check()));
   }
   async onload() {
     const document=workspaceDocument(this.app);
+    const onReturn=(run:()=>void)=>{this.registerDomEvent(document,'visibilitychange',()=>{if(!document.hidden)run();});this.registerDomEvent(window,'focus',run);this.registerDomEvent(window,'online',run);};
     this.addCommand({id:'check-for-plugin-updates',name:'Check for plugin updates',callback:()=>void this.pluginUpdates?.check(true)});
     if(!Platform.isMobile)this.stopContentHash=await (await import('../connection/content-hash-desktop')).installDesktopContentHash();
     setNoteAttachmentPost(async(url,body,contentType)=>({status:(await requestUrl({url,method:'POST',body,contentType,throw:false})).status}));
-    this.register?.(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();this.earlyNoteUploads.clear();});
-    if(typeof this.register==='function'&&MarkdownView?.prototype)this.register(nativeResponses(this.app).installLoading(MarkdownView.prototype));
-    if(typeof this.registerDomEvent==='function')this.register(watchWorkspaceDocuments(this.app,root=>{
-      const review=(event:Event)=>{const detail=(event as CustomEvent<unknown>).detail;if(isRecord(detail)&&typeof detail.bindingId==='string')new ResponseLocationModal(this.app,detail.bindingId,command=>this.executeAgentCommand(command)).open();};
+    this.register(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();this.earlyNoteUploads.clear();});
+    this.register(nativeResponses(this.app).installLoading(MarkdownView.prototype));
+    this.register(watchWorkspaceDocuments(this.app,root=>{
       const toggle=(event:Event)=>{
         const details=event.target as HTMLDetailsElement;if(!details?.matches?.('details[data-t3-tool-ref]')||!details.open)return;
         const ref=details.getAttribute('data-t3-tool-ref')!,old=this.toolRenderings.get(details);if(old?.ref===ref)return;
@@ -471,34 +462,24 @@ export default class SendToT3 extends Plugin {
       };
       const closedHistory='details.send-to-t3-response-history[data-t3-tool-ref]:not([open])';
       const isClosedHistory=(element:Element)=>element.tagName==='DETAILS'&&element.classList.contains('send-to-t3-response-history')&&element.hasAttribute('data-t3-tool-ref')&&!element.hasAttribute('open');
-      const openHistories=(candidates:Iterable<HTMLDetailsElement>=Array.from(root.querySelectorAll<HTMLDetailsElement>(closedHistory)))=>{
-        if(this.stopped)return;
-        for(const details of candidates){
-          const fold=details.closest('.callout[data-callout="t3-progress"]');if(fold&&!fold.classList.contains('is-collapsed'))details.open=true;
-        }
-      };
-      root.addEventListener('t3-review-response-location',review);root.addEventListener('toggle',toggle,true);
+      root.addEventListener('toggle',toggle,true);
       const stopChanges=observeDocumentChanges(root,batch=>{
         if(batch.removed)for(const [details,rendering] of this.toolRenderings)if(!details.isConnected){rendering.dispose();this.removeChild(rendering.child);this.toolRenderings.delete(details);}
         // Only newly mounted histories and expanded progress folds can open.
-        if(batch.opaque){openHistories();return;}
         const expanded=new Set<Element>();
-        for(const {target} of batch.attributes()){const fold=target as Element;if(fold.classList&&isProgressFold(fold)&&!fold.classList.contains('is-collapsed'))expanded.add(fold);}
+        for(const {target} of batch.attributes()){const fold=target as Element;if(isProgressFold(fold)&&!fold.classList.contains('is-collapsed'))expanded.add(fold);}
         const candidates=new Set<HTMLDetailsElement>(batch.within(isClosedHistory) as HTMLDetailsElement[]);
         for(const fold of expanded)for(const details of Array.from(fold.querySelectorAll<HTMLDetailsElement>(closedHistory)))candidates.add(details);
-        if(candidates.size)openHistories(candidates);
+        if(!this.stopped)for(const details of candidates){const fold=details.closest(PROGRESS_FOLD);if(fold&&!fold.classList.contains('is-collapsed'))details.open=true;}
       });
-      return ()=>{root.removeEventListener('t3-review-response-location',review);root.removeEventListener('toggle',toggle,true);stopChanges();for(const [details,rendering] of this.toolRenderings)if(details.ownerDocument===root){rendering.dispose();this.removeChild(rendering.child);this.toolRenderings.delete(details);}};
+      return ()=>{root.removeEventListener('toggle',toggle,true);stopChanges();for(const [details,rendering] of this.toolRenderings)if(details.ownerDocument===root){rendering.dispose();this.removeChild(rendering.child);this.toolRenderings.delete(details);}};
     }));
     const data = await this.loadSettings();
     this.lastDiskSnapshot=JSON.stringify(data);
-    const local = this.app.loadLocalStorage(this.localKey) as unknown as DeviceSettings|undefined;
+    const local = this.app.loadLocalStorage(this.localKey) as DeviceSettings|undefined;
     this.deviceId=local?.deviceId??randomId();
     this.compactNoteCommandReceipts();
-    const state=await deviceState<Partial<Pick<Settings,'pending'|'completionJobs'|'settlementJobs'>>&{queued?:Array<Request&{threadId:string;superseded?:boolean}>}>(this.deviceId);
-    const defaults:Connection={executable:'',host:'direct',transport:'direct'};
-    this.clientMaintenance=new DesktopClientMaintenance(pluginManifest.version);
-    this.mode='direct';
+    const state=await deviceState<Partial<Pick<Settings,'pending'|'settlementJobs'>>>(this.deviceId);
     this.connectionMethod=['connect','local','https','ssh'].includes(local?.connectionMethod??'')?local!.connectionMethod!:'connect';
     this.routeOrder=Array.isArray(local?.routeOrder)?local.routeOrder.filter((id):id is string=>typeof id==='string'):[];
     this.noProjectChoice=typeof local?.noProjectMachine==='string'?local.noProjectMachine:undefined;
@@ -512,14 +493,14 @@ export default class SendToT3 extends Plugin {
     this.scheduleSignInRetry();
     this.register(()=>{if(this.signInRetryTimer)clearTimeout(this.signInRetryTimer);});
     this.vaultRegistrations=local?.vaultRegistrations??{};
-    this.settings = {noteInbox:mergeNoteInbox(data?.noteInbox),threadNoteMode:threadNoteMode(data?.threadNoteMode),projectCreationLocations:loadProjectCreationLocations(data?.projectCreationLocations),noteContexts:mergeNoteContexts(data?.noteContexts),codebase:data?.codebase,replyFolders:loadReplyFolders(data?.replyFolders),threadTitleGeneration:threadTitleGeneration(data?.threadTitleGeneration),paired:data?.paired??[],directProjects:data?.directProjects??[],directSelected:data?.directSelected??[],directScanId:data?.directScanId??'',connection:local?.connection??data?.connection??defaults,projects:data?.projects??[],selected:data?.selected??[],pending:state?.pending??(!Platform.isMobile?data?.pending:[])??[],vaultHost:loadVaultHost(data?.vaultHost),inlineStreaming:{finalAnswerFormat:finalAnswerFormat(data?.inlineStreaming?.finalAnswerFormat),enabled:data?.inlineStreaming?.enabled??(data?.inlineStreaming?.askT3!==false&&data?.inlineStreaming?.sendToT3!==false),keepIntermediate:data?.inlineStreaming?.keepIntermediate===true,...(data?.inlineStreaming?.intermediateMode?{intermediateMode:intermediateMode(data.inlineStreaming.intermediateMode,data.inlineStreaming.keepIntermediate)}:{})},completion:{action:'keep',archiveFolder:''},completionJobs:[],settlementJobs:data?.autoSettleThreads===true&&Array.isArray(state?.settlementJobs)?state.settlementJobs:[],autoSettleThreads:data?.autoSettleThreads===true,smartSendEnabled:data?.smartSendEnabled===true,hideObsidianThreads:threadHiding(data?.hideObsidianThreads),folderLinks:loadFolderLinks(data),folderLinkChanges:loadFolderLinkChanges(data?.folderLinkChanges),noteThreads:loadNoteThreads(data?.noteThreads),vaultId:vaultIdentity(data)??randomId(),vaultLocations:loadVaultLocations(data)};
+    this.settings = {...readSharedSettings(data,randomId()),directProjects:data?.directProjects??[],pending:state?.pending??(!Platform.isMobile?data?.pending:[])??[],settlementJobs:data?.autoSettleThreads===true&&Array.isArray(state?.settlementJobs)?state.settlementJobs:[]};
     this.settings.noteInbox=mergeNoteInbox(this.settings.noteInbox,await deviceState(`note-inbox:${this.deviceId}:${this.settings.vaultId}`));
     const restoreNoteInbox=JSON.stringify(mergeNoteInbox(data?.noteInbox))!==JSON.stringify(this.settings.noteInbox);
     this.responseBindingReplica=mergeResponseBindingData(data?.responseBindings,await deviceState(`response-bindings:${this.deviceId}:${this.settings.vaultId}`));
     this.settings.responseBindings=this.responseBindingReplica;
     const completionKey=`t3-completion-glow:${this.settings.vaultId}`;
     this.completionGlow=new CompletionGlow(this.app.loadLocalStorage(completionKey),receipts=>this.app.saveLocalStorage(completionKey,receipts),{
-      access:(environmentId,reason)=>this.inlineThreadAccess(environmentId,reason==='auth-rejected'),
+      access:environmentId=>this.inlineThreadAccess(environmentId),
       changed:()=>this.folderIndicators?.refresh(),
     });
     this.smartReplica=mergeSmartSend(data?.smartSend,await deviceState(`smart-send:${this.deviceId}:${this.settings.vaultId}`));this.settings.smartSend=this.smartReplica;
@@ -531,7 +512,6 @@ export default class SendToT3 extends Plugin {
     const restoreSmartSend=JSON.stringify(loadSmartSend(data?.smartSend))!==JSON.stringify(this.smartReplica);
     const restoreFolderLinks=JSON.stringify(loadFolderLinks(data))!==JSON.stringify(this.settings.folderLinks)||JSON.stringify(loadFolderLinkChanges(data?.folderLinkChanges))!==JSON.stringify(this.folderLinkReplica);
     // Reuse the device journal for opted-in connection, Follow and response diagnostics.
-    // General operation/chunk logging and synced log publication stay disabled.
     this.diagnosticLogging=diagnosticPreferences(this.app.loadLocalStorage(this.diagnosticPreferenceKey()));
     const diagnosticKey=`diagnostics:${this.settings.vaultId}:${this.deviceId}`;
     this.diagnosticArchive=new DiagnosticArchive(this.settings.vaultId,this.deviceId);
@@ -539,69 +519,45 @@ export default class SendToT3 extends Plugin {
     await this.diagnostics.load();configureDiagnostics(this.diagnostics);streamMemory.reset();
     for(const failure of sendFailureLog(this.app.loadLocalStorage(this.failureKey()),pluginManifest.version,this.deviceId).failures)this.diagnosticArchive.record({at:failure.at,sequence:1,sessionId:`legacy-send-failure-${contentHash(JSON.stringify(failure))}`,deviceId:this.deviceId,event:'response.send.failure',level:'error',fields:failure as unknown as Record<string,unknown>});
     this.addCommand({id:'export-diagnostics',name:'View diagnostic log files',callback:()=>void this.exportDiagnostics().catch(error=>new Notice(message(error)))});
-    if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
-      const root=workspaceDocument(this.app);this.registerDomEvent(root,'visibilitychange',()=>logEvent('connection.client-state',{cause:'visibilitychange',visibility:root.visibilityState}));
-      for(const event of ['online','offline'] as const)this.registerDomEvent(window,event,()=>logEvent('connection.client-state',{cause:event}));
-      const watch=(win:Window)=>this.register(this.sendGesture.watch(win));
-      watch(window);
-      const windows=new Set<Window>([window]);
-      for(const leaf of this.app.workspace.getLeavesOfType('markdown')){const win=leaf.view.containerEl?.ownerDocument.defaultView;if(win&&!windows.has(win)){windows.add(win);watch(win);}}
-      this.registerEvent(this.app.workspace.on('window-open',(_workspace,win)=>{if(!windows.has(win)){windows.add(win);watch(win);}}));
-    }
-    this.addCommand({id:'send-or-ask',name:'Send or ask…',editorCheckCallback:(checking,editor,view)=>{
+    this.registerDomEvent(document,'visibilitychange',()=>logEvent('connection.client-state',{cause:'visibilitychange',visibility:document.visibilityState}));
+    for(const event of ['online','offline'] as const)this.registerDomEvent(window,event,()=>logEvent('connection.client-state',{cause:event}));
+    this.register(watchWorkspaceDocuments(this.app,root=>this.sendGesture.watch(root.defaultView!)));
+    const sendCommand=(choose:boolean)=>(checking:boolean,editor:Editor,view:MarkdownView|MarkdownFileInfo)=>{
       const file=view.file;
       if(this.stopped||this.busy||this.defaultSending||!file||file.extension.toLowerCase()!=='md')return false;
-      if(!checking)void this.openManualAction(file,'',editor.getSelection(),{editor,view},this.commandSendSelector(view)).catch(error=>new Notice(`T3 Code: ${message(error)}`,10000));
+      if(!checking)void this.openManualAction(file,'',editor.getSelection(),{editor,view},choose||this.commandSendSelector(view)).catch(error=>new Notice(`T3 Code: ${message(error)}`,10000));
       return true;
-    }});
-    if(typeof this.app.workspace.onLayoutReady==='function'&&typeof this.register==='function')this.installComposerButtons();
+    };
+    this.addCommand({id:'send-or-ask',name:'Send or ask…',editorCheckCallback:sendCommand(false)});
+    this.installComposerButtons();
     this.addCommand({id:'ask-agent',name:'Ask agent…',editorCheckCallback:(checking,editor,view)=>{if(this.stopped||this.busy||!view.file)return false;if(!checking)this.openAsk(view.file,editor.getSelection(),{editor,view});return true;}});
-    this.addCommand({id:'send-or-ask-choose',name:'Send or ask: choose destination…',editorCheckCallback:(checking,editor,view)=>{
-      const file=view.file;
-      if(this.stopped||this.busy||this.defaultSending||!file||file.extension.toLowerCase()!=='md')return false;
-      if(!checking)void this.openManualAction(file,'',editor.getSelection(),{editor,view},true).catch(error=>new Notice(`T3 Code: ${message(error)}`,10000));
-      return true;
-    }});
-    let migratedNoteThreads=false;
-    for(const job of this.settings.completionJobs){
-      if(this.noteThread(job.notePath)||typeof this.app.vault?.getAbstractFileByPath!=='function'||!(this.app.vault.getAbstractFileByPath(job.notePath) instanceof TFile))continue;
-      const project=[...this.settings.directProjects,...this.settings.projects].find(item=>item.id===job.projectId&&(item.connectionId??'')===(job.connection.connectionId??''));
-      if(!project)continue;
-      this.settings.noteThreads.push({notePath:job.notePath,threadId:job.threadId,projectId:project.id,workspaceRoot:project.workspaceRoot,connectionId:project.connectionId??'',...(job.connection.environmentId?{environmentId:job.connection.environmentId}:{}),selectedAt:new Date().toISOString()});
-      migratedNoteThreads=true;
-    }
+    this.addCommand({id:'send-or-ask-choose',name:'Send or ask: choose destination…',editorCheckCallback:sendCommand(true)});
     this.settings.pending=this.settings.pending.filter(request=>{
       if(request.cleanupOnly)return true;
       if(request.inlineHost&&!request.inlineHost.localOnly||request.inlineBindings?.some(binding=>!binding.localOnly))return false;
       const continuation=request.inlineSteering??request.inlineFollow;
       return !continuation?.host||responseBindingRequests(this.settings.responseBindings??{}).some(binding=>binding.id===continuation.jobId);
     });
-    this.inlineChat=new InlineChatManager(this.app,`${this.localKey}-inline-${this.settings.vaultId}`,id=>this.sessionFor(id),{prepare:(job,request)=>this.prepareHostedInline(job,request),stop:job=>job.localOnly?this.stopLocalInline(job):this.stopHostedInline(job.id,job.hostTarget,job.remoteStopOperationId),status:job=>this.deviceInline?.responseStatus(job.id)},()=>'collapse',()=>finalAnswerFormat(this.settings.inlineStreaming.finalAnswerFormat));
-    if(typeof this.registerEditorExtension==='function'){const {EditorState}=cmState;this.registerEditorExtension([EditorState.transactionFilter.of(transaction=>nativeResponses(this.app).filter(transaction)),responseMoveHistory()]);}
-    if(typeof this.registerMarkdownCodeBlockProcessor==='function'){
-      const imagePrefix=`image-result:v1:${this.settings.vaultId}:`;
-      installImageResults(this.app,this,new ImageResultStore({read:key=>deviceState(imagePrefix+key),write:async(key,value)=>{await deviceState(imagePrefix+key,value);}},environmentId=>this.inlineThreadAccess(environmentId),async url=>{
-        const response=await requestUrl({url,headers:{Accept:'image/png,image/jpeg,image/gif,image/webp'},throw:false});
-        return {status:response.status,mimeType:Object.entries(response.headers).find(([key])=>key.toLowerCase()==='content-type')?.[1]??'',bytes:response.arrayBuffer};
-      }));
-      const prefix=`html-result:v1:${this.settings.vaultId}:`;
-      const store=new HtmlResultStore({read:key=>deviceState(prefix+key),write:async(key,value)=>{await deviceState(prefix+key,value);}},environmentId=>this.inlineThreadAccess(environmentId),async url=>{
-        const response=await requestUrl({url,headers:{Accept:'text/html'},throw:false});
-        return {status:response.status,mimeType:Object.entries(response.headers).find(([key])=>key.toLowerCase()==='content-type')?.[1]??'',bytes:response.arrayBuffer};
-      },{isSignInError:signInRequired,onDiagnostic:diagnostic=>logEvent('html.result.failure',diagnostic as unknown as Record<string,unknown>,'warning')});
-      this.htmlResults=new HtmlResultViews(this.app,store,{onSignIn:()=>this.openSettings()});this.htmlResults.install(this);
-      this.registerDomEvent(window,'online',()=>{this.deviceInline?.reconnect();void this.htmlResults?.recover();});
-    }
+    this.inlineChat=new InlineChatManager(this.app,`${this.localKey}-inline-${this.settings.vaultId}`,{prepare:(job,request)=>this.prepareHostedInline(job,request),stop:job=>job.localOnly?this.stopLocalInline(job):this.stopHostedInline(job.id),status:job=>this.deviceInline?.responseStatus(job.id)});
+    this.registerEditorExtension([EditorState.transactionFilter.of(transaction=>nativeResponses(this.app).filter(transaction)),responseMoveHistory()]);
+    const storage=(prefix:string)=>({read:(key:string)=>deviceState(prefix+key),write:async(key:string,value:unknown)=>{await deviceState(prefix+key,value);}});
+    const download=(accept:string)=>async(url:string)=>{
+      const response=await requestUrl({url,headers:{Accept:accept},throw:false});
+      return {status:response.status,mimeType:Object.entries(response.headers).find(([key])=>key.toLowerCase()==='content-type')?.[1]??'',bytes:response.arrayBuffer};
+    };
+    installImageResults(this.app,this,new ImageResultStore(storage(`image-result:v1:${this.settings.vaultId}:`),environmentId=>this.inlineThreadAccess(environmentId),download('image/png,image/jpeg,image/gif,image/webp')));
+    const store=new HtmlResultStore(storage(`html-result:v1:${this.settings.vaultId}:`),environmentId=>this.inlineThreadAccess(environmentId),download('text/html'),{isSignInError:signInRequired});
+    this.htmlResults=new HtmlResultViews(this.app,store,{onSignIn:()=>this.openSettings()});this.htmlResults.install(this);
+    this.registerDomEvent(window,'online',()=>{this.deviceInline?.reconnect();void this.htmlResults?.recover();});
     const previewKey=`native-preview:${this.deviceId}:${this.settings.vaultId}`;
-    let savedPreviews:unknown;try{savedPreviews=await deviceState(previewKey);}catch(error){logFailure('note.preview.cache-load',error);}
+    let savedPreviews:unknown;try{savedPreviews=await deviceState(previewKey);}catch{/* Start without the saved previews. */}
     nativeResponses(this.app).configurePreviewCache(this.settings.vaultId,savedPreviews,async snapshot=>{await deviceState(previewKey,snapshot);});
-    try{await nativeResponses(this.app).configureStoppedStore(nativeStoppedStore(this.deviceId,this.settings.vaultId));}catch(error){logFailure('note.stop.cache-restore',error);new Notice('T3 Code: Frozen response recovery is waiting for device storage. Saved recovery text is retained.',10000);}
-    if(typeof this.registerView==='function'){
-    this.codebase=new CodebaseBridge(this.app,this,codebaseTransport((environmentId,reason)=>this.inlineThreadAccess(environmentId,reason==='auth-rejected')),()=>this.settings.folderLinks.map(link=>({...link,environmentId:link.environmentId??this.settings.paired.find(c=>c.id===link.connectionId)?.environmentId??this.eventLocalEnvironmentId})),this.settings.vaultId,{...{environments:()=>[...new Set([...this.settings.paired.map(c=>c.environmentId),...(this.eventLocalEnvironmentId?[this.eventLocalEnvironmentId]:[])])]},load:()=>this.settings.codebase,save:async state=>{this.settings.codebase=state;await this.save();},projectChanged:async(scope,change)=>{await this.updateCodebaseProjectLinks(scope,change);}});
+    try{await nativeResponses(this.app).configureStoppedStore(nativeStoppedStore(this.deviceId,this.settings.vaultId));}catch{new Notice('T3 Code: Frozen response recovery is waiting for device storage. Saved recovery text is retained.',10000);}
+    this.codebase=new CodebaseBridge(this.app,this,codebaseTransport((environmentId,rejected)=>this.inlineThreadAccess(environmentId,rejected)),()=>this.settings.folderLinks.map(link=>({...link,environmentId:link.environmentId??this.pairedEnvironment(link.connectionId)??this.eventLocalEnvironmentId})),this.settings.vaultId,{environments:()=>[...new Set([...this.settings.paired.map(c=>c.environmentId),...(this.eventLocalEnvironmentId?[this.eventLocalEnvironmentId]:[])])],load:()=>this.settings.codebase,save:async state=>{this.settings.codebase=state;await this.save();},projectChanged:async(scope,change)=>{await this.updateCodebaseProjectLinks(scope,change);}});
     await this.codebase.install();
     this.sidebarThreads=new SidebarThreads(this.app,this,{
       access:environmentId=>this.inlineThreadAccess(environmentId),uuid:randomId,
-      watch:(target,callbacks)=>{const key=JSON.stringify([target.environmentId,target.projectId,target.threadId]);return this.conversationSources.forSource(key,false,()=>3)(target.threadId,()=>this.conversationSources.access(()=>this.inlineThreadAccess(target.environmentId),key),callbacks);},
+      watch:(target,callbacks)=>{const key=threadTargetKey(target);return this.conversationSources.forSource(key,false,()=>3)(target.threadId,()=>this.conversationSources.access(()=>this.inlineThreadAccess(target.environmentId),key),callbacks);},
       ready:()=>!this.stopped&&!this.chatReadinessError(),
       projects:()=>this.projects().flatMap(project=>{const environmentId=this.connection(project).environmentId;return environmentId?[{key:projectKey(project),label:this.projectChoiceLabel(project),projectId:project.id,environmentId,workspaceRoot:project.workspaceRoot}]:[];}),
       threads:async choice=>{const project=this.projects().find(project=>projectKey(project)===choice.key);if(!project)throw Error('This project is no longer available.');return projectThreads(await runBridge(this.connection(project),['threads','--project',project.id]),project.id);},
@@ -610,8 +566,7 @@ export default class SendToT3 extends Plugin {
       renderRequests:(element,target,state)=>this.renderRunRequests(element,target,state),
     } satisfies SidebarHost);
     this.sidebarThreads.install();
-    }
-    this.deviceInline=new DeviceResponseManager(this.inlineActor,this.settings.vaultId,{
+    this.deviceInline=new DeviceResponseManager(this.settings.vaultId,{
       threadSources:this.conversationSources,
       ...deviceNoteIO(this.app),
       localFinalNotes:deviceFinalNoteIO(this.app,()=>!this.stopped),
@@ -639,24 +594,18 @@ export default class SendToT3 extends Plugin {
       retainLocalFinal:async update=>{await deviceState(`local-final:${this.deviceId}:${this.settings.vaultId}:${update.request.id}`,retainedLocalFinal(update));},
       loadLocalFinal:async request=>restoredLocalFinal(await deviceState(`local-final:${this.deviceId}:${this.settings.vaultId}:${request.id}`),request),
       localFinalDraft:async(document,request)=>{if(!request.localStage)return document;if(!request.localStage.transport)throw Error('Prepare this old staged edit again through T3 Connect.');return checkedStageDraft(document,request,await this.commandFiles(request.localStage.transport));},
-      openedNotes:()=>this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).filter(view=>view.file&&typeof view.getViewData==='function').map(view=>({path:view.file!.path,document:nativeResponses(this.app).view(view)?.recoveryDocument()??view.getViewData()})),
-      saveLocalNote:async path=>{for(const leaf of this.app.workspace.getLeavesOfType('markdown')){const view=leaf.view as MarkdownView;if(view.file?.path===path&&typeof view.save==='function')await view.save();}},
+      openedNotes:()=>this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).filter(view=>view.file).map(view=>({path:view.file!.path,document:nativeResponses(this.app).view(view)?.recoveryDocument()??view.getViewData()})),
+      saveLocalNote:async path=>{for(const leaf of this.app.workspace.getLeavesOfType('markdown')){const view=leaf.view as MarkdownView;if(view.file?.path===path)await view.save();}},
       localEditSaved:async request=>{await this.markEditSaved(request);},
-      localCompleted:(id,path)=>{this.settlementEvents?.wake(id);nativeResponses(this.app).localCompleted(id,path);void deviceState(`local-final:${this.deviceId}:${this.settings.vaultId}:${id}`,null).catch(error=>logFailure('response.local.final-cache-cleanup',error));this.inlineChat?.flushAvailable();},
+      localCompleted:(id,path)=>{this.settlementEvents?.wake(id);nativeResponses(this.app).localCompleted(id,path);void deviceState(`local-final:${this.deviceId}:${this.settings.vaultId}:${id}`,null).catch(()=>{});this.inlineChat?.flushAvailable();},
       localConnection:(id,issue)=>nativeResponses(this.app).connection(id,issue),
-      localQuestions:update=>{if(update.questionActivities)this.questions?.observe(update.request.threadEnvironmentId,update.request.threadId,update.questionActivities,update.sequence);},
-      localFinalBody:async update=>rewriteReplyReferences(update.body,async reference=>{try{return await resolveReplyReference(this.app,reference,update.request,await this.inlineThreadAccess(update.request.threadEnvironmentId));}catch{return undefined;}}),
-      connectionTimeout:(_target,error)=>this.recordSendFailure(undefined,error,'connection-timeout',Date.now()-error.elapsedMs),
-      completionActor:this.deviceId,
+      localFinalBody:async update=>{for(const reference of replyReferences(update.body))try{await this.codebase?.reply(reference,update.request,await this.inlineThreadAccess(update.request.threadEnvironmentId));}catch{/* An unavailable reference keeps its original link. */}return update.body;},
       completionFailed:error=>new Notice(`T3 Code: ${message(error)}`,10000),
       loadStops:()=>{const value:unknown=this.app.loadLocalStorage(`t3-stopped-responses:${this.settings.vaultId}`);return Array.isArray(value)?value.filter((id:unknown):id is string=>typeof id==='string'):[];},
       saveStops:ids=>this.app.saveLocalStorage(`t3-stopped-responses:${this.settings.vaultId}`,ids),
-      receiveCoordinated:(record,proof)=>{this.codebase?.observeSource(record.request,record.state?.notePath??record.request.notePath);return nativeResponses(this.app).receive(record,proof);},
+      receiveCoordinated:record=>{this.codebase?.observeSource(record.request,record.state?.notePath??record.request.notePath);return nativeResponses(this.app).receive(record);},
       receiveDirect:update=>{this.inlineChat?.observeLocal(update);this.codebase?.observeSource(update.request);if(update.questionActivities)this.questions?.observe(update.request.threadEnvironmentId,update.request.threadId,update.questionActivities,update.sequence);return nativeResponses(this.app).stream(update);},
-      receiveThreadTitle:(id,title)=>nativeResponses(this.app).title(id,title),
-      readSaved:async path=>{const file=this.app.vault.getFileByPath(path);return file?this.app.vault.read(file):undefined;},
-      access:(environmentId,reason)=>this.inlineThreadAccess(environmentId,reason==='auth-rejected'),
-      resolveReplyReference:(reference,request,access)=>resolveReplyReference(this.app,reference,request,access)
+      access:environmentId=>this.inlineThreadAccess(environmentId)
     });
     this.addCommand({id:'stop-all-responses',name:'Stop all T3 responses in current note',editorCheckCallback:(checking,editor,view)=>{
       const file=view.file;if(this.stopped||!file||file.extension.toLowerCase()!=='md')return false;
@@ -664,11 +613,11 @@ export default class SendToT3 extends Plugin {
       return true;
     }});
     this.app.workspace.onLayoutReady(()=>{
-      const refresh=()=>{void this.refreshNoteCommandHost().then(()=>this.startThreadDisplays()).catch(error=>logFailure('commands.start',error));};
-      refresh();void this.startThreadDisplays().catch(error=>logFailure('reply.follow.start',error));this.registerInlineInterval(refresh,5000);this.registerInlineInterval(()=>{void this.tickCommandHosts();},1000);
+      const refresh=()=>{void this.refreshNoteCommandHost().then(()=>this.startThreadDisplays()).catch(()=>{});};
+      refresh();void this.startThreadDisplays().catch(()=>{});this.registerInlineInterval(refresh,5000);this.registerInlineInterval(()=>this.tickCommandHosts(),1000);
     });
     this.addCommand({id:'send-note-to-multiple-notes',name:'Send note with streaming destinations…',checkCallback:checking=>{
-      const file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file;if(!file||this.busy||threadNoteMode(this.settings.threadNoteMode)==='one-to-one')return false;
+      const file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file;if(!file||this.busy||this.settings.threadNoteMode==='one-to-one')return false;
       if(!checking)new StreamDestinationsModal(this.app,file.path,command=>this.executeNoteCommand(command)).open();return true;
     }});
     this.addCommand({id:'import-t3-run',name:'Import T3 run into this note…',checkCallback:checking=>{
@@ -677,34 +626,30 @@ export default class SendToT3 extends Plugin {
     }});
     this.addCommand({id:'catch-up-on-responses',name:'Catch up on responses',checkCallback:checking=>{
       const view=this.app.workspace.getActiveViewOfType(MarkdownView),file=view?.file;
-      if(this.stopped||this.busy||!file||file.extension.toLowerCase()!=='md'||!this.noteCatchUpThreads(file.path,view.editor?.getValue()).length)return false;
-      if(!checking)this.openResponseCatchUp(file,view.editor?.getValue());return true;
+      if(this.stopped||this.busy||!file||file.extension.toLowerCase()!=='md'||!this.noteCatchUpThreads(file.path,view.editor.getValue()).length)return false;
+      if(!checking)this.openResponseCatchUp(file,view.editor.getValue());return true;
     }});
     this.addCommand({id:'manage-note-t3-streams',name:'Manage T3 streams in this note…',checkCallback:checking=>{
       const file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file;if(this.stopped||this.busy||!file||file.extension.toLowerCase()!=='md')return false;
       if(!checking)void this.openImportStreams(file).catch(error=>new Notice(`T3 streams: ${message(error)}`,10000));return true;
     }});
-    const shineDocuments=new Map<Document,()=>void>(),indicatorRoots=new Set<HTMLElement>(document.body?[document.body]:[]);
-    const watchShine=(root:Document)=>{if(root.body&&!shineDocuments.has(root)){indicatorRoots.add(root.body);shineDocuments.set(root,installActivityShine(root));}};
-    if(typeof Reflect.get(document,'querySelectorAll')==='function')this.register(watchWorkspaceDocuments(this.app,root=>{
-      const presentation=installResponsePresentation(root,setIcon);watchShine(root);
+    const indicatorRoots=new Set<HTMLElement>();
+    this.register(watchWorkspaceDocuments(this.app,root=>{
+      const presentation=installResponsePresentation(root,setIcon),shine=installActivityShine(root);indicatorRoots.add(root.body);
       const subagentLinks=installSubagentLinks(root,async reference=>{if(!this.sidebarThreads)throw Error('The subagent sidebar is unavailable.');await this.sidebarThreads.openSubagent(reference);},error=>new Notice(message(error),10000));
       const controls=installStreamBlockControls(this.app,root,setIcon,error=>new Notice(`T3: ${message(error)}`,10000),()=>this.openSettings(),async(id,view)=>{
         if(this.stopped||!view.file||this.deviceInline?.responseStatus(id)?.runTerminal)return;
-        const hosted=this.deviceInline?.stoppableResponses(view.file.path).find(response=>response.id===id);
-        await this.inlineChat!.stopAt(id,view.editor,view,hosted?.hostTarget);
+        await this.inlineChat!.stopAt(id,view.editor,view);
       });
       this.folderIndicators?.refresh();
-      return ()=>{subagentLinks();controls();presentation();shineDocuments.get(root)?.();shineDocuments.delete(root);indicatorRoots.delete(root.body);this.folderIndicators?.refresh();};
+      return ()=>{subagentLinks();controls();presentation();shine();indicatorRoots.delete(root.body);this.folderIndicators?.refresh();};
     }));
-    this.register(()=>{for(const dispose of shineDocuments.values())dispose();shineDocuments.clear();});
     const questionStorage=`${this.localKey}-questions-${this.settings.vaultId}`;
     const questionResumeWarnings=new Set<string>();
-    this.questions=new QuestionController(environmentId=>this.inlineThreadAccess(environmentId),{load:()=>{const saved:unknown=this.app.loadLocalStorage(questionStorage);return loadQuestionRecords(saved);},save:records=>this.app.saveLocalStorage(questionStorage,records)},randomId,()=>new Date().toISOString(),(target,follow)=>continueQuestionAnswer(target,follow,{
-      ...deviceNoteIO(this.app),vaultId:this.settings.vaultId,owner:this.inlineActor,
+    this.questions=new QuestionController(environmentId=>this.inlineThreadAccess(environmentId),{load:()=>loadQuestionRecords(this.app.loadLocalStorage(questionStorage)),save:records=>this.app.saveLocalStorage(questionStorage,records)},randomId,()=>new Date().toISOString(),(target,follow)=>continueQuestionAnswer(target,follow,{
+      ...deviceNoteIO(this.app),
       access:environmentId=>this.inlineThreadAccess(environmentId),bindings:()=>responseBindingRequests(this.settings.responseBindings??{}),
-      notePaths:()=>[...this.questionPaths,...this.app.workspace.getLeavesOfType('markdown').map(leaf=>(leaf.view as MarkdownView).file?.path).filter((path):path is string=>!!path)],
-      host:()=>this.inlineHostTarget(),policy:()=>resolveJobOptions(this.settings.inlineStreaming).inline,
+      notePaths:()=>this.promptNotePaths(),
       savedBodies:async request=>{const data=this.smartData(),bodies:string[]=[];for(const [id,record] of Object.entries(data.responses))if(id.startsWith(request.id+':')&&data.notes[record.noteId]?.path===request.notePath&&data.bodies[record.body])bodies.push(await unpackText(data.bodies[record.body]));return bodies;},
       followed:(request,requestId)=>!!this.deviceInline?.localResponse(request.id)?.record.state?.questionFollows?.some(item=>item.requestId===requestId&&item.replyTurnId),
       ownsQuestion:(request,requestId,turnId)=>!!this.deviceInline?.localResponse(request.id)?.record.state?.questionFollows?.some(item=>item.requestId===requestId&&item.turnId===turnId),
@@ -712,14 +657,14 @@ export default class SendToT3 extends Plugin {
       register:async request=>{if(!this.deviceInline||this.stopped)throw Error('Question streaming is unavailable.');await this.deviceInline.register(request);},allowed:()=>!this.stopped,
     }));
     const approvalStorage=`${this.localKey}-approvals-${this.settings.vaultId}`;
-    this.approvals=new ApprovalController(environmentId=>this.inlineThreadAccess(environmentId),{load:()=>{const saved:unknown=this.app.loadLocalStorage(approvalStorage);return loadApprovalRecords(saved);},save:records=>this.app.saveLocalStorage(approvalStorage,records)},randomId);
+    this.approvals=new ApprovalController(environmentId=>this.inlineThreadAccess(environmentId),{load:()=>loadApprovalRecords(this.app.loadLocalStorage(approvalStorage)),save:records=>this.app.saveLocalStorage(approvalStorage,records)},randomId);
     const questionPaths:unknown=this.app.loadLocalStorage(`${questionStorage}-paths`);if(Array.isArray(questionPaths))for(const path of questionPaths)if(typeof path==='string'){this.questionPaths.add(path);this.changedPromptNotes.add(path);}
     let dismissalRevision=this.questions.dismissalRevision;
     this.questions.subscribe(()=>{if(dismissalRevision===this.questions!.dismissalRevision)return;dismissalRevision=this.questions!.dismissalRevision;void this.cleanDismissedQuestions();});
-    if(typeof MutationObserver!=='undefined')this.register(watchWorkspaceDocuments(this.app,root=>installQuestionLinks(root,this.questions!,(target,button)=>{const view=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.containerEl.contains(button));this.openQuestion(target,view?.file?.path);})));
-    if(typeof window!=='undefined'&&typeof window.addEventListener==='function')this.registerDomEvent(window,'pagehide',()=>{try{this.questions?.flushDrafts();}catch(error){logFailure('question.draft.flush',error);}});
-    if(typeof this.registerEditorExtension==='function'){this.registerEditorExtension(hiddenInlineMarkerExtension());this.registerEditorExtension(questionEditorExtension(this.questions,(target,path)=>this.openQuestion(target,path)));this.registerEditorExtension(approvalEditorExtension(this.approvals));}
-    if(typeof this.registerMarkdownPostProcessor==='function')this.registerMarkdownPostProcessor((element,ctx)=>{
+    this.register(watchWorkspaceDocuments(this.app,root=>installQuestionLinks(root,this.questions!,(target,button)=>{const view=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.containerEl.contains(button));this.openQuestion(target,view?.file?.path);})));
+    this.registerDomEvent(window,'pagehide',()=>{try{this.questions?.flushDrafts();}catch{/* The page can close without this save. */}});
+    this.registerEditorExtension(hiddenInlineMarkerExtension());this.registerEditorExtension(questionEditorExtension(this.questions,(target,path)=>this.openQuestion(target,path)));this.registerEditorExtension(approvalEditorExtension(this.approvals));
+    this.registerMarkdownPostProcessor((element,ctx)=>{
       hideResponseContainerBoundaries(element,ctx);
       for(const link of Array.from(element.querySelectorAll<HTMLAnchorElement>('a[href^="t3-question:"]'))){
         const target=parseQuestionToken((link.getAttribute('href')??'').slice('t3-question:'.length));if(!target)continue;
@@ -736,7 +681,7 @@ export default class SendToT3 extends Plugin {
       }
     });
     this.addCommand({id:'answer-t3-question',name:'Answer T3 question…',checkCallback:checking=>{
-      const view=this.app.workspace.getActiveViewOfType(MarkdownView);const targets=view?questionTargets(view.editor?.getValue()??'').filter(target=>!this.questions!.isDismissed(target)&&this.questions!.view(target).status!=='resolved'):[];
+      const view=this.app.workspace.getActiveViewOfType(MarkdownView);const targets=view?questionTargets(view.editor.getValue()).filter(target=>!this.questions!.isDismissed(target)&&this.questions!.view(target).status!=='resolved'):[];
       if(!targets.length)return false;if(!checking)this.openQuestion(targets[0]);return true;
     }});
     this.registerEvent(this.app.workspace.on('layout-change',()=>this.trackPromptViews()));
@@ -755,27 +700,19 @@ export default class SendToT3 extends Plugin {
     });
     this.sharedBaseline=JSON.stringify(this.sharedSnapshot());
     for(const request of [...this.settings.pending])await this.failRequest(request,Error('The previous send ended without a local confirmation.'),'startup-recovery',Date.now(),!request.cleanupOnly&&(Boolean(request.directPlan)||retiredConnection(request.connection)));
-    const migrateConnection=(c:Connection):Connection=>{if(c.transport==='direct')return c;const paired=this.settings.paired.find(value=>value.environmentId===c.environmentId);return paired?{executable:'',host:'direct',transport:'direct',url:paired.url,connectionId:paired.id,environmentId:paired.environmentId}:c;};
-    for(const request of this.settings.pending)request.connection=migrateConnection(request.connection);
-    for(const job of this.settings.completionJobs){job.connection=migrateConnection(job.connection);if(retiredConnection(job.connection)&&job.status==='watching'){job.status='kept';job.detail='Kept note: the companion mode was removed. Check the original thread in T3.';}}
-    this.settings.settlementJobs=this.settings.settlementJobs.filter(job=>job&&typeof job.requestId==='string'&&typeof job.messageId==='string'&&typeof job.threadId==='string'&&typeof job.projectId==='string'&&job.connection&&!retiredConnection(job.connection)).map(job=>({...job,connection:migrateConnection(job.connection)}));
-    this.threadVisibility=new ThreadVisibility({load:()=>{const value:unknown=this.app.loadLocalStorage(`t3-thread-tags:${this.deviceId}:${this.settings.vaultId}`);return value;},save:jobs=>this.app.saveLocalStorage(`t3-thread-tags:${this.deviceId}:${this.settings.vaultId}`,jobs)});
+    this.settings.settlementJobs=this.settings.settlementJobs.filter(job=>job&&typeof job.requestId==='string'&&typeof job.messageId==='string'&&typeof job.threadId==='string'&&typeof job.projectId==='string'&&job.connection&&!retiredConnection(job.connection));
+    this.threadVisibility=new ThreadVisibility({load:()=>this.app.loadLocalStorage(`t3-thread-tags:${this.deviceId}:${this.settings.vaultId}`) as unknown,save:jobs=>this.app.saveLocalStorage(`t3-thread-tags:${this.deviceId}:${this.settings.vaultId}`,jobs)});
     await this.initializeProjectCatalog();
-    configureBridge({beforeThreadCreate:request=>{const plan=request.directPlan;if(request.hideObsidianThread&&plan?.create)this.threadVisibility?.queue({id:commandId(request.id,'thread-tag'),threadId:plan.create.threadId,projectId:plan.create.projectId,environmentId:plan.environmentId});},mobile:Platform.isMobile,access:environmentId=>this.inlineThreadAccess(environmentId),pairedSession:id=>this.sessionFor(id),saveRequest:async request=>{if(!this.settings.pending.includes(request))throw Error('Saved request is missing. Nothing was sent.');this.persistAgentCommand(request);await this.save();}});
-    // Migrate unfinished desktop requests once, but do not rewrite the shared
-    // settings file merely because this device started. Credentials and jobs
-    // are device-local.
+    configureBridge({beforeThreadCreate:request=>{const plan=request.directPlan;if(request.hideObsidianThread&&plan?.create)this.threadVisibility?.queue({id:commandId(request.id,'thread-tag'),threadId:plan.create.threadId,projectId:plan.create.projectId,environmentId:plan.environmentId});},access:environmentId=>this.inlineThreadAccess(environmentId),pairedSession:id=>this.sessionFor(id),saveRequest:async request=>{if(!this.settings.pending.includes(request))throw Error('Saved request is missing. Nothing was sent.');this.persistAgentCommand(request);await this.save();}});
+    // Credentials and jobs are device-local: a start alone does not rewrite the shared settings file.
     await this.saveDeviceState();
-    // A new vault must publish its stable identity before another device can
-    // verify the same vault root. This is a one-time migration, not an
-    // unconditional startup snapshot write, and uses the conflict-safe path.
-    if(typeof data?.vaultId!=='string'||!data.vaultId)await this.save(true);
-    else if(migratedNoteThreads||restoreNoteInbox||restoreFolderLinks||restoreResponseBindings||restoreSmartSend)await this.save(true);
+    // A new vault must publish its identity before another device can verify the same vault root.
+    if(typeof data?.vaultId!=='string'||!data.vaultId||restoreNoteInbox||restoreFolderLinks||restoreResponseBindings||restoreSmartSend)await this.save(true);
     await this.publishVaultIdentity();
     this.settingsTab=new T3Settings(this.app,this);this.addSettingTab(this.settingsTab);
     this.app.workspace.onLayoutReady(()=>{
       if(this.stopped)return;
-      if(Platform.isMobile&&typeof document!=='undefined'&&typeof this.registerDomEvent==='function'){
+      if(Platform.isMobile){
         const remember=(event:Event)=>{const target=event.target,title=target instanceof Element?target.closest('.nav-folder-title[data-path]'):null,path=title?.getAttribute('data-path');this.recentFolderGesture=path?{path,at:Date.now()}:undefined;};
         this.registerDomEvent(document,'pointerdown',remember,true);
         this.registerDomEvent(document,'touchstart',remember,true);
@@ -788,63 +725,58 @@ export default class SendToT3 extends Plugin {
       this.noteInboxView.refresh();
       this.paletteChat=installPaletteChat(this.app,(prompt,selection,showSelector,source)=>this.openPaletteAction(prompt,selection,showSelector,source),{pluginId:this.manifest.id,onError:error=>new Notice(`T3 Code: ${message(error)}`,10000),getDraft:()=>this.localDraft(),saveDraft:draft=>this.app.saveLocalStorage(this.chatDraftKey,draft),captureSource:()=>this.capturePaletteSource()});
       this.registerInterval(window.setInterval(()=>this.paletteChat?.reconcile(),2000));
-      if(typeof document!=='undefined'&&document.body&&typeof MutationObserver!=='undefined'){
-        this.folderIndicators=installFolderIndicators(()=>indicatorRoots,()=>this.settings.folderLinks,()=>{
-          const responses=this.deviceInline?.explorerResponses()??[],known=new Set(responses.map(r=>r.id));
-          const all=[...responses,...(this.inlineChat?.explorerResponses()??[]).filter(r=>!known.has(r.id))];
-          const exists=(path:string)=>this.app.vault.getAbstractFileByPath(path) instanceof TFile;
-          this.completionGlow?.observe(all,responseBindingRequests(this.settings.responseBindings??{}));
-          const view=this.app.workspace.getActiveViewOfType(MarkdownView),doc=view?.containerEl.ownerDocument;
-          this.completionGlow?.poll(view?.file?.path,()=>!!doc&&doc.visibilityState==='visible'&&doc.hasFocus()&&!!view?.containerEl.getClientRects().length&&!doc.querySelector('.modal-container'));
-          const notes=noteIndicators(all,exists);
-          return this.completionGlow?.project(notes,exists)??notes;
-        },title=>{
-          const plugin=(this.app as App&{plugins?:{plugins?:Record<string,{settings?:FolderNotesSettings}>}}).plugins?.plugins?.['folder-notes'];
-          if(!plugin||!title.classList.contains('has-folder-note'))return;
-          return folderNotePath(title.getAttribute('data-path')??'',plugin.settings,path=>this.app.vault.getAbstractFileByPath(path) instanceof TFile);
-        },notes=>{
-          this.inboxIndicators=notes;this.noteInboxView?.refresh();
-          const tabs:Parameters<typeof decorateActivityTabs>[0]=[];
-          this.app.workspace.iterateAllLeaves(leaf=>{
-            const header=(leaf as typeof leaf&{tabHeaderEl?:HTMLElement}).tabHeaderEl;
-            if(header)watchShine(header.ownerDocument);
-            tabs.push({path:activityLeafPath(leaf as typeof leaf&ActivityLeaf),title:header?.querySelector<HTMLElement>('.workspace-tab-header-inner-title')??null});
-          });
-          decorateActivityTabs(tabs,notes);
-          const mobile=(this.app as App&{plugins?:{plugins?:Record<string,{
-            tabs?:()=>ActivityLeaf[];
-            activeTab?:(tabs:ActivityLeaf[])=>ActivityLeaf|null;
-            settings?:{wrap?:boolean};
-          }>}}).plugins?.plugins?.['mobile-tab-bar'];
-          const mobileTabs=mobile?.tabs?.()??[];
-          for(const root of indicatorRoots)decorateMobileActivityTabs(root,mobileTabs.map(activityLeafPath),mobileTabs.indexOf(mobile?.activeTab?.(mobileTabs) as typeof mobileTabs[number]),!!mobile?.settings?.wrap,notes);
+      this.folderIndicators=installFolderIndicators(()=>indicatorRoots,()=>this.settings.folderLinks,()=>{
+        const all=this.explorerResponses();
+        const exists=(path:string)=>this.app.vault.getAbstractFileByPath(path) instanceof TFile;
+        this.completionGlow?.observe(all,responseBindingRequests(this.settings.responseBindings??{}));
+        const view=this.app.workspace.getActiveViewOfType(MarkdownView),doc=view?.containerEl.ownerDocument;
+        this.completionGlow?.poll(view?.file?.path,()=>!!doc&&doc.visibilityState==='visible'&&doc.hasFocus()&&!!view?.containerEl.getClientRects().length&&!doc.querySelector('.modal-container'));
+        const notes=noteIndicators(all,exists);
+        return this.completionGlow?.project(notes,exists)??notes;
+      },title=>{
+        const plugin=(this.app as App&{plugins?:{plugins?:Record<string,{settings?:FolderNotesSettings}>}}).plugins?.plugins?.['folder-notes'];
+        if(!plugin||!title.classList.contains('has-folder-note'))return;
+        return folderNotePath(title.getAttribute('data-path')??'',plugin.settings,path=>this.app.vault.getAbstractFileByPath(path) instanceof TFile);
+      },notes=>{
+        this.inboxIndicators=notes;this.noteInboxView?.refresh();
+        const tabs:Parameters<typeof decorateActivityTabs>[0]=[];
+        this.app.workspace.iterateAllLeaves(leaf=>{
+          const header=(leaf as typeof leaf&{tabHeaderEl?:HTMLElement}).tabHeaderEl;
+          tabs.push({path:activityLeafPath(leaf as typeof leaf&ActivityLeaf),title:header?.querySelector<HTMLElement>('.workspace-tab-header-inner-title')??null});
         });
-        // Explorer, tab and focus changes redraw through their events. The
-        // interval only detects response state changes and acknowledgements.
-        this.registerInterval(window.setInterval(()=>{if(!this.folderIndicators?.poll())this.noteInboxView?.refresh();},1000));
-        this.registerEvent(this.app.workspace.on('layout-change',()=>this.folderIndicators?.refresh()));
-        this.registerEvent(this.app.workspace.on('file-open',()=>this.folderIndicators?.refresh()));
-        this.registerEvent(this.app.workspace.on('active-leaf-change',()=>this.folderIndicators?.refresh()));
-        this.registerDomEvent(document,'visibilitychange',()=>{this.completionGlow?.view(undefined);this.folderIndicators?.refresh();});
-        this.registerDomEvent(window,'blur',()=>this.completionGlow?.view(undefined));
-        this.registerDomEvent(window,'focus',()=>{this.folderIndicators?.refresh();void this.completionGlow?.refresh(true);});
-      }
+        decorateActivityTabs(tabs,notes);
+        const mobile=(this.app as App&{plugins?:{plugins?:Record<string,{
+          tabs?:()=>ActivityLeaf[];
+          activeTab?:(tabs:ActivityLeaf[])=>ActivityLeaf|null;
+          settings?:{wrap?:boolean};
+        }>}}).plugins?.plugins?.['mobile-tab-bar'];
+        const mobileTabs=mobile?.tabs?.()??[];
+        for(const root of indicatorRoots)decorateMobileActivityTabs(root,mobileTabs.map(activityLeafPath),mobileTabs.indexOf(mobile?.activeTab?.(mobileTabs) as typeof mobileTabs[number]),!!mobile?.settings?.wrap,notes);
+      });
+      // Explorer, tab and focus changes redraw through their events. The
+      // interval only detects response state changes and acknowledgements.
+      this.registerInterval(window.setInterval(()=>{if(!this.folderIndicators?.poll())this.noteInboxView?.refresh();},1000));
+      this.registerEvent(this.app.workspace.on('layout-change',()=>this.folderIndicators?.refresh()));
+      this.registerEvent(this.app.workspace.on('file-open',()=>this.folderIndicators?.refresh()));
+      this.registerEvent(this.app.workspace.on('active-leaf-change',()=>this.folderIndicators?.refresh()));
+      this.registerDomEvent(document,'visibilitychange',()=>{this.completionGlow?.view(undefined);this.folderIndicators?.refresh();});
+      this.registerDomEvent(window,'blur',()=>this.completionGlow?.view(undefined));
+      this.registerDomEvent(window,'focus',()=>{this.folderIndicators?.refresh();void this.completionGlow?.refresh(true);});
       this.registerInterval(window.setInterval(()=>void this.checkExternalSettings().catch(error=>new Notice(`T3 settings: ${message(error)}`,12000)),5000));
     });
     this.app.workspace.onLayoutReady(()=>{
       if(this.stopped)return;
       this.refreshProjectsInBackground(true);
-      this.settlementEvents=new ThreadSettlementEvents(async job=>this.inlineThreadAccess(job.connection.environmentId??await this.localInlineEnvironment()),job=>this.monitorSettlement(job),()=>this.stopped||this.busy,error=>logFailure('thread.settlement.failed',error));
+      this.settlementEvents=new ThreadSettlementEvents(async job=>this.inlineThreadAccess(job.connection.environmentId??await this.localInlineEnvironment()),job=>this.monitorSettlement(job),()=>this.stopped||this.busy);
       this.syncSettlementEvents();void this.syncThreadVisibility(true);
-      const recover=()=>{if(!this.stopped){this.prepareConnectionRenewal();this.settlementEvents?.reconnect();void this.syncThreadVisibility(true);}};
-      if(typeof document.addEventListener==='function')this.registerDomEvent(document,'visibilitychange',()=>{if(!document.hidden)recover();});
-      if(typeof window.addEventListener==='function'){this.registerDomEvent(window,'focus',recover);this.registerDomEvent(window,'online',recover);}
+      const recover=()=>{if(!this.stopped){this.commandRetries.clear();this.prepareConnectionRenewal();this.settlementEvents?.reconnect();void this.syncThreadVisibility(true);}};
+      onReturn(recover);
     });
     this.app.workspace.onLayoutReady(()=>{
       this.registerInterval(window.setInterval(()=>this.refreshProjectsInBackground(),15_000));
-      if(typeof document.addEventListener==='function')this.registerDomEvent(document,'visibilitychange',()=>{if(!document.hidden)this.refreshProjectsInBackground();});
-      if(typeof window.addEventListener==='function'){this.registerDomEvent(window,'focus',()=>this.refreshProjectsInBackground());this.registerDomEvent(window,'online',()=>this.refreshProjectsInBackground(true));}
-      this.inlineChat?.resume();
+      this.registerDomEvent(document,'visibilitychange',()=>{if(!document.hidden)this.refreshProjectsInBackground();});
+      this.registerDomEvent(window,'focus',()=>this.refreshProjectsInBackground());this.registerDomEvent(window,'online',()=>this.refreshProjectsInBackground(true));
+      this.inlineChat?.flushAvailable();
     });
     this.app.workspace.onLayoutReady(()=>{
       let nextNativeRefresh=0,queued=false;
@@ -873,8 +805,7 @@ export default class SendToT3 extends Plugin {
         const now=performance.now();if(now-lastResume<250)return;lastResume=now;
         refreshNative();this.deviceInline?.foreground();
       };
-      if(typeof document.addEventListener==='function')this.registerDomEvent(document,'visibilitychange',()=>{if(!document.hidden)resume();});
-      if(typeof window.addEventListener==='function'){this.registerDomEvent(window,'focus',resume);this.registerDomEvent(window,'online',resume);}
+      onReturn(resume);
       const tick=()=>{
         const now=Date.now();if(now-lastTick>2000)resume();lastTick=now;
         if(performance.now()>=nextNativeRefresh)refreshNative();this.deviceInline?.tick();
@@ -883,38 +814,36 @@ export default class SendToT3 extends Plugin {
     });
     this.registerEvent(this.app.workspace.on('file-open',()=>{this.prepareConnectionRenewal();this.inlineChat?.flushAvailable();}));
     this.registerEvent(this.app.workspace.on('layout-change',()=>this.inlineChat?.flushAvailable()));
-    this.app.workspace.onLayoutReady(()=>{if(!this.stopped&&this.app.workspace.containerEl)this.startPluginUpdates();});
-    if(typeof this.app.vault?.on==='function'){
-      const changed=(file:TAbstractFile)=>{this.deviceInline?.changed(file.path);void nativeResponses(this.app).changed(file.path).catch(error=>logFailure('note.projection.file-update',error,{notePath:file.path}));};
-      this.registerEvent(this.app.vault.on('create',changed));this.registerEvent(this.app.vault.on('modify',changed));
-      this.registerEvent(this.app.vault.on('delete',file=>{this.completionGlow?.relocate(file.path);this.deviceInline?.deleted(file.path);nativeResponses(this.app).deleted(file.path);this.folderIndicators?.refresh();}));
-      this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>this.inlineChat?.renamed(oldPath,file.path)));
-      this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFolder)void this.renameLinkedFolder(oldPath,file.path).catch(error=>new Notice(`T3 folder links: ${message(error)}`,10000));}));
-      this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{this.completionGlow?.relocate(oldPath,file.path);nativeResponses(this.app).renamed(oldPath,file.path);this.deviceInline?.renamed(oldPath,file.path);}));
-      this.registerEvent(this.app.vault.on('delete',file=>{
-        this.inlineChat?.deleted(file.path);
-        this.questionPaths.delete(file.path);
-        this.changedPromptNotes.delete(file.path);
-        this.notePrompts.delete(file.path);
-      }));
-      const discoverPrompts=(file:TAbstractFile)=>{
-        if(file instanceof TFile&&file.extension==='md')this.changedPromptNotes.add(file.path);
-      };
-      this.registerEvent(this.app.vault.on('create',discoverPrompts));
-      this.registerEvent(this.app.vault.on('modify',discoverPrompts));
-      this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{
-        for(const path of new Set([...this.questionPaths,...this.changedPromptNotes])){
-          if(path!==oldPath&&!path.startsWith(oldPath+'/'))continue;
-          this.questionPaths.delete(path);
-          this.changedPromptNotes.delete(path);
-          this.notePrompts.delete(path);
-          this.changedPromptNotes.add(file.path+path.slice(oldPath.length));
-        }
-        discoverPrompts(file);
-      }));
-      this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{void this.relocateNoteThreads(oldPath,file.path,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
-      this.registerEvent(this.app.vault.on('delete',file=>{void this.relocateNoteThreads(file.path,undefined,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
-    }
+    this.app.workspace.onLayoutReady(()=>{if(!this.stopped)this.startPluginUpdates();});
+    const changed=(file:TAbstractFile)=>{this.deviceInline?.changed(file.path);};
+    this.registerEvent(this.app.vault.on('create',changed));this.registerEvent(this.app.vault.on('modify',changed));
+    this.registerEvent(this.app.vault.on('delete',file=>{this.completionGlow?.relocate(file.path);this.deviceInline?.deleted(file.path);nativeResponses(this.app).deleted(file.path);this.folderIndicators?.refresh();}));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>this.inlineChat?.renamed(oldPath,file.path)));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFolder)void this.renameLinkedFolder(oldPath,file.path).catch(error=>new Notice(`T3 folder links: ${message(error)}`,10000));}));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{this.completionGlow?.relocate(oldPath,file.path);nativeResponses(this.app).renamed(oldPath,file.path);this.deviceInline?.renamed(oldPath,file.path);}));
+    this.registerEvent(this.app.vault.on('delete',file=>{
+      this.inlineChat?.deleted(file.path);
+      this.questionPaths.delete(file.path);
+      this.changedPromptNotes.delete(file.path);
+      this.notePrompts.delete(file.path);
+    }));
+    const discoverPrompts=(file:TAbstractFile)=>{
+      if(file instanceof TFile&&file.extension==='md')this.changedPromptNotes.add(file.path);
+    };
+    this.registerEvent(this.app.vault.on('create',discoverPrompts));
+    this.registerEvent(this.app.vault.on('modify',discoverPrompts));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{
+      for(const path of new Set([...this.questionPaths,...this.changedPromptNotes])){
+        if(path!==oldPath&&!path.startsWith(oldPath+'/'))continue;
+        this.questionPaths.delete(path);
+        this.changedPromptNotes.delete(path);
+        this.notePrompts.delete(path);
+        this.changedPromptNotes.add(file.path+path.slice(oldPath.length));
+      }
+      discoverPrompts(file);
+    }));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{void this.relocateNoteThreads(oldPath,file.path,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
+    this.registerEvent(this.app.vault.on('delete',file=>{void this.relocateNoteThreads(file.path,undefined,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
     this.registerEvent(this.app.workspace.on('file-menu',(menu,file,source) => {
       if(file instanceof TFolder){
         const folder=this.folderForMenu(file);
@@ -924,7 +853,7 @@ export default class SendToT3 extends Plugin {
           const submenu=(item as MenuItem&{setSubmenu?:()=>Menu}).setSubmenu?.();
           if(!submenu){item.onClick(()=>new FolderLinkProjectModal(this.app,this,folder).open());return;}
           const projects=this.projects();
-          for(const project of projects)submenu.addItem(i=>i.setTitle(`Link to ${this.projectChoiceLabel(project)}`).onClick(()=>void this.linkFolder(folder,project,false)));
+          for(const project of projects)submenu.addItem(i=>i.setTitle(`Link to ${this.projectChoiceLabel(project)}`).onClick(()=>this.linkFolder(folder,project)));
           submenu.addSeparator();
           submenu.addItem(i=>i.setTitle('Create T3 project…').onClick(()=>void this.createFolderProject(folder)));
           submenu.addItem(i=>i.setTitle('Unlink').setIcon('unlink').setDisabled(!this.settings.folderLinks.some(link=>link.folderPath===folder.path)).onClick(async()=>{
@@ -971,7 +900,7 @@ export default class SendToT3 extends Plugin {
         if(failed){
           menu.addItem(item=>item.setTitle('Continue T3 response'+suffix).setIcon('rotate-cw').setDisabled(this.busy).onClick(()=>this.continueInline(id,file.path).catch(error=>new Notice(`T3: ${message(error)}`,10000))));
           menu.addItem(item=>item.setTitle('Attach latest T3 continuation'+suffix).setIcon('link').setDisabled(this.busy).onClick(()=>{void this.attachInline(id,file.path).catch(error=>new Notice(`T3: ${message(error)}`,10000));}));
-        }else {if(captured)menu.addItem(item=>item.setTitle('Ask T3 in this response'+suffix).setIcon('message-circle').onClick(event=>this.openEditorChat(selection,file,{editor,view,...captured,responseId:id},Boolean(event?.ctrlKey))));}
+        }else if(captured)menu.addItem(item=>item.setTitle('Ask T3 in this response'+suffix).setIcon('message-circle').onClick(()=>this.openAsk(file,selection,{editor,view,...captured,responseId:id})));
         menu.addItem(item=>item.setTitle('Stop T3 response'+suffix).setIcon('square').onClick(()=>{void this.inlineChat!.stopAt(id,editor,view).catch(error=>new Notice(`T3: ${message(error)}`,10000));}));
       }
       menu.addItem(item=>item.setTitle('Ask agent…').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(()=>this.openAsk(file,selection,{editor,view,...captured})));
@@ -996,6 +925,7 @@ export default class SendToT3 extends Plugin {
     if(!this.questions||this.questions.isDismissed(target))return;
     this.questionModal?.close();this.questionModal=new QuestionModal(this.app,this.questions,target,notePath);this.questionModal.open();
   }
+  private promptNotePaths(){return [...this.questionPaths,...this.app.workspace.getLeavesOfType('markdown').map(leaf=>(leaf.view as MarkdownView).file?.path).filter((path):path is string=>!!path)];}
   private cleaningDismissedQuestions=false;
   private dismissedCleanup=new Map<string,{hash:string;revision:number}>();
   private async cleanDismissedQuestions(changedPaths?:ReadonlySet<string>){
@@ -1006,12 +936,12 @@ export default class SendToT3 extends Plugin {
     }
     this.cleaningDismissedQuestions=true;
     try{
-      const paths=changedPaths??new Set([...this.questionPaths,...this.app.workspace.getLeavesOfType('markdown').map(leaf=>(leaf.view as MarkdownView).file?.path).filter((path):path is string=>!!path)]);
+      const paths=changedPaths??new Set(this.promptNotePaths());
       const io=deviceNoteIO(this.app);
       for(const path of paths)try{await io.updateNote(path,current=>{
         const previous=this.dismissedCleanup.get(path),revision=this.questions!.dismissalRevision;
         if(previous?.revision===revision&&previous.hash===contentHash(current))return current;
-        const next=removeDismissedQuestions(current,target=>this.questions!.isDismissed(target));
+        const next=removeQuestions(current,target=>this.questions!.isDismissed(target));
         this.dismissedCleanup.set(path,{hash:contentHash(next),revision});
         if(this.dismissedCleanup.size>32)this.dismissedCleanup.delete(this.dismissedCleanup.keys().next().value!);
         return next;
@@ -1061,8 +991,8 @@ export default class SendToT3 extends Plugin {
       this.questions.retryDismissals();
       await this.questions.recoverAnswerStreams();
       for(const [path,{questions:targets}] of notes){
-        const resolved=targets.filter(target=>this.questions!.view(target).status==='resolved'&&!this.questions!.isDismissed(target)&&!this.questions!.record(target).answerFollow);
-        if(resolved.length)await io.updateNote(path,current=>resolved.reduce((text,target)=>clearResolvedQuestion(text,target),current),()=>!this.stopped);
+        const resolved=new Set(targets.filter(target=>this.questions!.view(target).status==='resolved'&&!this.questions!.isDismissed(target)&&!this.questions!.record(target).answerFollow).map(questionKey));
+        if(resolved.size)await io.updateNote(path,current=>removeQuestions(current,target=>resolved.has(questionKey(target))),()=>!this.stopped);
       }
       for(const [path,{approvals:targets}] of notes){
         const resolved=targets.filter(target=>this.approvals!.view(target).status==='resolved');
@@ -1072,29 +1002,23 @@ export default class SendToT3 extends Plugin {
     }catch{/* Notes, authentication, and Sync are retried on the next refresh. */}finally{this.refreshingQuestions=false;}
   }
 
-  private async eventThread(target:EventTarget){
-    return (await this.eventThreadSnapshot(target)).thread;
-  }
-  private async eventThreadSnapshot(target:EventTarget){
+  private async eventThreadSnapshot(target:ThreadTarget){
     const access=await this.inlineThreadAccess(target.environmentId);
-    try{
-      const snapshot=await readInlineSnapshot(access,target.threadId,target.projectId,undefined,true),thread=snapshot.thread;
-      if(!thread||thread.id!==target.threadId||thread.projectId!==target.projectId||thread.deletedAt||thread.archivedAt)throw Error('The subscribing thread is unavailable in its original project.');
-      return snapshot;
-    }finally{await access.close?.();}
+    const snapshot=await readInlineSnapshot(access,target.threadId,target.projectId,undefined,true),thread=snapshot.thread;
+    if(thread.deletedAt||thread.archivedAt)throw Error('The subscribing thread is unavailable in its original project.');
+    return snapshot;
   }
 
-
-  private async displayResponseBindings(target:EventTarget){
+  private async displayResponseBindings(target:ThreadTarget){
     return responseBindingRequests(this.settings.responseBindings??{}).filter(request=>request.threadId===target.threadId&&request.projectId===target.projectId&&request.threadEnvironmentId===target.environmentId).map(request=>({
-      id:request.id,path:request.notePath,messageIds:[request.messageId,...(request.localMessageId?[request.localMessageId]:[]),...request.localSteering?.map(input=>input.messageId)??[]],
-      turnIds:[...(request.importTurn?[request.importTurn.turnId]:[]),...this.deviceInline?.cachedResponse(request.id)?.record.state?.turnIds??[]]
+      id:request.id,path:request.notePath,messageIds:requestMessageIds(request),
+      turnIds:[...(request.importTurn?[request.importTurn.turnId]:[]),...this.deviceInline?.localResponse(request.id)?.record.state?.turnIds??[]]
     }));
   }
 
   async executeAgentCommand(raw:unknown,route?:CommandRoute){
     const input=validateAgentCommand(raw);
-    if(isNoteEditCommand(input)){if(!route)throw Error('Use the authenticated T3 Connect edit route.');return this.checkedEdits().execute(input,route);}
+    if(isNoteEditCommand(input)){if(!route)throw Error('Use the authenticated T3 Connect edit route.');return this.checkedEdits().execute(input);}
     if(isNoteContextCommand(input)){
       const latest=await this.loadSettings();
       const root=(this.app.vault.adapter as {getFullPath?:(path:string)=>string}).getFullPath?.('');
@@ -1106,41 +1030,31 @@ export default class SendToT3 extends Plugin {
       const current=await deviceNoteIO(this.app).readNote(binding.notePath);if(current===undefined)throw Error('The response note is unavailable.');
       const frozen=this.deviceInline.frozenBody(binding.id)??nativeResponses(this.app).stoppedBody(binding.id)??(await nativeStoppedStore(this.deviceId,this.settings.vaultId).readAll([binding.id]))[0]?.body;
       if(input.kind==='response-recovery-info'){
-        const proposed=frozen??this.deviceInline.cachedResponse(binding.id)?.record.state?.body??'';
+        const proposed=frozen??this.deviceInline.localResponse(binding.id)?.record.state?.body??'';
         return {id:input.id,ok:true,recovery:{id:binding.id,notePath:binding.notePath,currentHash:contentHash(current),proofHash:contentHash(proposed),proposedHash:binding.localStage?.stagedHash??contentHash(proposed),proposedCharacters:proposed.length}};
       }
       const result=await this.deviceInline.retrySave(binding,input.hash!,frozen);
       return {id:input.id,ok:true,status:result.saved?'saved':'pending',...result};
     }
     if(isClientCommand(input)){
-      if(!this.clientMaintenance||this.stopped)throw Error('Client maintenance is unavailable.');
-      const result=await this.clientMaintenance.execute(input);
+      if(this.stopped)throw Error('Client maintenance is unavailable.');
+      const result={id:input.id,ok:true,client:this.clientMaintenance.client};
       if(input.kind==='diagnostic-settings'){
         const previous={...this.diagnosticLogging};
         for(const [category,enabled] of Object.entries(input.diagnosticPreferences??{}))this.setDiagnosticLogging(category as DiagnosticCategory,enabled);
         return {...result,diagnosticSettings:{previous,enabled:{...this.diagnosticLogging}},diagnosticLog:this.diagnosticArchive?.status()};
       }
       if(input.kind==='send-failure-log')return {...result,failureLog:this.diagnosticLog(input.since)};
-      return input.kind==='client-status'?{...result,diagnosticLog:this.diagnosticArchive?.status(),commandServer:{transport:'t3-connect',connected:this.commandHosts.size},codeRangeCache:markdownCodeCacheStatus(),responseHealth:this.deviceInline?.health(),syncEvidence:localSyncEvidence(this.app),legacyRepliesRetired:true}:result;
+      return {...result,diagnosticLog:this.diagnosticArchive?.status(),commandServer:{transport:'t3-connect',connected:this.commandHosts.size},responseHealth:this.deviceInline?.health(),syncEvidence:localSyncEvidence(this.app)};
     }
     if(isResponseCommand(input)){
-      const command=validateResponseCommand(input);
-      if(command.kind==='response-import-records'||command.kind==='response-import-info')return this.executeImportRead(command,await this.inlineHostTarget());
-      if(command.kind==='close-stream-block'){
-        const {removeStreamBlock}=await import('../responses/stream-block');
-        const io=deviceNoteIO(this.app),result=await io.updateNote(command.notePath,document=>removeStreamBlock(document,command.foldKey,command.hash).text,()=>!this.stopped);
-        return {id:command.id,ok:true,closed:result!==undefined};
-      }
-      const binding=responseBindingRequests(this.settings.responseBindings??{}).find(request=>request.id===command.bindingId);
+      const binding=responseBindingRequests(this.settings.responseBindings??{}).find(request=>request.id===input.bindingId);
       if(!binding)throw Error('This legacy reply was cancelled; it cannot resume.');
-      if(command.kind==='response-status')return {id:command.id,ok:true,status:this.deviceInline?.responseStatus(binding.id)};
-      if(command.kind==='resume-response'){await this.deviceInline!.register(binding);return {id:command.id,ok:true,resumed:true};}
-      if(command.kind==='remove-response'){await this.deviceInline!.stopResponse(binding.host,binding.id,'');return {id:command.id,ok:true,removed:true};}
-      if(command.kind==='resolve-response-location'){
-        const document=await deviceNoteIO(this.app).readNote(command.notePath!);if(document===undefined||contentHash(document)!==command.hash)throw Error('The reviewed note changed.');
-        await this.deviceInline!.register({...binding,notePath:command.notePath!});return {id:command.id,ok:true,notePath:command.notePath};
-      }
-      throw Error('Legacy reply maintenance was retired. Use the local reply or import the T3 run again.');
+      if(input.kind==='response-status')return {id:input.id,ok:true,status:this.deviceInline?.responseStatus(binding.id)};
+      if(input.kind==='resume-response'){await this.deviceInline!.register(binding);return {id:input.id,ok:true,resumed:true};}
+      if(input.kind==='remove-response'){await this.deviceInline!.stopResponse(binding.id,'');return {id:input.id,ok:true,removed:true};}
+      const document=await deviceNoteIO(this.app).readNote(input.notePath!);if(document===undefined||contentHash(document)!==input.hash)throw Error('The reviewed note changed.');
+      await this.deviceInline!.register({...binding,notePath:input.notePath!});return {id:input.id,ok:true,notePath:input.notePath};
     }
     if(isFolderCommand(input)){
       if(this.stopped||this.busy)throw Error('Obsidian is unavailable or sending another request.');
@@ -1149,14 +1063,13 @@ export default class SendToT3 extends Plugin {
         vaultId:this.settings.vaultId,links:()=>this.settings.folderLinks,
         validateFolder:path=>{this.commandFolder(path);},refresh:()=>this.checkExternalSettings(),
         resolve:command=>this.folderCommandProject(command),
-        read:id=>deviceState<import('../projects/folder-command').FolderCommandJournal>(`folder-command:${this.deviceId}:${this.settings.vaultId}:${id}`),
+        read:id=>deviceState<FolderCommandJournal>(`folder-command:${this.deviceId}:${this.settings.vaultId}:${id}`),
         write:async(id,journal)=>{await deviceState(`folder-command:${this.deviceId}:${this.settings.vaultId}:${id}`,journal);},
         save:async(link,project)=>{
-          const previous=project.connectionId?this.settings.directProjects:this.settings.projects;
-          if(project.connectionId)this.settings.directProjects=[...previous.filter(p=>projectKey(p)!==projectKey(project)),project];
-          else this.settings.projects=[...previous.filter(p=>p.id!==project.id),project];
-          try{await this.saveFolderLink(this.commandFolder(link.folderPath),project,link.self,link);}
-          catch(error){if(project.connectionId)this.settings.directProjects=previous;else this.settings.projects=previous;throw error;}
+          const previous=this.settings.directProjects;
+          this.settings.directProjects=[...previous.filter(p=>projectKey(p)!==projectKey(project)),project];
+          try{await this.saveFolderLink(this.commandFolder(link.folderPath),project,link);}
+          catch(error){this.settings.directProjects=previous;throw error;}
         },
         unlink:path=>this.unlinkFolder(path),
       });}finally{this.busy=false;}
@@ -1174,7 +1087,7 @@ export default class SendToT3 extends Plugin {
     const paired=this.settings.paired.find(connection=>connection.id===command.connectionId)??this.settings.paired.find(connection=>connection.environmentId===command.environmentId);
     if(!paired||paired.environmentId!==command.environmentId)throw Error('Pair the exact folder destination through T3 Connect.');
     const local=localRoute(paired);
-    const connection:Connection={transport:'direct',host:'direct',executable:'',url:paired.url,connectionId:paired.id,environmentId:paired.environmentId};
+    const connection=directConnection(paired);
     const reply=await runBridge(connection,['projects']);
     if(isRecord(reply)&&reply.cached)throw Error('The destination is offline. Linking requires verified live project metadata.');
     const project=parseProjects(reply).find(project=>project.id===command.projectId);
@@ -1187,19 +1100,18 @@ export default class SendToT3 extends Plugin {
         workspaceRoot=root;
       }else{
         const root=this.vaultConnection();
-        const rootEnvironment=root?.environmentId??this.settings.paired.find(c=>c.id===root?.connectionId)?.environmentId;
+        const rootEnvironment=root?.environmentId??this.pairedEnvironment(root?.connectionId);
         if(!root||rootEnvironment!==command.environmentId)throw Error('Self mode requires the selected machine to be the verified vault connection machine.');
         const remote=await connectVaultRemote(connection,await this.sessionFor(paired.id));
         try{
-          if(!await remote.matches(root.workspaceRoot,`${this.app.vault.configDir}/plugins/${this.manifest?.id||'send-to-t3-code'}/data.json`,this.settings.vaultId))throw Error('The destination vault no longer matches the requested vault.');
-          const separator=root.workspaceRoot.includes('\\')&&!root.workspaceRoot.includes('/')?'\\':'/';
-          workspaceRoot=command.folderPath==='/'?root.workspaceRoot:root.workspaceRoot.replace(/[\\/]+$/,'')+separator+command.folderPath.replace(/\//g,separator);
+          if(!await remote.matches(root.workspaceRoot,`${this.app.vault.configDir}/plugins/${this.manifest.id}/data.json`,this.settings.vaultId))throw Error('The destination vault no longer matches the requested vault.');
+          workspaceRoot=command.folderPath==='/'?root.workspaceRoot:joinWorkspacePath(root.workspaceRoot,command.folderPath);
           if(!sameWorkspacePath((await remote.browse(workspaceRoot)).parentPath,workspaceRoot))throw Error('The folder has not reached the vault connection machine. Let Sync finish before retrying.');
         }finally{remote.close();}
       }
       if(!sameWorkspacePath(project.workspaceRoot,workspaceRoot))throw Error('Self mode requires an existing project rooted at this exact vault folder. No project was created.');
     }
-    return {...project,...(paired?{connectionId:paired.id,connectionName:paired.name}:{})};
+    return {...project,connectionId:paired.id,connectionName:paired.name};
   }
   private folderForMenu(file:TFolder):TFolder{
     const gesture=this.recentFolderGesture;
@@ -1207,10 +1119,12 @@ export default class SendToT3 extends Plugin {
     const folder=this.app.vault.getAbstractFileByPath(gesture.path);
     return folder instanceof TFolder?folder:file;
   }
-  paletteChatStatus(){return this.paletteChat?.status??'unavailable';}
-  private inboxNotes(){
+  private explorerResponses(){
     const responses=this.deviceInline?.explorerResponses()??[],known=new Set(responses.map(response=>response.id));
-    return inboxNotes(responseBindingRequests(this.settings.responseBindings??{}),[...responses,...(this.inlineChat?.explorerResponses()??[]).filter(response=>!known.has(response.id))],this.inboxIndicators,this.settings.noteInbox??{},this.settings.vaultId,path=>this.app.vault.getAbstractFileByPath(path) instanceof TFile);
+    return [...responses,...(this.inlineChat?.explorerResponses()??[]).filter(response=>!known.has(response.id))];
+  }
+  private inboxNotes(){
+    return inboxNotes(responseBindingRequests(this.settings.responseBindings??{}),this.explorerResponses(),this.inboxIndicators,this.settings.noteInbox??{},this.settings.vaultId,path=>this.app.vault.getAbstractFileByPath(path) instanceof TFile);
   }
   private async changeInboxNote(note:InboxNote,action:InboxAction){
     const previous=this.inboxActions.get(note.path)??Promise.resolve();
@@ -1228,8 +1142,7 @@ export default class SendToT3 extends Plugin {
     };
     const wake=action.kind==='regular'&&before.section==='settled'||action.kind==='pin'&&action.value&&before.section==='settled';
     if(action.kind==='settled'||wake){
-      const responses=[...(this.deviceInline?.explorerResponses()??[]),...(this.inlineChat?.explorerResponses()??[])];
-      const targets=inboxThreadTargets(before,responseBindingRequests(this.settings.responseBindings??{}),responses);
+      const targets=inboxThreadTargets(before,responseBindingRequests(this.settings.responseBindings??{}),this.explorerResponses());
       await changeInboxThreads(targets,action.kind==='settled',environmentId=>this.inlineThreadAccess(environmentId),()=>{current();},randomId);
     }
     let data=this.settings.noteInbox??{};const latest=current();
@@ -1238,16 +1151,16 @@ export default class SendToT3 extends Plugin {
     await deviceState(`note-inbox:${this.deviceId}:${this.settings.vaultId}`,this.settings.noteInbox);
     await this.save();
   }
-  refreshFolderIndicators(){this.folderIndicators?.refresh();this.noteInboxView?.refresh();this.codebase?.reconcileLinks();}
+  refreshFolderIndicators(){this.folderIndicators?.refresh();this.noteInboxView?.refresh();this.codebase?.renderViews();}
   private async checkExternalSettings(){
     if(this.stopped||this.checkingExternalSettings)return;
     this.checkingExternalSettings=true;
     try{await this.saving.catch(()=>{});if(this.smartHistoryRevision>this.smartHistoryPublished)await this.save(true);const data=await this.loadSettings(),serialized=JSON.stringify(data);if(serialized!==this.lastDiskSnapshot)await this.onExternalSettingsChange();}
     finally{this.checkingExternalSettings=false;}
   }
-  async onExternalSettingsChange(loaded?:unknown){
+  async onExternalSettingsChange(){
     await this.saving.catch(()=>{});
-    const data=storedSettings(loaded??await this.loadSettings());if(this.stopped||!data)return;
+    const data=await this.loadSettings();if(this.stopped||!data)return;
     this.lastDiskSnapshot=JSON.stringify(data);
     const baseline=parseJson(this.sharedBaseline) as SharedSettings,remote=this.sharedData(data);
     const adopted=mergeSharedSettingsExcept(baseline,remote,this.sharedSnapshot(),['noteInbox','smartSend','responseBindings','folderLinks','folderLinkChanges','noteThreads','noteContexts','vaultHost']);
@@ -1266,7 +1179,7 @@ export default class SendToT3 extends Plugin {
     await deviceState(`response-bindings:${this.deviceId}:${this.settings.vaultId}`,this.responseBindingReplica);
     this.settings.threadNoteMode=threadNoteMode(adopted.threadNoteMode);
     const adopt=<K extends keyof SharedSettings>(key:K)=>{const target:SharedSettings=this.settings;target[key]=adopted[key];};
-    for(const key of ['smartSendEnabled','inlineStreaming','vaultHost','completion','threadTitleGeneration','replyFolders','codebase','projectCreationLocations'] as const)adopt(key);
+    for(const key of ['smartSendEnabled','inlineStreaming','vaultHost','threadTitleGeneration','codebase','projectCreationLocations'] as const)adopt(key);
     const diskLinks=loadFolderLinks(data),diskChanges=loadFolderLinkChanges(data.folderLinkChanges);
     this.folderLinkReplica=mergeFolderLinkChanges(this.folderLinkReplica,diskChanges);
     this.settings.folderLinkChanges=this.folderLinkReplica;
@@ -1286,7 +1199,7 @@ export default class SendToT3 extends Plugin {
     await this.publishVaultIdentity();
     this.settings.vaultLocations=adopted.vaultLocations;
     const connectionsChanged=JSON.stringify(adopted.paired)!==JSON.stringify(this.settings.paired);
-    if(connectionsChanged)this.settings.paired=adopted.paired.map((c:PairedConnection)=>this.settings.paired.find(existing=>JSON.stringify(existing)===JSON.stringify(c))??c);
+    if(connectionsChanged)this.settings.paired=adopted.paired.map(c=>this.settings.paired.find(existing=>JSON.stringify(existing)===JSON.stringify(c))??c);
     this.syncProjectSources();if(connectionsChanged){this.refreshProjectsInBackground(true);void this.syncThreadVisibility();}
     remote.folderLinks=this.settings.folderLinks;remote.folderLinkChanges=this.folderLinkReplica;
     this.sharedBaseline=JSON.stringify(remote);this.smartPreparationSettingsRevision++;
@@ -1294,20 +1207,18 @@ export default class SendToT3 extends Plugin {
     const mergedThreads=mergeNoteThreads(remoteThreads,this.settings.noteThreads);
     this.settings.noteThreads=mergedThreads;
     if(JSON.stringify(data.smartSend)!==JSON.stringify(this.smartReplica)||restoreNoteInbox||restoreFolderLinks||restoreResponseBindings||restoreNoteContexts||JSON.stringify(mergedThreads)!==JSON.stringify(remoteThreads))await this.save(restoreNoteInbox||restoreFolderLinks||restoreResponseBindings||restoreNoteContexts);
-    if(previousBindings!==JSON.stringify(this.responseBindingReplica))this.deviceInline?.localBindingsChanged();
+    if(previousBindings!==JSON.stringify(this.responseBindingReplica))this.deviceInline?.resume();
     if(previousSmartSend!==JSON.stringify(this.smartReplica))this.deviceInline?.savedResponsesChanged();
     this.refreshFolderIndicators();
   }
   private async publishVaultIdentity():Promise<void>{
-    const files=this.app.vault?.adapter;
-    if(!files||typeof files.exists!=='function'||typeof files.read!=='function'||typeof files.mkdir!=='function'||typeof files.write!=='function')return;
-    try{await ensureVaultIdentityRecord(files,this.app.vault.configDir,this.settings.vaultId);}
+    try{await ensureVaultIdentityRecord(this.app.vault.adapter,this.app.vault.configDir,this.settings.vaultId);}
     catch(error){new Notice(`Could not publish the T3 vault identity: ${message(error)}`,10000);}
   }
   openSettings(){
     const settings=(this.app as App & {setting?:{open():void;openTabById(id:string):void}}).setting;
     if(settings){
-      this.settingsTab?.showConnection();settings.open();settings.openTabById(this.manifest.id);
+      settings.open();settings.openTabById(this.manifest.id);
     }
     else new Notice('Open Settings → T3 Code to sign in.');
   }
@@ -1323,27 +1234,19 @@ export default class SendToT3 extends Plugin {
   private sidebarNoteSource():SidebarTarget|undefined {
     const file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file??this.app.workspace.getActiveFile();
     const source=file&&this.noteThread(file.path);if(!source)return;
-    const environmentId=source.environmentId??this.settings.paired.find(connection=>connection.id===source.connectionId)?.environmentId;
+    const environmentId=source.environmentId??this.pairedEnvironment(source.connectionId);
     if(!environmentId)return;
     return {kind:'thread',title:file.basename,threadId:source.threadId,projectId:source.projectId,environmentId};
   }
-  private chatNote():{path:string;absolutePath?:string}|undefined {
-    const file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file??this.app.workspace.getActiveFile();
-    if(!file||file.extension.toLowerCase()!=='md')return;
-    return this.noteContext(file);
-  }
   private localVaultPath(path=''){
     const adapter=this.app.vault.adapter;if(Platform.isMobile||!(adapter instanceof FileSystemAdapter))return;
-    const root=adapter.getBasePath(),separator=root.includes('\\')&&!root.includes('/')?'\\':'/';
-    return root.replace(/[\\/]+$/,'')+(path?separator+path.replace(/[\\/]+/g,separator):'');
-  }
-  private noteContext(file:TFile):{path:string;absolutePath?:string} {
-    const absolutePath=this.localVaultPath(file.path);return {path:file.path,...(absolutePath?{absolutePath}:{})};
+    const root=adapter.getBasePath();return path?joinWorkspacePath(root,path):root.replace(/[\\/]+$/,'');
   }
   private modeRelations(localEnvironment=this.eventLocalEnvironmentId){
-    return this.noteThreadRelations().map(entry=>({...entry,environmentId:entry.environmentId??(this.settings.paired??[]).find(connection=>connection.id===entry.connectionId)?.environmentId??(!entry.connectionId?localEnvironment:undefined)}));
+    return this.noteThreadRelations().map(entry=>({...entry,environmentId:entry.environmentId??this.pairedEnvironment(entry.connectionId)??(!entry.connectionId?localEnvironment:undefined)}));
   }
-  private noteThreadRelations(){return resolveNoteThreadPaths(this.settings.noteThreads,this.settings.smartSend?.notes??{}).filter(entry=>entry.noteId||!this.app?.vault?.getFileByPath||!!this.app.vault.getFileByPath(entry.notePath));}
+  private pairedEnvironment(id?:string){return this.settings.paired.find(connection=>connection.id===id)?.environmentId;}
+  private noteThreadRelations(){return resolveNoteThreadPaths(this.settings.noteThreads,this.settings.smartSend?.notes??{}).filter(entry=>entry.noteId||!!this.app.vault.getFileByPath(entry.notePath));}
   private async relocateNoteThreads(before:string,after?:string,folder=false){
     const affected=(path:string)=>path===before||folder&&path.startsWith(before+'/'),data=this.smartData();
     if(!this.settings.noteThreads.some(entry=>!entry.deletedAt&&affected(entry.notePath))&&!Object.values(data.notes).some(note=>!note.deleted&&affected(note.path))&&!responseBindingRequests(this.settings.responseBindings??{}).some(binding=>affected(binding.notePath)))return;
@@ -1353,14 +1256,14 @@ export default class SendToT3 extends Plugin {
     if(after!==undefined){for(const binding of responseBindingRequests(this.settings.responseBindings??{}))if(affected(binding.notePath))this.responseBindingReplica=updateResponseBindingData(this.responseBindingReplica,{...binding,notePath:after+binding.notePath.slice(before.length)},this.deviceId);this.settings.responseBindings=this.responseBindingReplica;}
     await this.save();
   }
-  private noteThread(path?:string){return path?lastUsedNoteThread(threadNoteMode(this.settings.threadNoteMode)==='one-to-one'?oneToOneNoteThreads(this.modeRelations()):this.noteThreadRelations(),path):undefined;}
+  private noteThread(path?:string){return path?lastUsedNoteThread(this.settings.threadNoteMode==='one-to-one'?oneToOneNoteThreads(this.modeRelations()):this.noteThreadRelations(),path):undefined;}
   private async assertNoteMode(notePath:string|undefined,target:ModeThread,destinations:string[]=[]){
-    if(threadNoteMode(this.settings.threadNoteMode)!=='one-to-one')return;
+    if(this.settings.threadNoteMode!=='one-to-one')return;
     if(!target.environmentId&&!target.connectionId)target={...target,environmentId:await this.localInlineEnvironment()};
-    assertThreadNoteMode('one-to-one',this.modeRelations(!target.connectionId?target.environmentId:undefined),notePath,target,destinations);
+    assertThreadNoteMode(this.modeRelations(!target.connectionId?target.environmentId:undefined),notePath,target,destinations);
   }
-  private async confirmModeRelation(target:EventTarget,paths:string[]){
-    if(threadNoteMode(this.settings.threadNoteMode)!=='one-to-one'||!paths.length)return;
+  private async confirmModeRelation(target:ThreadTarget,paths:string[]){
+    if(this.settings.threadNoteMode!=='one-to-one'||!paths.length)return;
     await this.assertNoteMode(undefined,target,paths);
     if(paths.every(path=>this.noteThread(path)))return;
     if(this.busy)throw Error('A send is in progress. Thread streaming will retry.');
@@ -1376,13 +1279,12 @@ export default class SendToT3 extends Plugin {
       ...(request.inlineSteering?.targets??[]).map(target=>target.notePath),
       ...(request.inlineFollow?.notePath?[request.inlineFollow.notePath]:[]),
     ])];
-    await this.assertNoteMode(request.noteThread?.notePath??request.noteLink?.notePath,{...request.connection,projectId:request.project.id,threadId:request.threadId},destinations);
+    await this.assertNoteMode(request.noteThread?.notePath,{...request.connection,projectId:request.project.id,threadId:request.threadId},destinations);
   }
   private async availableModeThreads(path:string|undefined,project:Project,threads:ThreadChoice[]){
-    if(threadNoteMode(this.settings.threadNoteMode)!=='one-to-one')return threads;
+    if(this.settings.threadNoteMode!=='one-to-one')return threads;
     const connection=this.connection(project);
-    if(!connection.environmentId&&!connection.connectionId)connection.environmentId=await this.localInlineEnvironment();
-    return threads.filter(thread=>{try{assertThreadNoteMode('one-to-one',this.modeRelations(),path,{...connection,projectId:project.id,threadId:thread.id});return true;}catch{return false;}});
+    return threads.filter(thread=>{try{assertThreadNoteMode(this.modeRelations(),path,{...connection,projectId:project.id,threadId:thread.id});return true;}catch{return false;}});
   }
   /** Retain provenance before native note IO. Publish it with the completion
    * receipt, or on the existing settings tick if that final write is refused. */
@@ -1395,9 +1297,8 @@ export default class SendToT3 extends Plugin {
     if(this.settings.smartSend!==this.smartReplica)Object.assign(this.smartReplica,mergeSmartSend(this.smartReplica,this.settings.smartSend));
     this.settings.smartSend=this.smartReplica;return this.smartReplica;
   }
-  private async smartKey(project:Project,connection:Connection,threadId:string){
-    if(!connection.environmentId)connection.environmentId=connection.connectionId?this.settings.paired.find(c=>c.id===connection.connectionId)?.environmentId:await this.localInlineEnvironment();
-    return smartDestination(connection.environmentId??connection.connectionId??'local',project.id,threadId);
+  private smartKey(project:Project,connection:{environmentId:string},threadId:string){
+    return smartDestination(connection.environmentId,project.id,threadId);
   }
 
   private smartPreparationGeneration(route:Connection,context?:EditorChatContext){
@@ -1408,13 +1309,13 @@ export default class SendToT3 extends Plugin {
     if(context?.smartQuestion?.trim()||context?.referenceSelection||context?.smartScope&&context.smartScope[1]>context.smartScope[0])return true;
     if(!file)return true;
     const selected=isNoProjectKey(destination.projectKey)?this.noProjectProjects.get(this.noProjectRoute(destination.projectKey!)??''):undefined;
-    const project=selected??[...this.settings.projects,...this.settings.directProjects].find(project=>projectKey(project)===destination.projectKey);
+    const project=selected??this.settings.directProjects.find(project=>projectKey(project)===destination.projectKey);
     if(!project)return true;
     const active=this.app.workspace.getActiveViewOfType(MarkdownView);
     const document=context?.smartDocument??(active?.file?.path===file.path?this.notePromptDocument(active):await this.app.vault.read(file));
     await this.recoverSmartReplies(file.path,document);
     const route=this.connection(project);
-    return !!(await prepareSmartSend(this.smartData(),file.path,await this.smartKey(project,route,destination.threadId??''),document,context?.smartScope,this.smartPreparationGeneration(route,context))).text.trim();
+    return !!(await prepareSmartSend(this.smartData(),file.path,this.smartKey(project,route,destination.threadId??''),document,context?.smartScope,this.smartPreparationGeneration(route,context))).text.trim();
   }
   private smartRecoveryFence(path:string){
     // Persist only a digest of non-secret ownership and source membership.
@@ -1423,15 +1324,16 @@ export default class SendToT3 extends Plugin {
       this.settings.paired.map(route=>[route.id,route.environmentId,route.url,route.managed,this.pairedSessions[route.id]?.accountId,this.pairedSessions[route.id]?.dpopKeyId,this.pairedSessions[route.id]?.expiresAt]),
       responseBindingRequests(this.settings.responseBindings??{}).filter(request=>request.notePath===path),previousNoteThreads(this.settings.noteThreads,path)],(_key,value:unknown)=>isRecord(value)?Object.fromEntries(Object.entries(value).sort(([left],[right])=>left.localeCompare(right))):value));
   }
+  private noteView(path:string){return this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.file?.path===path);}
   private prepareSmartReplies(file:TFile|null){
     if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);
     for(const [path,entry] of this.smartRecovering)if(entry.background||path===file?.path)entry.controller.abort();
     if(!this.settings.smartSendEnabled||!file||file.extension.toLowerCase()!=='md'||this.stopped)return;
     this.smartPrepareTimer=window.setTimeout(()=>{
       this.smartPrepareTimer=undefined;if(this.stopped||this.busy)return;
-      const view=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.file?.path===file.path);
+      const view=this.noteView(file.path);
       if(!view)return;
-      void this.recoverSmartReplies(file.path,this.notePromptDocument(view),true).catch(error=>{if(!(error instanceof Error&&error.name==='AbortError'))logFailure('smart-send.prepare',error);});
+      void this.recoverSmartReplies(file.path,this.notePromptDocument(view),true).catch(()=>{});
     },300);
   }
   private async recoverSmartReplies(path:string,document:string,background=false){
@@ -1443,7 +1345,7 @@ export default class SendToT3 extends Plugin {
     for(const request of bindings){const key=JSON.stringify([request.threadEnvironmentId,request.projectId,request.threadId]),source=sources.get(key)??{environment:request.threadEnvironmentId,project:request.projectId,thread:request.threadId,bindings:[]};source.bindings.push(request.id);sources.set(key,source);}
     if(document.includes('send-to-t3-fold-key'))for(const entry of previousNoteThreads(this.settings.noteThreads,path)){
       if(!document.includes(entry.threadId))continue;
-      const environment=entry.environmentId??this.settings.paired.find(c=>c.id===entry.connectionId)?.environmentId??(!entry.connectionId?await this.localInlineEnvironment():undefined);
+      const environment=entry.environmentId??this.pairedEnvironment(entry.connectionId)??(!entry.connectionId?await this.localInlineEnvironment():undefined);
       if(environment){const key=JSON.stringify([environment,entry.projectId,entry.threadId]);if(!sources.has(key))sources.set(key,{environment,project:entry.projectId,thread:entry.threadId,bindings:[]});}
     }
     check();
@@ -1453,7 +1355,7 @@ export default class SendToT3 extends Plugin {
     if(previous?.signature===signature&&!previous.controller.signal.aborted){
       if(!background)previous.background=false;
       const notice=background?undefined:new Notice('Checking saved replies before sending…',0);
-      try{await previous.work;check();}finally{notice?.hide?.();}return;
+      try{await previous.work;check();}finally{notice?.hide();}return;
     }
     const pending=identities.filter(entry=>!hasSmartRecovery(data,entry.identity.key)&&!this.smartRecoveryEmpty.has(entry.identity.key));
     if(!pending.length)return;
@@ -1464,7 +1366,7 @@ export default class SendToT3 extends Plugin {
         const staged=loadSmartSend({version:1,notes:this.smartData().notes});
         await readImportAccess(()=>this.inlineThreadAccess(source.environment),async access=>{
           const snapshot=await readInlineSnapshot(access,source.thread,source.project,undefined,true,false,undefined,signal);
-          const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
+          const state=snapshotState(snapshot);
           for(const message of state.messages){
             requestAborted(signal);
             if(message.role!=='assistant'||message.streaming||!message.text.trim())continue;
@@ -1479,7 +1381,7 @@ export default class SendToT3 extends Plugin {
         requestAborted(signal);check();
         const current=this.smartData(),note=current.notes[identity.noteId];
         if(!note||note.deleted||note.path!==path||note.revision!==identity.revision)throw Error('The note changed while checking saved replies. Try again.');
-        const view=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.file?.path===path);
+        const view=this.noteView(path);
         const file=this.app.vault.getFileByPath(path);
         if(!file||(view?this.notePromptDocument(view):await this.app.vault.read(file))!==document)throw Error('The note changed while checking saved replies. Try again.');
         requestAborted(signal);check();
@@ -1489,21 +1391,21 @@ export default class SendToT3 extends Plugin {
         if(!responses.length){this.smartRecoveryEmpty.add(identity.key);while(this.smartRecoveryEmpty.size>128)this.smartRecoveryEmpty.delete(this.smartRecoveryEmpty.values().next().value!);}
         // Publish proof and its provenance together. A failed write leaves the
         // gate intact on reload; it never authorizes an uncertain send.
-        if(Object.keys(staged.responses).length)await this.save(true);
+        if(responses.length)await this.save(true);
         else await deviceState(`smart-send:${this.deviceId}:${this.settings.vaultId}`,current);
         requestAborted(signal);check();
       }
     })();
     this.smartRecovering.set(path,{signature,controller,work,background});
     const notice=background?undefined:new Notice('Checking saved replies before sending…',0);
-    try{await work;}finally{notice?.hide?.();if(this.smartRecovering.get(path)?.work===work)this.smartRecovering.delete(path);}
+    try{await work;}finally{notice?.hide();if(this.smartRecovering.get(path)?.work===work)this.smartRecovering.delete(path);}
   }
 
   private renderRunRequests(element:HTMLElement,target:SidebarTarget,state:InlineThreadState){
         const disposers:Array<()=>void>=[];
         this.questions?.observe(target.environmentId,target.threadId,state.activities,state.sequence);
         for(const request of pendingQuestions(state.activities))if(this.questions){const identity={environmentId:target.environmentId,threadId:target.threadId,requestId:request.requestId},row=element.createDiv({cls:'t3-chat-request'});row.createDiv({text:request.questions.map(question=>question.question).join(' ')});const control=questionButton(this.questions,identity,value=>this.openQuestion(value),element.ownerDocument);row.appendChild(control.button);disposers.push(control.unsubscribe);}
-        for(const request of pendingApprovals(state.activities))if(this.approvals){const identity={environmentId:target.environmentId,threadId:target.threadId,requestId:request.requestId},row=element.createDiv({cls:'t3-chat-request'});row.createDiv({text:request.summary});for(const option of approvalOptions(request.options)){const control=approvalButton(this.approvals,identity,option.decision,element.ownerDocument);row.appendChild(control.button);disposers.push(control.unsubscribe);}}
+        for(const request of pendingApprovals(state.activities))if(this.approvals){const identity={environmentId:target.environmentId,threadId:target.threadId,requestId:request.requestId},row=element.createDiv({cls:'t3-chat-request'});row.createDiv({text:request.summary});for(const option of request.options){const control=approvalButton(this.approvals,identity,option.decision,element.ownerDocument);row.appendChild(control.button);disposers.push(control.unsubscribe);}}
         return ()=>{for(const dispose of disposers)dispose();};
   }
   private composerPanel?:SendComposer;
@@ -1516,7 +1418,7 @@ export default class SendToT3 extends Plugin {
       const views=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView);
       for(const [view,button] of buttons)if(!views.includes(view)||!button.isConnected){button.remove();buttons.delete(view);}
       for(const view of views){
-        if(!view.file||!view.containerEl?.isConnected||buttons.has(view))continue;
+        if(!view.file||!view.containerEl.isConnected||buttons.has(view))continue;
         const button=view.containerEl.createEl('button',{cls:'clickable-icon t3-composer-launcher',attr:{type:'button','aria-label':'Toggle T3 composer',title:'Toggle T3 composer'}});
         setIcon(button,'message-circle');buttons.set(view,button);
         button.addEventListener('mousedown',event=>event.preventDefault());
@@ -1527,16 +1429,8 @@ export default class SendToT3 extends Plugin {
     this.registerEvent(this.app.workspace.on('layout-change',refresh));
     this.register(()=>{for(const button of buttons.values())button.remove();});
   }
-  private openAsk(file:TFile,selection='',captured?:EditorChatContext,_choose=false){
-    const active=this.app.workspace.getActiveViewOfType(MarkdownView);
-    const view=captured?.view??(active?.file?.path===file.path?active:undefined);
-    if(view?.editor&&!captured)captured={view,editor:view.editor};
-    if(captured&&selection.trim()&&!captured.anchor)captured={...captured,anchor:captureEditorSelection(captured.editor)};
-    if(captured&&!captured.anchor)captured={...captured,insertion:captured.insertion??captureCursorInsertion(captured.editor.getValue(),captured.editor.posToOffset(captured.editor.getCursor()))};
-    const context=captured?this.canonicalChatContext(captured):undefined;
-    const base=this.noteComposerHost(file,selection,context);
-    const capture=()=>context&&{document:context.editor.getValue(),from:context.editor.posToOffset(context.editor.getCursor('from')),to:context.editor.posToOffset(context.editor.getCursor('to'))};
-
+  private openAsk(file:TFile,selection='',captured?:EditorChatContext){
+    const context=this.captureChatContext(file,selection,captured),base=this.noteComposerHost(file,selection,context);
     const send=async(text:string,key:string|undefined,options:ResolvedJobOptions|undefined,destination?:ChatDestination,newThread=false)=>{
       if(!text.trim())throw Error('Enter a message before sending.');
       const running=this.agentEdits.get(file);
@@ -1546,25 +1440,24 @@ export default class SendToT3 extends Plugin {
         await transport.send(running.target,text,randomId(),randomId(),{context:options?.context,delivery:{intent:'steer',mode:{type:'steer_active',targetRunId:running.edit.turnId}}});return;
       }
       const route={threadId:destination?.threadId,responseId:destination?.responseId,expectedProjectKey:destination?.projectKey,projectOverrideKey:key,newThread,jobOptions:options};
-      if(options?.providerCommand)return newThread?base.sendToNew(text,key,()=>options):base.sendChat(text,key,()=>options,undefined,destination);
+      if(options?.providerCommand)return newThread?base.sendToNew(text,key,()=>options):base.sendChat(text,key,()=>options,destination);
       if(options?.inline.enabled!==false){
         const selected=context?.canonicalAnchor?.text??selection;
-        return this.sendResolvedChat(selected?'Selected text:\n'+selected+'\n\n'+text:text,this.noteContext(file),context?{...context,initialQuestion:text}:undefined,true,route);
+        return this.sendResolvedChat(selected?'Selected text:\n'+selected+'\n\n'+text:text,{path:file.path},context?{...context,initialQuestion:text}:undefined,route);
       }
-      const range=capture();
-      if(!context||!range||(context.view as MarkdownView).getMode?.()==='preview')throw Error('Open the note in editing view to use Inline agent.');
+      if(!context||(context.view as MarkdownView).getMode?.()==='preview')throw Error('Open the note in editing view to use Inline agent.');
+      const range={document:context.editor.getValue(),from:context.editor.posToOffset(context.editor.getCursor('from')),to:context.editor.posToOffset(context.editor.getCursor('to'))};
       const id=randomId(),messageId=commandId(id,'message');
-      const changed=()=>{if(!edit.activity.running){this.activeAgentEdits.delete(edit);}for(const listener of this.busyListeners)listener();};
+      const changed=()=>{if(!edit.activity.running)this.activeAgentEdits.delete(edit);for(const listener of this.busyListeners)listener();};
       const edit:InlineAgentEdit=new InlineAgentEdit(context.editor,()=>!this.stopped&&context.view.file===file&&(context.view as MarkdownView).getMode?.()!=='preview'&&this.app.workspace.getLeavesOfType('markdown').some(leaf=>leaf.view===context.view),id,changed,range);
       const entry:{edit:InlineAgentEdit;target?:SidebarTarget}={edit};
       const prompt=edit.prompt(text);
       this.agentEdits.set(file,entry);this.activeAgentEdits.add(edit);changed();
       try{
-        await this.sendChat(prompt,this.noteContext(file),{...route,barePrompt:true,inlineAgent:true,requestId:id,onAccepted:(request,threadId)=>{
-          const environmentId=request.directPlan?.environmentId??request.connection.environmentId;
-          if(!environmentId){edit.finish('T3 accepted the message, but its machine is unavailable for inline typing.');return;}
+        await this.sendChat(prompt,{path:file.path},{...route,barePrompt:true,inlineAgent:true,requestId:id,onAccepted:(request,threadId)=>{
+          const environmentId=request.connection.environmentId!;
           entry.target={environmentId,projectId:request.project.id,threadId,title:request.title,kind:'thread'};
-          edit.subscribe(watchThread(threadId,()=>this.inlineThreadAccess(environmentId),{item:item=>edit.receive(item,messageId),reconnecting:()=>edit.reconnect(),failure:error=>edit.finish(error.message)}));
+          edit.subscribe(watchThread(threadId,()=>this.inlineThreadAccess(environmentId),{item:item=>edit.receive(item,messageId),reconnecting:()=>edit.reconnect()}));
         }});
       }catch(error){edit.finish(message(error));throw error;}
     };
@@ -1573,19 +1466,18 @@ export default class SendToT3 extends Plugin {
       renderInlineRequests:element=>{const entry=this.agentEdits.get(file);return entry?.target&&entry.edit.activity.running?this.renderRunRequests(element,entry.target,entry.edit.requestState()):undefined;},
       composerActivity:()=>this.agentEdits.get(file)?.edit.activity,
       acceptedDestination:()=>{const run=this.agentEdits.get(file)?.target,previous=run&&this.previousNoteThread(file.path,run.threadId);return run&&previous?{threadId:run.threadId,projectKey:projectKey(this.projectForNoteThread(previous)),label:run.title}:undefined;},
-
-      sendChat:(text,key,resolve,_back,destination)=>send(text,key,resolve?.(),destination),
+      sendChat:(text,key,resolve,destination)=>send(text,key,resolve?.(),destination),
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
     });
     this.composerPanel=new SendComposer(this.app,host,this.localDraft());this.composerPanel.open();
   }
   private previousNoteThread(path:string,threadId:string){return previousNoteThreads(this.noteThreadRelations(),path).find(entry=>entry.threadId===threadId);}
   private projectForNoteThread(entry:NoteThread):Project{
-    const candidates=[...this.settings.directProjects,...this.settings.projects].filter(item=>item.id===entry.projectId&&sameWorkspacePath(item.workspaceRoot,entry.workspaceRoot)&&(!Platform.isMobile||Boolean(item.connectionId)));
+    const candidates=this.settings.directProjects.filter(item=>item.id===entry.projectId&&sameWorkspacePath(item.workspaceRoot,entry.workspaceRoot)&&(!Platform.isMobile||Boolean(item.connectionId)));
     const sameConnection=entry.connectionId?candidates.find(item=>item.connectionId===entry.connectionId):undefined;
     const connected=candidates.filter(item=>item.connectionId&&this.settings.paired.some(connection=>connection.id===item.connectionId&&(!entry.environmentId||connection.environmentId===entry.environmentId)));
     // A thread belongs to a machine, so reach it through that machine's first route.
-    const environment=entry.environmentId??this.settings.paired.find(connection=>connection.id===entry.connectionId)?.environmentId;
+    const environment=entry.environmentId??this.pairedEnvironment(entry.connectionId);
     const sameEnvironment=environment?this.orderedPaired().filter(connection=>connection.environmentId===environment).map(connection=>candidates.find(item=>item.connectionId===connection.id)).find(Boolean):undefined;
     const project=sameEnvironment??sameConnection??(connected.length===1?connected[0]:candidates.length===1?candidates[0]:undefined);
     if(!project)throw Error('The last used thread’s T3 project is unavailable on this device. Reconnect that project or choose another thread.');
@@ -1598,10 +1490,9 @@ export default class SendToT3 extends Plugin {
     const selectedAt=new Date().toISOString(),updatedAt=new Date(Math.max(Date.now(),...this.settings.noteThreads.map(entry=>Date.parse(entry.updatedAt??entry.deletedAt??entry.selectedAt)+1).filter(Number.isFinite))).toISOString();
     this.settings.noteThreads=mergeNoteThreads(this.settings.noteThreads,[{...remembered,threadId,selectedAt,updatedAt}]);
   }
-  private async editorForNoteSend(file:TFile):Promise<MarkdownView|undefined> {
-    if(typeof this.app.workspace.getLeaf!=='function')return;
-    const existing=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view).find(view=>view instanceof MarkdownView && view.file?.path===file.path);
-    if(existing instanceof MarkdownView)return existing;
+  private async editorForNoteSend(file:TFile):Promise<MarkdownView> {
+    const existing=this.noteView(file.path);
+    if(existing)return existing;
     const leaf=this.app.workspace.getLeaf('tab');
     await leaf.openFile(file);
     if(!(leaf.view instanceof MarkdownView)||leaf.view.file?.path!==file.path)throw Error('The note could not be opened in a Markdown editor for inline streaming.');
@@ -1615,8 +1506,7 @@ export default class SendToT3 extends Plugin {
     }else{
       // A synced local link may be reachable through this device's paired catalog.
       const paired=this.settings.directProjects.filter(p=>p.id===link.projectId&&sameWorkspacePath(p.workspaceRoot,link.workspaceRoot));
-      if((this.mode==='direct'||Platform.isMobile)&&paired.length===1)return paired[0];
-      if(!Platform.isMobile){const project=this.settings.projects.find(p=>p.id===link.projectId);if(project)return project;}
+      if(paired.length===1)return paired[0];
     }
     throw Error('The linked T3 project is unavailable on this device. Reconnect its machine or relink the folder.');
   }
@@ -1627,7 +1517,7 @@ export default class SendToT3 extends Plugin {
   }
   private noteSendInsertion(file:TFile):CursorInsertion|null {
     const view=this.app.workspace.getActiveViewOfType(MarkdownView);
-    if(view?.file?.path!==file.path||!view.editor||view.getMode?.()==='preview')return null;
+    if(view?.file?.path!==file.path||view.getMode()==='preview')return null;
     const cursor=view.editor.posToOffset(view.editor.getCursor()),adapter=nativeResponses(this.app).view(view);
     if(!adapter)return captureCursorInsertion(view.editor.getValue(),cursor);
     const position=adapter.mapSelection(cursor,cursor).from;
@@ -1635,12 +1525,15 @@ export default class SendToT3 extends Plugin {
     if(offset===undefined)throw Error('The response at the send cursor changed. Send again from the desired position.');
     return captureCursorInsertion(adapter.saved(),offset);
   }
-  private noteComposerHost(file:TFile,selection='',captured?:EditorChatContext,insertion=this.noteSendInsertion(file)):ChatHost {
+  private captureChatContext(file:TFile,selection:string,captured?:EditorChatContext){
     const active=this.app.workspace.getActiveViewOfType(MarkdownView);
-    if(!captured&&active?.file?.path===file.path&&active.editor)captured={view:active,editor:active.editor};
+    if(!captured&&active?.file?.path===file.path)captured={view:active,editor:active.editor};
     if(captured&&selection.trim()&&!captured.anchor)captured={...captured,anchor:captureEditorSelection(captured.editor)};
     if(captured&&!captured.anchor)captured={...captured,insertion:captured.insertion??captureCursorInsertion(captured.editor.getValue(),captured.editor.posToOffset(captured.editor.getCursor()))};
-    if(captured)captured=this.canonicalChatContext(captured);
+    return captured&&this.canonicalChatContext(captured);
+  }
+  private noteComposerHost(file:TFile,selection='',captured?:EditorChatContext,insertion=this.noteSendInsertion(file)):ChatHost {
+    captured=this.captureChatContext(file,selection,captured);
     // A note composer is about to send this note: start its upload now. A
     // selection composer sends only the selection.
     if(!selection.trim()&&!scopedSend(captured))this.preUploadNote(file.path,captured?.view);
@@ -1650,22 +1543,22 @@ export default class SendToT3 extends Plugin {
         if(options.context?.records?.length)throw Error('Feedback uploads do not support file or skill references. Remove them before sending feedback.');
         const target=await this.existingTarget(file.path,destination.projectKey??key);if(!target)throw Error('Choose an existing project for feedback.');
         const connection=this.connection(target.project);await this.readChatThread(connection,target.project,destination.threadId);
-        const access=await this.inlineThreadAccess(connection.environmentId??await this.localInlineEnvironment());
-        try{const rpc=await acquireT3UnaryRpc(access.api,access.origin);try{
+        const access=await this.inlineThreadAccess(connection.environmentId);
+        const rpc=await acquireT3UnaryRpc(access.api,access.origin);try{
           if(this.stopped)throw Error('The plugin was disabled before uploading feedback.');
           const feedback=await composerFeedback((method,input)=>rpc.call(method,input),options.modelSelection?.instanceId??'',destination.threadId,text);
           if(feedback){new Notice('Feedback sent to OpenAI');return;}
-        }finally{rpc.close();}}finally{await access.close?.();}
+        }finally{rpc.close();}
       }
       if(!text.trim()&&!selection.trim())return this.sendNote(file,destination?.threadId,destination?.projectKey,newThread,key,options,insertion,destination?.preparation);
       return this.openManualAction(file,text,selection,captured,false,{key,options,destination,newThread});
     };
-    return this.withSendAvailability({...this.destinationContext(this.noteContext(file),captured),
+    return this.withSendAvailability({...this.destinationContext({path:file.path},captured),
       contextLabel:selection.trim()?`Selection · ${file.name}`:file.name,
       draftChanged:text=>this.app.saveLocalStorage(this.chatDraftKey,text),
       beginSend:options=>this.previewSend(file.path,captured,insertion,options.inline.enabled),
       hasNewContent:destination=>selection.trim()?Promise.resolve(true):this.hasSmartContent(file,destination,captured),
-      sendChat:(text,key,resolve,_back,destination)=>send(text,key,resolve?.(),destination),
+      sendChat:(text,key,resolve,destination)=>send(text,key,resolve?.(),destination),
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
     });
   }
@@ -1680,7 +1573,7 @@ export default class SendToT3 extends Plugin {
     const environments=[...new Set(this.settings.paired.map(connection=>connection.environmentId))].slice(0,4);
     const controller=new AbortController();this.importPreparation.add(controller);
     void forEachBounded(environments,2,async environmentId=>{
-      try{const access=await this.inlineThreadAccess(environmentId);try{await access.api.prepareImportCatalog?.(controller.signal);}finally{await access.close?.();}}catch{/* Selection reports a current route failure. */}
+      try{const access=await this.inlineThreadAccess(environmentId);await access.api.prepareImportCatalog?.(controller.signal);}catch{/* Selection reports a current route failure. */}
     }).finally(()=>{this.importPreparation.delete(controller);});
   }
   openRunImport(file:TFile){
@@ -1690,14 +1583,15 @@ export default class SendToT3 extends Plugin {
     const threadSources=new Map<string,ThreadAccess['api']>();
     const read=async<T>(project:Project,operation:(access:ThreadAccess,environmentId:string)=>Promise<T>,signal?:AbortSignal)=>{
       let environmentId:string;
-      return readImportAccess(async()=>{environmentId=this.connection(project).environmentId??await abortableRead(this.localInlineEnvironment(),signal);requestAborted(signal);return this.inlineThreadAccess(environmentId);},access=>operation(access,environmentId),signal);
+      return readImportAccess(async()=>{environmentId=this.connection(project).environmentId;requestAborted(signal);return this.inlineThreadAccess(environmentId);},access=>operation(access,environmentId),signal);
     };
     this.prepareImportAccess();
     openRunImport(this.app,file.path,{
       projects:()=>this.projects(),projectLabel:project=>this.projectChoiceLabel(project),
-      machineKey:project=>this.connection(project).environmentId??project.connectionId??'local',
+      machineKey:project=>this.connection(project).environmentId,
       threads:(project,signal)=>read(project,async access=>{threadSources.set(projectKey(project),access.api);return this.availableModeThreads(file.path,project,await readImportThreads(access,project.id,signal));},signal),
       watchThreads:(project,changed)=>{const api=threadSources.get(projectKey(project));return api?.watchImportThreads?.(project.id,()=>{const threads=api.cachedImportThreads?.(project.id);if(threads)void this.availableModeThreads(file.path,project,threads).then(changed).catch(()=>{});})??(()=>{});},
+      olderThreads:project=>{const api=threadSources.get(projectKey(project));return api?.missingImportThreads?.()?api.prepareImportCatalog?.():undefined;},
       runs:async(project,thread,signal,progress)=>{const remember=(runs:ImportRun[])=>{for(const run of runs)catalogs.set(run,runs);return runs;};return remember(await read(project,access=>readImportRuns(access,thread.id,project.id,signal,runs=>progress?.(remember(runs))),signal));},
       prepareSelection:async(project,thread,run)=>{
         if(!this.htmlResults||!run.turnId)return;
@@ -1706,7 +1600,7 @@ export default class SendToT3 extends Plugin {
       },
       preview:async(project,thread,run,el,child,signal)=>{
         if(!run.preview&&run.turnId)run.preview=await read(project,(access,environmentId)=>readImportPreview(access,thread.id,project.id,run,environmentId,signal),signal);
-        if(!signal.aborted)await renderRunImportPreview(this.app,run,el,child,signal,this.htmlResults);
+        await renderRunImportPreview(this.app,run,el,child,signal,this.htmlResults);
       },
       attach:(project,thread,run,follow)=>this.importRun(file.path,project,thread.id,run.messageId,follow,insertion,catalogs.get(run)),
       attachAll:async(project,thread,runs,follow)=>{
@@ -1718,7 +1612,7 @@ export default class SendToT3 extends Plugin {
   }
   private noteCatchUpThreads(notePath:string,document=''){
     return noteCatchUpThreads(notePath,this.settings.vaultId,this.settings.responseBindings??{},document,id=>{
-      const state=this.deviceInline?.cachedResponse(id)?.record.state;
+      const state=this.deviceInline?.localResponse(id)?.record.state;
       return state?.turnIds??(state?.turnId?[state.turnId]:[]);
     });
   }
@@ -1740,18 +1634,17 @@ export default class SendToT3 extends Plugin {
         try{
           const path=file.path,document=await deviceNoteIO(this.app).readNote(path);
           if(document===undefined)throw Error('Destination note not found.');
-          const thread=this.noteCatchUpThreads(path,document).find(thread=>catchUpThreadKey(thread)===catchUpThreadKey(chosen));
+          const thread=this.noteCatchUpThreads(path,document).find(thread=>threadTargetKey(thread)===threadTargetKey(chosen));
           if(!thread)throw Error('This note no longer has a stream from this thread.');
           const project=await this.recoveryProject(thread.projectId,thread.environmentId),access=await this.inlineThreadAccess(thread.environmentId);
-          let catalog:ImportRun[];
-          try{catalog=await readImportRuns(access,thread.threadId,thread.projectId);}finally{await access.close?.();}
+          const catalog=await readImportRuns(access,thread.threadId,thread.projectId);
           for(const run of catchUpRuns(thread,catalog)){
             if(this.stopped||file.path!==path)throw Error('The note moved or the plugin was disabled. Try again.');
             // A future-stream subscription may have attached this run while
             // history loaded. Recheck its exact binding before importing it.
             const current=await deviceNoteIO(this.app).readNote(path);
             if(current===undefined)throw Error('Destination note not found.');
-            const latest=this.noteCatchUpThreads(path,current).find(thread=>catchUpThreadKey(thread)===catchUpThreadKey(chosen));
+            const latest=this.noteCatchUpThreads(path,current).find(thread=>threadTargetKey(thread)===threadTargetKey(chosen));
             if(!latest)throw Error('This note no longer has a stream from this thread.');
             if(!catchUpRuns(latest,catalog).some(candidate=>candidate.messageId===run.messageId))continue;
             const result=await this.attachImportRun(path,project,thread.threadId,run.messageId,false,undefined,catalog);
@@ -1769,7 +1662,7 @@ export default class SendToT3 extends Plugin {
   async openImportStreams(file:TFile){
     const result=await this.executeAgentCommand({version:1,id:randomId(),kind:'thread-streams'}) as ThreadDisplayResult;
     const displays=(result.displays??[]).filter(display=>!display.cancelled&&display.destinations.some(destination=>destination.path===file.path&&!destination.removed));
-    const labelled=await Promise.all(displays.map(async display=>({...display,title:await this.eventThread(display).then(thread=>String(thread.title)).catch(()=>`Unavailable thread · ${display.threadId.slice(0,8)}`)})));
+    const labelled=await Promise.all(displays.map(async display=>({...display,title:await this.eventThreadSnapshot(display).then(({thread})=>String(thread.title)).catch(()=>`Unavailable thread · ${display.threadId.slice(0,8)}`)})));
     if(this.stopped)return;
     new ImportStreamsModal(this.app,file.path,labelled,async(display,kind)=>{
       const changed=await this.executeAgentCommand({version:1,id:randomId(),kind,subscriptionId:display.id,...(kind==='remove-stream-destination'?{destination:file.path}:{})}) as ThreadDisplayResult;
@@ -1791,25 +1684,20 @@ export default class SendToT3 extends Plugin {
     for(const display of matches.filter(display=>!display.cancelled))await this.executeAgentCommand({version:1,id:randomId(),kind:display.destinations.filter(destination=>!destination.removed).length===1?'cancel-thread-stream':'remove-stream-destination',subscriptionId:display.id,destination:notePath});
   }
 
-  private async executeImportRead(_command:import('../responses/response-command').ResponseCommand,_target:ResponseStorageTarget):Promise<never>{throw Error('Legacy lease imports were retired. Imports read T3 directly.');}
   private async readImportHistory(project:Project,threadId:string,messageId:string,catalog?:ImportRun[]){
     if(this.stopped)throw Error('The plugin is disabled.');
-    const connection=this.connection(project),environmentId=connection.environmentId??await this.localInlineEnvironment();
+    const {environmentId}=this.connection(project);
     const source={threadId,projectId:project.id,environmentId},access=await this.inlineThreadAccess(environmentId);
-    let snapshot:ThreadSnapshot;
-    let index:Awaited<ReturnType<typeof readImportRuns>>;
-    try{
-      index=catalog??await readImportRuns(access,threadId,project.id);
-      const selected=index.find(run=>run.messageId===messageId);
-      if(!selected?.turnId)throw Error('This response is no longer in the T3 run index.');
-      // Register the exact root and complete answer once. The response feed
-      // reuses this snapshot while retrieving the selected history separately.
-      snapshot=(await readImportRun(access,threadId,project.id,selected.turnId,{firstPageOnly:true,selected})).snapshot;
-      const turn=snapshot.thread.turns?.[selected.turnId]??(snapshot.thread.latestTurn?.turnId===selected.turnId?snapshot.thread.latestTurn:undefined);
-      if(typeof turn?.messageId==='string'?turn.messageId!==messageId:!snapshot.thread.messages.some(message=>message.id===messageId&&message.role==='user'&&message.turnId===selected.turnId))throw Error('The selected run no longer belongs to this source prompt.');
-    }finally{await access.close?.();}
+    const index=catalog??await readImportRuns(access,threadId,project.id);
+    const selected=index.find(run=>run.messageId===messageId);
+    if(!selected?.turnId)throw Error('This response is no longer in the T3 run index.');
+    // Register the exact root and complete answer once. The response feed
+    // reuses this snapshot while retrieving the selected history separately.
+    const {snapshot}=await readImportRun(access,threadId,project.id,selected.turnId,{firstPageOnly:true,selected});
+    const turn=snapshot.thread.turns?.[selected.turnId]??(snapshot.thread.latestTurn?.turnId===selected.turnId?snapshot.thread.latestTurn:undefined);
+    if(typeof turn?.messageId==='string'?turn.messageId!==messageId:!snapshot.thread.messages.some(message=>message.id===messageId&&message.role==='user'&&message.turnId===selected.turnId))throw Error('The selected run no longer belongs to this source prompt.');
     if(snapshot.thread.deletedAt||snapshot.thread.archivedAt)throw Error('This source thread is no longer available.');
-    const selectedState=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
+    const selectedState=snapshotState(snapshot);
     return {source,snapshot,...importHistoryState(index,selectedState,messageId),title:String(snapshot.thread.title??'T3 response').slice(0,200)};
   }
   /** Attach without sending input, then use the imported thread for later sends. */
@@ -1830,10 +1718,10 @@ export default class SendToT3 extends Plugin {
     let bindingId=binding?.id;
     if(binding)await this.deviceInline.register({...binding,notePath});
     if(pending&&!binding){
-      const id=previous?.bindingId??importBindingId(history.source,messageId,notePath),host=await this.localResponseTarget({project,connection:this.connection(project)} as Request);
+      const id=previous?.bindingId??importBindingId(history.source,messageId,notePath),host=await this.localResponseTarget({project,connection:this.connection(project)});
       const policy=resolveJobOptions(this.settings.inlineStreaming).inline;
       const prompt=history.state.messages.find(message=>message.id===messageId)!;
-      const request:ResponseRequest={version:4,id,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath,threadId,messageId,projectId:project.id,threadEnvironmentId:history.source.environmentId,createdAt:run.createdAt,threadTitle:history.title,independent:true,importTurn:run.turn,initialInput:isT3MessageId(messageId)?{messageId,text:prompt.text,label:incomingLabel(prompt)}:undefined,initialHash:initialRegion(id).bodyHash,keepIntermediate:policy.intermediateMode!=='remove',intermediateMode:policy.intermediateMode,finalAnswerFormat:policy.finalAnswerFormat};
+      const request:ResponseRequest={version:4,id,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath,threadId,messageId,projectId:project.id,threadEnvironmentId:history.source.environmentId,createdAt:run.createdAt,threadTitle:history.title,independent:true,importTurn:run.turn,initialInput:isT3MessageId(messageId)?{messageId,text:prompt.text,label:incomingLabel(prompt)}:undefined,initialHash:initialRegion(id).bodyHash,keepIntermediate:true,intermediateMode:policy.intermediateMode,finalAnswerFormat:policy.finalAnswerFormat};
       const io=deviceNoteIO(this.app),receipt=runImportReceipt({version:1,bindingId:id,...history.source,messageId,runId:run.turnId});
       const inserted=await editorStream(request,notePath,{...io,updateNote:(path,change,allowed)=>io.updateNote(path,current=>{const next=change(current);return findRunImport(next,history.source,messageId)?next:next+(next.endsWith('\n')?'':'\n')+receipt+'\n';},allowed)},()=>!this.stopped,id,insertion??undefined);
       await this.deviceInline.register(inserted,history.snapshot);
@@ -1856,9 +1744,8 @@ export default class SendToT3 extends Plugin {
     let finishPreview:(()=>void)|undefined;
     const finishPreparing=this.sendPreviews.preparing();
     try{
-
       const active=this.app.workspace.getActiveViewOfType(MarkdownView);
-      const content=active?.file?.path===file.path&&active.editor?this.notePromptDocument(active):await this.app.vault.read(file);
+      const content=active?.file?.path===file.path?this.notePromptDocument(active):await this.app.vault.read(file);
       if(!content.trim()){new Notice('This note is empty. Add Markdown before sending.');return;}
       const saved=this.noteThread(file.path);
       const chosen=expectedProjectKey?undefined:threadId?this.previousNoteThread(file.path,threadId):!newThread?saved:undefined;
@@ -1866,20 +1753,15 @@ export default class SendToT3 extends Plugin {
       if(expectedProjectKey&&projectKey(project)!==expectedProjectKey)throw Error('The folder’s linked project changed. Choose a thread again.');
       const readiness=this.projectReadinessError(project);if(readiness)throw Error(readiness);
       finishPreview=this.previewSend(file.path,undefined,insertion,jobOptions.inline.enabled);
-      await this.send(file,project,{threadId,newThread,projectOverrideKey:overrideKey,folderPicker:Boolean(expectedProjectKey),folderLink:link,jobOptions,throwOnError:true,insertion,preparation});
+      await this.send(file,project,{threadId,newThread,projectOverrideKey:overrideKey,folderPicker:Boolean(expectedProjectKey),folderLink:link,jobOptions,insertion,preparation});
     }finally{finishPreview?.();finishPreparing();}
-  }
-  openChat(prompt?:string,showSelector=false){
-    const view=this.app.workspace.getActiveViewOfType(MarkdownView);
-    if(view?.file&&view.editor){if(prompt===undefined)return this.openAsk(view.file,view.editor.getSelection(),{view,editor:view.editor},showSelector);return this.openManualAction(view.file,prompt,view.editor.getSelection(),{view,editor:view.editor},showSelector);}
-    return this.openChatWithNote(this.chatNote(),prompt,view?.file&&view.editor?{view,editor:view.editor}:undefined,false,showSelector);
   }
   private capturePaletteSource(){
     const file=this.app.workspace.getActiveFile();
     if(!file||file.extension.toLowerCase()!=='md')return;
     const view=this.app.workspace.getActiveViewOfType(MarkdownView);
     let selection='',editor:EditorChatContext|undefined;
-    if(view?.file?.path===file.path&&view.editor&&view.getMode()!=='preview'){
+    if(view?.file?.path===file.path&&view.getMode()!=='preview'){
       selection=view.editor.getSelection();
       editor=this.canonicalChatContext({view,editor:view.editor,...(selection.trim()?{anchor:captureEditorSelection(view.editor)}:{insertion:captureCursorInsertion(view.editor.getValue(),view.editor.posToOffset(view.editor.getCursor()))})});
     }
@@ -1892,9 +1774,9 @@ export default class SendToT3 extends Plugin {
     return this.openManualAction(file,prompt,selection,source?.editor,showSelector);
   }
   private async openManualAction(file:TFile,prompt:string,selection:string,captured?:EditorChatContext,showSelector=false,route?:{key?:string;options?:ResolvedJobOptions;destination?:ChatDestination;newThread:boolean}){
-    if(!route&&showSelector){new NoteSendDestination(this.app,this.noteComposerHost(file,selection,captured),prompt).open();return;}
+    if(showSelector){new NoteSendDestination(this.app,this.noteComposerHost(file,selection,captured),prompt).open();return;}
     if(!prompt.trim()&&!selection.trim()){
-      return this.openNoteSend(file,showSelector,captured?.insertion);
+      return this.openNoteSend(file,false,captured?.insertion);
     }
     const active=this.app.workspace.getActiveViewOfType(MarkdownView);
     const view=captured?.view??(active?.file?.path===file.path?active:undefined);
@@ -1910,6 +1792,8 @@ export default class SendToT3 extends Plugin {
         context.anchor=captureEditorSelection(editor);
       }
     }
+    // Generated text is captured context, never a source to move. Classify it
+    // before the chooser/network waits: streaming may replace its surroundings.
     if(context?.anchor)context=this.canonicalChatContext(context);
     const canonicalSelected=context?.canonicalAnchor?.text??selection;
     if(context&&this.settings.smartSendEnabled){
@@ -1927,15 +1811,12 @@ export default class SendToT3 extends Plugin {
       }
     }else if(!context&&selected)throw Error('Open the source note before sending its selection.');
     const question=selected&&prompt.trim()?`Selected text:\n${canonicalSelected}\n\n**USER ASKS:**\n${prompt}`:selected?canonicalSelected:prompt;
-    if(route)return this.sendResolvedChat(route.options?.providerCommand?prompt:question,this.noteContext(file),context,true,{threadId:route.destination?.threadId,responseId:route.destination?.responseId,expectedProjectKey:route.destination?.projectKey,projectOverrideKey:route.key,newThread:route.newThread,jobOptions:route.options});
-    return await this.openChatWithNote(this.noteContext(file),question,context,true,showSelector);
+    if(route)return this.sendResolvedChat(route.options?.providerCommand?prompt:question,{path:file.path},context,{threadId:route.destination?.threadId,responseId:route.destination?.responseId,expectedProjectKey:route.destination?.projectKey,projectOverrideKey:route.key,newThread:route.newThread,jobOptions:route.options});
+    return this.openChatWithNote({path:file.path},question,context);
   }
-  private openEditorChat(selection:string,file:TFile,context:EditorChatContext,showSelector=false){
-    return this.openAsk(file,selection,context,showSelector);
-  }
-  private previewSend(path?:string,context?:EditorChatContext,insertion?:CursorInsertion|null,enabled=this.settings.inlineStreaming.enabled,ownsSend=false){
-    if(!path||!enabled||this.busy&&!ownsSend||this.stopped)return ()=>{};
-    const view=context?.view??this.app.workspace?.getLeavesOfType?.('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.file?.path===path);
+  private previewSend(path:string,context:EditorChatContext|undefined,insertion:CursorInsertion|null|undefined,enabled:boolean,ownsSend=false){
+    if(!enabled||this.busy&&!ownsSend||this.stopped)return ()=>{};
+    const view=context?.view??this.noteView(path);
     if(!view?.editor||view.file?.path!==path)return ()=>{};
     const document=view.editor.getValue();
     if(context&&inlineSteeringTarget(document,context.editor.posToOffset(context.editor.getCursor()),context.responseId))return ()=>{};
@@ -1955,9 +1836,9 @@ export default class SendToT3 extends Plugin {
     try{
       const file=this.app.vault.getFileByPath(path);if(!file||file.extension!=='md')return;
       // The pane the user sends from wins over another pane of the same note.
-      const view=source?.file?.path===path?source:this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.file?.path===path);
+      const view=source?.file?.path===path?source:this.noteView(path);
       return noteFileAttachment(path,view?this.notePromptDocument(view):await this.app.vault.read(file));
-    }catch(error){logFailure('send.note-attachment.read',error,{notePath:path});return;}
+    }catch{return;}
   }
   /** Start the note upload as soon as its composer opens, to the composer's
    * default destination, so the send reuses it. A failure only means the send
@@ -1966,19 +1847,16 @@ export default class SendToT3 extends Plugin {
     // Registered before it finishes, so a quick send still decides its fate.
     const work=(async():Promise<EarlyNoteUpload|undefined>=>{
       const target=await this.chatTarget(path,undefined,false,undefined,false);
-      const environmentId=this.connection(target.project).environmentId;
-      const attachment=environmentId?await this.noteAttachment(path,source):undefined;
-      if(!environmentId||!attachment||this.stopped)return;
+      const {environmentId}=this.connection(target.project),attachment=await this.noteAttachment(path,source);
+      if(!attachment||this.stopped)return;
       const access=await this.inlineThreadAccess(environmentId);
-      try{
-        await uploadNoteFile(input=>access.api('/api/attachments/create-upload-url',input),access.origin,attachment);
-        return {environmentId,origin:access.origin,file:attachment};
-      }finally{await access.close?.();}
-    })().catch(error=>{logFailure('send.note-attachment.prepare',error,{notePath:path});return undefined;});
+      await uploadNoteFile(input=>access.api('/api/attachments/create-upload-url',input),access.origin,attachment);
+      return {environmentId,origin:access.origin,file:attachment};
+    })().catch(()=>undefined);
     // A composer reopened after an edit replaces the earlier copy.
     const prior=this.earlyNoteUploads.get(path);
     this.earlyNoteUploads.set(path,work);
-    if(prior)this.discardUnusedUpload(path,prior,work);
+    if(prior)this.discardUnusedUpload(prior,work);
   }
   /** A send takes the note's early upload; after dispatch it is kept only if
    * the message used it. */
@@ -1987,15 +1865,14 @@ export default class SendToT3 extends Plugin {
   }
   /** Deletes an early upload from T3 at once unless `kept` is that same file on
    * the same machine (another machine, changed text or a send without it). */
-  private discardUnusedUpload(path:string,early:Promise<EarlyNoteUpload|undefined>,kept:Promise<NoteFileUse|undefined>){
+  private discardUnusedUpload(early:Promise<EarlyNoteUpload|undefined>,kept:Promise<NoteFileUse|undefined>){
     void (async()=>{
       const upload=await early;if(!upload)return;
       const use=await kept;
       if(use?.file&&use.environmentId===upload.environmentId&&use.file.id===upload.file.id)return;
       const access=await this.inlineThreadAccess(upload.environmentId);
-      try{await discardNoteUpload(upload.origin,upload.file,attachmentId=>access.api('/api/attachments/delete',{attachmentId}));}
-      finally{await access.close?.();}
-    })().catch(error=>logFailure('send.note-attachment.discard',error,{notePath:path}));
+      await discardNoteUpload(upload.origin,upload.file,attachmentId=>access.api('/api/attachments/delete',{attachmentId}));
+    })().catch(()=>{});
   }
   /** The note file a dispatched message carried: T3 receives no note file for
    * a running thread (sendDirect leaves it out). */
@@ -2010,33 +1887,29 @@ export default class SendToT3 extends Plugin {
     const adapter=nativeResponses(this.app).view(context.view as MarkdownView),mapped=adapter?.canonicalSelection(range.from,range.to);
     const snapshot=mapped?.document??context.snapshot??display;
     const canonicalAnchor=mapped?selectionAnchor(snapshot,mapped.text,mapped.start,mapped.end):context.anchor;
-    return {...context,snapshot,canonicalAnchor,insertion:context.insertion??captureCursorInsertion(display,range.to),referenceSelection:Boolean(context.referenceSelection||mapped?.reference||selectionOverlapsInlineResponse(display,context.anchor))};
+    return {...context,snapshot,canonicalAnchor,insertion:context.insertion??captureCursorInsertion(display,range.to),referenceSelection:context.referenceSelection||mapped?.reference||selectionOverlapsInlineResponse(display,context.anchor)};
   }
   private responseProjectKey(id:string){
-    const cached=this.deviceInline?.cachedResponse(id),job=this.inlineChat?.find(id),request=cached?.record.request??responseBindingRequests(this.settings.responseBindings??{}).find(request=>request.id===id);
+    const cached=this.deviceInline?.localResponse(id),job=this.inlineChat?.find(id),request=cached?.record.request??responseBindingRequests(this.settings.responseBindings??{}).find(request=>request.id===id);
     const projectId=request?.projectId??job?.projectId,environment=request?.threadEnvironmentId??job?.connection?.environmentId;
-    const project=[...this.projects(),...this.settings.directProjects,...this.settings.projects].find(project=>project.id===projectId&&(job?.connection?.connectionId?project.connectionId===job.connection.connectionId:environment?project.connectionId?this.settings.paired.find(connection=>connection.id===project.connectionId)?.environmentId===environment:this.eventLocalEnvironmentId===environment:!cached&&!!job?.connection&&!job.connection.connectionId&&!project.connectionId));
+    const project=[...this.projects(),...this.settings.directProjects].find(project=>project.id===projectId&&(job?.connection?.connectionId?project.connectionId===job.connection.connectionId:environment?project.connectionId?this.pairedEnvironment(project.connectionId)===environment:this.eventLocalEnvironmentId===environment:!cached&&!!job?.connection&&!job.connection.connectionId&&!project.connectionId));
     return project&&projectKey(project);
   }
-  private destinationContext(note?:{path:string;absolutePath?:string},inline?:EditorChatContext):Pick<ChatHost,'getThreadChoiceRestriction'|'getInlineDefaults'|'steering'|'getNotePath'|'getProjectName'|'getDefaultProjectKey'|'getTargetDescription'|'getProjectChoices'|'getDefaultThread'|'getDefaultDestination'|'getAlternativeProjectKey'|'onProjectChange'|'chooseExisting'|'chooseProject'|'getModels'|'searchFiles'>{
+  private destinationContext(note:{path:string},inline?:EditorChatContext):Omit<ChatHost,'sendChat'|'sendToNew'>{
     // Capture the destination once. A later editor update must not redirect a send.
     const responseId=inline&&inlineSteeringTarget(inline.editor.getValue(),inline.editor.posToOffset(inline.editor.getCursor()),inline.responseId);
-    const remembered=this.noteThread(note?.path);
-    const link=note?folderLinkForPath(this.settings.folderLinks.filter(link=>link.folderPath!=='/'),note.path):undefined;
-    const linkKey=(link:FolderLink)=>`${link.connectionId?link.connectionId+':':''}${link.projectId}`;
-    const rememberedKey=remembered?(()=>{try{return projectKey(this.projectForNoteThread(remembered));}catch{return `${remembered.connectionId?remembered.connectionId+':':''}${remembered.projectId}`;}})():undefined;
+    const remembered=this.noteThread(note.path);
+    const link=folderLinkForPath(this.settings.folderLinks.filter(link=>link.folderPath!=='/'),note.path);
+    const linkKey=(link:{connectionId?:string;projectId:string})=>`${link.connectionId?link.connectionId+':':''}${link.projectId}`;
+    const rememberedKey=remembered?(()=>{try{return projectKey(this.projectForNoteThread(remembered));}catch{return linkKey(remembered);}})():undefined;
     // The No project machine is fixed when the composer opens, so a later change in routes or settings cannot move this send.
     const opened=this.defaultNoProjectMachine(),noProject=opened?noProjectKey(opened):NO_PROJECT;
     const selectedKey=rememberedKey??(link?linkKey(link):noProject);
     const canonicalKey=(key?:string)=>isNoProjectKey(key)?(()=>{const project=this.noProjectProjects.get(this.noProjectRoute(key!)??'');return project&&projectKey(project);})():key;
     const projectName=(key=selectedKey)=>{
-      const link=note?folderLinkForPath(this.settings.folderLinks,note.path):this.settings.folderLinks.find(item=>item.folderPath==='/');
       if(isNoProjectKey(key))return this.noProjectLabel(key);
       if(isNewProjectKey(key))return newProjectMachine(key)?`New project · ${this.vaultMachines().find(machine=>machine.id===newProjectMachine(key))?.name??'Unavailable machine'}`:'New project…';
-      if(key)return [...this.projects(),...this.settings.directProjects,...this.settings.projects].find(project=>projectKey(project)===key)?.title??'Unavailable project';
-      const remembered=this.noteThread(note?.path);
-      if(remembered)return [...this.settings.directProjects,...this.settings.projects].find(project=>project.id===remembered.projectId&&sameWorkspacePath(project.workspaceRoot,remembered.workspaceRoot))?.title??`T3 project ${remembered.projectId.slice(0,8)}`;
-      return link?.projectTitle??this.app.vault.getName();
+      return this.settings.directProjects.find(project=>projectKey(project)===key)?.title??'Unavailable project';
     };
     return {
       chooseProject:async key=>{
@@ -2052,110 +1925,98 @@ export default class SendToT3 extends Plugin {
         return newProjectKey(id);
       },
       chooseExisting:async(key,choose,back,signal)=>{
-        const target=await this.existingTarget(note?.path,key);
+        const target=await this.existingTarget(note.path,key);
         if(signal?.aborted)return;
-        if(!target){new ExistingThreadModal(this.app,[],async()=>{},'Choose an existing thread','Create the project with New thread first, or choose an existing project.',back).open();return;}
+        if(!target){new ExistingThreadModal(this.app,[],async()=>{},'Create the project with New thread first, or choose an existing project.',back).open();return;}
         const {project}=target,readiness=this.projectReadinessError(project);if(readiness)throw Error(readiness);
-        const threads=await this.availableModeThreads(note?.path,project,projectThreads(await runBridge(this.connection(project),['threads','--project',project.id],'',{signal}),project.id));
+        const threads=await this.availableModeThreads(note.path,project,projectThreads(await runBridge(this.connection(project),['threads','--project',project.id],{signal}),project.id));
         if(this.stopped||signal?.aborted)return;
-        new ExistingThreadModal(this.app,threads,async thread=>choose({threadId:thread.id,projectKey:projectKey(project),label:thread.title,status:thread.status,detail:`${thread.title} · ${thread.status}`}), 'Choose an existing thread','No existing threads in this project. Choose New thread.',back).open();
+        new ExistingThreadModal(this.app,threads,async thread=>choose({threadId:thread.id,projectKey:projectKey(project),label:thread.title,status:thread.status,detail:`${thread.title} · ${thread.status}`}),'No existing threads in this project. Choose New thread.',back).open();
       },
       searchFiles:async(query,key,destination)=>{
         if(isNewProjectKey(key))throw Error('Choose an existing project to search its workspace files.');
-        const target=await this.existingTarget(note?.path,destination?.projectKey??key);
+        const target=await this.existingTarget(note.path,destination?.projectKey??key);
         if(!target)throw Error('Choose a project to search workspace files.');
-        const connection=this.connection(target.project),access=await this.inlineThreadAccess(connection.environmentId??await this.localInlineEnvironment());
-        try{const rpc=await acquireT3UnaryRpc(access.api,access.origin);try{
-          const result=await rpc.call('projects.searchEntries',{cwd:target.project.workspaceRoot,query:query.slice(0,256),limit:100,kind:'file'});
-          return isRecord(result)&&Array.isArray(result.entries)?result.entries.flatMap(row=>isRecord(row)&&typeof row.path==='string'?[row.path]:[]):[];
-        }finally{rpc.close();}}finally{await access.close?.();}
+        const access=await this.inlineThreadAccess(this.connection(target.project).environmentId);
+        return searchWorkspaceFiles(access,target.project.workspaceRoot,query);
       },
       getModels:async(key,destination)=>{
         const folderDraft=isNewProjectKey(key),machine=newProjectMachine(key);
         if(folderDraft&&!machine)throw Error('Choose a machine for the new project first.');
-        const target=await this.existingTarget(note?.path,machine?noProjectKey(machine):destination?.projectKey??key);
-        // A not-yet-created folder project inherits the environment default.
-        const connection=target?this.connection(target.project):undefined;
-        if(!connection)throw Error('Choose an existing project or No project to select a model.');
-        const environmentId=connection.environmentId??await this.localInlineEnvironment(),access=await this.inlineThreadAccess(environmentId);
+        const target=await this.existingTarget(note.path,machine?noProjectKey(machine):destination?.projectKey??key);
+        if(!target)throw Error('Choose an existing project or No project to select a model.');
+        const {project}=target,connection=this.connection(project),access=await this.inlineThreadAccess(connection.environmentId);
+        const rpc=await acquireT3UnaryRpc(access.api,access.origin);
         try{
-          const rpc=await acquireT3UnaryRpc(access.api,access.origin);
-          try{
-            const config=await rpc.call('server.getConfig',{}),project=target?.project;
-            const selection=destination?.threadId&&project?readComposerSettings(await this.readChatThread(connection,project,destination.threadId)).modelSelection:resolveNewThreadModel(config,folderDraft?{id:''}:project??{id:''});
-            return {models:composerModels(config,folderDraft?undefined:project?.workspaceRoot).filter(model=>!model.disabled),selection};
-          }finally{rpc.close();}
-        }finally{await access.close?.();}
+          const config=await rpc.call('server.getConfig',{});
+          // A not-yet-created folder project inherits the environment default.
+          const selection=destination?.threadId?readComposerSettings(await this.readChatThread(connection,project,destination.threadId)).modelSelection:resolveNewThreadModel(config,folderDraft?{id:''}:project);
+          return {models:composerModels(config,folderDraft?undefined:project.workspaceRoot).filter(model=>!model.disabled),selection};
+        }finally{rpc.close();}
       },
-      getThreadChoiceRestriction:()=>threadNoteMode(this.settings.threadNoteMode)==='one-to-one'&&this.noteThread(note?.path)?'1:1 mode keeps this note in its linked thread. Switch to Free mode to choose another.':undefined,
+      getThreadChoiceRestriction:()=>this.settings.threadNoteMode==='one-to-one'&&this.noteThread(note.path)?'1:1 mode keeps this note in its linked thread. Switch to Free mode to choose another.':undefined,
       getInlineDefaults:()=>({...this.settings.inlineStreaming}),
       steering:!!responseId,
-      getNotePath:()=>note?.path??'No note open',
+      getNotePath:()=>note.path,
       getProjectName:projectName,
       getDefaultProjectKey:()=>responseId&&!remembered?undefined:selectedKey,
-      getTargetDescription:key=>`${note?.path??'No note open'} → ${projectName(key)}`,
+      getTargetDescription:key=>`${note.path} → ${projectName(key)}`,
       onProjectChange:listener=>this.watchProjects(listener),
       getProjectChoices:()=>{
-        const machine=this.settings.paired.find(connection=>connection.id===this.noProjectRoute(noProject))?.environmentId;
+        const machine=this.pairedEnvironment(this.noProjectRoute(noProject));
         return [{key:NEW_FOLDER_PROJECT,label:'New project…'},{key:noProject,label:this.noProjectLabel(noProject)},...this.vaultMachines().filter(item=>item.environmentId!==machine).map(item=>({key:noProjectKey(item.id),label:`No project · ${item.name}`})),...this.projects().filter(project=>!this.isNoProject(project)).map(project=>({key:projectKey(project),label:this.projectChoiceLabel(project)}))];
       },
       getDefaultThread:key=>!key||canonicalKey(key)===rememberedKey?remembered?.threadId:undefined,
-      getAlternativeProjectKey:key=>key??(responseId?rememberedKey??this.responseProjectKey(responseId):selectedKey),
+      getAlternativeProjectKey:()=>responseId?rememberedKey??this.responseProjectKey(responseId):selectedKey,
       getDefaultDestination:async(key,signal)=>{
         try{
-          const hosted=responseId?await this.steeringDestination(responseId,signal):undefined;
-          const job=responseId?this.inlineChat?.find(responseId):undefined;
-          const source=hosted?.record.request??job;
-          if(responseId&&(!source||job?.hosted&&!hosted))throw Error('This response is unavailable. Reconnect its host or choose another thread.');
-          const responsePath=hosted?.record.state?.notePath??hosted?.record.request.notePath??job?.path;
-          if(hosted&&responsePath!==note?.path)await abortableRead(this.checkResponseNote(responseId!,responsePath!,note?.path),signal);
-          if(job&&!hosted&&job.path!==note?.path)throw Error('The local response is no longer attached to this editor. Reopen the note before sending.');
-          const threadId=source?.threadId??remembered?.threadId;
+          const hosted=responseId?this.steeringDestination(responseId,signal):undefined;
+          if(responseId&&!hosted)throw Error('This response is unavailable. Reconnect its host or choose another thread.');
+          const responsePath=hosted?.record.state?.notePath??hosted?.record.request.notePath;
+          if(hosted&&responsePath!==note.path)await abortableRead(this.checkResponseNote(responseId!,responsePath!,note.path),signal);
+          const threadId=hosted?.record.request.threadId??remembered?.threadId;
           if(!threadId)throw Error('This response has not reached a T3 thread. Choose New thread or Existing thread…');
-          let project=source?await abortableRead(this.recoveryProject(source.projectId!,hosted?.record.request.threadEnvironmentId??job?.connection?.environmentId),signal):this.projectForNoteThread(remembered!);
+          let project=hosted?await abortableRead(this.recoveryProject(hosted.record.request.projectId,hosted.record.request.threadEnvironmentId),signal):this.projectForNoteThread(remembered!);
           requestAborted(signal);
           // T3 Connect and This computer can both reach one machine, so compare machines, then keep the route the composer chose.
           const chosen=key?await abortableRead(this.projectForKey(key),signal):project;
           if(!chosen||!this.sameMachineProject(chosen,project))throw Error('This conversation belongs to another project. Choose New thread or Existing thread…');
           project=chosen;
-          await this.assertNoteMode(note?.path,{...this.connection(project),projectId:project.id,threadId});
+          await this.assertNoteMode(note.path,{...this.connection(project),projectId:project.id,threadId});
           const connection=this.connection(project);
           const thread=await this.readChatThread(connection,project,threadId,signal);
           const active=threadIsActive(thread);
           if(thread.hasPendingApprovals||thread.hasPendingUserInput)throw Error('This conversation is waiting for approval or input. Resolve it in T3 before sending.');
-          if(active&&responseId&&!responseOwnsActiveTurn(thread,hosted?.record.state??job)){throw Error('The selected response is not bound to the current active turn. Wait for its checkpoint or explicitly choose a thread.');}
+          if(active&&responseId&&!responseOwnsActiveTurn(thread,hosted?.record.state))throw Error('The selected response is not bound to the current active turn. Wait for its checkpoint or explicitly choose a thread.');
           return {preparation:this.titlePreparation(connection,thread),threadId,projectKey:projectKey(project),...(active&&responseId?{responseId}:{}),label:typeof thread.title==='string'?thread.title:'T3 thread',status:active?'Running':'Idle',detail:`${typeof thread.title==='string'?thread.title:'T3 thread'} · ${threadId.slice(0,8)}${active&&responseId?' · Keeps this response’s streaming choices.':''}`} satisfies ChatDestination;
-        }catch(error){return {label:'Thread unavailable',unavailable:true,detail:`${unsavedMessage(error)} No message was sent. Use New thread or Existing thread…`};}
+        }catch(error){return {label:'Thread unavailable',unavailable:true,detail:`${message(error)} No message was sent. Use New thread or Existing thread…`};}
       },
     };
   }
-  private async openChatWithNote(note:{path:string;absolutePath?:string}|undefined,prompt?:string,inline?:EditorChatContext,answerOnly=false,showSelector=false){
-    // Generated text is captured context, never a source to move. Classify it
-    // before the chooser/network waits: streaming may replace its surroundings.
-    if(inline?.anchor)inline=this.canonicalChatContext(inline);
-    const send=(text:string,options:{preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions})=>this.sendResolvedChat(text,note,inline,answerOnly,options);
-    if(note&&!scopedSend(inline,prompt))this.preUploadNote(note.path,inline?.view);
-    const host:ChatHost=this.withSendAvailability({...this.destinationContext(note,inline),
-      beginSend:options=>this.previewSend(note?.path,inline,undefined,options.inline.enabled),
-      hasNewContent:note?(destination)=>this.hasSmartContent(this.app.vault.getFileByPath(note.path)!,destination,inline):undefined,
-      sendChat:(text,key,resolve,_back,destination)=>send(text,{preparation:destination?.preparation,threadId:destination?.threadId,responseId:destination?.responseId,expectedProjectKey:destination?.projectKey,projectOverrideKey:key,jobOptions:resolve?.()}),
+  private async openChatWithNote(note:{path:string},prompt:string,inline?:EditorChatContext){
+    const send=(text:string,options:ChatRoute)=>this.sendResolvedChat(text,note,inline,options);
+    if(!scopedSend(inline,prompt))this.preUploadNote(note.path,inline?.view);
+    const host=this.withSendAvailability({...this.destinationContext(note,inline),
+      beginSend:options=>this.previewSend(note.path,inline,undefined,options.inline.enabled),
+      hasNewContent:destination=>this.hasSmartContent(this.app.vault.getFileByPath(note.path)!,destination,inline),
+      sendChat:(text,key,resolve,destination)=>send(text,{preparation:destination?.preparation,threadId:destination?.threadId,responseId:destination?.responseId,expectedProjectKey:destination?.projectKey,projectOverrideKey:key,jobOptions:resolve?.()}),
       sendToNew:(text,key,resolve)=>send(text,{newThread:true,projectOverrideKey:key??NO_PROJECT,jobOptions:resolve?.()}),
     });
-    return openChatFlow(this.app,host,prompt,showSelector);
+    return openChatFlow(host,prompt);
   }
   private commandSendSelector(view:MarkdownView|MarkdownFileInfo){
-    const app=this.app as App&{hotkeyManager?:{customKeys?:Record<string,import('obsidian').Hotkey[]>;getHotkeys?:(id:string)=>import('obsidian').Hotkey[]}};
-    const id=`${this.manifest?.id??pluginManifest.id}:send-or-ask`;
+    const app=this.app as App&{hotkeyManager?:{customKeys?:Record<string,Hotkey[]>;getHotkeys?:(id:string)=>Hotkey[]}};
+    const id=`${this.manifest.id}:send-or-ask`;
     const hotkeys=app.hotkeyManager?.customKeys?.[id]??app.hotkeyManager?.getHotkeys?.(id)??[];
-    const win=(view as MarkdownView).containerEl?.ownerDocument.defaultView??(typeof window!=='undefined'?window:undefined);
+    const win=(view as MarkdownView).containerEl?.ownerDocument.defaultView??window;
     return this.sendGesture.selector(win,hotkeys,Platform.isMacOS);
   }
   private withSendAvailability(host:ChatHost):ChatHost{
     Object.defineProperty(host,'busy',{get:()=>this.busy||this.defaultSending});
     host.runDefaultSend=async send=>{
-      if(this.busy||this.defaultSending||this.stopped)throw new RequestDeliveryError('Another send is in progress or the plugin is disabled.',false);
+      if(this.busy||this.defaultSending||this.stopped)throw new RequestDeliveryError('Another send is in progress or the plugin is disabled.');
       this.defaultSending=true;
-      const refresh=()=>{for(const listener of this.busyListeners)try{listener();}catch(error){logFailure('ui.destination.busy-update',error);}};
+      const refresh=()=>{for(const listener of this.busyListeners)try{listener();}catch{/* One failed listener must not stop the others. */}};
       try{refresh();await send();}finally{this.defaultSending=false;refresh();}
     };
     host.beginPreparing=()=>this.sendPreviews.preparing();
@@ -2163,147 +2024,121 @@ export default class SendToT3 extends Plugin {
     return host;
   }
 
-  private async sendResolvedChat(prompt:string,note:{path:string;absolutePath?:string}|undefined,context:EditorChatContext|undefined,answerOnly:boolean,options:{preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions}){
+  private async sendResolvedChat(prompt:string,note:{path:string},context:EditorChatContext|undefined,options:ChatRoute){
     const jobOptions=options.jobOptions??resolveJobOptions(this.settings.inlineStreaming);
     // Steering extends the existing response, even when this draft says Off.
     const activeId=options.responseId??(!options.threadId&&context?inlineSteeringTarget(context.editor.getValue(),context.editor.posToOffset(context.editor.getCursor()),context.responseId):undefined);
-    if(context&&note&&activeId&&!options.newThread)return this.sendInlineSteering(activeId,prompt,note,context,options);
-    if(jobOptions.inline.enabled&&note&&(context||typeof this.app.workspace.getLeaf==='function')){
-      if(!context){const file=this.app.vault.getFileByPath(note.path);if(!file)throw Error('The original note is unavailable.');const view=await this.editorForNoteSend(file);if(!view)throw Error('A Markdown editor is required for inline streaming.');context={view,editor:view.editor};}
+    if(context&&activeId&&!options.newThread)return this.sendInlineSteering(activeId,prompt,note,context,options);
+    if(jobOptions.inline.enabled){
+      if(!context){const file=this.app.vault.getFileByPath(note.path);if(!file)throw Error('The original note is unavailable.');const view=await this.editorForNoteSend(file);context={view,editor:view.editor};}
       return this.sendInlineChat(prompt,note,context,{...options,jobOptions});
     }
     return this.sendChat(prompt,note,{...options,jobOptions:{...jobOptions,inline:{...jobOptions.inline,enabled:false}},sourceContext:context});
   }
-  private async sendInlineChat(prompt:string,note:{path:string;absolutePath?:string},context:EditorChatContext,options?:{preparation?:SendPreparation;threadId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions}){
+  private async sendInlineChat(prompt:string,note:{path:string},context:EditorChatContext,options:Omit<ChatRoute,'responseId'>&{jobOptions:ResolvedJobOptions}){
     const manager=this.inlineChat;if(!manager)throw Error('Inline T3 response is unavailable. Reload the plugin.');
     if(context.view.file?.path!==note.path)throw Error('The original note is no longer open. Reopen it before asking T3.');
     const activeId=inlineSteeringTarget(context.editor.getValue(),context.editor.posToOffset(context.editor.getCursor()),context.responseId);
-    if(activeId&&!options?.newThread&&!options?.threadId)return this.sendInlineSteering(activeId,prompt,note,context,options);
-    const jobOptions=options?.jobOptions??resolveJobOptions(this.settings.inlineStreaming);
-    const requestId=randomId(),initialInput=context.initialQuestion?{messageId:commandId(requestId,'message'),text:context.initialQuestion}:undefined;
+    if(activeId&&!options.newThread&&!options.threadId)return this.sendInlineSteering(activeId,prompt,note,context,options);
+    const {jobOptions}=options,requestId=randomId(),initialInput=context.initialQuestion?{messageId:commandId(requestId,'message'),text:context.initialQuestion}:undefined;
     let job:InlineJob|undefined;
     let finishPreview:(()=>void)|undefined;
     try{
-      await this.sendChat(prompt,note,{...options,jobOptions,requestId,sourceContext:context,onTargetResolved:()=>{
-        finishPreview=this.previewSend(note.path,context,undefined,jobOptions.inline.enabled,true);
+      await this.sendChat(prompt,note,{...options,requestId,sourceContext:context,onTargetResolved:()=>{
+        finishPreview=this.previewSend(note.path,context,undefined,true,true);
       },onPrepared:async request=>{
         // The pending indicator never enters image or prompt snapshots.
         if(request.inlineSteering)return;
-
-        job=context.anchor&&!context.referenceSelection&&!activeId?manager.reserve(context.editor,context.view,context.anchor,requestId,note.path,initialInput,request.title,jobOptions):context.insertion?manager.reserveAtCursor(context.editor,context.view,context.insertion,requestId,note.path,initialInput,request.title,jobOptions):manager.reserveAtEnd(context.editor,context.view,requestId,note.path,initialInput,request.title,jobOptions);
+        job=context.anchor&&!context.referenceSelection&&!activeId?manager.reserve(context.editor,context.view,context.anchor,requestId,note.path,initialInput,jobOptions):context.insertion?manager.reserveAtCursor(context.editor,context.view,context.insertion,requestId,note.path,initialInput,jobOptions):manager.reserveAtEnd(context.editor,context.view,requestId,note.path,initialInput,jobOptions);
         this.sendPreviews.hide(context.view as MarkdownView);
         await manager.prepare(job,request);
       }});
-      if(job)try{manager.start(job);}catch(error){
-        logFailure('response.reader.start',error,{bindingId:job.id});
-        new Notice('T3 received your message. The local reply needs recovery.',12000);
-      }
     }catch(error){if(job&&!(error instanceof RequestDeliveryError&&(error.terminal||error.deliveryUnconfirmed)))await manager.deliveryFailed(job);throw error;}finally{finishPreview?.();}
   }
-  private async steeringRecord(id:string):Promise<{record:ResponseRecord;host:ResponseStorageTarget}|undefined>{return this.deviceInline?.cachedResponse(id);}
-  private async steeringDestination(id:string,signal?:AbortSignal){
-    requestAborted(signal);const live=this.deviceInline?.cachedResponse(id);if(live)return live;
+  private steeringDestination(id:string,signal?:AbortSignal){
+    requestAborted(signal);const live=this.deviceInline?.localResponse(id);if(live)return live;
     const request=responseBindingRequests(this.settings.responseBindings??{}).find(request=>request.id===id);if(!request)return;
-    return {host:request.host,record:{request,owner:this.inlineActor,epoch:1,revision:1,expiresAt:0,coordinated:true,state:{requestHash:'',accepted:true,notePath:request.notePath,messageId:request.localMessageId??request.messageId,status:'waiting',hashes:[],updatedAt:request.createdAt}} as ResponseRecord};
+    return {host:request.host,record:{request,epoch:1,revision:1,state:{notePath:request.notePath,messageId:request.localMessageId??request.messageId,status:'waiting'}} as ResponseRecord};
   }
-  private async sendInlineSteering(id:string,prompt:string,note:{path:string;absolutePath?:string},context:EditorChatContext,options?:{jobOptions?:ResolvedJobOptions;preparation?:SendPreparation;threadId?:string;expectedProjectKey?:string;projectOverrideKey?:string}){
-    logEvent('steering.requested',{jobId:id,notePath:note.path,promptHash:contentHash(prompt),promptLength:prompt.length,selectionHash:context.anchor?contentHash(JSON.stringify(context.anchor)):undefined});
-    const job=this.inlineChat?.find(id);let hosted=await this.steeringRecord(id);
-    if(job?.hosted&&!hosted||!hosted&&!job)throw Error('The active response is unavailable. Reconnect its vault connection machine.');
-    const threadId=hosted?.record.request.threadId??job?.threadId,projectId=hosted?.record.request.projectId??job?.projectId,environmentId=hosted?.record.request.threadEnvironmentId??job?.connection?.environmentId;
-    if(!threadId||!projectId)throw Error('Wait for the first message to reach T3 before steering.');
-    if(options?.threadId&&options.threadId!==threadId)throw Error('This note has a running response in another thread. Finish or stop it first.');
-    const responsePath=hosted?.record.state?.notePath??hosted?.record.request.notePath;
-    if(hosted&&responsePath!==note.path)await this.checkResponseNote(id,responsePath!,note.path);
+  private async sendInlineSteering(id:string,prompt:string,note:{path:string},context:EditorChatContext,options:Omit<ChatRoute,'responseId'|'newThread'>){
+    let hosted=this.deviceInline?.localResponse(id);
+    if(!hosted)throw Error('The active response is unavailable. Reconnect its vault connection machine.');
+    const {threadId,projectId,threadEnvironmentId:environmentId}=hosted.record.request;
+    if(options.threadId&&options.threadId!==threadId)throw Error('This note has a running response in another thread. Finish or stop it first.');
+    const responsePath=hosted.record.state?.notePath??hosted.record.request.notePath;
+    if(responsePath!==note.path)await this.checkResponseNote(id,responsePath,note.path);
     await this.checkRecoveryBlock(id,note.path);
     // The composer may name the same project through another route to its machine; send through that route.
     let project=await this.recoveryProject(projectId,environmentId);
-    for(const chosen of [options?.expectedProjectKey,options?.projectOverrideKey])if(chosen&&chosen!==projectKey(project)){const selected=await this.projectForKey(chosen);if(!selected||!this.sameMachineProject(selected,project))throw Error('Steering must use the running thread’s project.');project=selected;}
-    const key=projectKey(project);
+    for(const chosen of [options.expectedProjectKey,options.projectOverrideKey])if(chosen&&chosen!==projectKey(project)){const selected=await this.projectForKey(chosen);if(!selected||!this.sameMachineProject(selected,project))throw Error('Steering must use the running thread’s project.');project=selected;}
     const connection=this.connection(project);
     const current=await this.readChatThread(connection,project,threadId);
-    if(!threadIsActive(current)||!responseOwnsActiveTurn(current,hosted?.record.state??job))throw Error('This response no longer owns the active turn. Reopen the chooser or explicitly choose a thread. No message was sent.');
-    if(hosted&&responsePath!==note.path){
-      if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');
-      hosted={...hosted,record:await this.deviceInline.relocateResponse(hosted.host,hosted.record,note.path)};
-
-    }
-    const policy=hosted?.record.request??job!;
-    const jobOptions=resolveJobOptions({enabled:true,intermediateMode:policy.intermediateMode,keepIntermediate:policy.keepIntermediate,finalAnswerFormat:policy.finalAnswerFormat},{modelSelection:options?.jobOptions?.modelSelection,interactionMode:options?.jobOptions?.interactionMode,context:options?.jobOptions?.context});
-    await this.sendChat(prompt,note,{preparation:this.titlePreparation(connection,current),threadId,responseId:id,projectOverrideKey:key,jobOptions,sourceContext:context,onPrepared:(request,input)=>{
-      logEvent('steering.prepared',{jobId:id,requestId:request.id,messageId:commandId(request.id,'message'),threadId,projectId});
+    if(!threadIsActive(current)||!responseOwnsActiveTurn(current,hosted.record.state))throw Error('This response no longer owns the active turn. Reopen the chooser or explicitly choose a thread. No message was sent.');
+    if(responsePath!==note.path)hosted={...hosted,record:await this.deviceInline!.relocateResponse(hosted.record,note.path)};
+    const jobOptions=resolveJobOptions({enabled:true,finalAnswerFormat:hosted.record.request.finalAnswerFormat},{modelSelection:options.jobOptions?.modelSelection,interactionMode:options.jobOptions?.interactionMode,context:options.jobOptions?.context});
+    await this.sendChat(prompt,note,{preparation:this.titlePreparation(connection,current),threadId,responseId:id,projectOverrideKey:projectKey(project),jobOptions,sourceContext:context,onPrepared:request=>{
       if(request.inlineSteering?.jobId!==id)throw Error('This response no longer owns the active turn. Reopen the chooser before sending.');
     }});
   }
-  private async recoveryRecord(id:string,_path:string):Promise<{record:ResponseRecord;host:ResponseStorageTarget}|undefined>{return this.deviceInline?.cachedResponse(id);}
   private async checkRecoveryBlock(id:string,path:string){
-    const leaf=this.app.workspace.getLeavesOfType('markdown').find(leaf=>(leaf.view as MarkdownView).file?.path===path);
+    const view=this.noteView(path);
     const file=this.app.vault.getFileByPath(path);
     if(!file)throw Error('The original note is no longer available.');
-    const document=leaf?(leaf.view as MarkdownView).editor.getValue():await this.app.vault.read(file);
-    const block=regionBody(document,id);
-    if(!block)throw Error('The response markers were removed or malformed. Restore them or continue in the T3 thread.');
+    const document=view?view.editor.getValue():await this.app.vault.read(file);
+    if(!regionBody(document,id))throw Error('The response markers were removed or malformed. Restore them or continue in the T3 thread.');
   }
-  /** A host path can lag a rename received on another device. The exact local
-   * response anchor, rather than that routing hint, establishes the note. */
-  private async checkResponseNote(id:string,previous:string,path?:string){
-    if(!path)throw Error('Open the response note before sending.');
+  /** A recorded path can lag a rename received on another device. The exact local
+   * response anchor, rather than that path, establishes the note. */
+  private async checkResponseNote(id:string,previous:string,path:string){
     await this.checkRecoveryBlock(id,path);
     const io=deviceNoteIO(this.app),original=await io.readNote(previous);
     if(original&&regionBody(original,id))throw Error('This response appears in both the previous note and this note. Remove the duplicate response before sending.');
     if(await io.locateNote(id,path)!==path)throw Error('The response note changed. Reopen the chooser before sending.');
     await this.checkRecoveryBlock(id,path);
   }
-  private async recoveryProject(projectId:string,environmentId?:string){
-    for(const project of [...this.settings.directProjects,...this.settings.projects]){
+  private async recoveryProject(projectId:string,environmentId:string){
+    for(const project of this.settings.directProjects){
       if(project.id!==projectId)continue;
       try{
-        const connection=this.connection(project),selected=connection.environmentId??(!Platform.isMobile?await this.localInlineEnvironment():undefined);
-        if(!environmentId||selected===environmentId)return project;
+        if(this.connection(project).environmentId===environmentId)return project;
       }catch{/* Try another saved connection before reporting the project unavailable. */}
     }
     throw Error('The original T3 project is unavailable on this device. Reconnect its machine.');
   }
   private async continueInline(id:string,path:string){
-    const hosted=await this.recoveryRecord(id,path),job=hosted?undefined:this.inlineChat?.find(id);
-    if(!hosted&&(!job||job.hosted||job.path!==path||job.phase!=='error'||!job.threadId||!job.projectId||!job.messageId))throw Error('The streaming host is unavailable or this response is no longer waiting for a continuation.');
+    const hosted=this.deviceInline?.localResponse(id);
+    if(!hosted)throw Error('The streaming host is unavailable or this response is no longer waiting for a continuation.');
     await this.checkRecoveryBlock(id,path);
-    const threadId=hosted?.record.request.threadId??job!.threadId!,projectId=hosted?.record.request.projectId??job!.projectId!;
-    const environmentId=hosted?.record.request.threadEnvironmentId??job!.connection?.environmentId;
-    const project=await this.recoveryProject(projectId,environmentId),previousMessageId=hosted?.record.state?.messageId??hosted?.record.request.messageId??job!.messageId!;
-    const file=this.app.vault.getFileByPath(path);
-    if(!file)throw Error('The original note is no longer available.');
-    await this.sendChat('Continue.',this.noteContext(file),{
+    const {threadId,projectId,threadEnvironmentId:environmentId}=hosted.record.request;
+    const project=await this.recoveryProject(projectId,environmentId),previousMessageId=hosted.record.state?.messageId??hosted.record.request.messageId;
+    if(!this.app.vault.getFileByPath(path))throw Error('The original note is no longer available.');
+    await this.sendChat('Continue.',{path},{
       threadId,projectOverrideKey:projectKey(project),barePrompt:true,
-      onPrepared:async request=>{
-        const selectedEnvironment=request.connection.environmentId??(hosted?await this.localInlineEnvironment():undefined);
-        if(request.threadId!==threadId||request.project.id!==projectId||selectedEnvironment!==environmentId)throw Error('The continuation target changed.');
-        request.inlineFollow={jobId:id,...(hosted?{host:hosted.host, notePath:path}:{}),previousMessageId,messageId:commandId(request.id,'message')};
+      onPrepared:request=>{
+        if(request.threadId!==threadId||request.project.id!==projectId||request.connection.environmentId!==environmentId)throw Error('The continuation target changed.');
+        request.inlineFollow={jobId:id,host:hosted.host,notePath:path,previousMessageId,messageId:commandId(request.id,'message')};
       },
     });
   }
   private async attachInline(id:string,path:string){
-    const hosted=await this.recoveryRecord(id,path),job=hosted?undefined:this.inlineChat?.find(id);
-    if(!hosted&&(!job||job.hosted||job.path!==path||job.phase!=='error'||!job.threadId||!job.messageId||!job.connection))throw Error('The streaming host is unavailable or this response is no longer waiting for a continuation.');
+    const hosted=this.deviceInline?.localResponse(id);
+    if(!hosted)throw Error('The streaming host is unavailable or this response is no longer waiting for a continuation.');
     await this.checkRecoveryBlock(id,path);
-    const threadId=hosted?.record.request.threadId??job!.threadId!,projectId=hosted?.record.request.projectId??job!.projectId!;
-    let thread:NormalizedThread;
-    if(hosted){const access=await this.inlineThreadAccess(hosted.record.request.threadEnvironmentId);try{thread=(await readInlineSnapshot(access,threadId,projectId)).thread;}finally{await access.close?.();}}
-    else thread=readThreadSnapshot({thread:await runBridge(job!.connection!,['read',threadId])}).thread;
-    const oldTurnId=hosted?.record.state?.turnId??job?.turnId;
-    const latest=thread?.latestTurn;
-    const user=thread?.messages?.find(item=>item.role==='user'&&item.createdAt===latest?.requestedAt);
-    if(thread?.id!==threadId||thread.projectId!==projectId||!latest?.turnId||latest.turnId===oldTurnId||!user?.id)throw Error('No newer T3 turn is available to attach to this response. Continue the thread in T3 first.');
-    if(hosted){if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');await this.deviceInline.follow(hosted.host,id,hosted.record.state?.messageId??hosted.record.request.messageId,user.id,path);}
-    else this.inlineChat!.follow(job!,user.id);
+    const {threadId,projectId}=hosted.record.request;
+    const access=await this.inlineThreadAccess(hosted.record.request.threadEnvironmentId);const thread=(await readInlineSnapshot(access,threadId,projectId)).thread;
+    const oldTurnId=hosted.record.state?.turnId;
+    const latest=thread.latestTurn;
+    const user=thread.messages.find(item=>item.role==='user'&&item.createdAt===latest?.requestedAt);
+    if(!latest?.turnId||latest.turnId===oldTurnId||!user?.id)throw Error('No newer T3 turn is available to attach to this response. Continue the thread in T3 first.');
+    await this.deviceInline!.follow(id,hosted.record.state?.messageId??hosted.record.request.messageId,user.id);
     new Notice('The latest T3 turn is attached to this response.');
   }
   private async inlineThreadAccess(environmentId:string,forceRefresh=false):Promise<ThreadAccess>{
-    return environmentAccess(environmentId,{paired:orderedRoutes(this.settings.paired,this.routeOrder,c=>this.connectionScore(c)),openPaired:async(paired,signal)=>{try{const access=await this.pairedThreadAccess(paired,forceRefresh,signal);this.routeFailures.delete(paired.id);return access;}catch(error){this.routeFailures.set(paired.id,message(error));throw error;}}});
+    return environmentAccess(environmentId,{paired:this.orderedPaired(),openPaired:async(paired,signal)=>{try{const access=await this.pairedThreadAccess(paired,forceRefresh,signal);this.routeFailures.delete(paired.id);return access;}catch(error){this.routeFailures.set(paired.id,message(error));throw error;}}});
   }
   private async pairedThreadAccess(paired:PairedConnection,forceRefresh=false,signal?:AbortSignal):Promise<ThreadAccess>{
     const environmentId=paired.environmentId;
-    const connection:Connection={transport:'direct',host:'direct',executable:'',url:paired.url,environmentId,connectionId:paired.id};
+    const connection=directConnection(paired);
     const pairing=this.sendPairings.get(paired.id)??{preparing:new AbortController()};
     this.sendPairings.set(paired.id,pairing);
     const assertSendPairing=()=>{
@@ -2322,7 +2157,7 @@ export default class SendToT3 extends Plugin {
     while(this.unaryOwners.size>16)this.disposeUnaryOwner(this.unaryOwners.keys().next().value!);
     const verified=(ownerKey:string,credential:PairedSession|undefined,owner:T3UnaryRpcOwner,force=false)=>this.verifiedConnections.open(ownerKey,async setupSignal=>{
       const authority=this.sendAuthority(credential);
-      const candidate=await environmentApi(connection,credential,undefined,undefined,setupSignal,owner);
+      const candidate=await environmentApi(connection,credential,undefined,setupSignal,owner);
       await this.routeStatus.request(paired.id,()=>verifyOrchestrationRead((path,payload)=>candidate(path,payload,{signal:setupSignal})));
       return {api:candidate,authority};
     },force,(credential?.expiresAt??0)-5000,this.connectionSetupOwner.signal);
@@ -2411,6 +2246,7 @@ export default class SendToT3 extends Plugin {
     routed.trackConnection=connection=>this.routeStatus.track(paired.id,connection);
     routed.cachedImportThreads=projectId=>authorized.api.cachedImportThreads?.(projectId);
     Object.defineProperty(routed,'importCacheIdentity',{get:()=>authorized.api.importCacheIdentity});
+    routed.missingImportThreads=()=>authorized.api.missingImportThreads?.()??false;
     routed.prepareImportCatalog=async signal=>{await current(signal);await authorized.api.prepareImportCatalog?.(signal);};
     routed.watchImportThreads=(projectId,changed)=>authorized.api.watchImportThreads?.(projectId,changed)??(()=>{});
     return {origin:endpoint(paired.url),diagnosticRoute:{routeId:paired.id,environmentId,routeKind:localRoute(paired)?'local':'remote'},get expiresAt(){return session?.expiresAt;},api:routed};
@@ -2422,7 +2258,7 @@ export default class SendToT3 extends Plugin {
   }
   private registerInlineInterval(callback:()=>void,milliseconds:number){
     if(Platform.isMobile){this.registerInterval(window.setInterval(callback,milliseconds));return;}
-    void import('../connection/desktop-timers').then(d=>d.desktopTimers()).then(({interval})=>{
+    void import('../connection/desktop-timers').then(d=>d.desktopTimers()).then(interval=>{
       if(!this.stopped)this.register(interval(callback,milliseconds));
     });
   }
@@ -2435,12 +2271,12 @@ export default class SendToT3 extends Plugin {
     })();this.noteCommandOpening=work;try{await work;}finally{if(this.noteCommandOpening===work)this.noteCommandOpening=undefined;}
   }
   private async openCommandHost(environmentId:string){
-    if(this.stopped||this.commandHosts.has(environmentId))return;
+    if(this.stopped||this.commandHosts.has(environmentId)||!this.commandRetries.ready(environmentId))return;
     let rpc:Awaited<ReturnType<typeof connectT3Rpc>>|undefined,host:ConnectCommandHost|undefined;
     try{
       const access=await this.inlineThreadAccess(environmentId),project=await this.commandProject(environmentId);rpc=await connectT3Rpc(access.api,access.origin);
       const route={environmentId,workspaceRoot:project.workspaceRoot,base:commandBase(this.settings.vaultId,this.deviceId)},files=connectCommandFiles(rpc,project.workspaceRoot);
-      host=new ConnectCommandHost({files,route,identity:{vaultId:this.settings.vaultId,vaultName:this.app.vault.getName(),vaultPath:this.localVaultPath(),clientId:this.deviceId,instanceId:this.clientMaintenance!.client.instanceId,loadedVersion:pluginManifest.version},
+      host=new ConnectCommandHost({files,route,identity:{vaultId:this.settings.vaultId,vaultName:this.app.vault.getName(),vaultPath:this.localVaultPath(),clientId:this.deviceId,instanceId:this.clientMaintenance.client.instanceId,loadedVersion:pluginManifest.version},
         serialize:action=>this.serializeCommand(action),
         validate:command=>{validateAgentCommand(command);},
         load:id=>deviceState(`connect-receipt:${this.settings.vaultId}:${this.deviceId}:${id}`),
@@ -2448,17 +2284,17 @@ export default class SendToT3 extends Plugin {
         execute:async(command,target)=>{if(this.stopped||!this.settings.paired.some(connection=>connection.environmentId===target.environmentId))throw Error('This T3 machine was disconnected.');const result=await this.executeAgentCommand(command,target);if(!isRecord(result))throw Error('Invalid command result.');return result;},
       });
       if(this.stopped||!this.settings.paired.some(connection=>connection.environmentId===environmentId)){await host.dispose();rpc.close();return;}
-      this.commandHosts.set(environmentId,{host,rpc,files});await host.tick();
-    }catch(error){if(this.commandHosts.get(environmentId)?.rpc===rpc)this.commandHosts.delete(environmentId);await host?.dispose();rpc?.close();logFailure('commands.connect',error,{environmentId});}
+      this.commandHosts.set(environmentId,{host,rpc,files});await host.tick();this.commandRetries.retry(environmentId);
+    }catch{this.commandRetries.failed(environmentId);if(this.commandHosts.get(environmentId)?.rpc===rpc)this.commandHosts.delete(environmentId);await host?.dispose();rpc?.close();}
   }
   private async commandProject(environmentId:string){
     const cached=this.commandProjects.get(environmentId);if(cached)return cached;
-    const access=await this.inlineThreadAccess(environmentId);try{const project=await ensureNoProject(access.api);this.commandProjects.set(environmentId,project);this.knowNoProject(environmentId,project.id);return project;}finally{await access.close?.();}
+    const access=await this.inlineThreadAccess(environmentId);const project=await ensureNoProject(access.api);this.commandProjects.set(environmentId,project);this.knowNoProject(environmentId,project.id);return project;
   }
   agentToolMachines(){return [...new Map(this.settings.paired.map(connection=>[connection.environmentId,{id:connection.environmentId,name:connection.name}])).values()];}
   private async withAgentTools<T>(environmentId:string,action:(setup:AgentSetup)=>Promise<T>,configure=false):Promise<T>{
     if(!this.settings.paired.some(connection=>connection.environmentId===environmentId))throw Error('Connect the selected T3 machine first.');
-    const candidates=orderedRoutes(this.settings.paired,this.routeOrder,c=>this.connectionScore(c)).filter(connection=>connection.environmentId===environmentId);
+    const candidates=this.orderedPaired().filter(connection=>connection.environmentId===environmentId);
     let access:ThreadAccess|undefined,failure:unknown;
     for(const paired of candidates){
       try{
@@ -2471,7 +2307,7 @@ export default class SendToT3 extends Plugin {
     try{
       const project=await this.commandProject(environmentId);rpc=await connectT3Rpc(access.api,access.origin);
       return await action(new AgentSetup(rpc,connectAgentFiles(rpc,project.workspaceRoot),environmentId,project.workspaceRoot,{files:agentAssets,hash:agentBundleHash}));
-    }finally{rpc?.close();await access.close?.();}
+    }finally{rpc?.close();}
   }
   agentToolsPrepare(environmentId:string,runtime:string){return this.withAgentTools(environmentId,setup=>setup.prepare(runtime));}
   agentToolsInspect(environmentId:string){return this.withAgentTools(environmentId,setup=>setup.inspect());}
@@ -2526,7 +2362,7 @@ export default class SendToT3 extends Plugin {
     // ready clients behind a global poll promise. The registration cap bounds
     // these independent channels; command dispatch remains serialized.
     this.syncDiagnosticLogFiles();
-    for(const [environmentId,entry] of this.commandHosts)void entry.host.tick().catch(async error=>{if(this.commandHosts.get(environmentId)!==entry)return;this.commandHosts.delete(environmentId);logFailure('commands.poll',error,{environmentId});await entry.host.dispose();entry.rpc.close();});
+    for(const [environmentId,entry] of this.commandHosts)void entry.host.tick().catch(async()=>{if(this.commandHosts.get(environmentId)!==entry)return;this.commandHosts.delete(environmentId);await entry.host.dispose();entry.rpc.close();});
   }
   private syncDiagnosticLogFiles(){
     if(!this.diagnosticArchive)return;
@@ -2534,7 +2370,7 @@ export default class SendToT3 extends Plugin {
     const environmentId=diagnosticMachine([...this.commandHosts].map(([environmentId,entry])=>({environmentId,workspaceRoot:entry.host.route.workspaceRoot})),this.localVaultPath(),local);if(!environmentId)return;
     const entry=this.commandHosts.get(environmentId);if(!entry||entry.rpc.closed)return;
     const workspaceRoot=entry.host.route.workspaceRoot,directory=`.t3-obsidian/diagnostics/${this.settings.vaultId}/${this.deviceId}`;
-    void this.diagnosticArchive?.sync(connectDiagnosticFiles(entry.rpc,workspaceRoot),{environmentId,workspaceRoot,directory}).catch(()=>{});
+    void this.diagnosticArchive.sync(connectDiagnosticFiles(entry.rpc,workspaceRoot),{environmentId,workspaceRoot,directory}).catch(()=>{});
   }
   private async startThreadDisplays(){
     if(this.threadDisplays||this.stopped)return;if(this.threadDisplayOpening)return this.threadDisplayOpening;
@@ -2542,7 +2378,7 @@ export default class SendToT3 extends Plugin {
   }
   private async legacyReplyDisplays(){
     const root=this.vaultConnection();if(!root)return;
-    const environmentId=root.environmentId??this.settings.paired.find(connection=>connection.id===root.connectionId)?.environmentId;if(!environmentId)return;
+    const environmentId=root.environmentId??this.pairedEnvironment(root.connectionId);if(!environmentId)return;
     const access=await this.inlineThreadAccess(environmentId),rpc=await connectT3Rpc(access.api,access.origin);
     const read=async(cwd:string,path:string)=>{try{const result=await rpc.call('projects.readFile',{cwd,relativePath:path});if(!isRecord(result)||result.truncated||typeof result.contents!=='string')throw Error('The prior reply-following data is incomplete.');return result.contents;}catch(error){if(isRecord(error)&&error.kind==='ProjectReadFileError')return;throw error;}};
     try{
@@ -2550,7 +2386,7 @@ export default class SendToT3 extends Plugin {
       const raw=await read(route?.storageRoot??root.workspaceRoot,`${configDir}/t3-code/events/v1/state.json`);if(!raw)return;
       const prior=parseJson(raw);if(!isRecord(prior)||!isRecord(prior.host)||prior.host.vaultId!==this.settings.vaultId||prior.host.environmentId!==environmentId||prior.host.workspaceRoot!==root.workspaceRoot||!isRecord(prior.state))throw Error('The prior reply registrations belong to another vault or machine.');
       return {version:1,displays:prior.state.displays,responseReservations:prior.state.responseReservations};
-    }finally{rpc.close();await access.close?.();}
+    }finally{rpc.close();}
   }
   private async openThreadDisplays(){
     const key=`reply-displays:${this.settings.vaultId}:${this.deviceId}`;
@@ -2558,7 +2394,7 @@ export default class SendToT3 extends Plugin {
       validateRelation:(target,paths)=>this.assertNoteMode(undefined,target,paths),confirmRelation:(target,paths)=>this.confirmModeRelation(target,paths),
       validateDestination:async path=>{const text=await deviceNoteIO(this.app).readNote(path);if(text===undefined)throw Error('Destination note unavailable.');endInsertionOffset(text);},
       responseBindings:target=>this.displayResponseBindings(target),
-      readThread:async target=>{const snapshot=await this.eventThreadSnapshot(target);return applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;},
+      readThread:async target=>snapshotState(await this.eventThreadSnapshot(target)),
       prepareDisplay:async(display,destination,input)=>{const host=await this.inlineHostTarget(),id=commandId(display.id,`response:${input.id}:${destination.id}`);return {localOnly:true,nativeProjection:true,responseContainer:true,destinationSection:destination.section,version:4,finalAnswerFormat:finalAnswerFormat(this.settings.inlineStreaming.finalAnswerFormat),independent:true,id,initialInput:{messageId:input.id,text:input.text,label:incomingLabel(input)},initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath:destination.path,threadId:display.threadId,messageId:input.id,projectId:display.projectId,threadEnvironmentId:display.environmentId,initialHash:initialRegion(id,{messageId:input.id,text:input.text,label:incomingLabel(input)},undefined,'collapse',{startedAt:input.createdAt??display.createdAt}).bodyHash,createdAt:input.createdAt??display.createdAt,keepIntermediate:true,intermediateMode:'collapse'};},
       attachDisplay:async(request,path)=>{
         if(this.stopped||!this.deviceInline)throw Error('The reply client is unavailable.');
@@ -2568,10 +2404,10 @@ export default class SendToT3 extends Plugin {
         await this.assertNoteMode(path,{threadId:request.threadId,projectId:request.projectId,environmentId:request.threadEnvironmentId});
         const current={...request,localOnly:true as const,nativeProjection:true,responseContainer:true,notePath:path};await editorStream(current,path,io,()=>!this.stopped,request.id);await this.deviceInline.register(current);
       },
-    },watchThread:(target,item,sequence,reconnecting)=>watchThread(target.threadId,()=>this.inlineThreadAccess(target.environmentId),{item:value=>{if(value.kind==='snapshot'&&value.snapshot?.thread?.projectId!==target.projectId)return;item(value);},reconnecting:()=>reconnecting()},undefined,undefined,{afterSequence:sequence,pollSnapshots:false,diagnostics:()=>({role:'host',environmentId:target.environmentId,projectId:target.projectId})})});
+    },watchThread:(target,item,sequence,reconnecting)=>watchThread(target.threadId,()=>this.inlineThreadAccess(target.environmentId),{item:value=>{if(value.kind==='snapshot'&&value.snapshot.thread.projectId!==target.projectId)return;item(value);},reconnecting:()=>reconnecting()},undefined,undefined,{afterSequence:sequence,pollSnapshots:false,diagnostics:()=>({role:'host',environmentId:target.environmentId,projectId:target.projectId})})});
     await service.initialize();if(this.stopped){service.stop();return;}this.threadDisplays=service;
-    this.registerInlineInterval(()=>{if(service.active)void service.tick().catch(error=>logFailure('reply.follow',error));},1000);
-    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{void service.rename(oldPath,file.path).catch(error=>logFailure('reply.rename',error));}));
+    this.registerInlineInterval(()=>{if(service.active)void service.tick().catch(()=>{});},1000);
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{void service.rename(oldPath,file.path).catch(()=>{});}));
   }
   private async inlineHostTarget():Promise<ResponseStorageTarget>{
     const machine=this.defaultNoProjectMachine(),paired=this.settings.paired.find(connection=>connection.id===machine)??this.settings.paired[0];
@@ -2579,35 +2415,29 @@ export default class SendToT3 extends Plugin {
     const project=await this.commandProject(paired.environmentId);
     return {environmentId:paired.environmentId,workspaceRoot:project.workspaceRoot,directory:`${this.app.vault.configDir}/t3-code/inline/v1`,connectionId:paired.id};
   }
-  private async localResponseTarget(request:Request):Promise<ResponseStorageTarget>{
-    const connection=this.connection(request.project),environmentId=request.connection.environmentId??connection.environmentId;
-    if(!environmentId)throw Error('The reply has no verified T3 environment.');
-    return {environmentId,workspaceRoot:request.project.workspaceRoot,directory:`${this.app.vault.configDir}/t3-code/inline/v1`,...(connection.connectionId?{connectionId:connection.connectionId}:{})};
+  private async localResponseTarget(request:Pick<Request,'project'|'connection'>):Promise<ResponseStorageTarget>{
+    return {environmentId:request.connection.environmentId!,workspaceRoot:request.project.workspaceRoot,directory:`${this.app.vault.configDir}/t3-code/inline/v1`,connectionId:this.connection(request.project).connectionId};
   }
   private async prepareHostedInline(job:InlineJob,request:Request){
     const host=await this.localResponseTarget(request);
-    const threadEnvironmentId=request.connection.environmentId??await this.localInlineEnvironment();
-    job.hostTarget=host;
-    request.inlineHost={localOnly:true,nativeProjection:true,responseContainer:true,version:4,finalAnswerFormat:finalAnswerFormat(job.finalAnswerFormat),independent:true,threadTitle:request.title,initialOwner:this.inlineActor,id:job.id,vaultId:this.settings.vaultId,host,notePath:job.path,threadId:job.threadId!,messageId:job.messageId!,projectId:request.project.id,threadEnvironmentId,initialHash:job.bodyHash,createdAt:job.createdAt,keepIntermediate:job.keepIntermediate===true,intermediateMode:intermediateMode(job.intermediateMode,job.keepIntermediate),...(job.initialInput?{initialInput:job.initialInput}:{})};
-
+    request.inlineHost={localOnly:true,nativeProjection:true,responseContainer:true,version:4,finalAnswerFormat:finalAnswerFormat(job.finalAnswerFormat),independent:true,threadTitle:request.title,initialOwner:this.inlineActor,id:job.id,vaultId:this.settings.vaultId,host,notePath:job.path,threadId:job.threadId!,messageId:job.messageId!,projectId:request.project.id,threadEnvironmentId:host.environmentId,initialHash:job.bodyHash,createdAt:job.createdAt,keepIntermediate:job.keepIntermediate===true,intermediateMode:intermediateMode(job.intermediateMode,job.keepIntermediate),...(job.initialInput?{initialInput:job.initialInput}:{})};
   }
-
   private async stopLocalInline(job:InlineJob){
     const current=this.deviceInline?.localResponse(job.id);
-    if(current)return this.deviceInline!.stopResponse(current.host,job.id,nativeResponses(this.app).stoppedBody(job.id),job.remoteStopOperationId);
+    if(current)return this.deviceInline!.stopResponse(job.id,nativeResponses(this.app).stoppedBody(job.id));
     if(!job.threadId||!job.threadEnvironmentId)throw Error('The saved local response has no T3 routing identity.');
-    await interruptStoppedResponse(()=>this.inlineThreadAccess(job.threadEnvironmentId!),job.remoteStopOperationId??job.id,job.threadId,job.turnId,10_000,job.messageId,job.projectId,job.createdAt,job.stopRunTerminal);
+    await interruptStoppedResponse(()=>this.inlineThreadAccess(job.threadEnvironmentId!),job.remoteStopOperationId??job.id,job.threadId,job.turnId,job.messageId,job.projectId,job.createdAt,job.stopRunTerminal);
     return {version:1 as const,bindingId:job.id,commandId:job.remoteStopOperationId??'',epoch:1,revision:1,hostRecorded:true,runTerminal:!!job.stopRunTerminal,finalSaved:true,finalWriterPending:false};
   }
-  private async stopHostedInline(id:string,_target?:ResponseStorageTarget,operationId?:string){
+  private async stopHostedInline(id:string){
     const local=this.deviceInline?.localResponse(id);if(!local){this.deviceInline?.stopLocally(id);return;}
-    return this.deviceInline!.stopResponse(local.host,id,nativeResponses(this.app).stoppedBody(id),operationId);
+    return this.deviceInline!.stopResponse(id,nativeResponses(this.app).stoppedBody(id));
   }
   private async chatTarget(notePath?:string,preferred?:NoteThread,ignorePreviousThread=false,overrideKey?:string,interactive=true):Promise<{project:Project;link:FolderLink}> {
     if(isNoProjectKey(overrideKey))return this.noProjectTarget(overrideKey,interactive);
     if(isNewProjectKey(overrideKey))return this.newProjectTarget(notePath,interactive,newProjectMachine(overrideKey));
     const link=notePath?folderLinkForPath(this.settings.folderLinks.filter(link=>link.folderPath!=='/'),notePath):undefined;
-    if(overrideKey){const project=[...this.projects(),...this.settings.directProjects,...this.settings.projects].find(item=>projectKey(item)===overrideKey);if(!project)throw Error('The chosen T3 project is unavailable. Choose a project again.');return {project,link:link&&projectKey(project)===`${link.connectionId?link.connectionId+':':''}${link.projectId}`?link:{id:'project-override',folderPath:'/',connectionId:project.connectionId??'',projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self:false}};}
+    if(overrideKey){const project=this.settings.directProjects.find(item=>projectKey(item)===overrideKey);if(!project)throw Error('The chosen T3 project is unavailable. Choose a project again.');return {project,link:link&&projectKey(project)===`${link.connectionId?link.connectionId+':':''}${link.projectId}`?link:{id:'project-override',folderPath:'/',connectionId:project.connectionId??'',projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self:false}};}
     const remembered=preferred??(!ignorePreviousThread?this.noteThread(notePath):undefined);
     if(remembered){const project=this.projectForNoteThread(remembered);return {project,link:link??{id:'note-thread',folderPath:'/',connectionId:remembered.connectionId,projectId:remembered.projectId,projectTitle:project.title,workspaceRoot:remembered.workspaceRoot,self:true}};}
     if(link)return {project:this.projectForLink(link),link};
@@ -2629,25 +2459,23 @@ export default class SendToT3 extends Plugin {
   /** The route a No project key names. A saved route ID names its machine, so use that machine's first route. */
   private noProjectRoute(key:string):string|undefined{
     const machine=noProjectMachine(key);if(!machine)return this.defaultNoProjectMachine();
-    const environment=this.settings.paired.find(connection=>connection.id===machine)?.environmentId;
+    const environment=this.pairedEnvironment(machine);
     return environment?machineRoute(this.orderedPaired(),environment)?.id??machine:machine;
   }
-  private knowNoProject(environmentId:string,id:string){if(this.noProjectIds[environmentId]===id)return;this.noProjectIds={...this.noProjectIds,[environmentId]:id};void this.saveDeviceState().catch(error=>logFailure('device.save',error));}
+  private knowNoProject(environmentId:string,id:string){if(this.noProjectIds[environmentId]===id)return;this.noProjectIds={...this.noProjectIds,[environmentId]:id};void this.saveDeviceState().catch(()=>{});}
   /** T3's own No project, known this session or saved on this device; the menu lists it as No project. */
-  private isNoProject(project:Project){return this.noProjectIds[this.settings.paired.find(c=>c.id===project.connectionId)?.environmentId??'']===project.id;}
+  private isNoProject(project:Project){return this.noProjectIds[this.pairedEnvironment(project.connectionId)??'']===project.id;}
   private rememberNoProjectMachine(id:string){
-    const environment=this.settings.paired.find(connection=>connection.id===id)?.environmentId??(id.startsWith('environment:')?id.slice(12):undefined);
+    const environment=this.pairedEnvironment(id)??(id.startsWith('environment:')?id.slice(12):undefined);
     if(!environment||environment===this.noProjectChoice)return;
-    this.noProjectChoice=environment;void this.saveDeviceState().catch(error=>logFailure('device.save',error));
+    this.noProjectChoice=environment;void this.saveDeviceState().catch(()=>{});
   }
   private noProjectLabel(key:string){
     const machines=this.vaultMachines();if(machines.length<2)return 'No project';
     const route=this.settings.paired.find(connection=>connection.id===this.noProjectRoute(key));
     return route?`No project · ${machines.find(machine=>machine.environmentId===route.environmentId)?.name??route.name}`:'No project';
   }
-
-
-  private async readNoProjectProject(connection:Connection,signal?:AbortSignal):Promise<Project>{return parseProjects({projects:[await runBridge(connection,['no-project'],'',{signal})]})[0];}
+  private async readNoProjectProject(connection:Connection):Promise<Project>{return parseProjects({projects:[await runBridge(connection,['no-project'])]})[0];}
   private noProjectIdentity(connection:PairedConnection){return JSON.stringify([this.cloudGeneration,this.settings.vaultId,this.nativeAccount?.userId??this.cloudAccount?.identity??'manual',this.sourceKey(connection)]);}
   private invalidateNoProjects(){
     for(const [id,project] of this.noProjectProjects){
@@ -2668,12 +2496,11 @@ export default class SendToT3 extends Plugin {
     }
     if(machine.startsWith('environment:')){const discovered=this.cloudMachines.find(value=>'environment:'+value.environmentId===machine);if(!discovered)throw Error('Refresh T3 connections.');await this.connectAccountMachine(discovered);machine=this.settings.paired.find(connection=>connection.environmentId===discovered.environmentId)?.id;}
     const paired=this.settings.paired.find(connection=>connection.id===machine);if(!paired)throw Error('Reconnect the selected T3 machine.');
-    const connection:Connection={transport:'direct',host:'direct',executable:'',url:paired.url,connectionId:paired.id,environmentId:paired.environmentId};
     this.invalidateNoProjects();
     const identity=this.noProjectIdentity(paired);
     let project=this.noProjectProjects.get(paired.id);
     if(!project){
-      const found=await this.readNoProjectProject(connection);
+      const found=await this.readNoProjectProject(directConnection(paired));
       const current=this.settings.paired.find(item=>item.id===paired.id);
       if(this.stopped||!current||this.noProjectIdentity(current)!==identity)throw Error('The selected T3 connection changed. Choose a machine again.');
       project={...found,connectionId:paired.id,connectionName:paired.name};
@@ -2682,7 +2509,7 @@ export default class SendToT3 extends Plugin {
     this.settings.directProjects=[...this.settings.directProjects.filter(item=>projectKey(item)!==projectKey(project)),{...project}];
     return {project,link:{id:'no-project',folderPath:'/',connectionId:paired.id,projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self:false,environmentId:paired.environmentId}};
   }
-  private async newProjectTarget(notePath?:string,interactive=true,machineId?:string):Promise<{project:Project;link:FolderLink}>{
+  private async newProjectTarget(notePath:string|undefined,interactive:boolean,machineId?:string):Promise<{project:Project;link:FolderLink}>{
     if(!interactive)throw Error('Link this note’s folder to an existing T3 project with link-folder before sending. New projects require the workspace picker.');
     const parent=notePath?.includes('/')?notePath.slice(0,notePath.lastIndexOf('/')):undefined;
     const defaultFolder=parent&&!folderLinkForPath(this.settings.folderLinks,notePath!)?parent:undefined;
@@ -2691,9 +2518,8 @@ export default class SendToT3 extends Plugin {
     const {project,folderPath}=choice;
     if(this.stopped)throw Error('The plugin was disabled before sending.');
     const connection=this.connection(project);
-    if(project.connectionId)this.settings.directProjects=[...this.settings.directProjects.filter(item=>projectKey(item)!==projectKey(project)),project];
-    else this.settings.projects=[...this.settings.projects.filter(item=>item.id!==project.id),project];
-    const link:FolderLink={id:randomId(),folderPath:folderPath??'/',connectionId:project.connectionId??'',projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self:false,vaultId:this.settings.vaultId,...(connection.environmentId?{environmentId:connection.environmentId}:{})};
+    this.settings.directProjects=[...this.settings.directProjects.filter(item=>projectKey(item)!==projectKey(project)),project];
+    const link:FolderLink={id:randomId(),folderPath:folderPath??'/',connectionId:project.connectionId??'',projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self:false,vaultId:this.settings.vaultId,environmentId:connection.environmentId};
     return {project,link};
   }
   private folderLinkIntent(link:FolderLink):{folderLinkIntent?:FolderLink}{
@@ -2711,25 +2537,17 @@ export default class SendToT3 extends Plugin {
   async configureVaultConnection():Promise<VaultHost>{
     if(this.vaultSetup)return this.vaultSetup;
     const identity=this.settings.vaultId;
-    const settingsPath=`${this.app.vault.configDir}/plugins/${this.manifest?.id||'send-to-t3-code'}/data.json`;
+    const settingsPath=`${this.app.vault.configDir}/plugins/${this.manifest.id}/data.json`;
     const selected=(machine:VaultMachine)=>{const c=this.settings.paired.find(c=>c.id===machine.id||'environment:'+c.environmentId===machine.id);if(!c)throw Error('This machine connection changed. Refresh machines.');return c;};
     const modal=this.vaultSetupModal=new VaultSetupModal(this.app,{
       vaultId:identity,vaultName:this.app.vault.getName(),settingsPath,
       machines:()=>this.vaultMachines(),
       refresh:async()=>{if(this.nativeAccount)await this.refreshMachines();else if(!this.settings.paired.length)throw Error('Sign in or pair a machine in connection settings, then return here.');},
-      connect:async machine=>{if(machine.id.startsWith('environment:')){const cloud=this.cloudMachines.find(m=>'environment:'+m.environmentId===machine.id);if(cloud)await this.connectAccountMachine(cloud);}const c=selected(machine);return connectVaultRemote({transport:'direct',host:'direct',executable:'',url:c.url,environmentId:c.environmentId,connectionId:c.id},await this.sessionFor(c.id));},
+      connect:async machine=>{if(machine.id.startsWith('environment:')){const cloud=this.cloudMachines.find(m=>'environment:'+m.environmentId===machine.id);if(cloud)await this.connectAccountMachine(cloud);}const c=selected(machine);return connectVaultRemote(directConnection(c),await this.sessionFor(c.id));},
       roots:machine=>{const c=selected(machine),host=this.vaultConnection();return [...this.settings.vaultLocations.filter(l=>l.environmentId===c.environmentId).map(l=>l.workspaceRoot),...(host&&(host.connectionId===c.id||host.environmentId===c.environmentId)?[host.workspaceRoot]:[])];},
       link:async(machine,root)=>{
-        let host:VaultHost;
-        if(machine.local){
-          const workspaceRoot=(this.app.vault.adapter as {getFullPath?:(path:string)=>string}).getFullPath?.('');
-          if(!workspaceRoot)throw Error('This vault does not expose a local filesystem path.');
-          host={connectionId:'',environmentId:await this.localInlineEnvironment(),workspaceRoot};
-        }else{
-          const c=selected(machine);
-          if(!root)throw Error('Choose a synced vault folder.');
-          host={connectionId:c.id,environmentId:c.environmentId,workspaceRoot:root};
-        }
+        const c=selected(machine);
+        const host:VaultHost={connectionId:c.id,environmentId:c.environmentId,workspaceRoot:root};
         if(this.stopped||modal.isClosed)throw new VaultSetupCancelled();
         if(this.settings.vaultId!==identity)throw Error('Vault settings changed during setup. Open Connect vault again.');
         const before={vaultHost:this.settings.vaultHost,vaultLocations:this.settings.vaultLocations};
@@ -2742,29 +2560,13 @@ export default class SendToT3 extends Plugin {
     const promise=modal.wait();this.vaultSetup=promise;
     try{return await promise;}finally{if(this.vaultSetup===promise){this.vaultSetup=undefined;this.vaultSetupModal=undefined;}}
   }
-  private destinationNotePath(note:{path:string;absolutePath?:string},project:Project,link:FolderLink):string|undefined {
-    if(link.id==='note-thread')return note.absolutePath;
-    if((link.projectId!==project.id||link.connectionId!==(project.connectionId??''))&&!sameWorkspacePath(link.workspaceRoot,project.workspaceRoot))return note.absolutePath;
-    const relative=link.folderPath==='/'?note.path:note.path.slice(link.folderPath.length+1);
-    let root:string|undefined,path:string;
-    if(!project.connectionId&&note.absolutePath)return note.absolutePath;
-    if(link.self||link.folderPath==='/'){root=project.workspaceRoot;path=relative;}
-    else{
-      const host=this.vaultConnection(),vaultRoot=host?.connectionId===(project.connectionId??'')?host:undefined;
-      const environmentId=this.settings.paired.find(c=>c.id===project.connectionId)?.environmentId;
-      root=vaultRoot?.workspaceRoot??this.settings.vaultLocations.find(location=>location.environmentId===environmentId)?.workspaceRoot;
-      if(!root)return;path=note.path;
-    }
-    const separator=root.includes('\\')&&!root.includes('/')?'\\':'/';
-    return root.replace(/[\\/]+$/,'')+separator+path.replace(/[\\/]+/g,separator);
-  }
   private messageFooter(destination?:string):string {
     return obsidianFooter(this.app.vault.getName(),destination,this.settings.vaultId);
   }
-  private async prepareImages(markdown:string,sourcePath:string,resolveReferences=false,snapshot?:string){
+  private async prepareImages(markdown:string,sourcePath:string,snapshot?:string){
     let definitions='';
-    if(resolveReferences&&sourcePath&&/!\[(?!\[)[^\]\n]*\](?!\()/.test(markdown)){
-      const view=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.file?.path===sourcePath);
+    if(sourcePath&&/!\[(?!\[)[^\]\n]*\](?!\()/.test(markdown)){
+      const view=this.noteView(sourcePath);
       const file=this.app.vault.getFileByPath(sourcePath);
       const source=snapshot??(view?this.notePromptDocument(view):file?await this.app.vault.read(file):'');
       definitions=imageReferenceDefinitions(source);
@@ -2786,9 +2588,9 @@ export default class SendToT3 extends Plugin {
   }
   private async readChatThread(connection:Connection,project:Project,threadId:string,signal?:AbortSignal){
     let thread:NormalizedThread;
-    try{thread=readThreadSnapshot({thread:await runBridge(connection,['read',threadId],'',{signal,control:true})}).thread;}
+    try{thread=readThreadSnapshot({thread:await runBridge(connection,['read',threadId],{signal,control:true})}).thread;}
     catch(error){if(/HTTP 404\b/.test(message(error)))throw Error('The selected T3 thread does not exist. Choose another thread.');throw error;}
-    if(thread?.id!==threadId||thread.projectId!==project.id||thread.archivedAt||thread.deletedAt)throw Error('The selected T3 thread is unavailable in this project.');
+    if(thread.id!==threadId||thread.projectId!==project.id||thread.archivedAt||thread.deletedAt)throw Error('The selected T3 thread is unavailable in this project.');
     return thread;
   }
   // Reuse destination metadata only for a display title. Steering and dispatch
@@ -2805,9 +2607,9 @@ export default class SendToT3 extends Plugin {
   private async requestTitle(connection:Connection,project:Project,threadId:string|undefined,notePath:string|undefined,preparation?:SendPreparation){
     if(!threadId)return noteThreadTitle(notePath,this.settings.threadTitleGeneration);
     const thread=this.preparedThread(connection,project,threadId,preparation)??await this.readChatThread(connection,project,threadId);
-    return typeof thread?.title==='string'&&thread.title.trim()?thread.title.slice(0,160):'T3 thread';
+    return typeof thread.title==='string'&&thread.title.trim()?thread.title.slice(0,160):'T3 thread';
   }
-  async sendChat(prompt:string,note?:{path:string;absolutePath?:string},options?:{preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;requestId?:string;jobOptions?:ResolvedJobOptions;barePrompt?:boolean;inlineAgent?:boolean;onAccepted?:(request:Request,threadId:string)=>void;sourceContext?:EditorChatContext;onTargetResolved?:()=>void;onPrepared?:(request:Request,input:string)=>void|Promise<void>}):Promise<void> {
+  async sendChat(prompt:string,note?:{path:string},options?:ChatRoute&{requestId?:string;barePrompt?:boolean;inlineAgent?:boolean;onAccepted?:(request:Request,threadId:string)=>void;sourceContext?:EditorChatContext;onTargetResolved?:()=>void;onPrepared?:(request:Request)=>void|Promise<void>}):Promise<void> {
     if(this.busy)throw Error('Another send is in progress. Wait for it to finish.');
     if(!prompt.trim())throw Error('Enter a message before sending.');
     if(options?.jobOptions?.providerCommand)options={...options,barePrompt:true,sourceContext:undefined};
@@ -2816,9 +2618,7 @@ export default class SendToT3 extends Plugin {
     const startedAt=Date.now();let request:Request|undefined;
     let early:Promise<EarlyNoteUpload|undefined>|undefined,use:NoteFileUse|undefined;
     try{
-
       let smartCapture:SmartCapture|undefined,steeringSource:SteeringSource|undefined;
-      let preparedInput=prompt;
       const historical=note&&options?.threadId&&!options.expectedProjectKey?this.previousNoteThread(note.path,options.threadId):undefined;
       let {project,link}=await this.chatTarget(note?.path,historical,Boolean(options?.newThread||options?.expectedProjectKey),options?.projectOverrideKey??options?.expectedProjectKey);
       if(options?.expectedProjectKey&&projectKey(project)!==options.expectedProjectKey)throw Error('The note’s linked project changed. Choose a thread again.');
@@ -2832,39 +2632,30 @@ export default class SendToT3 extends Plugin {
       if(note&&options?.sourceContext?.smartDocument!==undefined){
         const context=options.sourceContext;
         await this.recoverSmartReplies(note.path,context.smartDocument!);
-        const plan=await prepareSmartSend(this.smartData(),note.path,await this.smartKey(project,connection,threadId??''),context.smartDocument!,context.smartScope,this.smartPreparationGeneration(connection,context));
+        const plan=await prepareSmartSend(this.smartData(),note.path,this.smartKey(project,connection,threadId??''),context.smartDocument!,context.smartScope,this.smartPreparationGeneration(connection,context));
         const question=context.smartQuestion??'';
         const selected=context.smartScope?explicitSelectionText(context.smartDocument!,context.smartScope):context.canonicalAnchor?.text??context.anchor?.text??'';
         // Explicit selections are deliberate input, including text delivered
         // before. Keep the normal capture/ranges for coverage and safe cleanup.
         const material=context.referenceSelection&&selected?`Selected text:\n${selected}`:context.smartScope?selected:plan.text;
         if(!material.trim()&&!question.trim()){new Notice('Nothing new to send.');return;}
-        preparedInput=[material,question.trim()?`**USER ASKS:**\n${question}`:''].filter(Boolean).join('\n\n');
-        prompt=preparedInput;smartCapture=plan.capture;
+        prompt=[material,question.trim()?`**USER ASKS:**\n${question}`:''].filter(Boolean).join('\n\n');
+        smartCapture=plan.capture;
         steeringSource={document:context.smartDocument!,ranges:context.referenceSelection?[]:plan.ranges};
       }
-      const images=options?.barePrompt?undefined:await this.prepareImages(prompt,note?.path??'',true,options?.sourceContext?.snapshot);
-      let text=images?.markdown??prompt;
-      if(options?.barePrompt){
-        text=prompt+this.messageFooter(note?.path);
-      }else if(note){
-        text+=this.messageFooter(note.path);
-      }else{
-        text+=this.messageFooter();
-      }
+      const images=options?.barePrompt?undefined:await this.prepareImages(prompt,note?.path??'',options?.sourceContext?.snapshot);
+      const text=(images?.markdown??prompt)+this.messageFooter(note?.path);
       if(text.length>120_000)throw Error('The message and note path exceed T3’s 120,000-character limit. Shorten the message before sending.');
-      if(connection.transport==='direct'){
-        const session=await this.sessionFor(connection.connectionId??'');
-        if(!session||session.expiresAt<=Date.now())throw Error('Sign in or pair this connection on this device before sending.');
-        const host=this.vaultConnection(),vaultLink=host&&(host.connectionId===project.connectionId||host.environmentId===connection.environmentId)?host:undefined;
-        const vaultRoot=vaultLink?.workspaceRoot??this.settings.vaultLocations.find(location=>location.environmentId===connection.environmentId)?.workspaceRoot;
-        if(note&&vaultRoot&&!options?.onPrepared){
-          const remote=await connectVaultRemote(connection,session);
-          try{
-            if(!await remote.matches(vaultRoot,`${this.app.vault.configDir}/plugins/${this.manifest?.id||'send-to-t3-code'}/data.json`,this.settings.vaultId))throw Error('The chosen vault folder no longer matches this vault. Use Change machine in settings to reconnect it.');
-            await waitForVaultNote(remote,vaultRoot,note.path,()=>!this.stopped,()=>new Notice('Waiting for this note to reach the selected machine through Obsidian Sync…',10000));
-          }finally{remote.close();}
-        }
+      const session=await this.sessionFor(connection.connectionId??'');
+      if(!session||session.expiresAt<=Date.now())throw Error('Sign in or pair this connection on this device before sending.');
+      const host=this.vaultConnection(),vaultLink=host&&(host.connectionId===project.connectionId||host.environmentId===connection.environmentId)?host:undefined;
+      const vaultRoot=vaultLink?.workspaceRoot??this.settings.vaultLocations.find(location=>location.environmentId===connection.environmentId)?.workspaceRoot;
+      if(note&&vaultRoot&&!options?.onPrepared){
+        const remote=await connectVaultRemote(connection,session);
+        try{
+          if(!await remote.matches(vaultRoot,`${this.app.vault.configDir}/plugins/${this.manifest.id}/data.json`,this.settings.vaultId))throw Error('The chosen vault folder no longer matches this vault. Use Change location in settings to reconnect it.');
+          await waitForVaultNote(remote,vaultRoot,note.path,()=>!this.stopped,()=>new Notice('Waiting for this note to reach the selected machine through Obsidian Sync…',10000));
+        }finally{remote.close();}
       }
       if(this.stopped)throw Error('The plugin was disabled before sending.');
       const title=await this.requestTitle(connection,project,threadId,note?.path,options?.preparation);
@@ -2875,11 +2666,10 @@ export default class SendToT3 extends Plugin {
       const attachments=[...(images?.attachments??[]),...(noteFile?[noteFile]:[])];
       request={...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(options?.inlineAgent&&note?{inlineAgentPath:note.path}:{}),...(smartCapture?{smartSend:smartCapture}:{}),...(options?.jobOptions?{jobOptions:options.jobOptions}:{}),id:options?.requestId??randomId(),project:{...project},title,prompt:text,connection,...(attachments.length?{attachments}:{}),...(images?.attachments.length?{context:images.context}:{}),...(threadId?{threadId}:{}),...(note?{noteThread:this.noteThreadIntent(note.path,project,connection)}:{}),...this.folderLinkIntent(link)};
       if(options?.jobOptions?.context?.records?.length)request.context={version:1,records:[...(request.context?.records??[]),...structuredClone(options.jobOptions.context.records)]};
-      if(note&&!options?.barePrompt)await this.prepareNoteSteering(request,note.path,preparedInput,options?.sourceContext,options?.responseId,steeringSource);
-      await options?.onPrepared?.(request,preparedInput);
-      logEvent('request.prepared',{requestId:request.id,threadId:request.threadId,projectId:request.project.id,notePath:note?.path,promptHash:contentHash(request.prompt),promptLength:request.prompt.length});
+      if(note&&!options?.barePrompt)await this.prepareNoteSteering(request,note.path,prompt,options?.sourceContext,options?.responseId,steeringSource);
+      await options?.onPrepared?.(request);
       this.settings.pending.push(request);
-      try{await this.save();logEvent('request.saved',{requestId:request.id});}catch(e){this.settings.pending=this.settings.pending.filter(r=>r!==request);throw e;}
+      try{await this.save();}catch(e){this.settings.pending=this.settings.pending.filter(r=>r!==request);throw e;}
       const accepted=await this.dispatch(request,false,false,preparing);
       use=this.noteFileUse(request,noteFile);
       if(accepted)options?.onAccepted?.(request,accepted);
@@ -2888,14 +2678,14 @@ export default class SendToT3 extends Plugin {
         const draft:unknown=this.app.loadLocalStorage(this.chatDraftKey);
         if(typeof draft==='string'&&draft&&(draft===prompt||prompt.endsWith(`\n\n**USER ASKS:**\n${draft}`)))this.app.saveLocalStorage(this.chatDraftKey,'');
       }catch(error){this.recordSendFailure(request,error,'draft-cleanup',startedAt);}
-    }catch(e){if(request)await this.failRequest(request,e,'preparation',startedAt);else if(!(e instanceof ProjectCreationCancelled))this.recordSendFailure(undefined,e,'preparation',startedAt);if(e instanceof ProjectCreationCancelled||e instanceof RequestDeliveryError)throw e;throw new RequestDeliveryError(`${unsavedMessage(e)} No message was sent or queued.`,false,Boolean(request));}
-    finally{clearSmartSendPreparation(this.smartData());this.busy=false;if(early&&note)this.discardUnusedUpload(note.path,early,Promise.resolve(use));}
+    }catch(e){if(request)await this.failRequest(request,e,'preparation',startedAt);else if(!(e instanceof ProjectCreationCancelled))this.recordSendFailure(undefined,e,'preparation',startedAt);if(e instanceof ProjectCreationCancelled||e instanceof RequestDeliveryError)throw e;throw new RequestDeliveryError(`${message(e)} No message was sent or queued.`,Boolean(request));}
+    finally{clearSmartSendPreparation(this.smartData());this.busy=false;if(early&&note)this.discardUnusedUpload(early,Promise.resolve(use));}
   }
   async exportDiagnostics(){
     this.memoryCheckpoint('manual');await this.diagnosticArchive?.settle();this.syncDiagnosticLogFiles();
     const modal=new Modal(this.app);modal.titleEl.setText('Diagnostic log files');
     const status=this.diagnosticArchive?.status();
-    modal.contentEl.createEl('p',{text:'Logs are saved automatically as ordinary JSONL files on the connected T3 machine. Agents can read these files without an export. All recorded history is retained until you delete it. Only the recent preview and transfer batches are bounded.'});
+    modal.contentEl.createEl('p',{text:'Logs are saved automatically as ordinary JSONL files on the connected T3 machine. Agents can read these files without an export. All recorded history is retained until you delete it.'});
     modal.contentEl.createEl('p',{text:status?.workspaceRoot&&status.directory?`${status.workspaceRoot}/${status.directory}`:'Waiting for the local T3 connection. Recorded events remain on this device until file delivery succeeds.'});
     if(status?.localError||status?.fileError)modal.contentEl.createEl('p',{text:`Log write error: ${status.localError||status.fileError}`});
     modal.open();
@@ -2912,19 +2702,19 @@ export default class SendToT3 extends Plugin {
     }
     return [...catalog.values()].map(entry=>entry.project);
   }
-  private connectionScore(connection?:PairedConnection){
-    const session=connection&&this.pairedSessions[connection.id];
-    const credential=!!session&&session.environmentId===connection?.environmentId&&session.url===connection.url&&session.expiresAt>Date.now()+5000;
-    return (this.projectDiscovery?.status(this.sourceKey(connection))==='available'?4:0)+(this.cloudMachines.some(machine=>machine.environmentId===connection?.environmentId&&machine.url===connection.url)?2:0)+(credential?1:0)+(connection&&localRoute(connection)?8:0);
+  private connectionScore(connection:PairedConnection){
+    const session=this.pairedSessions[connection.id];
+    const credential=!!session&&session.environmentId===connection.environmentId&&session.url===connection.url&&session.expiresAt>Date.now()+5000;
+    return (this.projectDiscovery?.status(this.sourceKey(connection))==='available'?4:0)+(this.cloudMachines.some(machine=>machine.environmentId===connection.environmentId&&machine.url===connection.url)?2:0)+(credential?1:0)+(localRoute(connection)?8:0);
   }
   /** The project a composer key names; No project resolves to that machine's project. */
-  private async projectForKey(key:string){return isNoProjectKey(key)?(await this.noProjectTarget(key)).project:[...this.projects(),...this.settings.directProjects,...this.settings.projects].find(item=>projectKey(item)===key);}
+  private async projectForKey(key:string){return isNoProjectKey(key)?(await this.noProjectTarget(key)).project:this.settings.directProjects.find(item=>projectKey(item)===key);}
   sameMachineProject(a:Project,b:Project){
     if(projectKey(a)===projectKey(b))return true;
     if(a.id!==b.id||!a.connectionId||!b.connectionId||!sameWorkspacePath(a.workspaceRoot,b.workspaceRoot))return false;
     try{const machine=this.connection(a).environmentId;return !!machine&&machine===this.connection(b).environmentId;}catch{return false;}
   }
-  connection(project:Project):Connection {
+  connection(project:Project):Connection&{connectionId:string;environmentId:string} {
     const exact=this.settings.paired.find(connection=>connection.id===project.connectionId);
     if(project.connectionId&&!exact)throw Error('Reconnect the selected project machine through T3 Connect.');
     const environmentId=this.settings.folderLinks.find(link=>link.projectId===project.id&&sameWorkspacePath(link.workspaceRoot,project.workspaceRoot))?.environmentId;
@@ -2932,18 +2722,18 @@ export default class SendToT3 extends Plugin {
     const environments=[...new Set(catalogs.map(connection=>connection.environmentId))];
     const paired=exact??this.orderedPaired().find(connection=>connection.environmentId===(environmentId??(environments.length===1?environments[0]:undefined)));
     if(!paired)throw Error('Connect this project through T3 Connect before sending.');
-    return {transport:'direct',host:'direct',executable:'',url:paired.url,connectionId:paired.id,environmentId:paired.environmentId};
+    return directConnection(paired);
   }
-  async pairConnection(name:string,address:string,code:string,expectedEnvironmentId?:string,method?:ConnectionMethod){
-    const input=method?routePairing(method,address,code):undefined;
-    const result=await pair(input?.url??address,input?.code??code,undefined,expectedEnvironmentId,AGENT_SETUP_PERMISSIONS);
+  async pairConnection(name:string,address:string,code:string,expectedEnvironmentId:string|undefined,method:Exclude<ConnectionMethod,'connect'>){
+    const input=routePairing(method,address,code);
+    const result=await pair(input.url,input.code,undefined,expectedEnvironmentId,AGENT_SETUP_PERMISSIONS);
     const existing=this.settings.paired.find(c=>c.environmentId===result.descriptor.environmentId&&c.url===result.session.url);
     const c:PairedConnection=existing??{id:randomId(),name:name.trim()||result.descriptor.label,url:result.session.url,environmentId:result.descriptor.environmentId};
     if(!existing)this.settings.paired.push(c);
-    if(method&&method!=='connect')c.routeKind=method;
+    c.routeKind=method;
     this.noProjectProjects.delete(c.id);this.noProjectIdentities.delete(c.id);
     if(existing)this.invalidateSendPairing(c.id);
-    this.replacePairedSession(c.id,result.session);this.settings.directScanId=c.id;this.mode='direct';await this.save();
+    this.replacePairedSession(c.id,result.session);await this.save();
     this.syncProjectSources();this.deviceInline?.reconnect();await this.htmlResults?.recover(c.environmentId);
     await this.projectDiscovery?.refresh(true);
   }
@@ -2952,7 +2742,7 @@ export default class SendToT3 extends Plugin {
     const active=this.routeStatus.active(id),failure=this.routeFailures.get(id)??this.routeStatus.failure(id);
     return `${route.url} · ${active?'Active · Connected':this.routeStatus.pending(id)?'Connecting…':failure?'Disconnected · '+failure:'Standby · '+this.pairingStatus(route)}`;
   }
-  connectionGroups(){return routeGroups(orderedRoutes(this.settings.paired,this.routeOrder,c=>this.connectionScore(c)));}
+  connectionGroups(){return routeGroups(this.orderedPaired());}
   async preferRoute(id:string,direction:number){
     const route=this.settings.paired.find(c=>c.id===id);if(!route)return;
     const routes=orderedRoutes(this.settings.paired.filter(c=>c.environmentId===route.environmentId),this.routeOrder,c=>this.connectionScore(c));
@@ -2970,7 +2760,6 @@ export default class SendToT3 extends Plugin {
     this.signInRetryTimer=setTimeout(()=>{this.scheduleSignInRetry();this.cloudChanged?.();},Math.min(2_147_483_647,this.signInRetryAt-Date.now()+1));
   }
   private emailSignIn(action:'sending'|'verifying',run:(generation:number)=>Promise<void>):Promise<void>{
-    if(this.emailSignInWork)return this.emailSignInWork;
     if(this.signInRetryAt>Date.now())return Promise.reject(new SignInRateLimitError(this.signInRetryAt));
     const generation=this.cloudGeneration;
     this.emailSignInPending=action;this.cloudError='';
@@ -3006,7 +2795,7 @@ export default class SendToT3 extends Plugin {
       if(this.stopped||generation!==this.cloudGeneration){void revokeNativeAccount(account,nativeAccountFetch).catch(()=>{});return;}
       this.nativeAccount=account;this.nativeToken=undefined;this.emailLogin=null;this.cloudAccount=null;
       this.signInEmail=account.identity;this.signInExpired=false;this.signInRetryAt=0;
-      this.mode='direct';await this.save();await this.refreshMachines();
+      await this.save();await this.refreshMachines();
       if(this.nativeAccount===account){this.deviceInline?.reconnect();await this.htmlResults?.recover();}
     });
   }
@@ -3079,24 +2868,7 @@ export default class SendToT3 extends Plugin {
     if(changed)await this.save();else await this.saveDeviceState();
     return c;
   }
-  async startCloudLogin(){
-    this.cancelCloudLogin();const generation=this.cloudGeneration;this.cloudError='';
-    const login=await beginLogin();if(this.stopped||generation!==this.cloudGeneration)return;
-    this.cloudLogin=login;this.cloudChanged?.();this.scheduleCloudPoll();
-  }
-  cancelCloudLogin(reason?:unknown){this.emailSignInWork=undefined;this.emailSignInPending=null;this.connectionSetupOwner.abort(reason);this.connectionSetupOwner=new AbortController();this.renewalPreparation=new ConnectionPreparation();this.smartRecoveryEmpty.clear();for(const entry of this.smartRecovering.values())entry.controller.abort();this.projectDiscovery?.invalidate();this.cloudGeneration++;this.refreshRun++;this.connecting=false;if(this.cloudTimer)clearTimeout(this.cloudTimer);this.cloudLogin=null;this.emailLogin=null;this.cloudChanged?.();}
-  private scheduleCloudPoll(){
-    const login=this.cloudLogin;if(!login||this.stopped)return;const generation=this.cloudGeneration;
-    this.cloudTimer=setTimeout(()=>{void this.pollCloudLogin(login,generation).catch(error=>logFailure('connection.account.poll',error));},Math.max(1000,login.nextPollAt-Date.now()));
-  }
-  private async pollCloudLogin(login:DeviceLogin,generation:number){
-    try{
-      const account=await pollLogin(login);if(this.stopped||generation!==this.cloudGeneration)return;
-      if(account){this.cloudAccount=account;this.cloudLogin=null;await this.save();await this.refreshMachines();}
-      else this.scheduleCloudPoll();
-    }catch(e){if(generation!==this.cloudGeneration)return;this.cloudError=message(e);this.cloudLogin=null;}
-    this.cloudChanged?.();
-  }
+  cancelCloudLogin(reason?:unknown){this.emailSignInWork=undefined;this.emailSignInPending=null;this.connectionSetupOwner.abort(reason);this.connectionSetupOwner=new AbortController();this.renewalPreparation=new ConnectionPreparation();this.smartRecoveryEmpty.clear();for(const entry of this.smartRecovering.values())entry.controller.abort();this.projectDiscovery?.invalidate();this.cloudGeneration++;this.refreshRun++;this.connecting=false;this.emailLogin=null;this.cloudChanged?.();}
   async currentCloudAccount():Promise<CloudAccount>{
     if(!this.cloudAccount)throw Error('Sign in to T3 Connect on this device first.');
     if(this.cloudRefreshing)return this.cloudRefreshing;
@@ -3105,19 +2877,18 @@ export default class SendToT3 extends Plugin {
     this.cloudRefreshing=work;try{return await work;}finally{if(this.cloudRefreshing===work)this.cloudRefreshing=undefined;}
   }
   private machineKey(m:{environmentId:string;url:string}){return JSON.stringify([m.environmentId,m.url]);}
-  private sourceKey(c?:PairedConnection){return c?JSON.stringify(['remote',c.id,c.environmentId,c.url]):JSON.stringify(['local',this.settings.connection.executable,this.settings.connection.baseDir??'']);}
+  private sourceKey(c:PairedConnection){return JSON.stringify(['remote',c.id,c.environmentId,c.url]);}
   private async initializeProjectCatalog(){
     const scope=`project-catalog:${this.deviceId}:${this.settings.vaultId}:${this.nativeAccount?.userId??this.cloudAccount?.identity??'manual'}`;
     if(this.projectDiscovery&&scope===this.catalogScope)return;
     this.projectDiscovery?.dispose();this.catalogScope=scope;this.noProjectProjects.clear();this.noProjectIdentities.clear();
-    const seedLocal=this.settings.projects,seedDirect=this.settings.directProjects;
+    const seedDirect=this.settings.directProjects;
     const discovery=new ProjectDiscovery(async snapshots=>{await deviceState(scope,snapshots);},()=>{this.publishProjectCatalog();});
     this.projectDiscovery=discovery;
     const saved=await deviceState(scope);
     if(this.stopped||this.projectDiscovery!==discovery)return;
     if(Array.isArray(saved))discovery.restore(saved as ProjectSnapshot[]);
     else {
-      discovery.replace(this.sourceKey(),seedLocal);
       for(const c of this.settings.paired)discovery.replace(this.sourceKey(c),seedDirect.filter(p=>p.connectionId===c.id));
       await discovery.save();
     }
@@ -3126,13 +2897,13 @@ export default class SendToT3 extends Plugin {
   private publishProjectCatalog(){
     if(!this.projectDiscovery)return;
     const projects=this.projectDiscovery.all();
-    this.settings.directProjects=projects.filter(p=>!!p.connectionId);this.settings.projects=projects.filter(p=>!p.connectionId);this.invalidateNoProjects();
+    this.settings.directProjects=projects.filter(p=>!!p.connectionId);this.invalidateNoProjects();
     for(const listener of this.projectListeners)listener();if(this.nativeAccount)this.cloudChanged?.();
   }
   watchProjects(listener:()=>void){this.projectListeners.add(listener);return ()=>{this.projectListeners.delete(listener);};}
   projectChoiceLabel(project:Project){
     const c=project.connectionId?this.settings.paired.find(c=>c.id===project.connectionId):undefined;
-    const status=this.projectDiscovery?.status(this.sourceKey(c));
+    const status=this.projectDiscovery?.status(c?this.sourceKey(c):'');
     return projectLabel(project)+(status==='offline'?' · Offline (cached)':status==='unverified'||status==='checking'?' · Cached; checking connection':'');
   }
   private syncProjectSources(){
@@ -3140,7 +2911,7 @@ export default class SendToT3 extends Plugin {
     const generation=this.cloudGeneration;
     const connections=new Map([...this.accountCandidates.values(),...this.settings.paired].map(c=>[c.id,c]));
     const sources:ProjectSource[]=[];
-    for(const c of connections.values())sources.push({key:this.sourceKey(c),enabled:this.mode==='direct',read:async()=>{
+    for(const c of connections.values())sources.push({key:this.sourceKey(c),read:async()=>{
       const active=()=>!this.stopped&&generation===this.cloudGeneration&&(this.settings.paired.includes(c)||this.accountCandidates.get(this.machineKey(c))===c);
       if(!active())throw Error('Connection cancelled.');
       const m=this.cloudMachines.find(m=>m.environmentId===c.environmentId&&m.url===c.url);
@@ -3149,7 +2920,7 @@ export default class SendToT3 extends Plugin {
         await this.connectAccountMachine(m,c);session=this.pairedSessions[c.id];
       }else session=await this.sessionFor(c.id);
       if(!active())throw Error('Connection cancelled.');
-      const projects=parseProjects(await readDirect({transport:'direct',host:'direct',executable:'',url:c.url,environmentId:c.environmentId,connectionId:c.id},['projects'],session));
+      const projects=parseProjects(await readDirect(directConnection(c),['projects'],session));
       if(!active())throw Error('Connection cancelled.');
       return projects.map(p=>({...p,connectionId:c.id,connectionName:c.name}));
     }});
@@ -3157,8 +2928,8 @@ export default class SendToT3 extends Plugin {
   }
   private rememberProjectViews(){
     if(!this.projectDiscovery)return;
-    const local=this.settings.projects,direct=this.settings.directProjects;
-    let changed=this.projectDiscovery.replace(this.sourceKey(),local);
+    const direct=this.settings.directProjects;
+    let changed=false;
     for(const c of this.settings.paired)changed=this.projectDiscovery.replace(this.sourceKey(c),direct.filter(p=>p.connectionId===c.id))||changed;
     if(changed)void this.projectDiscovery.save().catch(error=>{this.cloudError=`Project cache: ${message(error)}`;});
   }
@@ -3188,41 +2959,29 @@ export default class SendToT3 extends Plugin {
     }finally{if(run===this.refreshRun)this.connecting=false;if(generation===this.cloudGeneration&&(this.nativeAccount||this.cloudAccount))this.cloudChanged?.();}})();
     this.machineRefreshing=work;try{await work;}finally{if(this.machineRefreshing===work)this.machineRefreshing=undefined;}
   }
-  directAccountReady(){
-    if(!this.nativeAccount||this.connecting||!this.connectionSyncComplete||!this.cloudMachines.length)return false;
-    return this.cloudMachines.some(machine=>!this.machineErrors[machine.environmentId]&&this.settings.paired.some(connection=>connection.managed&&connection.environmentId===machine.environmentId&&connection.url===machine.url));
+  linkFolder(folder:TFolder,project:Project){
+    new FolderLinkModal(this.app,this,folder,project).open();
   }
-  async linkFolder(folder:TFolder,project:Project,self:boolean){
-    new FolderLinkModal(this.app,this,folder,project,self).open();
-  }
-  async saveFolderLink(folder:TFolder,project:Project,self:boolean,verified?:FolderLink){
+  async saveFolderLink(folder:TFolder,project:Project,verified?:FolderLink){
     if(folder.path==='/')throw Error('The vault root is not a project link. Choose a folder inside the vault.');
-    if((folder.path==='/'?this.app.vault.getRoot():this.app.vault.getAbstractFileByPath(folder.path))!==folder)throw Error('This folder no longer exists. Choose a folder again.');
+    if(this.app.vault.getAbstractFileByPath(folder.path)!==folder)throw Error('This folder no longer exists. Choose a folder again.');
     const previous=this.settings.folderLinks,previousLocations=this.settings.projectCreationLocations;
     const existing=previous.find(link=>link.folderPath===folder.path&&link.projectId===project.id&&link.connectionId===(project.connectionId??''));
-    this.settings.folderLinks=upsertFolderLink(previous,verified??{id:existing?.id??randomId(),folderPath:folder.path,connectionId:project.connectionId??'',projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self,environmentId:this.connection(project).environmentId??await this.localInlineEnvironment(),vaultId:this.settings.vaultId,...(existing?.replyFolders?{replyFolders:existing.replyFolders}:{})});
-    if(!self)this.rememberProjectLocation(project,this.settings.folderLinks.find(link=>link.folderPath===folder.path)?.environmentId);
+    this.settings.folderLinks=upsertFolderLink(previous,verified??{id:existing?.id??randomId(),folderPath:folder.path,connectionId:project.connectionId??'',projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self:false,environmentId:this.connection(project).environmentId,vaultId:this.settings.vaultId});
+    if(!verified?.self)this.rememberProjectLocation(project,this.settings.folderLinks.find(link=>link.folderPath===folder.path)?.environmentId);
     try{await this.save();this.refreshFolderIndicators();}catch(error){this.settings.folderLinks=previous;this.settings.projectCreationLocations=previousLocations;this.refreshFolderIndicators();throw error;}
     new Notice(`${folder.path} linked to ${projectLabel(project)}.`);
   }
-  private async updateCodebaseProjectLinks(scope:import('../projects/codebase-core').CodebaseScope,change:{title?:string;deleted?:boolean}){
+  private async updateCodebaseProjectLinks(scope:CodebaseScope,change:{title?:string;deleted?:boolean}){
     if(!this.eventLocalEnvironmentId&&!Platform.isMobile)this.eventLocalEnvironmentId=await this.localInlineEnvironment();
     const previous=this.settings.folderLinks;
-    this.settings.folderLinks=changeCodebaseProjectLinks(previous,scope,change,link=>link.environmentId??this.settings.paired.find(c=>c.id===link.connectionId)?.environmentId??(!link.connectionId||link.connectionId==='local'?this.eventLocalEnvironmentId:undefined));
+    this.settings.folderLinks=changeCodebaseProjectLinks(previous,scope,change,link=>link.environmentId??this.pairedEnvironment(link.connectionId)??(!link.connectionId||link.connectionId==='local'?this.eventLocalEnvironmentId:undefined));
     try{await this.save();this.refreshFolderIndicators();this.refreshProjectsInBackground(true);}catch{this.settings.folderLinks=previous;this.refreshFolderIndicators();throw Error('The project changed in T3, but its folder links could not be saved. The link update will be tried again after reload.');}
   }
   async unlinkFolder(path:string){
     const previous=this.settings.folderLinks;
     this.settings.folderLinks=previous.filter(link=>link.folderPath!==path);
     try{await this.save();this.refreshFolderIndicators();}catch(error){this.settings.folderLinks=previous;this.refreshFolderIndicators();throw error;}
-  }
-
-  private async localFolderProject(folder:TFolder):Promise<Project>{
-    const root=this.localVaultPath(folder.path==='/'?'':folder.path);
-    if(!root)throw Error('Choose this folder on its connected T3 machine.');
-    const environmentId=await this.localInlineEnvironment(),paired=this.settings.paired.find(connection=>connection.environmentId===environmentId)!;
-    const remote=await connectVaultRemote({transport:'direct',host:'direct',executable:'',url:paired.url,environmentId,connectionId:paired.id},await this.sessionFor(paired.id));
-    try{return {...await remote.ensureProject(vaultRegistration(environmentId,root,this.settings.vaultId,folder.name)),connectionId:paired.id,connectionName:paired.name};}finally{remote.close();}
   }
   private rememberProjectLocation(project:Project,environmentId?:string){
     const c=this.settings.paired.find(c=>c.id===project.connectionId);
@@ -3239,9 +2998,9 @@ export default class SendToT3 extends Plugin {
       const c=this.settings.paired.find(c=>c.id===link.connectionId);
       const change=this.settings.folderLinkChanges.find(change=>change.folderPath===link.folderPath&&change.link?.id===link.id);
       const environmentId=link.environmentId??c?.environmentId;
-      locations.push({connectionId:link.connectionId,environmentId,...(!link.connectionId&&(!environmentId||environmentId===this.eventLocalEnvironmentId)?{deviceId:this.deviceId}:{}),parentPath:workspaceParentPath(link.workspaceRoot),selectedAt:change?.at??'1970-01-01T00:00:00.000Z'});
+      locations.push({connectionId:link.connectionId,environmentId,parentPath:workspaceParentPath(link.workspaceRoot),selectedAt:change?.at??'1970-01-01T00:00:00.000Z'});
     }
-    return projectCreationDefaults(locations,this.vaultMachines(),this.deviceId,machineId);
+    return projectCreationDefaults(locations,this.vaultMachines(),machineId);
   }
   private pickFolderProject(folderPath:string|undefined,name:string,onChosen?:(project:Project,folderPath?:string)=>Promise<void>,machineId?:string):Promise<{project:Project;folderPath?:string}|undefined>{
     if(this.projectCreateModal)throw Error('Choose or cancel the open project workspace first.');
@@ -3256,7 +3015,6 @@ export default class SendToT3 extends Plugin {
       this.projectCreateModal=new ProjectCreateModal(this.app,name,{
         folderPath,validateConfiguration:validateFolder,
         machines:()=>this.vaultMachines().filter(machine=>!machineId||machine.id===machineId),defaults:selected=>this.projectWorkspaceDefaults(machineId??selected),connect:machine=>this.projectLocation(machine),
-        configure:el=>{el.createEl('p',{text:'Project files remain in the T3 workspace. Linked projects appear in Codebase view.'});},
         link:async(project,folderPath)=>{
           if(this.stopped)throw Error('The plugin was disabled before creating the project.');
           validateFolder(folderPath);
@@ -3275,13 +3033,12 @@ export default class SendToT3 extends Plugin {
   }
   async createFolderProject(folder:TFolder){
     const linked=folderLinkForPath(this.settings.folderLinks,folder.path+'/');
-    await this.pickFolderProject(folder.path==='/'||linked?undefined:folder.path,folder.path==='/'?this.app.vault.getName():folder.name,async(project,folderPath)=>{
-      if(project.connectionId)this.settings.directProjects=[...this.settings.directProjects.filter(p=>projectKey(p)!==projectKey(project)),project];
-      else this.settings.projects=[...this.settings.projects.filter(p=>p.id!==project.id),project];
+    await this.pickFolderProject(linked?undefined:folder.path,folder.name,async(project,folderPath)=>{
+      this.settings.directProjects=[...this.settings.directProjects.filter(p=>projectKey(p)!==projectKey(project)),project];
       if(folderPath){
         const selected=this.app.vault.getAbstractFileByPath(folderPath);
         if(!(selected instanceof TFolder))throw Error('This Obsidian folder no longer exists. Choose a folder again.');
-        await this.saveFolderLink(selected,project,false);
+        await this.saveFolderLink(selected,project);
       }else{
         const previous=this.settings.projectCreationLocations;this.rememberProjectLocation(project);
         try{await this.save();}catch(error){this.settings.projectCreationLocations=previous;throw error;}
@@ -3292,16 +3049,16 @@ export default class SendToT3 extends Plugin {
   private checkProjectWorkspace(machine:VaultMachine,path:string){
     const c=this.settings.paired.find(c=>c.id===machine.id||'environment:'+c.environmentId===machine.id);
     const roots=this.settings.vaultLocations.filter(location=>location.environmentId===c?.environmentId).map(location=>location.workspaceRoot);
-    roots.push(...this.settings.folderLinks.filter(link=>link.folderPath==='/'&&(machine.local?!link.connectionId:link.connectionId===c?.id||!!c&&link.environmentId===c.environmentId)).map(link=>link.workspaceRoot));
-    const host=this.vaultConnection();if(host&&(machine.local?!host.connectionId:host.connectionId===c?.id||host.environmentId===c?.environmentId))roots.push(host.workspaceRoot);
-    if(machine.local||c&&localRoute(c)){const root=this.localVaultPath();if(root)roots.push(root);}
+    roots.push(...this.settings.folderLinks.filter(link=>link.folderPath==='/'&&(link.connectionId===c?.id||!!c&&link.environmentId===c.environmentId)).map(link=>link.workspaceRoot));
+    const host=this.vaultConnection();if(host&&(host.connectionId===c?.id||host.environmentId===c?.environmentId))roots.push(host.workspaceRoot);
+    if(c&&localRoute(c)){const root=this.localVaultPath();if(root)roots.push(root);}
     if(roots.some(root=>workspaceInsideVault(path,root)))throw Error('Choose a workspace outside the Obsidian vault.');
   }
   async projectLocation(machine:VaultMachine):Promise<ProjectLocation>{
     if(machine.id.startsWith('environment:')){const cloud=this.cloudMachines.find(m=>'environment:'+m.environmentId===machine.id);if(cloud)await this.connectAccountMachine(cloud);}
     const c=this.settings.paired.find(c=>c.id===machine.id||'environment:'+c.environmentId===machine.id);
     if(!c)throw Error('This machine connection changed. Open the dialog again.');
-    const remote=await connectVaultRemote({transport:'direct',host:'direct',executable:'',url:c.url,environmentId:c.environmentId,connectionId:c.id},await this.sessionFor(c.id));
+    const remote=await connectVaultRemote(directConnection(c),await this.sessionFor(c.id));
     return {browse:path=>remote.browse(path),close:()=>remote.close(),create:async(root,title,newFolder)=>{
       this.checkProjectWorkspace(machine,root);
       const proposed=vaultRegistration(c.environmentId,root,this.settings.vaultId+':workspace',title);
@@ -3326,17 +3083,17 @@ export default class SendToT3 extends Plugin {
     const old=this.nativeAccount;await this.clearAccount(false);
     if(old)try{await revokeNativeAccount(old,nativeAccountFetch);}catch{new Notice('Signed out on this device. T3 could not be reached to revoke the account session; you can revoke it in your T3 account.');}
   }
-  async forgetPairing(id:string){this.invalidateSendPairing(id);this.disposeUnaryOwner(id);this.noProjectProjects.delete(id);this.noProjectIdentities.delete(id);delete this.pairedSessions[id];this.projectDiscovery?.invalidate();await this.save();this.refreshProjectsInBackground(true);}
   async removeConnection(id:string){
-    if(this.settings.pending.some(r=>!r.cleanupOnly&&r.connection.connectionId===id)||this.settings.completionJobs.some(j=>j.connection.connectionId===id&&j.status==='watching')||this.settings.settlementJobs.some(j=>j.connection.connectionId===id))throw Error('This connection has an unconfirmed request or completion check. Resolve or stop it before removing the connection.');
+    if(this.settings.pending.some(r=>!r.cleanupOnly&&r.connection.connectionId===id)||this.settings.settlementJobs.some(j=>j.connection.connectionId===id))throw Error('This connection has an unconfirmed request or completion check. Resolve or stop it before removing the connection.');
     this.invalidateSendPairing(id);this.disposeUnaryOwner(id);this.projectDiscovery?.invalidate();for(const [key,c] of this.accountCandidates)if(c.id===id)this.accountCandidates.delete(key);
     this.noProjectProjects.delete(id);this.noProjectIdentities.delete(id);
-    this.settings.paired=this.settings.paired.filter(c=>c.id!==id);this.settings.directProjects=this.settings.directProjects.filter(p=>p.connectionId!==id);this.settings.directSelected=this.settings.directSelected.filter(k=>!k.startsWith(id+':'));delete this.pairedSessions[id];if(this.settings.directScanId===id)this.settings.directScanId=this.settings.paired[0]?.id??'';this.syncProjectSources();await this.save();
+    this.settings.paired=this.settings.paired.filter(c=>c.id!==id);this.settings.directProjects=this.settings.directProjects.filter(p=>p.connectionId!==id);delete this.pairedSessions[id];this.syncProjectSources();await this.save();
   }
-  private saveDeviceState(state?:unknown) {
+  private saveDeviceSettings(){this.app.saveLocalStorage(this.localKey,jsonClone({deviceId:this.deviceId,connectionMethod:this.connectionMethod,routeOrder:this.routeOrder,noProjectMachine:this.noProjectChoice,noProjectIds:this.noProjectIds,pairedSessions:this.pairedSessions,cloudAccount:this.cloudAccount,nativeAccount:this.nativeAccount,signInEmail:this.signInEmail,signInExpired:this.signInExpired,signInRetryAt:this.signInRetryAt,vaultRegistrations:this.vaultRegistrations}));}
+  private saveDeviceState() {
     for(const [id,owner] of this.unaryOwners){const paired=this.settings.paired.find(c=>c.id===id);if(!paired||owner.key!==this.unaryCredentialKey(paired,this.pairedSessions[id]))this.disposeUnaryOwner(id);}
-    this.app.saveLocalStorage(this.localKey,jsonClone({deviceId:this.deviceId,mode:this.mode,connectionMethod:this.connectionMethod,routeOrder:this.routeOrder,noProjectMachine:this.noProjectChoice,noProjectIds:this.noProjectIds,connection:this.settings.connection,pairedSessions:this.pairedSessions,cloudAccount:this.cloudAccount,nativeAccount:this.nativeAccount,signInEmail:this.signInEmail,signInExpired:this.signInExpired,signInRetryAt:this.signInRetryAt,vaultRegistrations:this.vaultRegistrations}));
-    return deviceState(this.deviceId,state??jsonClone({pending:this.settings.pending,completionJobs:this.settings.completionJobs,settlementJobs:this.settings.settlementJobs}));
+    this.saveDeviceSettings();
+    return deviceState(this.deviceId,jsonClone({pending:this.settings.pending,settlementJobs:this.settings.settlementJobs}));
   }
   private async saveResponseBinding(request:ResponseRequest){
     if(request.vaultId!==this.settings.vaultId)throw Error('This response belongs to another vault.');
@@ -3350,19 +3107,16 @@ export default class SendToT3 extends Plugin {
     const disk=await this.loadSettings();
     return mergeResponseBindingData({[id]:this.responseBindingReplica[id]},{[id]:disk?.responseBindings?.[id]})[id]?.request;
   }
-  private sharedSnapshot():SharedSettings{const {pending,completionJobs,settlementJobs,connection,projects,directProjects,selected,directSelected,directScanId,smartSend,...shared}=this.settings;return {...jsonClone(shared),...(smartSend?{smartSend:snapshotSmartSend(smartSend)}:{})};}
+  private sharedSnapshot():SharedSettings{const {pending,settlementJobs,directProjects,smartSend,...shared}=this.settings;return {...jsonClone(shared),...(smartSend?{smartSend:snapshotSmartSend(smartSend)}:{})};}
   private sharedData(input:unknown):SharedSettings{
     const data=storedSettings(input);
-    return {...this.sharedSnapshot(),noteInbox:mergeNoteInbox(data?.noteInbox),threadNoteMode:threadNoteMode(data?.threadNoteMode),projectCreationLocations:loadProjectCreationLocations(data?.projectCreationLocations),noteContexts:mergeNoteContexts(data?.noteContexts),codebase:data?.codebase,replyFolders:loadReplyFolders(data?.replyFolders),threadTitleGeneration:threadTitleGeneration(data?.threadTitleGeneration),paired:data?.paired??[],folderLinks:loadFolderLinks(data),folderLinkChanges:loadFolderLinkChanges(data?.folderLinkChanges),noteThreads:loadNoteThreads(data?.noteThreads),vaultId:vaultIdentity(data)??this.settings.vaultId,vaultLocations:loadVaultLocations(data),responseBindings:loadResponseBindingData(data?.responseBindings),smartSend:loadSmartSend(data?.smartSend),autoSettleThreads:data?.autoSettleThreads===true,smartSendEnabled:data?.smartSendEnabled===true,hideObsidianThreads:threadHiding(data?.hideObsidianThreads),
-      vaultHost:loadVaultHost(data?.vaultHost),
-      inlineStreaming:{finalAnswerFormat:finalAnswerFormat(data?.inlineStreaming?.finalAnswerFormat),enabled:data?.inlineStreaming?.enabled??(data?.inlineStreaming?.askT3!==false&&data?.inlineStreaming?.sendToT3!==false),keepIntermediate:data?.inlineStreaming?.keepIntermediate===true,...(data?.inlineStreaming?.intermediateMode?{intermediateMode:intermediateMode(data.inlineStreaming.intermediateMode,data.inlineStreaming.keepIntermediate)}:{})},
-      completion:{action:'keep',archiveFolder:''}};
+    return {...this.sharedSnapshot(),...readSharedSettings(data,this.settings.vaultId),responseBindings:loadResponseBindingData(data?.responseBindings),smartSend:loadSmartSend(data?.smartSend)};
   }
   save(forceShared=false,rewriteBindings?:(bindings:ResponseBindingData)=>ResponseBindingData) {
     this.smartPreparationSettingsRevision++;
     this.rememberProjectViews();
     this.refreshFolderIndicators();
-    const {pending,completionJobs,settlementJobs,connection}=this.settings,intended=this.sharedSnapshot(),intendedThreads=JSON.stringify(this.settings.noteThreads),intendedLinks=JSON.stringify(this.settings.folderLinks);
+    const {pending,settlementJobs}=this.settings,intended=this.sharedSnapshot();
     const smartRevision=this.smartHistoryRevision;
     const baseline=parseJson(this.queuedSharedSnapshot??this.sharedBaseline) as SharedSettings;
     let snapshot=intended;
@@ -3371,8 +3125,8 @@ export default class SendToT3 extends Plugin {
     snapshot.folderLinkChanges=mergeFolderLinkChanges(snapshot.folderLinkChanges,changes);
     const writeShared=forceShared||JSON.stringify(snapshot)!==JSON.stringify(baseline);
     if(writeShared)this.queuedSharedSnapshot=JSON.stringify(snapshot);
-    const state=jsonClone({pending,completionJobs,settlementJobs});
-    this.app.saveLocalStorage(this.localKey,jsonClone({deviceId:this.deviceId,mode:this.mode,connectionMethod:this.connectionMethod,routeOrder:this.routeOrder,noProjectMachine:this.noProjectChoice,noProjectIds:this.noProjectIds,connection,pairedSessions:this.pairedSessions,cloudAccount:this.cloudAccount,nativeAccount:this.nativeAccount,signInEmail:this.signInEmail,signInExpired:this.signInExpired,signInRetryAt:this.signInRetryAt,vaultRegistrations:this.vaultRegistrations}));
+    const state=jsonClone({pending,settlementJobs});
+    this.saveDeviceSettings();
     this.saving=this.saving.catch(()=>{}).then(async()=>{
       if(!this.settings.autoSettleThreads){this.settings.settlementJobs=[];state.settlementJobs=[];}
       await deviceState(this.deviceId,state);
@@ -3405,27 +3159,23 @@ export default class SendToT3 extends Plugin {
       this.folderLinkReplica=snapshot.folderLinkChanges;
       await deviceState(`folder-links:${this.deviceId}:${this.settings.vaultId}`,this.folderLinkReplica);
       this.settings.folderLinkChanges=this.folderLinkReplica;
-      if(JSON.stringify(this.settings.folderLinks)===intendedLinks)this.settings.folderLinks=snapshot.folderLinks;
-      this.refreshFolderIndicators();
       this.lastDiskSnapshot=JSON.stringify(snapshot);
-      if(JSON.stringify(this.settings.noteThreads)===intendedThreads)this.settings.noteThreads=snapshot.noteThreads;
       const adopt=<K extends keyof SharedSettings>(key:K)=>{if(JSON.stringify(this.settings[key])===JSON.stringify(intended[key])){const target:SharedSettings=this.settings;target[key]=snapshot[key];}};
-      for(const key of ['smartSendEnabled','inlineStreaming','vaultHost','completion','threadTitleGeneration','autoSettleThreads','hideObsidianThreads','paired','vaultLocations','codebase','projectCreationLocations'] as const)adopt(key);
+      for(const key of ['folderLinks','noteThreads','smartSendEnabled','inlineStreaming','vaultHost','threadTitleGeneration','autoSettleThreads','hideObsidianThreads','paired','vaultLocations','codebase','projectCreationLocations'] as const)adopt(key);
+      this.refreshFolderIndicators();
       if(!this.settings.autoSettleThreads&&this.settings.settlementJobs.length){this.settings.settlementJobs=[];await this.saveDeviceState();}
       this.codebase?.adopt(this.settings.codebase);
       this.sharedBaseline=JSON.stringify(snapshot);
     });
     const work=this.saving;void work.then(()=>{this.syncSettlementEvents();void this.syncThreadVisibility();}).catch(()=>{});void work.finally(()=>{if(this.saving===work)this.queuedSharedSnapshot=undefined;}).catch(()=>{});return work;
   }
-  async send(file:TFile, project:Project, options?:{preparation?:SendPreparation;id?:string;quiet?:boolean;throwOnError?:boolean;threadId?:string;newThread?:boolean;projectOverrideKey?:string;folderPicker?:boolean;folderLink?:FolderLink;prepared?:PreparedNote;streamReply?:boolean;jobOptions?:ResolvedJobOptions;destinations?:string[];destinationSection?:string;insertion?:CursorInsertion|null;onPrepared?:(request:Request)=>Promise<void>}) {
-    if (this.busy) {if(options?.throwOnError)throw Error('Obsidian is sending another request. Retry shortly.');return;}
-    const finishPreview=this.previewSend(file.path,undefined,options?.destinationSection?null:options?.insertion,options?.jobOptions?.inline.enabled??options?.streamReply??(!options?.quiet&&this.settings.inlineStreaming.enabled));
+  async send(file:TFile, project:Project, options?:{preparation?:SendPreparation;id?:string;threadId?:string;newThread?:boolean;projectOverrideKey?:string;folderPicker?:boolean;folderLink?:FolderLink;streamReply?:boolean;jobOptions?:ResolvedJobOptions;destinations?:string[];destinationSection?:string;insertion?:CursorInsertion|null;onPrepared?:(request:Request)=>Promise<void>}) {
+    if (this.busy) throw Error('Obsidian is sending another request. Retry shortly.');
+    const finishPreview=this.previewSend(file.path,undefined,options?.destinationSection?null:options?.insertion,options?.jobOptions?.inline.enabled??options?.streamReply??this.settings.inlineStreaming.enabled);
     this.busy = true;
     const startedAt=Date.now();let request:Request|undefined;
-    const completion = {...this.settings.completion};
     let early:Promise<EarlyNoteUpload|undefined>|undefined,use:NoteFileUse|undefined;
     try {
-
       const savedThread=this.noteThread(file.path);
       const remembered=!options?.newThread&&!options?.threadId&&!options?.folderPicker&&(!options?.projectOverrideKey||savedThread&&`${savedThread.connectionId?savedThread.connectionId+':':''}${savedThread.projectId}`===options.projectOverrideKey)?savedThread:undefined;
       const historical=options?.threadId&&!options.folderPicker&&!options.projectOverrideKey?this.previousNoteThread(file.path,options.threadId):undefined;
@@ -3434,33 +3184,30 @@ export default class SendToT3 extends Plugin {
       const connection=this.connection(project);
       await this.assertNoteMode(file.path,{...connection,projectId:project.id,threadId},options?.destinations);
       const preparing=prepareSend(connection,project,threadId,options?.folderLink?.id!=='no-project');
-      const jobOptions=options?.jobOptions??resolveJobOptions({...this.settings.inlineStreaming,enabled:options?.streamReply??(!options?.quiet&&this.settings.inlineStreaming.enabled)});
-      const streaming=jobOptions.inline.enabled;
-      const inlineView=streaming?await this.editorForNoteSend(file):undefined;
-      if(options?.streamReply===true&&!inlineView)throw Error('A Markdown editor is required to prepare this streaming send.');
+      const jobOptions=options?.jobOptions??resolveJobOptions({...this.settings.inlineStreaming,enabled:options?.streamReply??this.settings.inlineStreaming.enabled});
+      const inlineView=jobOptions.inline.enabled?await this.editorForNoteSend(file):undefined;
       const content = inlineView?this.notePromptDocument(inlineView):await this.app.vault.read(file);
-      if (!content.trim()) {if(options?.throwOnError)throw Error('This note is empty. Add Markdown before sending.');new Notice('This note is empty. Add Markdown before sending.'); return;}
-      if(options?.prepared&&options.prepared.content!==content)throw Error('The note changed while preparing its project. Try again with the current text.');
+      if (!content.trim()) throw Error('This note is empty. Add Markdown before sending.');
       if(this.settings.smartSendEnabled)await this.recoverSmartReplies(file.path,content);
-      const smart=this.settings.smartSendEnabled?await prepareSmartSend(this.smartData(),file.path,await this.smartKey(project,connection,threadId??''),content,undefined,this.smartPreparationGeneration(connection)):{text:content,capture:undefined,ranges:[]};
+      const smart=this.settings.smartSendEnabled?await prepareSmartSend(this.smartData(),file.path,this.smartKey(project,connection,threadId??''),content,undefined,this.smartPreparationGeneration(connection)):{text:content,capture:undefined,ranges:[]};
       if(!smart.text.trim()){new Notice('Nothing new to send.');return;}
-      const images=await this.prepareImages(smart.text,file.path,true,content);
+      const images=await this.prepareImages(smart.text,file.path,content);
       if(inlineView&&this.notePromptDocument(inlineView)!==content)throw Error('The note changed while preparing the send. Try again with the current text.');
       const noteFile=noteFileAttachment(file.path,content);
       early=this.takeEarlyUpload(file.path);use={environmentId:connection.environmentId,file:noteFile};
       const link=options?.folderLink??folderLinkForPath(this.settings.folderLinks,file.path)??{id:'manual',folderPath:'/',connectionId:project.connectionId??'',projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self:true};
-      request = {...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(smart.capture?{smartSend:smart.capture}:{}),jobOptions,id:options?.id??randomId(),project:{...project},title:await this.requestTitle(connection,project,threadId,file.path,options?.preparation),prompt:images.markdown+this.messageFooter(file.path),attachments:[...images.attachments,...(noteFile?[noteFile]:[])],context:images.context,...(threadId?{threadId}:{}),completion:{notePath:file.path,contentHash:contentHash(content),ctime:file.stat.ctime,...completion,action:'keep'},connection,noteThread:this.noteThreadIntent(file.path,project,connection),...this.folderLinkIntent(link)};
+      request = {...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(smart.capture?{smartSend:smart.capture}:{}),jobOptions,id:options?.id??randomId(),project:{...project},title:await this.requestTitle(connection,project,threadId,file.path,options?.preparation),prompt:images.markdown+this.messageFooter(file.path),attachments:[...images.attachments,...(noteFile?[noteFile]:[])],context:images.context,...(threadId?{threadId}:{}),connection,noteThread:this.noteThreadIntent(file.path,project,connection),...this.folderLinkIntent(link)};
       if(request.prompt.length>120_000) throw new Error('The note and image context exceed T3’s 120,000-character limit. Split the note before sending.');
       const steeringSource={document:content,ranges:smart.ranges};
-      if(streaming&&inlineView)await this.prepareStreamBindings(request,options?.destinations?.length?options.destinations:[file.path],undefined,options?.destinationSection,file.path,smart.text,options?.insertion,steeringSource);
+      if(inlineView)await this.prepareStreamBindings(request,options?.destinations?.length?options.destinations:[file.path],undefined,options?.destinationSection,file.path,smart.text,options?.insertion,steeringSource);
       else await this.prepareNoteSteering(request,file.path,smart.text,undefined,undefined,steeringSource);
       await options?.onPrepared?.(request);
       this.settings.pending.push(request); await this.save();
-      const sentThreadId=await this.dispatch(request,options?.quiet,true,preparing);
+      const sentThreadId=await this.dispatch(request,false,true,preparing);
       use=this.noteFileUse(request,noteFile);
       return {threadId:sentThreadId,request};
-    } catch(e) {if(request)await this.failRequest(request,e,'preparation',startedAt);else this.recordSendFailure(undefined,e,'preparation',startedAt);const failure=e instanceof RequestDeliveryError?e:new RequestDeliveryError(`${unsavedMessage(e)} No message was sent or queued.`,false,Boolean(request));if(options?.throwOnError)throw failure;new Notice(`T3 Code: ${failure.message}`,12000);}
-    finally {clearSmartSendPreparation(this.smartData());finishPreview();this.busy = false;if(early)this.discardUnusedUpload(file.path,early,Promise.resolve(use));}
+    } catch(e) {if(request)await this.failRequest(request,e,'preparation',startedAt);else this.recordSendFailure(undefined,e,'preparation',startedAt);throw e instanceof RequestDeliveryError?e:new RequestDeliveryError(`${message(e)} No message was sent or queued.`,Boolean(request));}
+    finally {clearSmartSendPreparation(this.smartData());finishPreview();this.busy = false;if(early)this.discardUnusedUpload(early,Promise.resolve(use));}
   }
   /** Resolve against the final thread and its provider turn, never the cursor.
    * Reconnecting bindings block a send until ownership is known. */
@@ -3468,12 +3215,12 @@ export default class SendToT3 extends Plugin {
     if(!request.threadId)return false;
     const environment=request.connection.environmentId??await this.localInlineEnvironment();
     const stored=responseBindingRequests(this.settings.responseBindings??{}).filter(binding=>binding.vaultId===this.settings.vaultId&&binding.threadId===request.threadId&&binding.projectId===request.project.id&&binding.threadEnvironmentId===environment);
-    const jobs=this.inlineChat?.activeFor?.(path)??[];
+    const jobs=this.inlineChat?.activeFor(path)??[];
     if(!stored.length&&!jobs.length)return false;
     const document=await deviceNoteIO(this.app).readNote(path);
     if(document===undefined)throw Error('Save the response note before sending again.');
     const candidates=responseIds(document).flatMap(id=>{
-      const hosted=this.deviceInline?.cachedResponse(id),job=jobs.find(job=>job.id===id),binding=hosted?.record.request??stored.find(binding=>binding.id===id);
+      const hosted=this.deviceInline?.localResponse(id),job=jobs.find(job=>job.id===id),binding=hosted?.record.request??stored.find(binding=>binding.id===id);
       if(!binding&&!job)return [];
       if(!regionBody(document,id))throw Error('The response block is incomplete. Restore it before sending again.');
       return [{id,notePath:path,threadId:binding?.threadId??job?.threadId??'',projectId:binding?.projectId??job?.projectId??'',environmentId:binding?.threadEnvironmentId??job?.threadEnvironmentId??job?.connection?.environmentId??'',state:hosted?.record.state??(job?{...job,status:job.phase}:undefined),hosted,job,binding}];
@@ -3483,12 +3230,12 @@ export default class SendToT3 extends Plugin {
     const target=noteSteeringTarget(thread,{notePath:path,threadId:request.threadId,projectId:request.project.id,environmentId:environment},candidates,preferredId);
     if(!target)return false;
     if(target.binding&&target.binding.vaultId!==this.settings.vaultId)throw Error('This response belongs to another vault.');
-    if(!target.hosted&&target.job?.hosted||!target.hosted&&!target.job)throw Error('The active response is reconnecting. Wait before sending again.');
-    if(target.hosted&&(target.hosted.record.state?.notePath??target.hosted.record.request.notePath)!==path){
+    if(!target.hosted)throw Error('The active response is reconnecting. Wait before sending again.');
+    if((target.hosted.record.state?.notePath??target.hosted.record.request.notePath)!==path){
       await this.checkResponseNote(target.id,target.hosted.record.state?.notePath??target.hosted.record.request.notePath,path);
-      await this.deviceInline!.relocateResponse(target.hosted.host,target.hosted.record,path);
+      await this.deviceInline!.relocateResponse(target.hosted.record,path);
     }
-    const view=context?.view??this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.file?.path===path);
+    const view=context?.view??this.noteView(path);
     if(!source&&context&&!context.referenceSelection){
       const anchor=context.canonicalAnchor??context.anchor;
       if(anchor){const current=this.notePromptDocument(context.view),range=selectionRange(current,anchor);if(!range)throw Error('The selected text changed. Select it again.');if(!selectionOverlapsInlineResponse(current,{start:range.from,end:range.to}))source={document:current,ranges:[[range.from,range.to]]};}
@@ -3499,10 +3246,10 @@ export default class SendToT3 extends Plugin {
       if(adapter)selections=adapter.sourceSelections(source.document,source.ranges);
       else {if(document!==source.document)throw Error('The source note changed before steering.');selections=source.ranges.map(([from,to])=>selectionAnchor(document,document.slice(from,to),from,to));}
     }
-    const policy=target.hosted?.record.request??target.job!;
+    const policy=target.hosted.record.request;
     // Keep execution choices; only display policy belongs to the running response.
-    request.jobOptions=resolveJobOptions({enabled:true,intermediateMode:policy.intermediateMode,keepIntermediate:policy.keepIntermediate,finalAnswerFormat:policy.finalAnswerFormat},{...request.jobOptions,inline:undefined});
-    const destination={jobId:target.id,...(target.hosted?{host:target.hosted.host}:{}),notePath:path};
+    request.jobOptions=resolveJobOptions({enabled:true,finalAnswerFormat:policy.finalAnswerFormat},{...request.jobOptions,inline:undefined});
+    const destination={jobId:target.id,host:target.hosted.host,notePath:path};
     const activeTurnId=thread.session?.activeTurnId??thread.latestTurn?.turnId;
     if(!activeTurnId)throw Error('The active response has no exact turn binding. Wait before sending again.');
     const steering=request.inlineSteering;
@@ -3518,7 +3265,7 @@ export default class SendToT3 extends Plugin {
     const policy=request.jobOptions?.inline??resolveJobOptions(this.settings.inlineStreaming).inline;
     const io=deviceNoteIO(this.app),host=await this.localResponseTarget(request);
     for(const path of destinations){const document=await io.readNote(path);if(document===undefined)throw Error(`Destination note unavailable: ${path}`);if(insertion&&path===sourcePath&&!destinationSection)resolveCursorInsertion(document,insertion);else endInsertionOffset(document);}
-    const source:ResponseRequest={destinationSection,localOnly:true,nativeProjection:true,responseContainer:true,version:4,finalAnswerFormat:policy.finalAnswerFormat,independent:true,threadTitle:request.title,id:request.id,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath:destinations[0],threadId:request.threadId??commandId(request.id,'thread'),messageId:commandId(request.id,'message'),projectId:request.project.id,threadEnvironmentId:request.connection.environmentId??await this.localInlineEnvironment(),initialHash:initialRegion(request.id).bodyHash,createdAt:startedAt??new Date().toISOString(),keepIntermediate:policy.intermediateMode!=='remove',intermediateMode:policy.intermediateMode};
+    const source:ResponseRequest={destinationSection,localOnly:true,nativeProjection:true,responseContainer:true,version:4,finalAnswerFormat:policy.finalAnswerFormat,independent:true,threadTitle:request.title,id:request.id,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath:destinations[0],threadId:request.threadId??commandId(request.id,'thread'),messageId:commandId(request.id,'message'),projectId:request.project.id,threadEnvironmentId:request.connection.environmentId??await this.localInlineEnvironment(),initialHash:initialRegion(request.id).bodyHash,createdAt:startedAt??new Date().toISOString(),keepIntermediate:true,intermediateMode:policy.intermediateMode};
     request.inlineBindings=[];
     const fresh:string[]=[];
     for(const path of destinations)if(input===undefined||!await this.prepareNoteSteering(request,path,input,undefined,undefined,path===sourcePath?steeringSource:undefined))fresh.push(path);
@@ -3534,12 +3281,9 @@ export default class SendToT3 extends Plugin {
     for(const leaf of this.app.workspace.getLeavesOfType('markdown'))if(destinations.includes((leaf.view as MarkdownView).file?.path??''))this.sendPreviews.hide(leaf.view as MarkdownView);
     request.inlineHost=request.inlineBindings[0];
   }
-  private requestBindingIds(request:Request){
-    return contextBindingIds(request);
-  }
   private persistAgentCommand(request:Request,threadId?:string){
     const command=request.agentCommand;if(!command)return;
-    const result:NoteCommandResult|undefined=threadId?{id:command.id,ok:true,threadId,messageId:commandId(request.id,'message'),bindingIds:this.requestBindingIds(request)}:undefined;
+    const result:NoteCommandResult|undefined=threadId?{id:command.id,ok:true,threadId,messageId:commandId(request.id,'message'),bindingIds:contextBindingIds(request)}:undefined;
     this.app.saveLocalStorage(`${this.localKey}-note-command-${command.id}`,jsonClone(result?{command,result}:{command,request}));
   }
   private compactNoteCommandReceipts(){
@@ -3569,7 +3313,7 @@ export default class SendToT3 extends Plugin {
       if(!request){
         const {project}=await this.chatTarget(file.path,undefined,true,undefined,false);
         const thread=readThreadSnapshot({thread:await runBridge(this.connection(project),['read',command.threadId!])}).thread;
-        if(thread.id!==command.threadId||thread.projectId!==project.id||!thread.messages?.some(item=>item.role==='user'&&item.id===command.messageId))throw Error('The source response is not in this note’s linked T3 project.');
+        if(thread.id!==command.threadId||thread.projectId!==project.id||!thread.messages.some(item=>item.role==='user'&&item.id===command.messageId))throw Error('The source response is not in this note’s linked T3 project.');
         request={id:command.id,project,connection:this.connection(project),noteThread:this.noteThreadIntent(file.path,project,this.connection(project)),title:thread.title??'T3 response',prompt:'',threadId:command.threadId};
         await this.prepareStreamBindings(request,command.destinations.length?command.destinations:[command.notePath],thread.messages.find(item=>item.role==='user'&&item.id===command.messageId)?.createdAt,command.destinationSection,command.notePath);
         for(const binding of request.inlineBindings!)binding.messageId=command.messageId!;
@@ -3587,13 +3331,13 @@ export default class SendToT3 extends Plugin {
     }else{
       const file=this.app.vault.getFileByPath(command.notePath);if(!file)throw Error('Source note not found.');
 
-      const paired=threadNoteMode(this.settings.threadNoteMode)==='one-to-one'?this.noteThread(file.path):undefined;
+      const paired=this.settings.threadNoteMode==='one-to-one'?this.noteThread(file.path):undefined;
       const selected=command.threadId??paired?.threadId;
       const {project,link}=await this.chatTarget(file.path,paired,!paired,undefined,false);
-      const sent=await this.send(file,project,{id:command.id,newThread:!selected,threadId:selected,folderLink:link,throwOnError:true,streamReply:command.streamReply,destinations:command.destinations,destinationSection:command.destinationSection,onPrepared:async prepared=>{prepared.agentCommand=command;request=prepared;persist({request:prepared});}});
+      const sent=await this.send(file,project,{id:command.id,newThread:!selected,threadId:selected,folderLink:link,streamReply:command.streamReply,destinations:command.destinations,destinationSection:command.destinationSection,onPrepared:async prepared=>{prepared.agentCommand=command;request=prepared;persist({request:prepared});}});
       if(!sent)throw Error('The note was not sent.');threadId=sent.threadId;request=sent.request;
     }
-    const result:NoteCommandResult={id:command.id,ok:true,threadId,messageId:command.kind==='attach-response'?command.messageId:commandId(command.id,'message'),bindingIds:request?this.requestBindingIds(request):[]};
+    const result:NoteCommandResult={id:command.id,ok:true,threadId,messageId:command.kind==='attach-response'?command.messageId:commandId(command.id,'message'),bindingIds:contextBindingIds(request)};
     persist({request,result});return result;
   }
   private rememberSettlement(request:Request,threadId:string){
@@ -3602,35 +3346,28 @@ export default class SendToT3 extends Plugin {
     const inlineJobId=request.inlineSteering?.jobId??request.inlineFollow?.jobId??(request.inlineHost||this.inlineChat?.find(request.id)?request.id:undefined);
     const inlineHost=request.inlineSteering?.host??request.inlineFollow?.host??request.inlineHost?.host;
     this.settings.settlementJobs.push({requestId:request.id,messageId:commandId(request.id,'message'),threadId,projectId:request.project.id,connection:{...request.connection},
-      ...(request.inlineHost?.localOnly?{inlineLocal:true as const,inlineNotePath:request.inlineHost.notePath}:{}),...(inlineJobId?{inlineJobId:request.inlineHost?.id??inlineJobId}:{}),...(request.inlineBindings?{inlineBindings:request.inlineBindings.map(binding=>({id:binding.id,host:binding.host,notePath:binding.notePath}))}:{}),...(inlineHost?{inlineHost,inlineVersion:(request.inlineHost?.version??2) as 1|2|3}:{})});
+      ...(request.inlineHost?.localOnly?{inlineLocal:true as const,inlineNotePath:request.inlineHost.notePath}:{}),...(inlineJobId?{inlineJobId:request.inlineHost?.id??inlineJobId}:{}),...(request.inlineBindings?{inlineBindings:request.inlineBindings.map(binding=>({id:binding.id,host:binding.host,notePath:binding.notePath}))}:{}),...(inlineHost?{inlineHost}:{})});
   }
   rememberStarted(request:Request,threadId:string) {
-    if(request.smartSend){
-      const path=request.noteThread?.notePath??request.completion?.notePath;
-      const bindings=[...(request.inlineBindings??(request.inlineHost?[request.inlineHost]:[])).filter(binding=>binding.notePath===path).map(binding=>binding.id),
-        ...(request.inlineSteering?.targets??(request.inlineSteering?[{jobId:request.inlineSteering.jobId,notePath:path}]:[])).filter(target=>target.notePath===path).map(target=>target.jobId),
-        ...(request.inlineFollow&&(!request.inlineFollow.notePath||request.inlineFollow.notePath===path)?[request.inlineFollow.jobId]:[])];
-      confirmSmartSend(this.smartData(),request.id,smartDestination(request.connection.environmentId??request.connection.connectionId??'local',request.project.id,threadId),request.smartSend,bindings);
-    }
+    if(request.smartSend)confirmSmartSend(this.smartData(),request.id,smartDestination(request.connection.environmentId??request.connection.connectionId??'local',request.project.id,threadId),request.smartSend);
     if(request.folderLinkIntent&&!this.settings.folderLinks.some(link=>link.folderPath===request.folderLinkIntent!.folderPath))this.settings.folderLinks=upsertFolderLink(this.settings.folderLinks,request.folderLinkIntent);
-    const remembered=request.noteThread??request.noteLink; // Resume requests saved before the terminology change.
-    if(remembered)this.rememberNoteThread(remembered,threadId);
+    if(request.noteThread)this.rememberNoteThread(request.noteThread,threadId);
     this.rememberSettlement(request,threadId);
   }
   private async captureNoteContext(request:Request){
     const messageId=commandId(request.id,'message');
     if(!request.prompt)return;
     const noteId=request.smartSend?.noteId??request.noteThread?.noteId;
-    await this.ensureNoteIdentity(request.noteThread?.notePath??request.completion?.notePath,noteId);
+    await this.ensureNoteIdentity(request.noteThread?.notePath,noteId);
     if(request.noteThread&&noteId)request.noteThread.noteId=noteId;
     const threadId=request.threadId??commandId(request.id,'thread'),environmentId=request.connection.environmentId??await this.localInlineEnvironment();
     if(this.settings.noteContexts?.some(record=>record.messageId===messageId&&record.threadId===threadId&&record.environmentId===environmentId))return;
     const bindingIds=contextBindingIds(request);
-    this.settings.noteContexts=mergeNoteContexts(this.settings.noteContexts,[{messageId,threadId,projectId:request.project.id,environmentId,notePath:request.noteThread?.notePath??request.completion?.notePath,bindingIds,createdAt:new Date().toISOString()}]);
+    this.settings.noteContexts=mergeNoteContexts(this.settings.noteContexts,[{messageId,threadId,projectId:request.project.id,environmentId,notePath:request.noteThread?.notePath,bindingIds,createdAt:new Date().toISOString()}]);
     await this.save();
   }
   private async ensureNoteIdentity(path?:string,id?:string){
-    if(!path||!this.app?.vault?.getFileByPath?.(path))return;
+    if(!path||!this.app.vault.getFileByPath(path))return;
     // The registry owns identity. Persist it before retiring a legacy comment.
     smartNote(this.smartData(),path,id);
     const io=deviceNoteIO(this.app),document=await io.readNote(path);
@@ -3638,7 +3375,7 @@ export default class SendToT3 extends Plugin {
     await this.save();
     const next=await io.updateNote(path,current=>withoutNoteIdentity(current),()=>!this.stopped);
     if(next===undefined)return;
-    for(const leaf of this.app.workspace.getLeavesOfType('markdown')){const view=leaf.view as MarkdownView;if(view.file?.path===path&&view.editor&&view.getMode?.()!=='preview')await view.save();}
+    for(const leaf of this.app.workspace.getLeavesOfType('markdown')){const view=leaf.view as MarkdownView;if(view.file?.path===path&&view.getMode()!=='preview')await view.save();}
   }
   private async noteNeedsRelink(path:string){
     if(this.noteThread(path))return false;
@@ -3650,8 +3387,8 @@ export default class SendToT3 extends Plugin {
     const reserve=(path:string|undefined,bindingId:string)=>{if(!path)throw Error('The reply stream has no destination note.');const prior=responses.get(path);if(prior&&prior!==bindingId)throw Error('Several reply streams target the same note.');responses.set(path,bindingId);};
     if(request.inlineAgentPath)reserve(request.inlineAgentPath,request.id);
     for(const binding of request.inlineBindings??(request.inlineHost?[request.inlineHost]:[]))reserve(binding.notePath,binding.id);
-    if(request.inlineSteering)for(const target of request.inlineSteering.targets??[{...request.inlineSteering,notePath:request.noteThread?.notePath??request.completion?.notePath}])reserve(target.notePath,target.jobId);
-    if(request.inlineFollow)reserve(request.inlineFollow.notePath??request.noteThread?.notePath??request.completion?.notePath,request.inlineFollow.jobId);
+    if(request.inlineSteering)for(const target of request.inlineSteering.targets??[{...request.inlineSteering,notePath:request.noteThread?.notePath}])reserve(target.notePath,target.jobId);
+    if(request.inlineFollow)reserve(request.inlineFollow.notePath??request.noteThread?.notePath,request.inlineFollow.jobId);
     // Without a vault connection machine there can be no future-run watcher.
     if(!responses.size||!this.vaultConnection())return;
     const result=await this.executeAgentCommand({version:1,id:commandId(request.id,'reserve-thread-response'),kind:'reserve-thread-response',source:{threadId:request.threadId??commandId(request.id,'thread'),projectId:request.project.id,environmentId:request.connection.environmentId??await this.localInlineEnvironment()},messageId:commandId(request.id,'message'),responses:[...responses].map(([path,bindingId])=>({path,bindingId}))});
@@ -3659,35 +3396,35 @@ export default class SendToT3 extends Plugin {
   }
   async dispatch(request:Request,quiet=false,freshIdentity=false,preparing?:ReturnType<typeof prepareSend>) {
     const startedAt=Date.now();let stage='response-registration';
-    if(request.cleanupOnly)throw new RequestDeliveryError('This send ended. Its local reply cleanup is pending.',false,true);
+    if(request.cleanupOnly)throw new RequestDeliveryError('This send ended. Its local reply cleanup is pending.',true);
     const hadSavedPlan=Boolean(request.directPlan);
     let messageSent=false,creationSent=false;
     const bindings=request.inlineBindings??(request.inlineHost?[request.inlineHost]:[]);
     try{
     await this.assertRequestMode(request);
     await this.captureNoteContext(request);
-    logEvent('request.dispatch.started',{requestId:request.id,threadId:request.threadId,projectId:request.project.id,jobId:request.inlineSteering?.jobId,kind:request.inlineSteering?'steering':request.inlineFollow?'continuation':'send'});
     if(request.inlineSteering){
       const steering=request.inlineSteering;
       if(steering.input.messageId!==commandId(request.id,'message')||!request.threadId)throw Error('Invalid saved steering request.');
       for(const target of steering.targets??[steering]){
-        if(target.host){if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');await this.deviceInline.steer(target.host,target.jobId,steering.input);}
-        else {const job=this.inlineChat?.find(target.jobId)??this.inlineChat?.steeringJob(target.jobId,steering.input.messageId);if(!job||job.threadId!==request.threadId)throw Error('The original response is unavailable on this device.');this.inlineChat!.steer(job,steering.input);}
+        if(!target.host)throw Error('The original response is unavailable on this device.');
+        if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');
+        await this.deviceInline.steer(target.jobId,steering.input);
       }
     }
-    if(request.inlineSteering)logEvent('steering.reserved',{requestId:request.id,jobId:request.inlineSteering.jobId,messageId:request.inlineSteering.input.messageId,threadId:request.threadId});
     if(request.inlineFollow){
       const follow=request.inlineFollow;
       if(follow.messageId!==commandId(request.id,'message')||!request.threadId)throw Error('Invalid saved continuation request.');
-      if(follow.host){if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');await this.deviceInline.follow(follow.host,follow.jobId,follow.previousMessageId,follow.messageId,follow.notePath);}
-      else {const job=this.inlineChat?.find(follow.jobId);if(!job||job.threadId!==request.threadId)throw Error('The original response is unavailable on this device.');this.inlineChat!.follow(job,follow.messageId);}
+      if(!follow.host)throw Error('The original response is unavailable on this device.');
+      if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');
+      await this.deviceInline.follow(follow.jobId,follow.previousMessageId,follow.messageId);
     }
     if(request.inlineHost&&[2,3,4].includes(request.inlineHost.version)){
       if(!this.deviceInline)throw Error('Response ownership is unavailable. Reload the plugin.');
       // No mutation can precede the durable command plan. A saved plan may
       // have been sent despite a lost acknowledgement: keep its recovery.
       const unsentMessageId=request.directPlan||acceptedRequestThread(request)?undefined:commandId(request.id,'message');
-      for(const binding of request.inlineBindings??[request.inlineHost])await this.deviceInline.register(binding,undefined,binding.messageId===unsentMessageId&&binding.threadId===(request.threadId??commandId(request.id,'thread'))&&binding.projectId===request.project.id&&binding.threadEnvironmentId===request.connection.environmentId?unsentMessageId:undefined,freshIdentity,!request.threadId);
+      for(const binding of bindings)await this.deviceInline.register(binding,undefined,binding.messageId===unsentMessageId&&binding.threadId===(request.threadId??commandId(request.id,'thread'))&&binding.projectId===request.project.id&&binding.threadEnvironmentId===request.connection.environmentId?unsentMessageId:undefined,freshIdentity,!request.threadId);
     }else if(request.inlineHost)throw Error('This legacy reply was cancelled. Create a new local reply.');
     // The watcher must acknowledge these exact identities before T3 can expose
     // the new message. Synced settings can arrive after the canonical run.
@@ -3703,17 +3440,16 @@ export default class SendToT3 extends Plugin {
     // missed it. This is orchestration delivery, not a guessed provider turn.
     const delivery=request.directPlan?.delivery;
     if(this.deviceInline){
-      const accepted=(host:ResponseStorageTarget,id:string)=>{if(delivery)return this.deviceInline!.delivered(host,id,delivery);this.deviceInline!.accepted(host,id,commandId(request.id,'message'));};
-      for(const binding of bindings)if([2,3,4].includes(binding.version))await accepted(binding.host,binding.id);
-      if(request.inlineSteering)for(const target of request.inlineSteering.targets??[request.inlineSteering])if(target.host)await accepted(target.host,target.jobId);
-      if(request.inlineFollow?.host)await accepted(request.inlineFollow.host,request.inlineFollow.jobId);
+      const accepted=(id:string)=>{if(delivery)this.deviceInline!.delivered(id,delivery);else this.deviceInline!.accepted(id,commandId(request.id,'message'));};
+      for(const binding of bindings)if([2,3,4].includes(binding.version))accepted(binding.id);
+      if(request.inlineSteering)for(const target of request.inlineSteering.targets??[request.inlineSteering])if(target.host)accepted(target.jobId);
+      if(request.inlineFollow?.host)accepted(request.inlineFollow.jobId);
     }
     stage='local-confirmation';this.persistAgentCommand(request,result.threadId);
-    logEvent('request.dispatch.acknowledged',{requestId:request.id,threadId:result.threadId,jobId:request.inlineSteering?.jobId,messageId:commandId(request.id,'message')});
-    const before={jobs:this.settings.completionJobs,settlementJobs:this.settings.settlementJobs,pending:this.settings.pending,noteThreads:this.settings.noteThreads,folderLinks:this.settings.folderLinks};
+    const before={settlementJobs:this.settings.settlementJobs,pending:this.settings.pending,noteThreads:this.settings.noteThreads,folderLinks:this.settings.folderLinks};
     this.rememberStarted(request,result.threadId);
     this.settings.pending=this.settings.pending.filter(r=>r.id!==request.id);
-    try{await this.save();}catch(e){this.settings.pending=before.pending;this.settings.completionJobs=before.jobs;this.settings.settlementJobs=before.settlementJobs;this.settings.noteThreads=before.noteThreads;this.settings.folderLinks=before.folderLinks;throw e;}
+    try{await this.save();}catch(e){this.settings.pending=before.pending;this.settings.settlementJobs=before.settlementJobs;this.settings.noteThreads=before.noteThreads;this.settings.folderLinks=before.folderLinks;throw e;}
     if(!quiet)new Notice('Sent successfully.');return result.threadId;
     }catch(error){
       // A refusal of this attempt cannot rule out delivery by an earlier plan.
@@ -3722,10 +3458,10 @@ export default class SendToT3 extends Plugin {
       if(uncertain)for(const binding of bindings)this.deviceInline?.attempted(binding.id);
       const creationUnconfirmed=creationSent&&!(refused&&request.directPlan?.phase==='prepared');
       if(request.hideObsidianThread&&!hadSavedPlan&&!creationUnconfirmed)try{this.threadVisibility?.discard(commandId(request.id,'thread-tag'));}catch(cleanupError){this.recordSendFailure(request,cleanupError,'tag-cleanup',startedAt);}
-      logFailure('request.dispatch.failed',error,{requestId:request.id,threadId:request.threadId,jobId:request.inlineSteering?.jobId,messageSent,creationSent});await this.failRequest(request,error,stage,startedAt,uncertain);
+      await this.failRequest(request,error,stage,startedAt,uncertain);
       const accepted=acceptedRequestThread(request);
       if(accepted){new Notice(`T3 received your message in thread ${accepted.slice(0,8)}. The local response needs recovery. See the send failure log.`,12000);return accepted;}
-      throw new RequestDeliveryError(`${unsavedMessage(error)} ${uncertain?'T3 did not confirm delivery. Check the thread before sending again.':'No message was sent or queued.'}`,false,true,uncertain);
+      throw new RequestDeliveryError(`${message(error)} ${uncertain?'T3 did not confirm delivery. Check the thread before sending again.':'No message was sent or queued.'}`,true,uncertain);
     }finally{if(request.hideObsidianThread)void this.syncThreadVisibility(true);}
   }
   onunload(){for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questionModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
@@ -3785,14 +3521,14 @@ export default class SendToT3 extends Plugin {
         let phase:'setup'|'apply'='setup';
         try{
           let credentialKey='';
-          const access=await environmentAccess(environmentId,{paired:orderedRoutes(this.settings.paired,this.routeOrder,c=>this.connectionScore(c)),openPaired:async(paired,signal)=>{
+          const access=await environmentAccess(environmentId,{paired:this.orderedPaired(),openPaired:async(paired,signal)=>{
             const started=Date.now();
             let stage='paired-session';
             try{
               const session=await abortableRead(this.sessionFor(paired.id,false,[...PLUGIN_PERMISSIONS,'settings:write']),signal);
               requestAborted(signal);
               stage='route-identity';
-              const api=await environmentApi({transport:'direct',host:'direct',executable:'',url:paired.url,environmentId,connectionId:paired.id},session,undefined,undefined,signal);
+              const api=await environmentApi(directConnection(paired),session,undefined,signal);
               await verifyOrchestrationRead((path,payload)=>{
                 stage=path==='/api/auth/session'?'session-check':'orchestration-read';
                 return api(path,payload,{signal});
@@ -3811,7 +3547,7 @@ export default class SendToT3 extends Plugin {
             }
           }});
           phase='apply';
-          try{await this.threadVisibility!.apply(access,environmentId,enabled,credentialKey,force);}finally{await access.close?.();}
+          await this.threadVisibility!.apply(access,environmentId,enabled,credentialKey,force);
         }catch(error){
           failures.push({environmentId,message:message(error)});
           logEvent('thread.visibility.failed',{environmentId,phase,outcome:error instanceof ConnectionSetupTimeout?'timeout':'error'},'warning');
@@ -3826,10 +3562,6 @@ export default class SendToT3 extends Plugin {
     if(this.settlementSyncJobs?.length===jobs.length&&jobs.every((job,index)=>job===this.settlementSyncJobs![index]))return;
     this.settlementSyncJobs=[...jobs];this.settlementEvents.sync(jobs);
   }
-  async discardRequest(request:Request){
-    if(request.agentCommand)this.app.saveLocalStorage(`${this.localKey}-note-command-${request.agentCommand.id}`,{command:request.agentCommand,discarded:true});
-    this.settings.pending=this.settings.pending.filter(r=>r.id!==request.id);await this.save();
-  }
   private async inlineSettlementStatus(job:ThreadSettlementJob):Promise<'wait'|'ready'|'discard'>{
     if(job.inlineBindings?.length){for(const binding of job.inlineBindings){const status=await this.inlineSettlementStatus({...job,inlineBindings:undefined,inlineJobId:binding.id,inlineHost:binding.host,inlineNotePath:binding.notePath,inlineLocal:true});if(status!=='ready')return status;}return 'ready';}
     if(!job.inlineJobId)return 'ready';
@@ -3843,7 +3575,7 @@ export default class SendToT3 extends Plugin {
     if(!current())return;
     try{
       if(this.settings.pending.some(request=>!request.cleanupOnly&&request.threadId===job.threadId&&request.connection.environmentId===job.connection.environmentId))return;
-      const shell=await runBridge(job.connection,['threads','--project',job.projectId]);
+      const shell=await runBridge(job.connection,['threads','--project',job.projectId,'--thread',job.threadId]);
       const summary=readThreadList(shell).find(thread=>thread.id===job.threadId);
       const full=readThreadSnapshot({thread:await runBridge(job.connection,['read',job.threadId])}).thread;
       if(!current())return;
@@ -3853,72 +3585,59 @@ export default class SendToT3 extends Plugin {
         const inline=await this.inlineSettlementStatus(job);
         if(inline==='wait'||!current())return;
         if(inline==='ready'){
-          const access=job.connection.transport==='direct'
-            ?{api:await environmentApi(job.connection,await this.sessionFor(job.connection.connectionId??'')),close:()=>{}}
-            :await this.inlineThreadAccess(job.connection.environmentId??'');
-          try{if(!current())return;await access.api('/api/orchestration/dispatch',{type:'thread.settle',commandId:commandId(job.requestId,'settle'),threadId:job.threadId});}
-          finally{await access.close?.();}
+          const api=await environmentApi(job.connection,await this.sessionFor(job.connection.connectionId??''));
+          if(!current())return;await api('/api/orchestration/dispatch',{type:'thread.settle',commandId:commandId(job.requestId,'settle'),threadId:job.threadId});
         }
       }
       this.settings.settlementJobs=this.settings.settlementJobs.filter(item=>item!==job);
       await this.save();
-    }catch(error){logFailure('thread.settlement.failed',error,{threadId:job.threadId});}
+    }catch{/* The next thread event checks this job again. */}
   }
-
 }
-function randomId():string {
-  const bytes=crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;
-  const hex=Buffer.from(bytes).toString('hex');return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
-}
-function message(e:unknown) {return e instanceof Error ? e.message : String(e);}
-function unsavedMessage(e:unknown){return message(e).replace(/\s*Retry the saved request(?: if sending| with its original ID)?\./g,'');}
 class ExistingThreadModal extends FuzzySuggestModal<ThreadChoice>{
-  constructor(app:App,private threads:ThreadChoice[],private choose:(thread:ThreadChoice)=>Promise<void>,placeholder='Send note to an existing thread',empty='No existing threads in this linked project. Use Send to new thread.',private back?:()=>void){super(app);this.setPlaceholder(placeholder);this.emptyStateText=empty;}
+  constructor(app:App,private threads:ThreadChoice[],private choose:(thread:ThreadChoice)=>Promise<void>,empty:string,private back:()=>void){super(app);this.setPlaceholder('Choose an existing thread');this.emptyStateText=empty;}
   private selected=false;
-  onClose(){super.onClose?.();if(this.back)setTimeout(()=>{if(!this.selected)this.back?.();},0);}
+  onClose(){super.onClose();setTimeout(()=>{if(!this.selected)this.back();},0);}
   getItems(){return this.threads;}
   getItemText(thread:ThreadChoice){return `${thread.title} · ${thread.status} · ${thread.id.slice(0,8)}`;}
-  onChooseItem(thread:ThreadChoice){this.selected=true;void this.choose(thread).catch(error=>{new Notice(`T3 Code: ${message(error)}`,10000);if(!(error instanceof RequestDeliveryError&&(error.requestSaved||error.terminal)))this.back?.();});}
+  onChooseItem(thread:ThreadChoice){this.selected=true;void this.choose(thread).catch(error=>{new Notice(`T3 Code: ${message(error)}`,10000);this.back();});}
 }
 type FolderLinkChoice=Project|{create:true;title:string};
 class FolderLinkProjectModal extends FuzzySuggestModal<FolderLinkChoice>{
   constructor(app:App,private plugin:SendToT3,private folder:TFolder){super(app);this.setPlaceholder('Choose a T3 Code project');}
   private unwatch?:()=>void;
-  onOpen(){void super.onOpen?.();this.unwatch=this.plugin.watchProjects(()=>this.inputEl?.dispatchEvent(new Event('input')));}
-  onClose(){this.unwatch?.();super.onClose?.();}
+  onOpen(){void super.onOpen();this.unwatch=this.plugin.watchProjects(()=>this.inputEl.dispatchEvent(new Event('input')));}
+  onClose(){this.unwatch?.();super.onClose();}
   getItems(){return [...this.plugin.projects(),{create:true as const,title:'Create T3 project…'}];}
   getItemText(choice:FolderLinkChoice){return 'create' in choice?choice.title:`Link to ${this.plugin.projectChoiceLabel(choice)}`;}
-  onChooseItem(choice:FolderLinkChoice){if('create' in choice)void this.plugin.createFolderProject(this.folder);else void this.plugin.linkFolder(this.folder,choice,false);}
+  onChooseItem(choice:FolderLinkChoice){if('create' in choice)void this.plugin.createFolderProject(this.folder);else this.plugin.linkFolder(this.folder,choice);}
 }
 class FolderLinkModal extends Modal{
-  constructor(app:App,private plugin:SendToT3,private folder:TFolder,private project:Project,private self:boolean){super(app);}
+  constructor(app:App,private plugin:SendToT3,private folder:TFolder,private project:Project){super(app);}
   onOpen(){
     const el=this.contentEl;el.empty();this.titleEl.setText(`Link ${this.folder.name} to ${this.project.title}`);
     el.createEl('p',{text:`${this.folder.path} → ${projectLabel(this.project)}`});
     el.createEl('p',{text:'Project files remain in the T3 workspace. Open them from Codebase view.'});
     const actions=new Setting(el).addButton(b=>b.setButtonText('Cancel').onClick(()=>this.close())).addButton(b=>b.setButtonText('Link').setCta().onClick(async()=>{
-      actions.setDisabled(true);try{await this.plugin.saveFolderLink(this.folder,this.project,this.self);this.close();}catch(error){new Notice(message(error));actions.setDisabled(false);}
+      actions.setDisabled(true);try{await this.plugin.saveFolderLink(this.folder,this.project);this.close();}catch(error){new Notice(message(error));actions.setDisabled(false);}
     }));
   }
 }
 
-// Plain metadata for native indexed settings.
-interface SettingsRow {name:string;desc?:string;aliases?:string[];render:(setting:Setting)=>void}
 export class T3Settings extends PluginSettingTab {
   private agentTools?:AgentToolsSettings;
   private threadVisibilityStatuses=new Set<HTMLElement>();
   constructor(app:App,private plugin:SendToT3){super(app,plugin);}
-  /** Native indexed settings on supported Obsidian clients. */
   getSettingDefinitions():SettingDefinitionItem[]{
-    const block=(name:string,aliases:string[],render:(el:HTMLElement)=>void):SettingDefinition=>({name,aliases,render:setting=>{setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');render(setting.settingEl);}});
     this.plugin.cloudChanged=()=>this.refresh();
     return [
       {type:'page',name:'Connection',items:this.connectionDefinitions()},
       {type:'page',name:'Replies',items:this.replyPageDefinitions()},
-      {type:'page',name:'Projects',items:[block('Linked folders and project files',['Vault connection','Connect vault','Change machine','Unlink','Codebase view','Open project files'],el=>this.projectsUI(el))]},
-      {type:'page',name:'Advanced',items:[block('Troubleshooting',['Diagnostic log files','Connection logging','Follow logging','Response logging','Streaming memory logging'],el=>this.advancedUI(el))]},
+      {type:'page',name:'Projects',items:[this.block('Linked folders and project files',['Vault connection','Connect vault','Change location','Unlink','Codebase view','Open project files'],el=>this.projectsUI(el))]},
+      {type:'page',name:'Advanced',items:[this.block('Troubleshooting',['Diagnostic log files','Connection logging','Follow logging','Response logging','Streaming memory logging'],el=>this.advancedUI(el))]},
     ];
   }
+  private block(name:string,aliases:string[],render:(el:HTMLElement)=>void):SettingDefinition{return {name,aliases,render:setting=>{setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');render(setting.settingEl);}};}
   // Obsidian's update() rebuilds the focused row and then focuses its first
   // control. In Connections that is the route dropdown, which opens its picker
   // on mobile. Redraw a visible Connections section in place instead.
@@ -3944,10 +3663,7 @@ export class T3Settings extends PluginSettingTab {
     if(!this.plugin.agentToolMachines().length)return;
     await this.agentToolsSettings().connect();
   }
-  private agentRow():SettingsRow{return {name:'Agent note editing',aliases:['Agent tools','Vault folders','MCP','Connect MCP','Skill','Set up agent','Safe note editing'],render:setting=>{
-    setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');
-    this.agentToolsSettings().render(setting.settingEl);
-  }};}
+  private agentRow(){return this.block('Agent note editing',['Agent tools','Vault folders','MCP','Connect MCP','Skill','Set up agent','Safe note editing'],el=>this.agentToolsSettings().render(el));}
   hide(){this.agentTools?.dispose();this.threadVisibilityStatuses.clear();this.clearEmailCode();}
   private clearEmailCode(){this.emailCode={login:null,value:''};this.emailCodeInput=undefined;}
   refreshThreadVisibilityStatus(){
@@ -3958,7 +3674,7 @@ export class T3Settings extends PluginSettingTab {
       else if(status.textContent!==text)status.textContent=text;
     }
   }
-  private connectionDefinitions():Array<SettingsRow>{return [{name:'Connections',aliases:['Sign in','T3 account email','Email verification code','Refresh connections','Sign out'],render:setting=>{setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');this.connectionSection=setting.settingEl;this.connectionUI(setting.settingEl);}},this.agentRow()];}
+  private connectionDefinitions():SettingDefinition[]{return [this.block('Connections',['Sign in','T3 account email','Email verification code','Refresh connections','Sign out'],el=>{this.connectionSection=el;this.connectionUI(el);}),this.agentRow()];}
   private connectionSection:HTMLElement|undefined;
   // A redraw keeps the typed code until a new code request replaces the login.
   private emailCode:{login:unknown;value:string}={login:null,value:''};
@@ -3966,7 +3682,6 @@ export class T3Settings extends PluginSettingTab {
   private routeSelect:HTMLSelectElement|undefined;
   private selectedMachine:CloudMachine|null=null;
   private readonly expanded=new Set<string>();
-  showConnection(){}
   private details(el:HTMLElement,title:string){
     const details=el.createEl('details',{cls:'t3-settings-details'});
     details.open=this.expanded.has(title);
@@ -3984,7 +3699,6 @@ export class T3Settings extends PluginSettingTab {
   private pairingDraft={name:'',address:'',code:''};
   private connectionUI(el:HTMLElement){
     const p=this.plugin,method=p.connectionMethod;this.routeRows.clear();
-    el.addClass('t3-settings-section');
     new Setting(el).setName('Add a connection').setDesc('Choose a route to a running T3 environment. Existing connections stay available.').addDropdown(dropdown=>{this.routeSelect=dropdown.selectEl;return dropdown.addOptions({connect:'T3 Connect (recommended)',local:'This computer only',https:'HTTPS / Tailscale',ssh:'Existing SSH tunnel'}).setValue(method).onChange(async value=>{
       this.selectedMachine=null;this.pairingDraft={name:'',address:value==='local'?'http://127.0.0.1:3773':'',code:''};await p.connectionChoice(value as ConnectionMethod);this.refresh();
     });});
@@ -4011,7 +3725,7 @@ export class T3Settings extends PluginSettingTab {
     }
   }
   cloudUI(el:HTMLElement){
-    const p=this.plugin;p.cloudChanged=()=>this.refresh();
+    const p=this.plugin;
     if(p.nativeAccount||!p.emailLogin)this.clearEmailCode();
     new Setting(el).setName(p.nativeAccount?'T3 account':p.signInExpired?'Refresh authentication':'Sign in to T3').setDesc(p.nativeAccount?'Credentials stay on this device. Directly paired routes do not require this sign-in.':p.signInExpired?REAUTHENTICATE_MESSAGE:'Enable T3 Connect in T3 Code, then sign in here to discover computers.');
     if(p.nativeAccount){
@@ -4037,24 +3751,21 @@ export class T3Settings extends PluginSettingTab {
     else if(p.cloudError)new Setting(el).setDesc(p.cloudError);
   }
 
-
-
   private advancedUI(el:HTMLElement){
     new Setting(el).setName('Troubleshooting').setHeading();
-    const preferences=diagnosticPreferences(this.plugin.diagnosticLogging);
-    new Setting(el).setName('Connection logging').setDesc('Record connection, reconnect and recovery events on this device only. Off by default.').addToggle(toggle=>toggle.setValue(preferences.connection).onChange(enabled=>this.plugin.setDiagnosticLogging('connection',enabled)));
-    new Setting(el).setName('Follow logging').setDesc('Record when auto-scroll starts, pauses, resumes or turns off on this device only. Off by default.').addToggle(toggle=>toggle.setValue(preferences.follow).onChange(enabled=>this.plugin.setDiagnosticLogging('follow',enabled)));
-    new Setting(el).setName('Response logging').setDesc('Record response recovery, rendering and final-save decisions on this device only. Off by default.').addToggle(toggle=>toggle.setValue(preferences.response).onChange(enabled=>this.plugin.setDiagnosticLogging('response',enabled)));
-    new Setting(el).setName('Streaming memory logging').setDesc('Sample browser JS heap and streaming counters on this device. Off by default; at most one activity sample per 5 seconds plus bounded lifecycle checkpoints. No message text, RSS or cgroup measurement.').addToggle(toggle=>toggle.setValue(preferences.memory).onChange(enabled=>this.plugin.setDiagnosticLogging('memory',enabled)));
-    new Setting(el).setName('Diagnostic log files').setDesc('Save diagnostic history automatically as agent-readable JSONL files on the connected T3 machine. No retention limit or export step.').addButton(button=>button.setButtonText('Show location').onClick(()=>this.plugin.exportDiagnostics()));
+    const preferences=this.plugin.diagnosticLogging;
+    new Setting(el).setName('Connection logging').setDesc('Record connection, reconnect and recovery events on this device. Off by default.').addToggle(toggle=>toggle.setValue(preferences.connection).onChange(enabled=>this.plugin.setDiagnosticLogging('connection',enabled)));
+    new Setting(el).setName('Follow logging').setDesc('Record when auto-scroll starts, pauses, resumes or turns off on this device. Off by default.').addToggle(toggle=>toggle.setValue(preferences.follow).onChange(enabled=>this.plugin.setDiagnosticLogging('follow',enabled)));
+    new Setting(el).setName('Response logging').setDesc('Record response recovery, rendering and final-save decisions on this device. Off by default.').addToggle(toggle=>toggle.setValue(preferences.response).onChange(enabled=>this.plugin.setDiagnosticLogging('response',enabled)));
+    new Setting(el).setName('Streaming memory logging').setDesc('Sample browser JS heap and streaming counters on this device. Off by default. No message text.').addToggle(toggle=>toggle.setValue(preferences.memory).onChange(enabled=>this.plugin.setDiagnosticLogging('memory',enabled)));
+    new Setting(el).setName('Diagnostic log files').setDesc('Save diagnostic history automatically as agent-readable JSONL files on the connected T3 machine. No retention limit.').addButton(button=>button.setButtonText('Show location').onClick(()=>this.plugin.exportDiagnostics()));
   }
 
   private replyPageDefinitions():SettingDefinitionItem[]{const fields=this.replyDefinitions();return [...fields.slice(0,-1),{type:'page',name:'Beta',desc:'Optional thread and note behavior.',items:[fields.at(-1)!,
-      {name:'Smart Send',desc:'Send only new note content to the selected thread. Turn off to send the full note each time.',render:setting=>{setting.addToggle(toggle=>toggle.setValue(this.plugin.settings.smartSendEnabled===true).onChange(async enabled=>{this.plugin.settings.smartSendEnabled=enabled;await this.plugin.save();}));}},
+      {name:'Smart Send',desc:'Send only new note content to the selected thread. Turn off to send the full note each time.',render:setting=>{setting.addToggle(toggle=>toggle.setValue(this.plugin.settings.smartSendEnabled).onChange(async enabled=>{this.plugin.settings.smartSendEnabled=enabled;await this.plugin.save();}));}},
     ]}];}
-  private replyDefinitions():Array<SettingsRow>{
+  private replyDefinitions():SettingDefinition[]{
     return [
-
       {name:'Stream replies into the editor',desc:'Insert replies from note sends into the note. The composer has its own mode. Selection replies appear below the selection; other replies use the captured cursor position or follow its paragraph.',render:setting=>{setting.addToggle(t=>t.setValue(this.plugin.settings.inlineStreaming.enabled).onChange(async enabled=>{this.plugin.settings.inlineStreaming.enabled=enabled;await this.plugin.save();}));}},
       {name:'Final answer format',desc:'Applies to new responses. Both formats support images and files.',render:setting=>{setting.addDropdown(dropdown=>dropdown.addOptions({formatted:'Quoted Markdown','raw-markdown':'Raw Markdown'}).setValue(finalAnswerFormat(this.plugin.settings.inlineStreaming.finalAnswerFormat)).onChange(async value=>{this.plugin.settings.inlineStreaming.finalAnswerFormat=finalAnswerFormat(value);await this.plugin.save();}));}},
       {name:'Thread title generation',desc:'Use note titles by default, or let T3 name every new thread. Existing titles stay the same.',render:setting=>{setting.addDropdown(d=>d.addOption('untitled-only','Only for untitled notes').addOption('always','Always use T3').setValue(this.plugin.settings.threadTitleGeneration).onChange(async value=>{this.plugin.settings.threadTitleGeneration=threadTitleGeneration(value);await this.plugin.save();}));}},
@@ -4064,10 +3775,9 @@ export class T3Settings extends PluginSettingTab {
         setting.addToggle(t=>t.setValue(this.plugin.settings.hideObsidianThreads===true).onChange(async enabled=>{await this.plugin.setThreadHiding(enabled);}));
       }},
       {name:'Settle completed threads',desc:'Off by default. Move threads to Settled after a successful turn and saved reply. Sending again wakes the thread. Checks follow thread events and saved replies while Obsidian is open.',render:setting=>{setting.addToggle(t=>t.setValue(this.plugin.settings.autoSettleThreads).onChange(async enabled=>{this.plugin.settings.autoSettleThreads=enabled;if(!enabled)this.plugin.settings.settlementJobs=[];await this.plugin.save();}));}},
-      {name:'Thread and note mode',desc:'Free is the default and allows many-to-many links. 1:1 keeps one thread per note and one note per thread. The most recent links select existing 1:1 pairs. Saved replies and link history are kept when you switch.',render:setting=>{setting.addDropdown(d=>d.addOptions({free:'Free · Many-to-many','one-to-one':'1:1 · One thread per note'}).setValue(threadNoteMode(this.plugin.settings.threadNoteMode)).onChange(async value=>{this.plugin.settings.threadNoteMode=threadNoteMode(value);await this.plugin.save();}));}},
+      {name:'Thread and note mode',desc:'Free is the default and allows many-to-many links. 1:1 keeps one thread per note and one note per thread. The most recent links select existing 1:1 pairs. Saved replies and link history are kept when you switch.',render:setting=>{setting.addDropdown(d=>d.addOptions({free:'Free · Many-to-many','one-to-one':'1:1 · One thread per note'}).setValue(this.plugin.settings.threadNoteMode).onChange(async value=>{this.plugin.settings.threadNoteMode=threadNoteMode(value);await this.plugin.save();}));}},
     ];
   }
-
 
   private projectsUI(el:HTMLElement){
     new Setting(el).setName('Linked folders').setHeading();
@@ -4078,7 +3788,7 @@ export class T3Settings extends PluginSettingTab {
     const links=this.plugin.settings.folderLinks.filter(link=>link.folderPath!=='/');
     if(!links.length)new Setting(el).setName('No linked folders').setDesc('You can send notes without linking a folder. New conversations use No project.');
     for(const link of links){
-      const setting=new Setting(el).setName(link.folderPath==='/'?'Vault root':link.folderPath).setDesc(`${link.self?'Self · ':''}${link.projectTitle} · ${link.workspaceRoot}`);
+      const setting=new Setting(el).setName(link.folderPath).setDesc(`${link.self?'Self · ':''}${link.projectTitle} · ${link.workspaceRoot}`);
 
       setting.addButton(b=>b.setButtonText('Unlink').onClick(async()=>{await this.plugin.unlinkFolder(link.folderPath);this.refresh();}));
     }

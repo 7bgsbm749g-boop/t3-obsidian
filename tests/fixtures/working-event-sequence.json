@@ -14,42 +14,41 @@
   },
   {
     "sequence": 162081,
-    "type": "thread.turn-start-requested",
+    "type": "thread.run-updated",
     "payload": {
-      "messageId": "9b1cb0df-1bee-526e-bf25-8d188118e039",
-      "createdAt": "2026-10-02T17:55:18.588Z"
+      "id": "01a0fdc1-9ab9-7463-9b44-3b7a96d6ef43",
+      "ordinal": 1,
+      "status": "queued",
+      "userMessageId": "9b1cb0df-1bee-526e-bf25-8d188118e039",
+      "requestedAt": "2026-10-02T17:55:18.588Z",
+      "startedAt": null,
+      "completedAt": null
     }
   },
   {
     "sequence": 162082,
-    "type": "thread.session-set",
+    "type": "thread.run-updated",
     "payload": {
-      "session": {
-        "threadId": "1e93576d-6eec-577b-80ab-63ca08b58926",
-        "status": "starting",
-        "providerName": "codex",
-        "providerInstanceId": "codex",
-        "runtimeMode": "full-access",
-        "activeTurnId": null,
-        "lastError": null,
-        "updatedAt": "2026-10-02T17:55:18.588Z"
-      }
+      "id": "01a0fdc1-9ab9-7463-9b44-3b7a96d6ef43",
+      "ordinal": 1,
+      "status": "starting",
+      "userMessageId": "9b1cb0df-1bee-526e-bf25-8d188118e039",
+      "requestedAt": "2026-10-02T17:55:18.588Z",
+      "startedAt": null,
+      "completedAt": null
     }
   },
   {
     "sequence": 162083,
-    "type": "thread.session-set",
+    "type": "thread.run-updated",
     "payload": {
-      "session": {
-        "threadId": "1e93576d-6eec-577b-80ab-63ca08b58926",
-        "status": "running",
-        "providerName": "codex",
-        "providerInstanceId": "codex",
-        "runtimeMode": "full-access",
-        "activeTurnId": "01a0fdc1-9ab9-7463-9b44-3b7a96d6ef43",
-        "lastError": null,
-        "updatedAt": "2026-10-02T17:55:18.938Z"
-      }
+      "id": "01a0fdc1-9ab9-7463-9b44-3b7a96d6ef43",
+      "ordinal": 1,
+      "status": "running",
+      "userMessageId": "9b1cb0df-1bee-526e-bf25-8d188118e039",
+      "requestedAt": "2026-10-02T17:55:18.588Z",
+      "startedAt": "2026-10-02T17:55:18.938Z",
+      "completedAt": null
     }
   },
   {
@@ -119,18 +118,15 @@
   },
   {
     "sequence": 162093,
-    "type": "thread.session-set",
+    "type": "thread.run-updated",
     "payload": {
-      "session": {
-        "threadId": "1e93576d-6eec-577b-80ab-63ca08b58926",
-        "status": "ready",
-        "providerName": "codex",
-        "providerInstanceId": "codex",
-        "runtimeMode": "full-access",
-        "activeTurnId": null,
-        "lastError": null,
-        "updatedAt": "2026-10-02T17:55:33.060Z"
-      }
+      "id": "01a0fdc1-9ab9-7463-9b44-3b7a96d6ef43",
+      "ordinal": 1,
+      "status": "completed",
+      "userMessageId": "9b1cb0df-1bee-526e-bf25-8d188118e039",
+      "requestedAt": "2026-10-02T17:55:18.588Z",
+      "startedAt": "2026-10-02T17:55:18.938Z",
+      "completedAt": "2026-10-02T17:55:33.060Z"
     }
   }
 ]

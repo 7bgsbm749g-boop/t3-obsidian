@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import json
 import errno
 from pathlib import Path

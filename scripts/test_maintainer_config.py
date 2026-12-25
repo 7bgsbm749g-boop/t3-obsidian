@@ -73,7 +73,6 @@ class MaintainerConfigurationTests(unittest.TestCase):
             private = root / '.git/t3-obsidian'; private.mkdir(); (private / 'maintainer.json').write_text(json.dumps({'canonicalRoot': str(root), 'productionPlugins': '/private/production/plugins'}))
             task = Path(directory) / 'task'; subprocess.run(['git', '-C', str(root), 'worktree', 'add', '-qb', 'task', str(task)], check=True)
             self.assertEqual(maintainer_config.configuration(task)['productionPlugins'], '/private/production/plugins')
-            self.assertEqual(maintainer_config.canonical_root(task), root)
             self.assertEqual(subprocess.check_output(['git', '-C', str(root), 'status', '--porcelain=v1'], text=True), '')
 
 
@@ -89,7 +88,6 @@ class MaintainerConfigurationTests(unittest.TestCase):
             self.assertFalse(external.exists())
 
     def test_configured_evidence_cannot_be_relative_or_inside_the_checkout(self):
-        from unittest.mock import patch
         root = Path('/synthetic/source')
         for value in ['local-evidence', str(root / 'evidence')]:
             with self.subTest(value=value), patch.object(maintainer_config, 'configuration', return_value={'canonicalRoot': str(root), 'evidenceRoot': value}):
@@ -97,7 +95,6 @@ class MaintainerConfigurationTests(unittest.TestCase):
                     maintainer_config.evidence_root(root)
 
     def test_external_evidence_still_cannot_use_a_real_synced_vault(self):
-        from unittest.mock import patch
         root = Path('/synthetic/source').resolve()
         vault = root.parent / 'vault'
         config = {'canonicalRoot': str(root), 'evidenceRoot': str(vault / 'evidence'),

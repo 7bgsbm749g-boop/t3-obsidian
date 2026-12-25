@@ -4,14 +4,11 @@ import {Platform} from 'obsidian';
 // connection coordination running while Obsidian is hidden.
 export async function desktopTimers(){
   if(Platform.isDesktop){
-  const {setInterval,clearInterval,setTimeout}=await import('node:timers');
-  return {
-    pause:(milliseconds:number)=>new Promise<void>(resolve=>setTimeout(resolve,milliseconds)),
-    interval(this:void,callback:()=>void,milliseconds:number):()=>void {
+    const {setInterval,clearInterval}=await import('node:timers');
+    return (callback:()=>void,milliseconds:number):()=>void=>{
       const timer=setInterval(callback,milliseconds);timer.unref();
       return ()=>clearInterval(timer);
-    },
-  };
+    };
   }
   throw Error('Native coordination timers require desktop Obsidian.');
 }

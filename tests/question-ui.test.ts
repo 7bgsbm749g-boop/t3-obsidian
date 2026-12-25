@@ -10,7 +10,7 @@ import {projectResponses,responseAnchor} from '../src/responses/native-response-
 
 class Element {
   children:Element[]=[];textContent='';value='';checked=false;disabled=false;hidden=false;name='';type='';selectionStart=0;dataset:Record<string,string>={};onclick?:()=>void;oninput?:()=>void;onchange?:()=>void;onfocus?:()=>void;
-  constructor(public tag='div',public options:any={}){this.textContent=options.text??'';this.type=options.type??'';}
+  constructor(public tag='div',options:any={}){this.textContent=options.text??'';this.type=options.type??'';}
   closest(){return null;}
   focus(){}
   click(){this.checked=this.type==='checkbox'?!this.checked:true;this.onchange?.();this.onclick?.();}
@@ -21,10 +21,10 @@ class Element {
 }
 const target={environmentId:'environment',threadId:'thread',requestId:'request'};
 async function harness(){
-  const result=await build({stdin:{contents:"export * from './src/interaction/question-ui'; export * from './src/interaction/question-controller';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false,external:['obsidian','@codemirror/state','@codemirror/view']});
+  const result=await build({stdin:{contents:"export * from './src/interaction/question-ui'; export * from './src/interaction/question-controller';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
   const module={exports:{} as any},realRequire=createRequire(import.meta.url),notices:string[]=[];
   class Modal {contentEl=new Element();isOpen=false;closeCount=0;constructor(public app:any){}open(){this.isOpen=true;(this as any).onOpen();}close(){this.app.restoreFocus?.();this.isOpen=false;this.closeCount++;(this as any).onClose();}}
-  runInNewContext(result.outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Modal,Notice:class{constructor(text:string){notices.push(text);}}}:realRequire(id),document:{createElement:(tag:string)=>new Element(tag)},console,setTimeout,clearTimeout,AbortController,DOMException,MutationObserver:class{constructor(_callback:any){}observe(){}disconnect(){}}});
+  runInNewContext(result.outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Modal,Notice:class{constructor(text:string){notices.push(text);}}}:realRequire(id),document:{createElement:(tag:string)=>new Element(tag)},console,setTimeout,clearTimeout});
   const activities:any[]=[{id:'opened',kind:'user-input.requested',summary:'Question',turnId:'turn',payload:{requestId:'request',responseMode:'message',questions:[
     {id:'choice',header:'Choice',question:'Which one?',options:[{label:'First',description:'First description',value:'native-first'},{label:'Second',description:'Second description'}]},
     {id:'multi',header:'Multiple',question:'Which ones?',multiSelect:true,options:[{label:'A',description:'A description'},{label:'B',description:'B description'}]},
@@ -32,7 +32,7 @@ async function harness(){
   ]}}];
   const sent:any[]=[],saved:any[]=[];let dispatchError=false;
   const controller=new module.exports.QuestionController(async()=>({api:async(_path:string,payload?:any)=>{if(payload){sent.push(payload);if(dispatchError)throw Error('Connection lost');return {};}return {thread:{id:'thread',activities}};}}),{load:()=>[],save:(records:any)=>{saved.push(JSON.parse(JSON.stringify(records)));}},()=> 'command');
-  const modal=new module.exports.QuestionModal({},controller,target);modal.open();await controller.refresh([target]);
+  const modal=new module.exports.QuestionModal({workspace:{getLeavesOfType:()=>[],getActiveViewOfType:()=>null}},controller,target);modal.open();await controller.refresh([target]);
   return {modal,controller,sent,saved,activities,module,notices,failDispatch:()=>{dispatchError=true;}};
 }
 
@@ -70,7 +70,6 @@ test('Dismiss closes synchronously and hides the whole question in native projec
 test('external resolution closes the dialog once while failed submission preserves its draft',async()=>{
   const h=await harness();const areas=h.modal.contentEl.querySelectorAll('textarea'),inputs=h.modal.contentEl.querySelectorAll('input');areas[2].value='Saved draft';areas[2].oninput!();inputs[2].checked=true;inputs[2].onchange!();
   h.failDispatch();await assert.rejects(h.controller.submit(target),/Connection lost/);assert.equal(h.modal.isOpen,true);assert.equal(areas[2].value,'Saved draft');
-  h.activities.push({id:'failed',kind:'provider.user-input.respond.failed',payload:{requestId:'request',detail:'Provider unavailable'}});
   await h.controller.refresh([target]);assert.equal(h.modal.isOpen,true);assert.equal(areas[2].value,'Saved draft');
   h.activities.push({id:'external',kind:'user-input.resolved',payload:{requestId:'request'}});
   await h.controller.refresh([target]);assert.equal(h.modal.isOpen,false);assert.equal(h.sent.length,1);

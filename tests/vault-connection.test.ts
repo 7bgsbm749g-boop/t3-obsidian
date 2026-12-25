@@ -1,21 +1,20 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {connectVaultRemote,discoverVaultRoots,vaultRegistration,vaultIdentity,waitForVaultNote,type VaultRemote} from '../src/connection/vault-connection';
+import {connectVaultRemote,discoverVaultRoots,vaultRegistration,vaultIdentity,waitForVaultNote} from '../src/connection/vault-connection';
 import {randomUUID} from 'node:crypto';
 import {pair} from '../src/connection/direct';
-import {PLUGIN_PERMISSIONS,PLUGIN_SCOPE} from '../src/connection/environment-permissions';
+import {PLUGIN_PERMISSIONS} from '../src/connection/environment-permissions';
 import {T3RpcError} from '../src/connection/t3-rpc';
 import {vaultIdentityPath} from '../src/app/vault-identity';
 
 function harness(initialPermissions:readonly string[]=PLUGIN_PERMISSIONS){
   let permissions=initialPermissions;
-  const id=randomUUID(),c={host:'direct',executable:'',transport:'direct' as const,url:'https://laptop.example',environmentId:'laptop-env'};
+  const id=randomUUID(),c={host:'direct',transport:'direct' as const,url:'https://laptop.example',environmentId:'laptop-env'};
   const session={url:c.url,environmentId:c.environmentId,token:'private-token',expiresAt:Date.now()+600_000};
-  let projects:any[]=[],lose=false,closed=0,noteChecks=0,folderEntries:any[]|undefined;
+  const projects:any[]=[];let lose=false,closed=0,noteChecks=0,folderEntries:any[]|undefined;
   const files=new Map<string,string>();
-  const commands:any[]=[],rpc:any[]=[],requests:string[]=[];
+  const commands:any[]=[],rpc:any[]=[];
   const fetcher=async(url:any,options:any)=>{
-    requests.push(String(url));
     assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');
     const response=(v:any)=>new Response(JSON.stringify(v));
     if(String(url).endsWith('/.well-known/t3/environment'))return response({environmentId:c.environmentId,label:'Laptop',orchestrationProtocolVersion:2});
@@ -33,27 +32,23 @@ function harness(initialPermissions:readonly string[]=PLUGIN_PERMISSIONS){
     const u=new URL(url);assert.equal(u.origin,'wss://laptop.example');assert.equal(u.pathname,'/ws');assert.equal(u.searchParams.get('wsTicket'),'short-lived-ticket');assert.ok(!url.includes(session.token));
     const ws:any={close(){closed++;queueMicrotask(()=>ws.onclose?.());},send(text:string){
       const req=JSON.parse(text);rpc.push(req);
-      const requiredPermission=req.tag==='projects.writeFile'||req.tag==='projects.deleteEntry'?'filesystem:write':'filesystem:read';
-      if(!permissions.includes(requiredPermission)){queueMicrotask(()=>ws.onmessage({data:JSON.stringify({_tag:'Exit',requestId:req.id,exit:{_tag:'Failure',cause:[{_tag:'Fail',error:{_tag:'EnvironmentAuthorizationError',requiredScope:'orchestration:operate',requiredPermission,message:'Bearer DO_NOT_LEAK'}}]}})}));return;}
+      if(!permissions.includes('filesystem:read')){queueMicrotask(()=>ws.onmessage({data:JSON.stringify({_tag:'Exit',requestId:req.id,exit:{_tag:'Failure',cause:[{_tag:'Fail',error:{_tag:'EnvironmentAuthorizationError',requiredScope:'orchestration:operate',requiredPermission:'filesystem:read',message:'Bearer DO_NOT_LEAK'}}]}})}));return;}
       let value:any;
       if(req.tag==='filesystem.browse')value={parentPath:'C:\\Users\\Alex\\Vault',entries:[]};
       else if(req.tag==='projects.readFile'){
-        if(req.payload.cwd==='missing'){queueMicrotask(()=>ws.onmessage({data:JSON.stringify({_tag:'Exit',requestId:req.id,exit:{_tag:'Failure',cause:[{_tag:'Fail',error:{_tag:'ProjectReadFileError'}}]}})}));return;}
         const contents=files.get(req.payload.relativePath);
-        if(contents===undefined&&!req.payload.relativePath.endsWith('/data.json')){queueMicrotask(()=>ws.onmessage({data:JSON.stringify({_tag:'Exit',requestId:req.id,exit:{_tag:'Failure',cause:[{_tag:'Fail',error:{_tag:'ProjectReadFileError'}}]}})}));return;}
+        if(req.payload.cwd==='missing'||contents===undefined&&!req.payload.relativePath.endsWith('/data.json')){queueMicrotask(()=>ws.onmessage({data:JSON.stringify({_tag:'Exit',requestId:req.id,exit:{_tag:'Failure',cause:[{_tag:'Fail',error:{_tag:'ProjectReadFileError'}}]}})}));return;}
         const complete=contents??JSON.stringify({vaultId:req.payload.cwd==='wrong'?'another-vault':id});
         value={contents:complete.slice(0,1024*1024),byteLength:complete.length,truncated:complete.length>1024*1024};
-      }else if(req.tag==='projects.writeFile'){files.set(req.payload.relativePath,req.payload.contents);value={relativePath:req.payload.relativePath};}
-      else if(req.tag==='projects.deleteEntry'){files.delete(req.payload.relativePath);value={relativePath:req.payload.relativePath};}
-      else if(req.tag==='projects.listEntries'&&folderEntries!==undefined)value={entries:folderEntries,truncated:false};
+      }else if(req.tag==='projects.listEntries'&&folderEntries!==undefined)value={entries:folderEntries,truncated:false};
       else {noteChecks++;value={entries:noteChecks<2?[]:[{path:'Notes/Draft.md',kind:'file'}]};}
       queueMicrotask(()=>ws.onmessage({data:JSON.stringify([{_tag:'Exit',requestId:req.id,exit:{_tag:'Success',value}}])}));
     }};queueMicrotask(()=>ws.onopen());return ws as WebSocket;
   };
-  return {id,c,session,commands,rpc,requests,files,connect:()=>connectVaultRemote(c,session,fetcher,socket),pairConnect:async()=>{const paired=await pair(c.url+'/pair#token=one-time','',fetcher);assert.equal(paired.session.permissions!.join(' '),PLUGIN_SCOPE);return connectVaultRemote(c,paired.session,fetcher,socket);},lose:()=>{lose=true;},setProjects:(p:any[])=>{projects=p;},setFolderEntries:(entries:any[])=>{folderEntries=entries;},closed:()=>closed};
+  return {id,c,session,commands,rpc,files,connect:()=>connectVaultRemote(c,session,fetcher,socket),pairConnect:async()=>{const paired=await pair(c.url+'/pair#token=one-time','',fetcher);assert.equal(paired.session.permissions!.join(' '),PLUGIN_PERMISSIONS.join(' '));return connectVaultRemote(c,paired.session,fetcher,socket);},lose:()=>{lose=true;},setFolderEntries:(entries:any[])=>{folderEntries=entries;},closed:()=>closed};
 }
 
-test('file permissions protect remote vault checks and repaired pairing permits reply storage',async()=>{
+test('file permissions protect remote vault checks and repaired pairing permits them',async()=>{
  const h=harness(['orchestration:read','orchestration:operate']);const old=await h.connect();
  try{
   await assert.rejects(old.matches('/vault','.obsidian/plugins/send-to-t3-code/data.json',h.id),(error:any)=>error instanceof T3RpcError&&error.kind==='EnvironmentAuthorizationError'&&error.requiredPermission==='filesystem:read'&&error.rpcMethod==='projects.readFile'&&/Reconnect/.test(error.message)&&!error.message.includes('DO_NOT_LEAK'));
@@ -61,25 +56,14 @@ test('file permissions protect remote vault checks and repaired pairing permits 
  const repaired=await h.pairConnect();
  try{
   assert.equal(await repaired.matches('/vault','.obsidian/plugins/send-to-t3-code/data.json',h.id),true);
-  await repaired.writeFile('/private-storage','replies/test.json','synthetic reply');
-  assert.equal(await repaired.readFile('/private-storage','replies/test.json'),'synthetic reply');
  }finally{repaired.close();}
  assert.equal(h.commands.length,0,'Permission repair must not create projects or dispatch work');
-});
-
-test('read-only grants report the missing write permission instead of a missing vault',async()=>{
- const h=harness(['orchestration:read','orchestration:operate','filesystem:read']);const remote=await h.connect();
- try{
-  assert.equal(await remote.matches('/vault','.obsidian/plugins/send-to-t3-code/data.json',h.id),true);
-  await assert.rejects(remote.writeFile('/private-storage','reply.json','synthetic'),(error:any)=>error.requiredPermission==='filesystem:write'&&error.rpcMethod==='projects.writeFile');
-  assert.equal(h.files.size,0);
- }finally{remote.close();}
 });
 
 test('remote vault discovery uses identity across different folder names and handles missing settings',async()=>{
   const h=harness(),r=await h.connect();
   try{
-    assert.deepEqual(await discoverVaultRoots(r,['C:\\Users\\Alex\\QLO2','C:/Users/Alex/QLO2','wrong','missing'],'CustomConfig/plugins/send-to-t3-code/data.json',h.id),['C:\\Users\\Alex\\QLO2']);
+    assert.deepEqual(await discoverVaultRoots(r,['C:\\Users\\Alex\\Notes','C:/Users/Alex/Notes','wrong','missing'],'CustomConfig/plugins/send-to-t3-code/data.json',h.id),['C:\\Users\\Alex\\Notes']);
     assert.ok(h.rpc.every(x=>['CustomConfig/t3-code/vault-identity.json','CustomConfig/plugins/send-to-t3-code/data.json'].includes(x.payload.relativePath)));
     assert.equal(h.commands.length,0,'Discovery must never create a project');
     assert.equal((await r.browse('~')).parentPath,'C:\\Users\\Alex\\Vault');
