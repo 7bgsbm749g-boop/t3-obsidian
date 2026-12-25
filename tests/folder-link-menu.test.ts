@@ -76,6 +76,7 @@ async function folderMenuHarness(initial?:any){
   const folders=new Map([[folder.path,folder]]);
   const addFolder=(path:string)=>{const item=new Folder();item.path=path;item.name=path.split('/').at(-1)!;folders.set(path,item);return item;};
   class Plugin {
+    manifest={id:'t-three-code'};
     app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},
       workspace:{getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[],onLayoutReady:()=>{},on:(name:string,callback:(...args:any[])=>void)=>{if(name==='file-menu')fileMenu=callback;}},
       vault:{getName:()=> 'QLO2',read:async()=> '# Synthetic note',getAbstractFileByPath:(path:string)=>folders.get(path)},
@@ -422,8 +423,8 @@ test('new-project choices use a neutral name for linked, root and unlinked notes
   const h=await folderMenuHarness();
   try{
     h.plugin.settings.folderLinks=[{id:'link',folderPath:'Notes',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.project.workspaceRoot,connectionId:'c',self:false}];
-    for(const path of ['Notes/A.md','Unlinked/A.md','A.md',undefined]){
-      const context=h.plugin.destinationContext(path?{path}:undefined);
+    for(const path of ['Notes/A.md','Unlinked/A.md','A.md']){
+      const context=h.plugin.destinationContext({path});
       assert.equal(context.getProjectName('folder:new'),'New project…');
       assert.equal(context.getProjectChoices().find((item:any)=>item.key==='folder:new').label,'New project…');
     }
@@ -931,7 +932,7 @@ for(const enabled of [true,false])test(`explicit existing-thread Ask reuses the 
  const h=await runningSmartSendHarness();
  try{
   const context={editor:h.editor,view:h.view,smartDocument:h.document(),smartQuestion:'Why this change?'};
-  await h.plugin.sendResolvedChat('outdated unfiltered draft',{path:h.file.path},context,true,{threadId:'smart-thread',expectedProjectKey:'c:project',jobOptions:{inline:{enabled,intermediateMode:'remove',keepIntermediate:false,finalAnswerFormat:'formatted'}}});
+  await h.plugin.sendResolvedChat('outdated unfiltered draft',{path:h.file.path},context,{threadId:'smart-thread',expectedProjectKey:'c:project',jobOptions:{inline:{enabled,intermediateMode:'remove',keepIntermediate:false,finalAnswerFormat:'formatted'}}});
   const request=h.sent.at(-1);assert.equal(h.sent.length,2);assert.equal(h.newBlocks(),0);
   assert.equal(request.inlineSteering.jobId,h.id);assert.equal(request.jobOptions.inline.enabled,true);
   assert.match(request.inlineSteering.input.text,/Second instruction/);assert.match(request.inlineSteering.input.text,/\*\*USER ASKS:\*\*\nWhy this change\?/);
@@ -946,7 +947,7 @@ for(const entry of ['existing-ask','response-steer'])test(`${entry} retains comp
   const context={version:1 as const,records:[{version:1,contextId:'selected-context',kind:'mention',label:'README.md',path:'README.md'}]};
   const jobOptions={version:1,modelSelection,interactionMode:'plan',context,inline:{enabled:false,intermediateMode:'remove',finalAnswerFormat:'formatted'}};
   if(entry==='response-steer')await h.plugin.sendInlineSteering(h.id,'Explain this change',{path:h.file.path},{editor:h.editor,view:h.view},{jobOptions});
-  else await h.plugin.sendResolvedChat('Explain this change',{path:h.file.path},{editor:h.editor,view:h.view},true,{threadId:'smart-thread',expectedProjectKey:'c:project',jobOptions});
+  else await h.plugin.sendResolvedChat('Explain this change',{path:h.file.path},{editor:h.editor,view:h.view},{threadId:'smart-thread',expectedProjectKey:'c:project',jobOptions});
   const request=h.sent.at(-1);assert.equal(h.sent.length,2);assert.equal(request.inlineSteering.jobId,h.id);assert.equal(h.newBlocks(),0);
   assert.equal(request.jobOptions.modelSelection.model,'chosen-model');assert.equal(request.jobOptions.modelSelection.options[0].value,'high');assert.equal(request.jobOptions.interactionMode,'plan');assert.equal(request.jobOptions.context.records[0].path,'README.md');
   assert.equal(request.jobOptions.inline.enabled,true);assert.equal(request.jobOptions.inline.finalAnswerFormat,'raw-markdown');assert.equal(jobOptions.inline.enabled,false);assert.equal(jobOptions.inline.finalAnswerFormat,'formatted');
@@ -965,7 +966,7 @@ test('selected source uses the same text in steering and delivery',async()=>{
   const document=h.document(),start=document.indexOf('Second instruction.'),end=start+'Second instruction.'.length;
   const anchor={text:'Second instruction.',start,end,before:document.slice(Math.max(0,start-24),start),after:document.slice(end,end+24)};
   const context={editor:h.editor,view:h.view,anchor,canonicalAnchor:anchor,smartDocument:document,smartScope:[start,end],smartQuestion:''};
-  await h.plugin.sendResolvedChat('First instruction.\nSecond instruction.',{path:h.file.path},context,true,{threadId:'smart-thread',expectedProjectKey:'c:project'});
+  await h.plugin.sendResolvedChat('First instruction.\nSecond instruction.',{path:h.file.path},context,{threadId:'smart-thread',expectedProjectKey:'c:project'});
   const request=h.sent.at(-1);assert.equal(request.inlineSteering.jobId,h.id);assert.equal(request.inlineSteering.input.text,'Second instruction.');
   assert.equal(request.inlineSteering.input.selection.text,'Second instruction.');assert.equal(h.newBlocks(),0);
  }finally{h.plugin.onunload();}

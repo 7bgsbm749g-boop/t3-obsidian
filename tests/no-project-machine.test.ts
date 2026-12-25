@@ -81,7 +81,7 @@ test('a send never moves from a disconnected vault machine to another machine',a
 test('the No project machine is fixed when the composer opens, and is saved only when the user chooses it',async()=>{
   const {value,saved}=await plugin([laptop,connect]);
   value.noteThread=()=>undefined;
-  const composer=value.destinationContext(undefined);
+  const composer=value.destinationContext({path:'Note.md'});
   const key=composer.getDefaultProjectKey();
   assert.equal(key,'thread:no-project:laptop');
   assert.equal(composer.getProjectChoices().map((choice:{key:string})=>choice.key).filter((k:string)=>k.startsWith('thread:no-project')).join(),'thread:no-project:laptop,thread:no-project:connect');
@@ -95,7 +95,7 @@ test('the No project machine is fixed when the composer opens, and is saved only
   assert.equal(saved.length,0,'Opening the composer saves no machine choice');
   // A composer opened on the vault's machine keeps it when Sync changes the vault machine.
   value.settings.vaultHost={connectionId:'laptop',environmentId:'laptop',workspaceRoot:'/vault'};
-  const vaultKey=value.destinationContext(undefined).getDefaultProjectKey();
+  const vaultKey=value.destinationContext({path:'Note.md'}).getDefaultProjectKey();
   value.settings.vaultHost={connectionId:'connect',environmentId:'vps',workspaceRoot:'/vault'};
   assert.equal(value.noProjectRoute(vaultKey),'laptop');
   // A sole machine used without the picker is not saved as a choice.

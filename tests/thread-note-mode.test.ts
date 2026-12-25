@@ -53,7 +53,7 @@ async function pluginFixture(){
 test('real Send, Ask, import, attachment and dispatch boundaries reject conflicts before note or network work',async()=>{
   const {p,project}=await pluginFixture();let mutations=0;
   const forbidden=async()=>{mutations++;throw Error('unexpected side effect');};
-  p.app={};p.editorForNoteSend=forbidden;p.readImportHistory=forbidden;p.deviceInline={};p.captureNoteContext=forbidden;p.save=async()=>{};
+  p.app={workspace:{getLeavesOfType:()=>[]}};p.editorForNoteSend=forbidden;p.readImportHistory=forbidden;p.deviceInline={};p.captureNoteContext=forbidden;p.save=async()=>{};
   await assert.rejects(p.send({path:'A.md'},project,{newThread:true,throwOnError:true}),/1:1 mode/);
   await assert.rejects(p.sendChat('Question',{path:'A.md'},{newThread:true}),/1:1 mode/);
   await assert.rejects(p.importRun('B.md',project,'one','message'),/1:1 mode/);

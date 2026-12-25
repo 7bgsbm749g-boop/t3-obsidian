@@ -10,8 +10,9 @@ import {applyThreadItem,initialRegion,regionBody} from '../src/conversations/inl
 import {installPaletteChat} from '../src/conversations/palette-chat';
 import {loadSmartSend} from '../src/notes/smart-send';
 import {sendDirect} from '../src/connection/direct';
+import {resolveJobOptions} from '../src/conversations/job-options';
 
-const require=createRequire(import.meta.url);
+const require=createRequire(import.meta.url),jobOptions=resolveJobOptions({enabled:true});
 const compiled=build({stdin:{contents:"export {default} from './src/app/main'; export {RequestDeliveryError} from './src/app/bridge'; export {nativeResponses} from './src/responses/native-response-manager'; export {InlineChatManager} from './src/conversations/inline-chat';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
 async function fixture(document='First paragraph.\n\nLater paragraph.'){
   class Base{}
@@ -73,7 +74,7 @@ test('Ask waits for its destination then shows the indicator and hands off to on
   manager.prepare=async()=>{};h.plugin.inlineChat=manager;
   let ready!:()=>void;const gate=new Promise<void>(resolve=>{ready=resolve;});
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>{await gate;options.onTargetResolved();assert.deepEqual(events,['show']);await options.onPrepared({id:options.requestId,title:'Synthetic'});};
-  const sending=h.plugin.sendInlineChat('Explain',{path:h.file.path},{editor:h.editor,view:h.view,insertion:captureCursorInsertion(original,3)},{newThread:true});
+  const sending=h.plugin.sendInlineChat('Explain',{path:h.file.path},{editor:h.editor,view:h.view,insertion:captureCursorInsertion(original,3)},{newThread:true,jobOptions});
   assert.deepEqual(events,[]);assert.equal(h.value(),original);
   ready();await sending;
   assert.deepEqual(events,['show','handoff','clear']);assert.equal(h.value().split('<!-- t3-inline:start:').length-1,1);
@@ -90,7 +91,7 @@ test('Ask leaves the reply available when T3 loses the send acknowledgement',asy
     await options.onPrepared({id:options.requestId,title:'Synthetic'});
     throw new h.exports.RequestDeliveryError('Delivery unconfirmed',true,true);
   };
-  await assert.rejects(h.plugin.sendInlineChat('Ask',{path:h.file.path},{editor:h.editor,view:h.view},{newThread:true}),/Delivery unconfirmed/);
+  await assert.rejects(h.plugin.sendInlineChat('Ask',{path:h.file.path},{editor:h.editor,view:h.view},{newThread:true,jobOptions}),/Delivery unconfirmed/);
   assert.match(h.value(),/t3-inline:start:/);
   manager.dispose();
 });
@@ -102,7 +103,7 @@ for(const question of ['', 'Why this passage?'])test(`palette selection ${questi
   h.plugin.recoverSmartReplies=async()=>{};h.plugin.smartData=()=>loadSmartSend(undefined);
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>options.onPrepared({id:randomUUID(),title:'Synthetic'});
   let sending:Promise<void>|undefined;
-  h.plugin.openChatWithNote=(note:any,prompt:any,context:any)=>h.plugin.sendInlineChat(prompt,note,context,{newThread:true});
+  h.plugin.openChatWithNote=(note:any,prompt:any,context:any)=>h.plugin.sendInlineChat(prompt,note,context,{newThread:true,jobOptions});
   const modal={inputEl:Object.assign(new EventTarget(),{value:question}),getSuggestions:()=>[],renderSuggestion:()=>{},selectSuggestion(row:any,event:any){h.cursor(document.length);return this.onChooseSuggestion(row,event);},onChooseSuggestion:(_row:any,_event:any)=>{},onOpen:()=>{h.cursor(document.length);}};
   h.select(start,start+passage.length);
   const hook=installPaletteChat({internalPlugins:{getPluginById:()=>({instance:{modal}})}},(prompt,selection,choose,source)=>sending=h.plugin.openPaletteAction(prompt,selection,choose,source),{captureSource:()=>h.plugin.capturePaletteSource(),onError:error=>errors.push(error)});
@@ -135,12 +136,12 @@ test('a selection used as reference keeps its position instead of falling back t
   const data=loadSmartSend(undefined),sent:any[]=[];h.plugin.settings.pending=[];
   h.plugin.chatTarget=async()=>({project:{id:'scratch'},link:{}});h.plugin.projectReadinessError=()=>undefined;
   h.plugin.connection=()=>({});h.plugin.assertNoteMode=async()=>{};h.plugin.recoverSmartReplies=async()=>{};
-  h.plugin.smartData=()=>data;h.plugin.smartKey=async()=> 'synthetic';h.plugin.requestTitle=async()=> 'Synthetic';
+  h.plugin.smartData=()=>data;h.plugin.smartKey=()=> 'synthetic';h.plugin.requestTitle=async()=> 'Synthetic';
   h.plugin.prepareImages=async(markdown:string)=>({markdown,attachments:[]});h.plugin.noteThreadIntent=()=>undefined;h.plugin.folderLinkIntent=()=>({});
   h.plugin.prepareNoteSteering=async()=>false;h.plugin.dispatch=async(request:any)=>{sent.push(request);};
   h.plugin.openChatWithNote=(note:any,prompt:any,current:any)=>{
     assert.equal(current.smartDocument.slice(...current.smartScope),'First paragraph.');
-    return h.plugin.sendInlineChat(prompt,note,current,{newThread:true});
+    return h.plugin.sendInlineChat(prompt,note,current,{newThread:true,jobOptions});
   };
   h.editor.replaceRange('New preceding text.\n',0);h.cursor(h.value().length);
   await h.plugin.openManualAction(h.file,'Explain','First paragraph.',context);
@@ -159,7 +160,7 @@ test('selecting a projected response places a new answer outside that response a
   const manager=new h.exports.InlineChatManager(h.app,'jobs');
   manager.prepare=async()=>{};h.plugin.inlineChat=manager;
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>options.onPrepared({id:randomUUID(),title:'Synthetic'});
-  await h.plugin.sendInlineChat('Explain',{path:h.file.path},context,{newThread:true});
+  await h.plugin.sendInlineChat('Explain',{path:h.file.path},context,{newThread:true,jobOptions});
   const at=h.value().indexOf('<!-- t3-inline:start:');
   assert.ok(at>h.value().indexOf('More generated text.'));
   assert.ok(h.value().indexOf('t3-inline:end:')<h.value().indexOf('Later paragraph.'));
@@ -214,7 +215,7 @@ test('an Ask without selection reserves at its captured cursor, with a separate 
   manager.prepare=async()=>{};h.plugin.inlineChat=manager;
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>options.onPrepared({id,title:'Synthetic'});
   h.cursor(original.length);
-  await h.plugin.sendInlineChat('Explain',{path:h.file.path},{editor:h.editor,view:h.view,insertion},{newThread:true});
+  await h.plugin.sendInlineChat('Explain',{path:h.file.path},{editor:h.editor,view:h.view,insertion},{newThread:true,jobOptions});
   assert.match(h.value(),/^First paragraph\.\n\n<!-- t3-inline:start:/);
   assert.ok(h.value().indexOf('t3-inline:end:')<h.value().indexOf('Later paragraph.'));
   manager.dispose();
@@ -321,7 +322,7 @@ for(const selected of [false,true])for(const ask of ['', 'Explain this.'])test(`
  assert.equal(calls.length,1);
  if(!selected&&!ask){assert.equal(calls[0].kind,'note');assert.equal(calls[0].args[1],'chosen-thread');assert.equal(calls[0].args[5],options);}
  else{
-  const [text,note,context,,route]=calls[0].args;assert.equal(calls[0].kind,'chat');assert.equal(note.path,h.file.path);assert.equal(route.threadId,'chosen-thread');assert.equal(route.jobOptions,options);
+  const [text,note,context,route]=calls[0].args;assert.equal(calls[0].kind,'chat');assert.equal(note.path,h.file.path);assert.equal(route.threadId,'chosen-thread');assert.equal(route.jobOptions,options);
   if(selected){assert.equal(text,ask?`Selected text:\nFirst paragraph.\n\n**USER ASKS:**\n${ask}`:'First paragraph.');assert.ok(context.anchor);}
   else {assert.equal(text,ask);assert.ok(resolveCursorInsertion(original,context.insertion)<original.length);}
  }
