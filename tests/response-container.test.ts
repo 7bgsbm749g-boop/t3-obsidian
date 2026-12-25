@@ -67,7 +67,7 @@ test('new native registrations use containers only after host negotiation and re
 });
 test('moved and duplicated saved containers use the existing destination recovery checks',async()=>{
   const notes=new Map([['Moved.md',responseAnchor(id)],['Example.md','```html\n'+responseAnchor(id)+'\n```']]);
-  const locator=new ResponseNoteLocator(()=>[...notes.keys()],async path=>notes.get(path));
+  const locator=new ResponseNoteLocator(async path=>notes.get(path));
   locator.remember('Moved.md',notes.get('Moved.md'));assert.equal(await locator.locate(id,'Moved.md'),'Moved.md');
   notes.set('Copy.md',responseAnchor(id));locator.changed('Copy.md');await assert.rejects(locator.locate(id,'Moved.md'),/multiple notes/);
 });
