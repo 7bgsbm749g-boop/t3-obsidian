@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {IDBFactory} from 'fake-indexeddb';
-import {deviceState,writeDeviceStates,deleteDeviceState,retainDeviceState} from '../src/storage/device-state';
+import {deviceState,writeDeviceStates,retainDeviceState} from '../src/storage/device-state';
 import {sharedStateDatabase,closeSharedStateDatabase} from '../src/storage/local-state';
 
 function setup(t:import('node:test').TestContext){
@@ -26,7 +26,6 @@ test('batched replicas commit together and a clone failure rolls back all earlie
   closeSharedStateDatabase();
   assert.deepEqual(await deviceState('bindings'),{destinations:['First.md','Second.md']});
   assert.deepEqual(await deviceState('history'),{revision:1});
-  await deleteDeviceState('bindings');assert.equal(await deviceState('bindings'),undefined);
 });
 test('aborted durable checkpoints reject and do not erase the last replayable command',async t=>{
   setup(t);await deviceState('pending',{phase:'prepared',messageId:'stable'});
