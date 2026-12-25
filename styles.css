@@ -7,44 +7,10 @@
 .t3-settings-section .setting-item-info { min-width: 0; }
 .t3-settings-section .setting-item-description { overflow-wrap: anywhere; }
 .t3-settings-section .setting-item-control { flex-wrap: wrap; gap: var(--size-4-2); }
-.t3-settings { container-type: inline-size; }
-.t3-settings-header p { color: var(--text-muted); margin: 0 0 20px; }
-.t3-settings-tabs {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
-  padding: 0 0 12px;
-  border-bottom: 1px solid var(--background-modifier-border);
-  margin-bottom: 20px;
-}
-.t3-settings-tabs button {
-  min-width: 0;
-  padding: 8px 4px;
-  height: auto;
-  box-shadow: none;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-}
-.t3-settings-tabs button:hover { background: var(--background-modifier-hover); }
-.t3-settings-tabs button[aria-selected="true"] {
-  background: var(--background-modifier-hover);
-  color: var(--text-accent);
-  font-weight: var(--font-semibold);
-}
-.t3-settings-tabs button:focus-visible,
 .t3-settings-details > summary:focus-visible {
   outline: 2px solid var(--interactive-accent);
   outline-offset: 2px;
 }
-.t3-settings-panel { min-width: 0; }
-.t3-settings-panel > .setting-item:first-child { padding-top: 0; }
-.t3-settings-panel p { color: var(--text-muted); font-size: var(--font-ui-small); line-height: 1.5; }
-.t3-settings-panel .setting-item-info { min-width: 0; }
-.t3-settings-panel .setting-item-name,
-.t3-settings-panel .setting-item-description { overflow-wrap: anywhere; }
-.t3-settings-panel .t3-settings-hint { margin: 12px 0 20px; }
-.t3-settings-panel .t3-error { color: var(--text-error); }
 .t3-settings-details {
   margin-top: 16px;
   padding: 16px 0;
@@ -53,21 +19,6 @@
 .t3-settings-details > summary { cursor: pointer; font-weight: var(--font-medium); }
 .t3-settings-details[open] > summary { margin-bottom: 16px; }
 .t3-settings-details > .setting-item:last-child { padding-bottom: 0; }
-@container (max-width: 420px) {
-  .t3-settings-panel .setting-item:not(.setting-item-heading) {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
-  }
-  .t3-settings-panel .setting-item-info { margin-inline-end: 0; }
-  .t3-settings-panel .setting-item-control {
-    justify-content: flex-start;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .t3-settings-panel .setting-item-control > :is(input, select) { width: 100%; }
-  .t3-settings-panel .setting-item-control > button { height: auto; min-height: 32px; white-space: normal; }
-}
 
 .send-to-t3-linked-folder-badge {
   align-items: center;
@@ -93,7 +44,7 @@
   color: var(--text-accent, var(--interactive-accent, #a882ff));
   text-shadow: 0 0 0.45em currentColor;
 }
-[data-t3-completion-glow="branch"] > :is(.nav-folder-collapse-indicator, .collapse-icon) {
+[data-t3-completion-glow="branch"] > .collapse-icon {
   color: var(--text-accent, var(--interactive-accent, #a882ff));
   filter: drop-shadow(0 0 3px currentColor);
 }
@@ -109,7 +60,7 @@
   [data-t3-completion-glow] > :is(.nav-file-title-content, .nav-folder-title-content):not([data-t3-active-title]) {
     animation: send-to-t3-completion-text 2.8s ease-in-out infinite;
   }
-  [data-t3-completion-glow="branch"] > :is(.nav-folder-collapse-indicator, .collapse-icon) {
+  [data-t3-completion-glow="branch"] > .collapse-icon {
     animation: send-to-t3-completion-chevron 2.8s ease-in-out infinite;
   }
 }
@@ -119,7 +70,7 @@
     text-shadow: none;
     text-decoration: underline;
   }
-  [data-t3-completion-glow="branch"] > :is(.nav-folder-collapse-indicator, .collapse-icon) { color: LinkText; filter: none; }
+  [data-t3-completion-glow="branch"] > .collapse-icon { color: LinkText; filter: none; }
 }
 
 .send-to-t3-inline-spinner { display: none; }
@@ -130,7 +81,6 @@
   from { background-position: -4.5rem 0, 0 0; }
   to { background-position: calc(100% + 4.5rem) 0, 0 0; }
 }
-/* Both themes use the accepted dark shine paint and independent highlight control. */
 [data-t3-shine="true"] {
   --send-to-t3-shine-text-opacity: 50%;
   --send-to-t3-shine-highlight: 100%;
@@ -168,7 +118,6 @@ body .send-to-t3-question[hidden] { display: none; }
 .send-to-t3-question-option small { grid-column: 2; color: var(--text-muted); }
 .send-to-t3-question-dialog textarea { width: 100%; min-height: 5em; margin-top: 0.6em; }
 .send-to-t3-question-dialog textarea[data-answer-active="false"] { color: var(--text-muted); }
-.send-to-t3-failure-log { width: 100%; height: 320px; }
 .send-to-t3-custom-answer-hint { display: block; margin-top: 0.4em; color: var(--text-muted); }
 .send-to-t3-question-actions { display: flex; flex-wrap: wrap; gap: 0.7em; justify-content: flex-end; }
 /* Obsidian's button display rules override the browser's default hidden rule. */
@@ -197,7 +146,6 @@ body .send-to-t3-question-actions button[hidden] { display: none; }
 }
 .send-to-t3-tab-panel .modal-content { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .send-to-t3-tab-panel .modal-title { font-size: var(--font-ui-medium); }
-.send-to-t3-tab-panel .setting-item { border: 0; }
 /* User input stays a neutral indented quote in Live Preview and Reading view. */
 .callout[data-callout="t3-steering"] {
   --callout-color: 140, 140, 140;
@@ -210,15 +158,6 @@ body .send-to-t3-question-actions button[hidden] { display: none; }
 }
 .callout[data-callout="t3-steering"] .callout-icon { display: none; }
 .callout[data-callout="t3-steering"] .callout-title { color: var(--text-muted); font-size: var(--font-ui-small); }
-
-.send-to-t3-note-project {
-  max-width: 100%;
-  height: auto;
-  padding: 0.6em 0.85em;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-align: left;
-}
 
 /* A default-closed native fold with the H6-sized thread/status header.
    Its blockquote boundary, rather than heading level, bounds the history. */
@@ -331,8 +270,6 @@ body .send-to-t3-stream-stop[hidden] { display: none; }
 .send-to-t3-reading-actions.send-to-t3-stream-actions-bottom { top: var(--send-to-t3-stream-bottom-center); }
 .callout[data-callout="t3-progress"].send-to-t3-has-reading-actions { position: relative; }
 .send-to-t3-reading-actions { position: absolute; right: 4px; z-index: 2; }
-/* A native stream widget can temporarily become a shorter height estimate.
-   Keep its editor from clamping to that false bottom during the redraw. */
 /* A sibling keeps scrollable overflow while editable content re-renders,
  * without changing native inline sizing or text layout. */
 .cm-scroller > .send-to-t3-response-height-spacer { position: absolute; top: 0; left: 0; width: 1px; height: var(--send-to-t3-response-min-height); visibility: hidden; pointer-events: none; }
@@ -405,13 +342,6 @@ body .send-to-t3-response-boundary { display: none; }
 .callout[data-callout="t3-thought"] > .callout-title > .callout-title-inner { display: flex; align-items: baseline; flex: 1; gap: .35em; font-weight: inherit; }
 .send-to-t3-thought-time { margin-inline-start: auto; font-size: var(--font-ui-smaller); font-weight: normal; font-variant-numeric: tabular-nums; }
 .callout[data-callout="t3-thought"] > .callout-content { padding-inline-start: 1.7em; }
-
-.send-to-t3-destination-top {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-}
 
 .send-to-t3-approval-button {
   font-size: var(--font-ui-small);
@@ -645,7 +575,7 @@ button.send-to-t3-response-activity { display: inline-flex; align-items: center;
 
 /* T3 ChatComposer c52df24d28: 1px frame, 16px radius, body px-4/pt-3.5
    (pt-4 at 640px), footer px-2/pb-2, 32px primary action. Breakpoints
-   use composer width (620/780), not the desktop window around a narrow leaf. */
+   use composer width (620), not the desktop window around a narrow leaf. */
 .modal.t3-send-panel { width: min(46rem, calc(100vw - 32px)); max-width: 46rem; padding: 0; border: 1px solid var(--background-modifier-border); border-radius: 16px; overflow: visible; background: var(--background-primary); container-type: inline-size; }
 .send-to-t3-panel-host { container: t3-note-pane / inline-size; }
 .modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-gutter: var(--size-4-3); --t3-send-bottom: var(--size-4-4); inset: auto var(--t3-send-gutter) calc(var(--t3-send-bottom) + env(safe-area-inset-bottom, 0px)); width: calc(100% - 2 * var(--t3-send-gutter)); margin-inline: auto; }
@@ -750,11 +680,7 @@ button.send-to-t3-response-activity { display: inline-flex; align-items: center;
 .t3-chat-work .send-to-t3-run-timer { white-space: pre; }
 .t3-chat-activity .send-to-t3-response-activity { margin-top: var(--size-4-3); }
 .t3-chat-transcript pre { max-width: 100%; overflow-x: auto; }
-.t3-chat-children { display: flex; flex-wrap: wrap; gap: var(--size-4-1); }
-.t3-chat-child { display: flex; align-items: center; justify-content: flex-start; gap: var(--size-4-2); width: 100%; height: auto; background: transparent; box-shadow: none; border: 0; font-size: var(--font-ui-small); text-align: left; }
-.t3-chat-child svg { width: 14px; height: 14px; }
-.t3-chat-child-status { color: var(--text-muted); font-size: var(--font-ui-smaller); }
-.t3-chat-requests:empty, .t3-composer-attachments:empty, .t3-chat-children:empty { display: none; }
+.t3-chat-requests:empty, .t3-composer-attachments:empty { display: none; }
 .t3-chat-requests { padding: 0 var(--size-4-4); max-height: 30%; overflow: auto; }
 .t3-chat-request { border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); padding: var(--size-4-3); }
 /* T3's composer lane and prompt spacing, responsive to the native pane. */

@@ -83,7 +83,7 @@ export class AgentToolsSettings {
       const details=this.details(el,'Computers and agents');
       for(const machine of machines){
         new Setting(details).setName(machine.name).setDesc(machine.error??(machine.targets.length?`${machine.targets.filter(target=>target.installed&&!target.custom).length} of ${machine.targets.length} configured`:'No enabled, installed agents found.'));
-        for(const target of machine.targets)details.createEl('p',{text:`${target.provider.name}: ${target.error??(target.available===false?'Disabled or unavailable; Remove agent tools can remove the retained setup.':target.custom?'Existing custom setup kept; connection not verified.':target.needsUpdate?'Update available':target.installed?'Configured'+(target.lastConnected?' · An agent has loaded the tools.':' · Start a new session to load the tools.'):'Needs setup')}`,cls:target.error?'t3-error':undefined});
+        for(const target of machine.targets)details.createEl('p',{text:`${target.provider.name}: ${target.error??(target.available===false?'Disabled or unavailable; Remove agent tools can remove the retained setup.':target.custom?'Existing custom setup kept; connection not verified.':target.needsUpdate?'Update available':target.installed?'Configured'+(target.lastConnected?' · An agent has loaded the tools.':' · Start a new session to load the tools.'):'Needs setup')}`});
         for(const target of machine.unsupported)details.createEl('p',{text:`${target.name}: automatic setup is not available for this harness yet.`,cls:'t3-agent-warning'});
       }
       details.createEl('p',{text:'The tools use Python 3.10 or later on the T3 computer. Custom or conflicting settings need review and are never replaced.'});
