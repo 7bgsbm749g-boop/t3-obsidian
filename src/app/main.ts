@@ -292,7 +292,7 @@ export default class SendToT3 extends Plugin {
   private noteEdits?:CheckedNoteEdits;
   private threadDisplays?:ThreadDisplays;
   private threadDisplayOpening?:Promise<void>;
-  private client={instanceId:randomId(),loadedVersion:pluginManifest.version};
+  private clientMaintenance={client:{instanceId:randomId(),loadedVersion:pluginManifest.version}};
   private saving = Promise.resolve();
   private sharedBaseline='';
   private smartPreparationSettingsRevision=0;
@@ -1112,7 +1112,7 @@ export default class SendToT3 extends Plugin {
     }
     if(isClientCommand(input)){
       if(this.stopped)throw Error('Client maintenance is unavailable.');
-      const result={id:input.id,ok:true,client:this.client};
+      const result={id:input.id,ok:true,client:this.clientMaintenance.client};
       if(input.kind==='diagnostic-settings'){
         const previous={...this.diagnosticLogging};
         for(const [category,enabled] of Object.entries(input.diagnosticPreferences??{}))this.setDiagnosticLogging(category as DiagnosticCategory,enabled);
@@ -2440,7 +2440,7 @@ export default class SendToT3 extends Plugin {
     try{
       const access=await this.inlineThreadAccess(environmentId),project=await this.commandProject(environmentId);rpc=await connectT3Rpc(access.api,access.origin);
       const route={environmentId,workspaceRoot:project.workspaceRoot,base:commandBase(this.settings.vaultId,this.deviceId)},files=connectCommandFiles(rpc,project.workspaceRoot);
-      host=new ConnectCommandHost({files,route,identity:{vaultId:this.settings.vaultId,vaultName:this.app.vault.getName(),vaultPath:this.localVaultPath(),clientId:this.deviceId,instanceId:this.client.instanceId,loadedVersion:pluginManifest.version},
+      host=new ConnectCommandHost({files,route,identity:{vaultId:this.settings.vaultId,vaultName:this.app.vault.getName(),vaultPath:this.localVaultPath(),clientId:this.deviceId,instanceId:this.clientMaintenance.client.instanceId,loadedVersion:pluginManifest.version},
         serialize:action=>this.serializeCommand(action),
         validate:command=>{validateAgentCommand(command);},
         load:id=>deviceState(`connect-receipt:${this.settings.vaultId}:${this.deviceId}:${id}`),
