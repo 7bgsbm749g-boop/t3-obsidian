@@ -69,7 +69,7 @@ export class SendPreviews {
       const preview:SendPreview={app:view.app,path:view.file.path,title:view.file.basename,id:`send:${++nextPreview}`,startedAt:new Date().toISOString()};
       const cm=(view.editor as unknown as {cm?:EditorView}).cm;
       let clear:()=>void;
-      if(view.getMode()!=='preview'&&cm?.state){
+      if(view.getMode?.()!=='preview'&&cm?.state){
         const config=configuration??=sendPreviewField();
         const effects=[...(!cm.state.field(config.field,false)?[config.append.of(config.field)]:[]),config.change.of({offset:Math.max(0,Math.min(offset,cm.state.doc.length)),preview})];
         cm.dispatch({effects});
