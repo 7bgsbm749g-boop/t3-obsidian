@@ -104,7 +104,7 @@ import {RouteAuthorizationCache,verifyOrchestrationRead} from '../connection/rou
 import {environmentAccess} from '../connection/environment-access';
 import {connectionDeadline,setupFetcher,ConnectionPreparation,ConnectionSetupTimeout,type SessionSetupStage} from '../connection/connection-setup';
 import {browserFetch} from '../connection/browser-fetch';
-import {setIcon, App, FileSystemAdapter, Menu, MenuItem, Modal, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, MarkdownView, Platform, FuzzySuggestModal, type SettingDefinition,type SettingDefinitionItem,type TAbstractFile, type Editor, type MarkdownFileInfo, MarkdownRenderChild, MarkdownRenderer,  requestUrl } from 'obsidian';
+import {setIcon, App, FileSystemAdapter, Menu, MenuItem, Modal, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, MarkdownView, Platform, FuzzySuggestModal, type SettingDefinition,type SettingDefinitionItem,type TAbstractFile, type Editor, type Hotkey, type MarkdownFileInfo, MarkdownRenderChild, MarkdownRenderer,  requestUrl } from 'obsidian';
 import { Buffer } from 'buffer/';
 import { deviceState,retainDeviceState,writeDeviceStates } from '../storage/device-state';
 import {closeSharedStateDatabase} from '../storage/local-state';
@@ -141,7 +141,7 @@ import {DeviceResponseManager} from '../responses/device-local-responses';
 import {deviceNoteIO,deviceFinalNoteIO} from '../conversations/inline-note-io';
 import {type CodebaseState,CodebaseBridge} from '../projects/codebase-native';
 import {codebaseTransport} from '../projects/codebase-transport';
-import {changeCodebaseProjectLinks} from '../projects/codebase-core';
+import {changeCodebaseProjectLinks,type CodebaseScope} from '../projects/codebase-core';
 import {InlineChatManager,captureEditorSelection,type InlineJob} from '../conversations/inline-chat';
 import {type ResponseRequest,type ResponseStorageTarget} from '../responses/response-model';
 import {type ResponseRecord} from '../responses/response-record';
@@ -873,7 +873,7 @@ export default class SendToT3 extends Plugin {
       if (!(file instanceof TFile) || file.extension.toLowerCase() !== 'md' || (!Platform.isMobile && source !== 'file-explorer-context-menu')) return;
       menu.addItem(item => {
         item.setTitle('Send to agent').setIcon('send');
-        item.setDisabled(this.busy||this.defaultSending).onClick(event=>this.openNoteSend(file,event.ctrlKey));
+        item.setDisabled(this.busy||this.defaultSending).onClick(event=>this.openNoteSend(file,Boolean(event?.ctrlKey)));
       });
       menu.addItem(item=>item.setTitle('Ask agent…').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(()=>this.openAsk(file)));
       if(Platform.isMobile)menu.addItem(item=>item.setTitle('Send to agent: choose destination…').setIcon('send').setDisabled(this.busy||this.defaultSending).onClick(()=>this.openNoteSend(file,true)));
@@ -911,7 +911,7 @@ export default class SendToT3 extends Plugin {
       }
       menu.addItem(item=>item.setTitle('Ask agent…').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(()=>this.openAsk(file,selection,{editor,view,...captured})));
       if(!captured)return;
-      menu.addItem(item=>item.setTitle('Send to agent').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(event=>void this.openManualAction(file,'',selection,{editor,view,...captured},event.ctrlKey)));
+      menu.addItem(item=>item.setTitle('Send to agent').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(event=>void this.openManualAction(file,'',selection,{editor,view,...captured},Boolean(event?.ctrlKey))));
       if(Platform.isMobile)menu.addItem(item=>item.setTitle('Send to agent: choose destination…').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(()=>void this.openManualAction(file,'',selection,{editor,view,...captured},true)));
     }));
   }
@@ -2030,7 +2030,7 @@ export default class SendToT3 extends Plugin {
     return openChatFlow(host,prompt);
   }
   private commandSendSelector(view:MarkdownView|MarkdownFileInfo){
-    const app=this.app as App&{hotkeyManager?:{customKeys?:Record<string,import('obsidian').Hotkey[]>;getHotkeys?:(id:string)=>import('obsidian').Hotkey[]}};
+    const app=this.app as App&{hotkeyManager?:{customKeys?:Record<string,Hotkey[]>;getHotkeys?:(id:string)=>Hotkey[]}};
     const id=`${this.manifest?.id??pluginManifest.id}:send-or-ask`;
     const hotkeys=app.hotkeyManager?.customKeys?.[id]??app.hotkeyManager?.getHotkeys?.(id)??[];
     const win=(view as MarkdownView).containerEl?.ownerDocument.defaultView??(typeof window!=='undefined'?window:undefined);
@@ -3038,7 +3038,7 @@ export default class SendToT3 extends Plugin {
     try{await this.save();this.refreshFolderIndicators();}catch(error){this.settings.folderLinks=previous;this.settings.projectCreationLocations=previousLocations;this.refreshFolderIndicators();throw error;}
     new Notice(`${folder.path} linked to ${projectLabel(project)}.`);
   }
-  private async updateCodebaseProjectLinks(scope:import('../projects/codebase-core').CodebaseScope,change:{title?:string;deleted?:boolean}){
+  private async updateCodebaseProjectLinks(scope:CodebaseScope,change:{title?:string;deleted?:boolean}){
     if(!this.eventLocalEnvironmentId&&!Platform.isMobile)this.eventLocalEnvironmentId=await this.localInlineEnvironment();
     const previous=this.settings.folderLinks;
     this.settings.folderLinks=changeCodebaseProjectLinks(previous,scope,change,link=>link.environmentId??this.pairedEnvironment(link.connectionId)??(!link.connectionId||link.connectionId==='local'?this.eventLocalEnvironmentId:undefined));
