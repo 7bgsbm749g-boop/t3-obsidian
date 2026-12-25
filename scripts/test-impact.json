@@ -18,17 +18,8 @@
     "tests/response-height.test.ts": [
       "tests/native/scroll-follow-lab.ts"
     ],
-    "tests/native-response-projection.test.ts": [
-      "tests/native/steering-consumption-lab.ts"
-    ],
-    "tests/inline-worktree.test.ts": [
-      "tests/native/worktree-continuation-lab.ts"
-    ],
     "tests/response-emissions.test.ts": [
       "tests/native/thought-stream-lab.ts"
-    ],
-    "tests/native-save-barrier.test.ts": [
-      "tests/native/autosave-recovery-lab.ts"
     ],
     "tests/cursor-send.test.ts": [
       "tests/native/palette-selection-lab.ts"
@@ -94,29 +85,16 @@
     "tests/completion-glow.test.ts": [
       "tests/native/completion-read-lab.ts"
     ],
-    "tests/question-continuation.test.ts": [
-      "tests/native/unified-questions-lab.ts"
-    ],
     "tests/local-response-manager.test.ts": [
       "tests/native/connect-note-edits-lab.ts",
       "tests/native/local-response-sync-case.ts"
     ],
-    "tests/note-identity.test.ts": [
-      "tests/native/note-thread-moves-lab.ts",
-      "scripts/build-native-response-lab.mjs"
-    ],
     "tests/response-container.test.ts": [
       "tests/native/container-typing-lab.ts"
-    ],
-    "tests/html-results.test.ts": [
-      "tests/native/html-result-live.ts"
     ],
     "tests/native-response-manager.test.ts": [
       "tests/native/native-response-handoff.ts",
       "tests/native/native-view-trace.ts"
-    ],
-    "tests/orchestration-v2.test.ts": [
-      "tests/native/orchestration-v2-live.ts"
     ],
     "scripts/release_policy.py": [
       "release-policy.json"
