@@ -34,20 +34,19 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
     });
     opening.set(environmentId,work);try{return await work;}finally{if(opening.get(environmentId)===work)opening.delete(environmentId);}
   }
-  const worktrees=(rows:unknown)=>records(rows).filter(thread=>typeof thread.worktreePath==='string'&&!thread.deletedAt).map(({id,projectId,title,worktreePath})=>({id,projectId,title,worktreePath}));
-  const listedWorktrees=new Map<string,Set<unknown>>();
+  const worktree=(thread:Record<string,unknown>)=>typeof thread.worktreePath==='string'&&!thread.deletedAt?{id:thread.id,projectId:thread.projectId,title:thread.title,worktreePath:thread.worktreePath}:undefined;
+  const lastCatalog=new Map<string,number>();
   const reads={
     /** Projects and recent threads. Also the whole list on an older server. */
     recent:sharedRead(15_000,16,now,environmentId=>measured('catalog',async()=>{
       const borrowed=await active(access.get(environmentId)),value:unknown=await active(borrowed.api(RECENT_THREAD_LIST));
       if(!isRecord(value))throw Error('T3 returned an invalid project catalog.');return value;
     })),
-    /** Worktrees of the threads that a recent list leaves out. They change only
-     * when a settled thread is archived, and each file access checks its own. */
-    older:sharedRead(300_000,16,now,environmentId=>measured('worktrees',async()=>{
+    /** Worktrees of every thread, including those that a recent list leaves out. */
+    worktrees:sharedRead(300_000,16,now,environmentId=>measured('worktrees',async()=>{
       const borrowed=await active(access.get(environmentId)),value:unknown=await active(borrowed.api(FULL_THREAD_LIST));
       if(!isRecord(value))throw Error('T3 returned an invalid project catalog.');
-      return new Map(worktrees(value.threads).map(thread=>[thread.id,thread]));
+      return new Map(records(value.threads).flatMap(thread=>{const found=worktree(thread);return found?[[found.id,found] as const]:[];}));
     })),
     exact:sharedRead(15_000,64,now,key=>measured('thread',async()=>{
       const [environmentId,threadId]=parseJson(key) as [string,string];
@@ -55,20 +54,21 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
     }))
   };
   /** Every project and thread workspace. */
-  async function catalog(environmentId:string){
+  async function catalog(environmentId:string,refresh=false){
     const shell=await reads.recent.get(environmentId);if(!omitsThreads(shell))return shell;
-    const recent=records(shell.threads),listed=new Set<unknown>(recent.map(thread=>thread.id)),older=await reads.older.get(environmentId);
-    // A thread can leave the recent list after the last full one was read.
-    const left=[...listedWorktrees.get(environmentId)??[]].filter((id):id is string=>typeof id==='string'&&!listed.has(id)&&!older.has(id));
-    if(left.length)for(const thread of worktrees(await active(readThreadRows(await active(access.get(environmentId)),left))))older.set(thread.id,thread);
-    listedWorktrees.set(environmentId,new Set(worktrees(recent).map(thread=>thread.id)));
-    return {...shell,threads:[...recent,...[...older.values()].filter(thread=>!listed.has(thread.id))]};
+    // Regular reads see each thread while it runs. After a pause, a thread can
+    // have started and stopped unseen, so only a new full list is complete.
+    const paused=now()-(lastCatalog.get(environmentId)??-Infinity)>30_000;
+    const threads=await reads.worktrees.get(environmentId,refresh||paused?15_000:undefined);
+    for(const thread of records(shell.threads)){const found=worktree(thread);if(found)threads.set(found.id,found);else threads.delete(thread.id);}
+    lastCatalog.set(environmentId,now());
+    return {...shell,threads:[...threads.values()]};
   }
   /** The project and thread of one scope. */
   async function located(scope:CodebaseScope,fresh:boolean){
-    const shell=await reads.recent.get(scope.environmentId,fresh);
+    const shell=await reads.recent.get(scope.environmentId,undefined,fresh);
     if(!scope.threadId||!omitsThreads(shell)||records(shell.threads).some(thread=>thread.id===scope.threadId))return shell;
-    return {...shell,threads:await reads.exact.get(JSON.stringify([scope.environmentId,scope.threadId]),fresh)};
+    return {...shell,threads:await reads.exact.get(JSON.stringify([scope.environmentId,scope.threadId]),undefined,fresh)};
   }
   async function verify(scope:CodebaseScope,fresh=false,allowMissing=false){const shell=await located(scope,fresh),project=records(shell.projects).find(p=>p.id===scope.projectId&&!p.deletedAt),thread=scope.threadId?records(shell.threads).find(t=>t.id===scope.threadId&&t.projectId===scope.projectId&&!t.deletedAt):undefined;if(!project&&allowMissing)return undefined;const known=catalogCodebases(scope.environmentId,shell).some(value=>value.projectId===scope.projectId&&value.threadId===scope.threadId&&value.root===scope.root);if(!project||!known||scope.threadId&&!thread)throw Error('The project workspace changed or is unavailable. Refresh project locations before opening files.');return project;}
   async function call(scope:CodebaseScope,tag:string,payload:unknown){return measured(tag,async()=>{
@@ -86,7 +86,7 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
     // One attempt only. A lost reply is reconciled by the fresh project catalog.
     let failure:unknown;
     try{await active(borrowed.api('/api/orchestration/dispatch',command));}catch(error){failure=error;}
-    const shell=await reads.recent.get(scope.environmentId,true),project=records(shell.projects).find(p=>p.id===scope.projectId);
+    const shell=await reads.recent.get(scope.environmentId,undefined,true),project=records(shell.projects).find(p=>p.id===scope.projectId);
     const confirmed='title' in change?project?.workspaceRoot===scope.root&&project?.title===change.title:!project;
     if(!confirmed)throw failure===undefined?Error('The project change could not be confirmed. Refresh before trying again.'):toError(failure);
   }
@@ -94,7 +94,7 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
     timings,
     async catalog(environmentId){return catalogCodebases(environmentId,await catalog(environmentId));},
     dispose(){stopped=true;for(const socket of sockets.values())socket.rpc.close();sockets.clear();for(const read of Object.values(reads))read.clear();void access.dispose();},
-    async workspaces(scope){await verify(scope);const shell=await catalog(scope.environmentId);return records(shell.threads).flatMap(t=>t.projectId===scope.projectId&&typeof t.worktreePath==='string'&&typeof t.id==='string'?[{...scope,root:t.worktreePath,threadId:t.id,title:typeof t.title==='string'?t.title:t.id}]:[]);},
+    async workspaces(scope,refresh){await verify(scope);const shell=await catalog(scope.environmentId,refresh);return records(shell.threads).flatMap(t=>t.projectId===scope.projectId&&typeof t.worktreePath==='string'&&typeof t.id==='string'?[{...scope,root:t.worktreePath,threadId:t.id,title:typeof t.title==='string'?t.title:t.id}]:[]);},
     list:async(scope,directory)=>{if(directory)relativeCodebasePath(directory);const result=await call(scope,'projects.listEntries',{cwd:scope.root,directoryPath:directory});if(typeof result.truncated!=='boolean')throw Error('T3 returned an invalid folder completeness flag.');return {entries:readEntries(result.entries),truncated:result.truncated};},
     async search(scope,name){const result=await call(scope,'projects.searchEntries',{cwd:scope.root,query:name,limit:200,kind:'file'});if(result.truncated)throw Error('T3 returned incomplete file matches. Use Codebase view to choose the file.');return readEntries(result.entries??[]);},
     async read(scope,path){relativeCodebasePath(path);const result=await call(scope,'projects.readFile',{cwd:scope.root,relativePath:path});if(result.truncated||typeof result.contents!=='string'||new TextEncoder().encode(result.contents).length!==result.byteLength)throw Error('T3 cannot return the complete text file. Editing is disabled.');return result.contents;},
@@ -110,8 +110,9 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
 function sharedRead<T>(age:number,limit:number,now:()=>number,read:(key:string)=>Promise<T>){
   const held=new Map<string,{value:T;at:number}>(),pending=new Map<string,Promise<T>>();
   return {
-    async get(key:string,fresh=false):Promise<T>{
-      const cached=held.get(key);if(!fresh&&cached&&now()-cached.at<age)return cached.value;
+    async get(key:string,maximumAge=age,fresh=false):Promise<T>{
+      if(fresh)held.delete(key);
+      const cached=held.get(key);if(cached&&now()-cached.at<maximumAge)return cached.value;
       const active=pending.get(key);
       if(active){if(!fresh)return active;try{await active;}catch{/* A fresh read replaces the failed request below. */}}
       const work=read(key).then(value=>{held.delete(key);held.set(key,{value,at:now()});while(held.size>limit)held.delete(held.keys().next().value!);return value;});

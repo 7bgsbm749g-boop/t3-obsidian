@@ -72,16 +72,17 @@ test('catalog access needs no folder link, preserves the thread cwd, and rejects
 });
 
 function settledFixture(){
- let time=0,archived=false,moved=false;const paths:string[]=[],families:string[]=[],files:string[]=[];
+ let time=0,archived=false,moved=false,offline=false,dispatched=()=>{},finished:unknown[]=[];const paths:string[]=[],families:string[]=[],files:string[]=[];
  const recent={projects:[{id:'project',title:'Project',workspaceRoot:'/project'}],threads:[{id:'live',projectId:'project',title:'Live',worktreePath:'/trees/live'}],olderSettled:{counts:[{projectId:'project',count:3}]}};
  const child={id:'child',projectId:'project',title:'Child',worktreePath:'/trees/child'};
  const settled=()=>({id:'settled',projectId:'project',title:'Settled',worktreePath:moved?'/trees/other':'/trees/settled',preview:'Do not retain'});
  const io=codebaseTransport(async()=>({origin:'https://synthetic',api:Object.assign(async(path:string)=>{
+  if(offline)throw Error('offline');if(path==='/api/orchestration/dispatch'){dispatched();return {sequence:1};}
   paths.push(path);if(path===RECENT_THREAD_LIST)return structuredClone(recent);
-  assert.equal(path,FULL_THREAD_LIST);return {...recent,threads:[...recent.threads.map(thread=>({...thread,title:'Earlier title'})),settled(),{id:'plain',projectId:'project',title:'No worktree'}]};
- },{acquireUnaryRpc:async()=>({closed:false,close(){},call:async(tag:string,payload:any)=>{assert.equal(tag,'orchestration.getThreadFamily');families.push(payload.threadId);return {threads:payload.threadId==='settled'?archived?[]:[settled()]:[{...child}]};}})})}),
+  assert.equal(path,FULL_THREAD_LIST);return {...recent,threads:[...recent.threads.map(thread=>({...thread,title:'Earlier title'})),settled(),...finished,{id:'plain',projectId:'project',title:'No worktree'}]};
+ },{acquireUnaryRpc:async()=>({closed:false,close(){},call:async(tag:string,payload:any)=>{assert.equal(tag,'orchestration.getThreadFamily');families.push(payload.threadId);return {threads:payload.threadId==='settled'&&!archived?[settled()]:[]};}})})}),
  {now:()=>time,connect:async()=>({closed:false,close(){},call:async(tag,payload:any)=>{files.push(tag+' '+payload.cwd);return tag==='projects.listEntries'?{entries:[],truncated:false}:{};}})});
- return {io,recent,child,paths,families,files,advance:(ms:number)=>{time+=ms;},archive:()=>{archived=true;},move:()=>{moved=true;}};
+ return {io,recent,child,paths,families,files,advance:(ms:number)=>{time+=ms;},finish:(...threads:unknown[])=>{finished=threads;},offline:(value:boolean)=>{offline=value;},dispatched:(run:()=>void)=>{dispatched=run;},archive:()=>{archived=true;},move:()=>{moved=true;}};
 }
 test('the project catalog keeps settled worktrees while repeated reads fetch only recent threads',async()=>{
  const h=settledFixture();
@@ -94,13 +95,29 @@ test('the project catalog keeps settled worktrees while repeated reads fetch onl
   h.advance(300_000);await h.io.catalog!('env');assert.equal(h.paths.filter(path=>path===FULL_THREAD_LIST).length,2);
  }finally{h.io.dispose!();}
 });
-test('a worktree stays in the catalog when its thread leaves the recent list between full reads',async()=>{
- const h=settledFixture(),roots=async()=>(await h.io.catalog!('env')).map(value=>value.root);
+test('a worktree stays in the catalog with its last location when its thread leaves the recent list',async()=>{
+ const h=settledFixture(),roots=async()=>(await h.io.catalog!('env')).filter(value=>value.threadId==='child').map(value=>value.root);
  try{
-  await roots();h.recent.threads.push(h.child);h.advance(15_000);assert.ok((await roots()).includes('/trees/child'));
-  h.recent.threads.pop();
-  for(let index=0;index<3;index++){h.advance(15_000);const listed=await Promise.all([roots(),roots()]);for(const found of listed)assert.equal(found.filter(root=>root==='/trees/child').length,1);}
-  assert.deepEqual([...new Set(h.families)],['child']);assert.ok(h.families.length<=2);assert.equal(h.paths.filter(path=>path===FULL_THREAD_LIST).length,1);
+  assert.deepEqual(await roots(),[]);h.recent.threads.push({...h.child,worktreePath:'/trees/first'});h.advance(15_000);assert.deepEqual(await roots(),['/trees/first']);
+  h.recent.threads[1]=h.child;h.advance(15_000);assert.deepEqual(await roots(),['/trees/child']);
+  h.recent.threads.pop();for(let index=0;index<3;index++){h.advance(15_000);assert.deepEqual(await Promise.all([roots(),roots()]),[['/trees/child'],['/trees/child']]);}
+  assert.equal(h.paths.filter(path=>path===FULL_THREAD_LIST).length,1);assert.deepEqual(h.families,[]);
+ }finally{h.io.dispose!();}
+});
+test('a worktree of a thread that ran unseen is found after a pause and by an explicit refresh',async()=>{
+ const h=settledFixture(),project={environmentId:'env',projectId:'project',root:'/project',title:'Project'},full=()=>h.paths.filter(path=>path===FULL_THREAD_LIST).length;
+ const has=async(refresh?:boolean)=>(await h.io.workspaces!(project,refresh)).some(value=>value.threadId==='child');
+ try{
+  assert.equal(await has(),false);h.finish(h.child);h.advance(15_000);assert.equal(await has(),false);assert.equal(full(),1);
+  h.advance(1);assert.deepEqual(await Promise.all(Array.from({length:4},()=>has(true))),[true,true,true,true]);assert.equal(full(),2,'One refresh of many projects reads one full list');
+  h.finish();h.advance(31_000);assert.deepEqual(await Promise.all([has(),has()]),[false,false],'A pause reads the full list again');assert.equal(full(),3);
+ }finally{h.io.dispose!();}
+});
+test('a failed confirmation of a project change does not leave the earlier catalog in use',async()=>{
+ const h=settledFixture(),project={environmentId:'env',projectId:'project',root:'/project',title:'Project'};
+ try{
+  await h.io.list(project,'');h.dispatched(()=>h.offline(true));await assert.rejects(h.io.renameProject!(project,'Renamed'),/offline/);
+  await assert.rejects(h.io.list(project,''),/offline/);h.offline(false);await h.io.list(project,'');
  }finally{h.io.dispose!();}
 });
 test('a settled thread workspace is checked with its own row, and again before each save',async()=>{

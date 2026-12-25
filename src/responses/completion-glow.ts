@@ -7,15 +7,17 @@ import {ThreadAccessCache} from '../conversations/thread-access-cache';
 
 export interface CompletionReceipt {id:string;completionId:string;notePath:string;completion?:CompletionSource;deleted?:boolean}
 interface ThreadReadState {id:string;projectId:string;lastVisitedAt?:string;latestRunId?:string;latestRunCompletedAt?:string;status?:string}
-interface EnvironmentRead {threads:Map<string,ThreadReadState>;nextRead:number;unlisted:Set<string>;nextUnlisted:number;work?:Promise<void>}
+interface EnvironmentRead {threads:Map<string,ThreadReadState>;nextRead:number;checked:Map<string,number>;work?:Promise<void>}
 interface Viewing {path:string;since:number;acknowledged:Set<string>;commands:Map<string,{type:'thread.visit';commandId:string;threadId:string;visitedAt:string}>}
 export interface CompletionGlowIO {
   access(environmentId:string,reason?:ThreadAccessCloseReason):Promise<ThreadAccess>;
   changed():void;
 }
 export const COMPLETION_READ_INTERVAL_MS=15_000;
-/** Threads settled long ago change only when someone opens them in T3. */
+/** Threads that a recent list leaves out change only when someone opens them in
+ * T3. One that is unread here can be read there at any time. */
 export const UNLISTED_READ_INTERVAL_MS=300_000;
+const UNREAD_CHECKS=16;
 const timestamp=(value:unknown)=>typeof value==='string'?Date.parse(value):NaN;
 const validSource=(value:unknown):value is CompletionSource=>isRecord(value)&&['environmentId','projectId','threadId','runId'].every(key=>typeof value[key]==='string'&&value[key].length>0)&&
   (value.completedAt===undefined||Number.isFinite(timestamp(value.completedAt)));
@@ -84,7 +86,7 @@ export class CompletionGlow {
   }
   private async read(environmentId:string,force=false):Promise<void>{
     let entry=this.environments.get(environmentId);
-    if(!entry){entry={threads:new Map(),nextRead:0,unlisted:new Set(),nextUnlisted:0};this.environments.set(environmentId,entry);}
+    if(!entry){entry={threads:new Map(),nextRead:0,checked:new Map()};this.environments.set(environmentId,entry);}
     if(entry.work){const previous=entry.work;await previous;if(!force||this.stopped)return;if(entry.work!==undefined&&entry.work!==previous){await entry.work;return;}}
     if(this.stopped||!force&&this.now()<entry.nextRead)return;
     entry.nextRead=this.now()+COMPLETION_READ_INTERVAL_MS;
@@ -110,17 +112,19 @@ export class CompletionGlow {
     }).catch(()=>{/* Keep the last confirmed server state. Offline is never a local read receipt. */});
     current.work=work;try{await work;}finally{if(current.work===work)current.work=undefined;}
   }
-  /** Read states that a recent list leaves out. An exact read confirms new ones,
-   * and unread ones on demand. The rest keep their state between slower checks. */
+  /** Read states that a recent list leaves out, from exact reads. Unread threads
+   * are checked each time, in turns if there are many. The rest keep their state
+   * between slower checks. */
   private async unlisted(entry:EnvironmentRead,access:ThreadAccess,ids:ReadonlySet<string>,rows:readonly Record<string,unknown>[],force:boolean):Promise<Record<string,unknown>[]>{
-    const listed=new Set(rows.map(row=>row.id)),missing=[...ids].filter(id=>!listed.has(id));
+    const now=this.now(),listed=new Set(rows.map(row=>row.id)),missing=[...ids].filter(id=>!listed.has(id));
+    const age=(id:string)=>now-(entry.checked.get(id)??-Infinity);
     const unread=new Set([...this.receipts.values()].filter(receipt=>this.unread(receipt)).map(receipt=>receipt.completion!.threadId));
-    const due=this.now()>=entry.nextUnlisted;
-    const wanted=missing.filter(id=>!entry.unlisted.has(id)||due||force&&unread.has(id));
-    let read:Record<string,unknown>[]=[],confirmed=new Set<string>();
+    const turn=missing.filter(id=>unread.has(id)).sort((a,b)=>age(b)-age(a)).slice(0,force?undefined:UNREAD_CHECKS);
+    const wanted=new Set([...turn,...missing.filter(id=>age(id)>=UNLISTED_READ_INTERVAL_MS)]);
+    let read:Record<string,unknown>[]=[],confirmed:ReadonlySet<string>=new Set();
     try{
-      read=await readThreadRows(access,wanted);confirmed=new Set(wanted);
-      entry.unlisted=new Set(missing);if(due)entry.nextUnlisted=this.now()+UNLISTED_READ_INTERVAL_MS;
+      read=await readThreadRows(access,[...wanted]);confirmed=wanted;
+      entry.checked=new Map(missing.map(id=>[id,wanted.has(id)?now:entry.checked.get(id)!]));
     }catch{/* The recent rows are still current. The next read tries these again. */}
     return [...missing.flatMap(id=>{const state=confirmed.has(id)?undefined:entry.threads.get(id);return state?[{...state}]:[];}),...read];
   }

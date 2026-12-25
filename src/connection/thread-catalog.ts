@@ -15,7 +15,8 @@ export class ThreadCatalogCache {
   return scope;
  }
  /** A recent list updates the rows it holds. Threads that it leaves out are idle
-  * and stay as the last full list gave them. */
+  * and stay as the last full list gave them. It cannot show a thread that ran
+  * between two reads, so the next use of the choices asks for a full list. */
  remember(identity:string,shell:unknown,expiresAt:number,recent=false){
   const threads=readThreadList(shell),groups=new Map<string,typeof threads>(),projects=new Map<string,ThreadChoice[]>();
   for(const thread of threads)if(typeof thread.projectId==='string'){const rows=groups.get(thread.projectId);if(rows)rows.push(thread);else groups.set(thread.projectId,[thread]);}
@@ -28,7 +29,7 @@ export class ThreadCatalogCache {
     projects.set(projectId,[...projects.get(projectId)??[],...older.map(row=>({...row,status:'Idle' as const}))].sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)));
    }
   }
-  this.entries.delete(identity);this.entries.set(identity,{until:expiresAt-5000,refreshAt:recent?held?.refreshAt:this.now()+300_000,projects});
+  this.entries.delete(identity);this.entries.set(identity,{until:expiresAt-5000,...(recent?{}:{refreshAt:this.now()+300_000}),projects});
   while(this.entries.size>16)this.entries.delete(this.entries.keys().next().value!);
   this.notify(identity);
  }
@@ -37,7 +38,7 @@ export class ThreadCatalogCache {
   if(entry.until<=this.now()){this.entries.delete(identity);return;}
   return (entry.projects.get(projectId)??[]).map(thread=>({...thread}));
  }
- /** Choices are available, but no full list has arrived yet. */
+ /** Choices are available, but threads can be missing from them. */
  partial(identity:string){const entry=this.entries.get(identity);return !!entry&&entry.refreshAt===undefined;}
  needsRefresh(identity:string){const entry=this.entries.get(identity);return !entry||entry.refreshAt===undefined||entry.refreshAt<=this.now()||entry.until<=this.now();}
  observe(identity:string,read:Promise<unknown>){

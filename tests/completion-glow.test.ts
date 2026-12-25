@@ -148,19 +148,29 @@ test('folder moves preserve source identity and deletion cannot relight a recrea
   assert.equal(h.glow.project(new Map(),()=>false).size,0);h.glow.relocate('Renamed');h.glow.observe([response()]);assert.deepEqual(unread(h.glow),['Application/Note.md']);h.glow.dispose();
 });
 
-test('a thread that the recent list leaves out keeps its read state from an exact read',async()=>{
+test('a thread that the recent list leaves out keeps its read state from exact reads',async()=>{
   const h=fixture();h.read(async()=>({threads:[],olderSettled:{counts:[]}}));
   h.glow.observe([response()]);await h.glow.refresh();
   assert.deepEqual(unread(h.glow),['App/Nested/Note.md']);assert.deepEqual(h.families,['thread']);
-  h.advance();await h.glow.refresh();h.advance();await h.glow.refresh();
-  assert.equal(h.reads(),3);assert.deepEqual(h.families,['thread'],'An unchanged older thread needs no read at each interval');
-  assert.deepEqual(unread(h.glow),['App/Nested/Note.md']);
-  h.view();await drain();
-  assert.equal(h.visits.length,1);assert.equal(h.families.length,2,'Viewing confirms the exact server state');assert.deepEqual(unread(h.glow),[]);
-  h.thread.lastVisitedAt=before;h.advance();await h.glow.refresh(true);assert.deepEqual(unread(h.glow),[]);
+  h.thread.lastVisitedAt=completed;h.advance();await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),[],'Reading the thread in T3 clears its marker at the next interval');assert.equal(h.families.length,2);
+  h.thread.lastVisitedAt=before;h.advance();await h.glow.refresh();h.advance();await h.glow.refresh(true);
+  assert.equal(h.families.length,2,'A thread without a marker needs no read at each interval');
   h.advance(UNLISTED_READ_INTERVAL_MS);await h.glow.refresh();
   assert.deepEqual(unread(h.glow),['App/Nested/Note.md'],'The slower check finds a thread that was marked unread in T3');
-  h.glow.dispose();
+  h.view();await drain();
+  assert.equal(h.visits.length,1);assert.deepEqual(unread(h.glow),[],'Viewing confirms the exact server state');h.glow.dispose();
+});
+
+test('many unread older threads are checked in turns, and all of them on demand',async()=>{
+  const h=fixture(),ids=Array.from({length:40},(_,index)=>'thread-'+index),server=new Map(ids.map(id=>[id,{...h.thread,id}]));
+  h.read(async()=>({threads:[],olderSettled:{counts:[]}}));h.family(async id=>({threads:[structuredClone(server.get(id))]}));
+  h.glow.observe(ids.map(id=>response({id,notePath:id+'.md',completion:{...source,threadId:id}})));await h.glow.refresh();
+  assert.equal(unread(h.glow).length,40);assert.equal(h.families.length,40);
+  for(const thread of server.values())thread.lastVisitedAt=completed;
+  for(const left of [24,8,0]){h.families.length=0;h.advance();await h.glow.refresh();assert.ok(h.families.length<=16);assert.equal(unread(h.glow).length,left);}
+  h.advance(UNLISTED_READ_INTERVAL_MS);for(const thread of server.values())thread.lastVisitedAt=before;await h.glow.refresh();assert.equal(unread(h.glow).length,40);
+  for(const thread of server.values())thread.lastVisitedAt=completed;await h.glow.refresh(true);assert.equal(unread(h.glow).length,0);h.glow.dispose();
 });
 
 test('a failed exact read keeps confirmed states, applies the recent rows and tries again',async()=>{

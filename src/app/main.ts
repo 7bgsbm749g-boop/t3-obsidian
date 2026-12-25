@@ -264,8 +264,7 @@ export default class SendToT3 extends Plugin {
   private projectCreateModal?:ProjectCreateModal;
   private commandHosts=new Map<string,{host:ConnectCommandHost;rpc:Awaited<ReturnType<typeof connectT3Rpc>>;files:CommandFiles}>();
   private commandProjects=new Map<string,Project>();
-  // Just under a multiple of the five-second check, so a late timer skips none.
-  private commandRetries=new RetryDelay(4500,29_500);
+  private commandRetries=new RetryDelay(4000,29_000);
   private verifiedConnections=new RouteAuthorizationCache<{api:T3Api;authority:string}>();
   private unaryCredentialKey(paired:PairedConnection,session:PairedSession|undefined){return JSON.stringify([paired.url,paired.environmentId,session?.token,session?.expiresAt,session?.dpopKeyId,session?.accountId,session?.permissions]);}
   private unaryOwners=new Map<string,{key:string;pool:T3UnaryRpcOwner}>();
@@ -2442,7 +2441,7 @@ export default class SendToT3 extends Plugin {
   }
   private async openCommandHost(environmentId:string){
     if(this.stopped||this.commandHosts.has(environmentId)||!this.commandRetries.ready(environmentId))return;
-    const started=Date.now();let rpc:Awaited<ReturnType<typeof connectT3Rpc>>|undefined,host:ConnectCommandHost|undefined;
+    let rpc:Awaited<ReturnType<typeof connectT3Rpc>>|undefined,host:ConnectCommandHost|undefined;
     try{
       const access=await this.inlineThreadAccess(environmentId),project=await this.commandProject(environmentId);rpc=await connectT3Rpc(access.api,access.origin);
       const route={environmentId,workspaceRoot:project.workspaceRoot,base:commandBase(this.settings.vaultId,this.deviceId)},files=connectCommandFiles(rpc,project.workspaceRoot);
@@ -2455,7 +2454,7 @@ export default class SendToT3 extends Plugin {
       });
       if(this.stopped||!this.settings.paired.some(connection=>connection.environmentId===environmentId)){await host.dispose();rpc.close();return;}
       this.commandHosts.set(environmentId,{host,rpc,files});await host.tick();this.commandRetries.succeeded(environmentId);
-    }catch(error){this.commandRetries.failed(environmentId,started);if(this.commandHosts.get(environmentId)?.rpc===rpc)this.commandHosts.delete(environmentId);await host?.dispose();rpc?.close();logFailure('commands.connect',error,{environmentId});}
+    }catch(error){this.commandRetries.failed(environmentId);if(this.commandHosts.get(environmentId)?.rpc===rpc)this.commandHosts.delete(environmentId);await host?.dispose();rpc?.close();logFailure('commands.connect',error,{environmentId});}
   }
   private async commandProject(environmentId:string){
     const cached=this.commandProjects.get(environmentId);if(cached)return cached;

@@ -80,7 +80,7 @@ test('a recent list updates its rows and keeps older choices as idle',()=>{
  now=200_000;cache.remember('credential',{threads:[row('listed','2026-01-05',{title:'Renamed'}),row('new','2026-01-04'),row('moved','2026-01-06',{projectId:'another'})]},1_000_000,true);
  assert.deepEqual(cache.read('credential','project')!.map(({id,title,status})=>[id,title,status]),[['listed','Renamed','Idle'],['new','new','Idle'],['older','older','Idle']]);
  assert.deepEqual(cache.read('credential','another')!.map(thread=>thread.id),['moved']);
- assert.equal(cache.partial('credential'),false);now=300_000;assert.equal(cache.needsRefresh('credential'),true,'a recent list does not renew the full one');
+ assert.equal(cache.partial('credential'),true,'a thread can have run between the two reads');assert.equal(cache.needsRefresh('credential'),true);
 });
 test('recent choices are available at once and still ask for the full list',async()=>{
  const cache=new ThreadCatalogCache(()=>0);assert.equal(cache.partial('credential'),false);
