@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {ThreadCatalogCache} from '../src/connection/thread-catalog';
 import {environmentApi} from '../src/connection/direct';
 import {readImportThreads} from '../src/conversations/import-source';
+import {RECENT_THREAD_LIST} from '../src/connection/thread-list';
 
 const shell={threads:[{id:'source',projectId:'project',title:'Source',updatedAt:'2026-01-01',privateBody:'Do not retain'},{id:'archived',projectId:'project',title:'Old',archivedAt:'2026-01-01'},{id:'other',projectId:'another',title:'Another project'}]};
 test('picker metadata excludes archived threads and all unrelated payload fields',()=>{
@@ -71,4 +72,34 @@ test('application cancellation aborts a background catalog fetch',async()=>{
 test('a real branch label survives the metadata-only catalog without retaining workspace payloads',()=>{
  const cache=new ThreadCatalogCache(()=>0);cache.remember('credential',{threads:[{...shell.threads[0],branch:'feature/import',privateBody:'Do not retain'}]},1_000_000);
  assert.equal(cache.read('credential','project')![0].branch,'feature/import');assert.equal('privateBody' in cache.read('credential','project')![0],false);
+});
+
+test('a recent list updates its rows and keeps older choices as idle',()=>{
+ let now=0;const cache=new ThreadCatalogCache(()=>now),row=(id:string,updatedAt:string,changes={})=>({id,projectId:'project',title:id,updatedAt,...changes});
+ cache.remember('credential',{threads:[row('older','2026-01-01',{session:{status:'running'}}),row('moved','2026-01-02'),row('listed','2026-01-03')]},1_000_000);
+ now=200_000;cache.remember('credential',{threads:[row('listed','2026-01-05',{title:'Renamed'}),row('new','2026-01-04'),row('moved','2026-01-06',{projectId:'another'})]},1_000_000,true);
+ assert.deepEqual(cache.read('credential','project')!.map(({id,title,status})=>[id,title,status]),[['listed','Renamed','Idle'],['new','new','Idle'],['older','older','Idle']]);
+ assert.deepEqual(cache.read('credential','another')!.map(thread=>thread.id),['moved']);
+ assert.equal(cache.partial('credential'),true,'a thread can have run between the two reads');assert.equal(cache.needsRefresh('credential'),true);
+});
+test('recent choices are available at once and still ask for the full list',async()=>{
+ const cache=new ThreadCatalogCache(()=>0);assert.equal(cache.partial('credential'),false);
+ cache.remember('credential',{threads:[shell.threads[0]]},1_000_000,true);
+ assert.equal(cache.partial('credential'),true);assert.deepEqual(cache.read('credential','project')!.map(row=>row.id),['source']);
+ let reads=0;await cache.prepare('credential',async()=>{reads++;cache.remember('credential',{threads:[...shell.threads,{id:'older',projectId:'project',title:'Older'}]},1_000_000);});
+ assert.equal(reads,1);assert.equal(cache.partial('credential'),false);assert.deepEqual(cache.read('credential','project')!.map(row=>row.id),['source','older']);
+});
+for(const recent of [true,false])test(recent?'background discovery reads recent threads and the picker completes them':'a machine without the recent form receives only the original request',async()=>{
+ const requests:string[]=[],url=`https://catalog-${recent}.example`,session={token:'synthetic',url,environmentId:'machine',expiresAt:Date.now()+600_000};
+ const fetcher=async(target:RequestInfo|URL)=>{
+  const {pathname,search}=new URL(String(target));if(!pathname.endsWith('/environment'))requests.push(pathname+search);
+  return new Response(JSON.stringify(pathname.endsWith('/environment')?{environmentId:'machine',label:'Fixture',orchestrationProtocolVersion:2,...(recent?{capabilities:{shellThreadFamilies:true,shellOlderSettled:true}}:{})}:search?{threads:[shell.threads[2]],olderSettled:{counts:[]}}:shell));
+ };
+ const connection={transport:'direct' as const,host:'direct',executable:'',url,environmentId:'machine'},api=await environmentApi(connection,session,fetcher);
+ await api(RECENT_THREAD_LIST);
+ assert.deepEqual(requests,[recent?RECENT_THREAD_LIST:'/api/orchestration/shell']);assert.equal(api.missingImportThreads!(),recent);
+ assert.deepEqual((await readImportThreads({origin:url,api},'another')).map(row=>row.id),['other']);
+ let updates=0;const stop=api.watchImportThreads!('project',()=>{updates++;});await api.prepareImportCatalog!();stop();
+ assert.equal(requests.filter(path=>path==='/api/orchestration/shell').length,1);assert.equal(updates,recent?1:0);assert.equal(api.missingImportThreads!(),false);
+ assert.deepEqual((await readImportThreads({origin:url,api},'project')).map(row=>row.id),['source']);
 });

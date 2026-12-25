@@ -82,6 +82,16 @@ test('sender titles use only exact same-environment shell IDs and survive paged 
  expectSnapshot(await api('/api/orchestration/threads/thread'));assert.equal(calls.filter(path=>path==='/api/orchestration/shell').length,1);
 });
 
+test('sender titles come from exact rows when the machine can leave threads out of its list',async()=>{
+ const senderThreadId='2c9cb7b6-a4c9-5746-b9b7-bc463c5024fa',calls:string[]=[],families:string[]=[];
+ const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{assert.equal(tag,'orchestration.getThreadFamily');families.push(payload.threadId);return {threads:[{id:'parent',title:'Wrong source'},{id:senderThreadId,title:'Source thread'}]};});
+ const api=t3Api(async path=>{calls.push(path);if(path==='/api/auth/websocket-ticket')return {ticket:'synthetic'};return snapshot({messages:[{...message,createdBy:'agent',senderThreadId}]});},'https://t3.example',url=>new Socket(url) as any,Infinity,undefined,true);
+ try{
+  for(let index=0;index<2;index++)assert.equal(incomingLabel(expectSnapshot(await api('/api/orchestration/threads/thread?turnLimit=1')).thread.messages[0]),'Agent · Source thread');
+  assert.deepEqual(families,[senderThreadId]);assert.ok(!calls.some(path=>path.startsWith('/api/orchestration/shell')));
+ }finally{api.disposeUnaryRpc!();}
+});
+
 test('unavailable or deleted sender metadata preserves canonical input and uses a source ID label',async()=>{
  const senderThreadId='2c9cb7b6-a4c9-5746-b9b7-bc463c5024fa';
  for(const unavailable of [true,false]){

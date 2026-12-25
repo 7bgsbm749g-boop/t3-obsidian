@@ -1,3 +1,4 @@
+import {acquireT3UnaryRpc} from '../connection/t3-rpc';
 import type {ThreadAccess,ThreadAccessCloseReason} from './thread-stream';
 
 /** HTTP status is retained without storing response bodies or credentials. */
@@ -43,7 +44,10 @@ export class ThreadAccessCache {
         get origin(){return access.origin;},
         get diagnosticRoute(){return access.diagnosticRoute;},
         get expiresAt(){return access.expiresAt;},
-        api:(path,payload,options)=>this.request(environmentId,path,payload,options),
+        api:Object.assign<ThreadAccess['api'],Pick<ThreadAccess['api'],'acquireUnaryRpc'>>((path,payload,options)=>this.request(environmentId,path,payload,options),{
+          // Acquisition sends no operation, so a renewed credential can repeat it.
+          acquireUnaryRpc:signal=>this.perform(environmentId,access=>acquireT3UnaryRpc(access.api,access.origin,undefined,signal),true),
+        }),
         // Stop helpers own their borrow, never the host's underlying session.
         close:reason=>access.trace?.('borrow-released',reason??'caller-closed'),
       }};
