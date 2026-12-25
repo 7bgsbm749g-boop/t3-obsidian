@@ -1,7 +1,7 @@
 import {elapsedRun} from './response-presentation';
 import {markdownCodeRanges} from './reply-html';
 import {contentHash} from './completion';
-import {applyThreadItem,finalizeRegion,regionBody,turnForMessage} from '../conversations/inline-thread';
+import {applyThreadItem,finalizeRegion,regionBody,turnForMessage,type InlineThreadState} from '../conversations/inline-thread';
 import {readInlineSnapshot} from '../conversations/thread-stream';
 import {parseQuestionToken} from '../interaction/questions';
 import {clearApprovalControls} from '../interaction/approvals';
@@ -65,46 +65,39 @@ export function stopResponseEdit(document:string,id:string){
   return region?finalizeRegion(document,id,contentHash(region.body),stoppedResponseBody(region.body)):null;
 }
 
-export async function interruptStoppedResponse(accessFor:()=>Promise<ThreadAccess>,requestId:string,threadId:string,turnId?:string,_legacyWait?:number,messageId?:string,projectId?:string,createdAt=new Date().toISOString(),knownTerminal=false){
+export async function interruptStoppedResponse(accessFor:()=>Promise<ThreadAccess>,requestId:string,threadId:string,turnId?:string,messageId?:string,projectId?:string,createdAt=new Date().toISOString(),knownTerminal=false){
   if(knownTerminal)return;
-  let access:ThreadAccess|undefined;
-  let closed=false;
-  const close=(reason:'stop-complete'|'stop-timeout')=>{if(!access||closed)return;closed=true;try{void Promise.resolve(access.close?.(reason)).catch(()=>{});}catch{/* Cleanup must not change the stop result. */}};
-  const work=(async()=>{
-    access=await accessFor();
-    try{
-      if(!turnId&&!messageId)throw Error('The stopped response has no bound T3 turn.');
-      const snapshot=await readInlineSnapshot(access,threadId,projectId,{messageIds:messageId?[messageId]:[],turnIds:turnId?[turnId]:[]});
-      const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot}).state;
-      turnId??=turnForMessage(state,messageId!);
-      if(!turnId)throw Error('T3 has not identified the stopped response turn.');
-      const continuation=delegatedWork(state,[turnId]);
-      turnId=continuation.turnId??turnId;
-      let turn=state.turns?.[turnId]??(state.latestTurn?.turnId===turnId?state.latestTurn:undefined);
-      if(continuation.moving&&turn?.state==='interrupted')throw Error('T3 has not identified the worktree continuation to stop. Retry Stop.');
-      if(turn?.state==='queued'){
+  const access=await accessFor();
+  try{
+    if(!turnId&&!messageId)throw Error('The stopped response has no bound T3 turn.');
+    const read=async()=>applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:await readInlineSnapshot(access,threadId,projectId,{messageIds:messageId?[messageId]:[],turnIds:turnId?[turnId]:[]})}).state;
+    const turnIn=({turns,latestTurn}:InlineThreadState)=>turns?.[turnId!]??(latestTurn?.turnId===turnId?latestTurn:undefined);
+    const ended=({checkpoints}:InlineThreadState,turn:ReturnType<typeof turnIn>)=>turn&&['completed','interrupted','cancelled','error'].includes(turn.state)||checkpoints?.some(checkpoint=>checkpoint.turnId===turnId&&checkpoint.status==='ready'&&!!checkpoint.completedAt);
+    const state=await read();
+    turnId??=turnForMessage(state,messageId!);
+    if(!turnId)throw Error('T3 has not identified the stopped response turn.');
+    const continuation=delegatedWork(state,[turnId]);
+    turnId=continuation.turnId??turnId;
+    let turn=turnIn(state);
+    if(continuation.moving&&turn?.state==='interrupted')throw Error('T3 has not identified the worktree continuation to stop. Retry Stop.');
+    if(turn?.state==='queued'){
+      // Cancel only this verified continuation. If it starts concurrently,
+      // re-read its exact identity and interrupt that run instead.
+      try{await access.api('/api/orchestration/dispatch',{type:'queued-run.cancel',commandId:commandId(requestId,'cancel:'+turnId),threadId,runId:turnId});}catch{/* Re-read the exact queued run after an uncertain cancellation. */}
+      turn=turnIn(await read());
+      if(!turn||turn.state==='queued')throw Error('T3 did not confirm cancellation of the worktree continuation. Retry Stop.');
+    }
+    if(ended(state,turn))return;
+    if(turn?.state!=='running'&&state.session?.activeTurnId&&state.session.activeTurnId!==turnId)throw Error('The response turn is no longer active; its final state is waiting for confirmation.');
 
-        // Cancel only this verified continuation. If it starts concurrently,
-        // re-read its exact identity and interrupt that run instead.
-        try{await access.api('/api/orchestration/dispatch',{type:'queued-run.cancel',commandId:commandId(requestId,'cancel:'+turnId),threadId,runId:turnId});}catch{/* Re-read the exact queued run after an uncertain cancellation. */}
-        const latest=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:await readInlineSnapshot(access,threadId,projectId,{messageIds:messageId?[messageId]:[],turnIds:[turnId]})}).state;
-        turn=latest.turns?.[turnId]??(latest.latestTurn?.turnId===turnId?latest.latestTurn:undefined);
-        if(!turn||turn.state==='queued')throw Error('T3 did not confirm cancellation of the worktree continuation. Retry Stop.');
-      }
-      if(turn&&['completed','interrupted','cancelled','error'].includes(turn.state)||state.checkpoints?.some(checkpoint=>checkpoint.turnId===turnId&&checkpoint.status==='ready'&&!!checkpoint.completedAt))return;
-      if(turn?.state!=='running'&&state.session?.activeTurnId&&state.session.activeTurnId!==turnId)throw Error('The response turn is no longer active; its final state is waiting for confirmation.');
-
-      const handedOff=Object.values(state.worktreeHandoffs??{}).some(handoff=>handoff.turnId===turnId);
-      try{await access.api('/api/orchestration/dispatch',{type:'thread.turn.interrupt',commandId:commandId(requestId,handedOff?'interrupt:'+turnId:'interrupt'),threadId,turnId,createdAt});}
-      catch(error){
-        // The exact run can finish between the read and interrupt. Confirm that
-        // outcome with a read; never replay the interrupt or touch a newer run.
-        const latest=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:await readInlineSnapshot(access,threadId,projectId,{messageIds:messageId?[messageId]:[],turnIds:[turnId]})}).state;
-        const finished=latest.turns?.[turnId]??(latest.latestTurn?.turnId===turnId?latest.latestTurn:undefined);
-        if(finished&&['completed','interrupted','cancelled','error'].includes(finished.state)||latest.checkpoints?.some(checkpoint=>checkpoint.turnId===turnId&&checkpoint.status==='ready'&&!!checkpoint.completedAt))return;
-        throw error;
-      }
-    }finally{close('stop-complete');}
-  })();
-  await work;
+    const handedOff=Object.values(state.worktreeHandoffs??{}).some(handoff=>handoff.turnId===turnId);
+    try{await access.api('/api/orchestration/dispatch',{type:'thread.turn.interrupt',commandId:commandId(requestId,handedOff?'interrupt:'+turnId:'interrupt'),threadId,turnId,createdAt});}
+    catch(error){
+      // The exact run can finish between the read and interrupt. Confirm that
+      // outcome with a read; never replay the interrupt or touch a newer run.
+      const latest=await read();
+      if(ended(latest,turnIn(latest)))return;
+      throw error;
+    }
+  }finally{try{void Promise.resolve(access.close?.('stop-complete')).catch(()=>{});}catch{/* Cleanup must not change the stop result. */}}
 }

@@ -73,7 +73,7 @@ async function pluginFixture(){
  const notices:string[]=[],module={exports:{} as any};
  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(id:string)=>{assert.equal(id,'obsidian');return {Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:true},Notice:class{constructor(text:string){notices.push(text);}}};},crypto:webcrypto,URL,TextEncoder,TextDecoder,console,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
  const plugin=new module.exports.default(),file={path};
- plugin.settings={vaultId,responseBindings:data(binding('first'))};plugin.deviceInline={cachedResponse:()=>undefined};
+ plugin.settings={vaultId,responseBindings:data(binding('first'))};plugin.deviceInline={localResponse:()=>undefined};
  plugin.app={workspace:{getLeavesOfType:()=>[]},vault:{getFileByPath:()=>file,read:async()=>'User text with edits.'}};
  plugin.recoveryProject=async()=>({id:source.projectId});
  let closes=0;const reads:string[]=[],attached:string[]=[];

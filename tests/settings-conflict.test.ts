@@ -277,7 +277,7 @@ for(const format of [undefined,'formatted','raw-markdown','invalid'])test(`final
 
 test('Smart Send-only Sync adoption notifies pending peer-save proof without a binding or note change',async()=>{
  const h=await harness({vaultId:'vault'});let proofs=0,bindings=0;
- h.plugin.deviceInline.savedResponsesChanged=()=>proofs++;h.plugin.deviceInline.localBindingsChanged=()=>bindings++;
+ h.plugin.deviceInline.savedResponsesChanged=()=>proofs++;h.plugin.deviceInline.resume=()=>bindings++;
  const incoming=loadSmartSend(undefined);await rememberResponse(incoming,'Synthetic.md',randomUUID(),'Stored peer output','','',0);
  h.setCurrent({...h.current(),smartSend:incoming});await h.plugin.onExternalSettingsChange();assert.equal(proofs,1);assert.equal(bindings,0);
  await h.plugin.onExternalSettingsChange();assert.equal(proofs,1,'Identical settings do not restart proof checks');

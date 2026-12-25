@@ -73,7 +73,7 @@ test('late Stop access and acknowledgement remain valid after the former deadlin
  context.mock.timers.enable({apis:['setTimeout']});
  let grant!:(value:any)=>void,ack!:()=>void,calls=0,closed=0;
  const access=new Promise<any>(resolve=>{grant=resolve;});
- const work=interruptStoppedResponse(()=>access,randomUUID(),'thread','turn',5);
+ const work=interruptStoppedResponse(()=>access,randomUUID(),'thread','turn');
  context.mock.timers.tick(80_000);
  grant({origin:'https://test',api:async(_path:string,payload:any)=>{
   calls++;if(payload)return new Promise<void>(resolve=>{ack=resolve;});
@@ -95,12 +95,12 @@ test('stopping removes pending question controls while preserving the prompt and
 test('an unbound stop resolves the completed original turn and does not interrupt a newer turn',async()=>{
   const commands:any[]=[];
   const snapshot={thread:{id:'thread',projectId:'project',messages:[{id:'original',role:'user',turnId:'original-turn',streaming:false,text:'Question',createdAt:'2026-10-01T00:00:00Z'},{id:'partial',role:'assistant',text:'Partial',turnId:'original-turn',streaming:false},{id:'new',role:'user',streaming:false,text:'Later',createdAt:'2026-10-02T00:00:00Z'}],activities:[],latestTurn:{turnId:'new-turn',state:'running',requestedAt:'2026-10-02T00:00:00Z'},checkpoints:[{turnId:'original-turn',status:'ready',checkpointRef:'refs/t3/checkpoints/thread/turn/1',assistantMessageId:'partial',completedAt:'2026-10-01T01:00:00Z'}]}};
-  await interruptStoppedResponse(async()=>({origin:'https://test',api:async(_path,payload)=>{if(payload){commands.push(payload);return {};}return snapshot;}}),randomUUID(),'thread',undefined,1000,'original');
+  await interruptStoppedResponse(async()=>({origin:'https://test',api:async(_path,payload)=>{if(payload){commands.push(payload);return {};}return snapshot;}}),randomUUID(),'thread',undefined,'original');
   assert.equal(commands.length,0);
 });
 
 test('a permanent terminal grant needs no remote interrupt or connection',async()=>{
-  let accesses=0;await interruptStoppedResponse(async()=>{accesses++;throw Error('Must not connect');},randomUUID(),'thread','completed-turn',1000,'message','project','2026-10-10T00:00:00Z',true);assert.equal(accesses,0);
+  let accesses=0;await interruptStoppedResponse(async()=>{accesses++;throw Error('Must not connect');},randomUUID(),'thread','completed-turn','message','project','2026-10-10T00:00:00Z',true);assert.equal(accesses,0);
 });
 
 test('an active exact bound turn is interrupted after checking its canonical state',async()=>{
@@ -118,7 +118,7 @@ test('a run finishing between the status read and interrupt is confirmed without
       reads++;
       return {thread:{id:'thread',projectId:'project',messages:[],activities:[],latestTurn:{turnId:reads>1?'newer':'original',state:'running'},turns:reads>1&&completed?{original:{turnId:'original',state:'completed',requestedAt:'2026-10-10T00:00:00Z'}}:{},checkpoints:reads>1&&completed?[{turnId:'original',status:'ready',checkpointRef:'exact',completedAt:'2026-10-10T00:00:01Z'}]:[],session:{status:'running',activeTurnId:reads>1?'newer':'original'}}};
     }};
-    const work=interruptStoppedResponse(async()=>access,'11111111-1111-4111-8111-111111111111','thread','original',1000,undefined,'project');
+    const work=interruptStoppedResponse(async()=>access,'11111111-1111-4111-8111-111111111111','thread','original',undefined,'project');
     if(completed)await work;else await assert.rejects(work,error=>error===failure);
     assert.equal(interrupts,1);assert.equal(reads,2);
   }

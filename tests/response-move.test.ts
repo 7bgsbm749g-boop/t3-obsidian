@@ -7,7 +7,8 @@ import {responseAnchor,responseRegion,renderResponse} from '../src/responses/nat
 import {NativeResponseView} from '../src/responses/native-response-view';
 import {applySavedEdits} from '../src/responses/coordinated-merge';
 import {renderResponseToolGroup} from '../src/responses/response-tools';
-import {withLocalResponseBinding,localResponseBindings} from '../src/responses/local-response-binding';
+import {localResponseBindings} from '../src/responses/local-response-binding';
+import {withLocalResponseBinding} from './fixtures/legacy-response-binding';
 
 const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',other='bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee',key='thread:active';
 const body=(text='First streamed paragraph.')=>`> [!t3-progress]+ **Thread · Working** <span class="send-to-t3-fold-key" data-t3-fold="${key}"></span>\n>\n> ${text}`;
