@@ -46,3 +46,4 @@ export function valueText(value:unknown):string{
   if(value==null)return '';if(typeof value==='string')return value;
   if(typeof value==='object')return JSON.stringify(value);if(typeof value==='number'||typeof value==='boolean'||typeof value==='bigint'||typeof value==='symbol')return String(value);return '[unsupported value]';
 }
+export function escapeHtml(text:string):string {return text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\r\n?|\n/g,'&#10;');}

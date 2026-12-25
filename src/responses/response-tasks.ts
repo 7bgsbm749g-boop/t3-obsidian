@@ -1,8 +1,6 @@
-import {valueText} from '../shared/values';
-import {records} from '../shared/values';
+import {escapeHtml as html,records,valueText} from '../shared/values';
 import {micromark} from 'micromark';
 
-const html=(text:string)=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 type TaskState='pending'|'in_progress'|'completed';
 const stateLabel={pending:'Pending',in_progress:'In progress',completed:'Completed'};
 function task(text:string,state:TaskState){

@@ -3,9 +3,7 @@ import {editorCM} from '../shared/native-editor';
 import type {App,MarkdownView} from 'obsidian';
 import {nativeResponses} from './native-response-manager';
 import type {NativeResponseView} from './native-response-view';
-import {observeDocumentChanges,closestWhere,isProgressFold,type DomBatch} from '../ui/dom-changes';
-
-const PROGRESS='.callout[data-callout="t3-progress"]';
+import {observeDocumentChanges,closestWhere,PROGRESS_FOLD,isProgressFold,type DomBatch} from '../ui/dom-changes';
 
 /** Pointer listeners belong to the document, not a streaming callout node.
  * Replacing rendered tokens cannot lose an in-progress drag or its release. */
@@ -28,7 +26,7 @@ export function installResponseDrag(app:App,root:Document,icon:(element:HTMLElem
     let offset=cm.posAtCoords({x:item.x,y:item.y},false);
     if(offset==null){const content=cm.contentDOM.getBoundingClientRect();if(item.y>=content.bottom)offset=cm.state.doc.length;else if(item.y<=content.top)offset=0;else return;}
     const destination=item.adapter.moveTarget(item.key,offset);
-    return destination?{offset,destination,cm,box}:undefined;
+    return destination?{offset,destination}:undefined;
   };
   const tick=()=>{
     frame=undefined;const item=drag;if(!item)return;
@@ -76,7 +74,7 @@ export function installResponseDrag(app:App,root:Document,icon:(element:HTMLElem
   let full=true;const pending=new Set<HTMLElement>();
   const refresh=()=>{
     queued=false;if(disposed)return;
-    const everything=full,candidates=everything?Array.from(root.querySelectorAll<HTMLElement>('.markdown-source-view.is-live-preview '+PROGRESS)):[...pending].filter(fold=>fold.isConnected&&closestWhere(fold,element=>element.classList.contains('markdown-source-view')&&element.classList.contains('is-live-preview')));
+    const everything=full,candidates=everything?Array.from(root.querySelectorAll<HTMLElement>('.markdown-source-view.is-live-preview '+PROGRESS_FOLD)):[...pending].filter(fold=>fold.isConnected&&closestWhere(fold,element=>element.classList.contains('markdown-source-view')&&element.classList.contains('is-live-preview')));
     full=false;pending.clear();
     const live=new Set<HTMLElement>();
     for(const fold of candidates){

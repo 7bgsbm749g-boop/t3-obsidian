@@ -1,8 +1,6 @@
 import {responseControlsChanged} from './response-controls-event';
 import type {MarkdownView} from 'obsidian';
-import {observeDocumentChanges,isProgressFold,type DomBatch} from '../ui/dom-changes';
-
-const PROGRESS='.callout[data-callout="t3-progress"]';
+import {observeDocumentChanges,PROGRESS_FOLD,isProgressFold,type DomBatch} from '../ui/dom-changes';
 
 export interface StreamStopTarget {id:string;key:string;view:MarkdownView}
 
@@ -11,17 +9,17 @@ export interface StreamStopTarget {id:string;key:string;view:MarkdownView}
 export function installStreamStopControls(root:Document,resolve:(fold:HTMLElement)=>StreamStopTarget|undefined,stop:(target:StreamStopTarget)=>Promise<void>,icon:(element:HTMLElement,name:string)=>void,onError:(error:unknown)=>void):()=>void {
   const controls=new Map<HTMLElement,HTMLButtonElement>(),pending=new Set<string>();
   let active:StreamStopTarget|undefined,disposed=false,queued=false,suppressPointerFocus=false;
-  const identity=(target:StreamStopTarget)=>JSON.stringify([target.id,target.key]);
-  const same=(a:StreamStopTarget|undefined,b:StreamStopTarget|undefined)=>!!a&&!!b&&a.view===b.view&&identity(a)===identity(b);
+  const same=(a:StreamStopTarget|undefined,b:StreamStopTarget|undefined)=>!!a&&!!b&&a.view===b.view&&a.id===b.id&&a.key===b.key;
   const shown=(target:StreamStopTarget)=>same(active,target);
   // Interaction refreshes every control. Document changes refresh only the
   // folds they added or changed, and release folds that left the document.
   let fullPending=false;const pendingFolds=new Set<HTMLElement>();
   const refresh=()=>{queued=false;update(true,[]);};
   const flush=()=>{queued=false;const everything=fullPending,folds=[...pendingFolds];fullPending=false;pendingFolds.clear();update(everything,folds);};
+  const release=(fold:HTMLElement,button:HTMLButtonElement)=>{button.remove();resize?.unobserve(fold);fold.classList.remove('send-to-t3-stream-stoppable','send-to-t3-stop-visible');fold.closest('.cm-embed-block')?.classList.remove('send-to-t3-stop-visible');fold.style.removeProperty('--send-to-t3-stop-center');controls.delete(fold);};
   const update=(everything:boolean,folds:HTMLElement[])=>{
     if(disposed)return;
-    const live=new Set<HTMLElement>(),candidates=everything?Array.from(root.querySelectorAll<HTMLElement>(PROGRESS)):folds.filter(fold=>fold.isConnected);let activeExists=false;
+    const live=new Set<HTMLElement>(),candidates=everything?Array.from(root.querySelectorAll<HTMLElement>(PROGRESS_FOLD)):folds.filter(fold=>fold.isConnected);let activeExists=false;
     for(const fold of candidates){
       const target=resolve(fold);if(!target)continue;
       live.add(fold);fold.classList.add('send-to-t3-stream-stoppable');
@@ -47,25 +45,26 @@ export function installStreamStopControls(root:Document,resolve:(fold:HTMLElemen
     }
     if(!everything)activeExists||=[...controls].some(([fold,button])=>fold.isConnected&&!button.hidden&&!(candidates.includes(fold)&&!live.has(fold)));
     if(!activeExists)active=undefined;
-    for(const [fold,button] of controls)if(!live.has(fold)&&(everything||!fold.isConnected||candidates.includes(fold))){button.remove();resize?.unobserve(fold);fold.classList.remove('send-to-t3-stream-stoppable','send-to-t3-stop-visible');fold.closest('.cm-embed-block')?.classList.remove('send-to-t3-stop-visible');fold.style.removeProperty('--send-to-t3-stop-center');controls.delete(fold);}
+    for(const [fold,button] of controls)if(!live.has(fold)&&(everything||!fold.isConnected||candidates.includes(fold)))release(fold,button);
   };
-  const schedule=()=>{fullPending=true;if(!queued&&!disposed){queued=true;queueMicrotask(flush);}};
+  const queue=()=>{if(!queued&&!disposed){queued=true;queueMicrotask(flush);}};
+  const schedule=()=>{fullPending=true;queue();};
   const changed=(batch:DomBatch)=>{
     if(batch.opaque){schedule();return;}
     if(!batch.childList)return;
     const before=pendingFolds.size;
     for(const fold of batch.within(isProgressFold))pendingFolds.add(fold as HTMLElement);
     for(const fold of batch.containing(isProgressFold))pendingFolds.add(fold as HTMLElement);
-    if((pendingFolds.size>before||batch.removed&&controls.size)&&!queued&&!disposed){queued=true;queueMicrotask(flush);}
+    if(pendingFolds.size>before||batch.removed&&controls.size)queue();
   };
   const find=(target:EventTarget|null)=>{
     const element=target as Element|null;
-    let fold=element?.closest?.<HTMLElement>('.callout[data-callout="t3-progress"]');
-    while(fold&&!controls.has(fold))fold=fold.parentElement?.closest<HTMLElement>('.callout[data-callout="t3-progress"]')??null;
+    let fold=element?.closest?.<HTMLElement>(PROGRESS_FOLD);
+    while(fold&&!controls.has(fold))fold=fold.parentElement?.closest<HTMLElement>(PROGRESS_FOLD)??null;
     if(fold)return fold;
     // Live Preview focuses the containing native widget when its text is
     // clicked. Its sibling actions also belong here for dismissal checks.
-    const embedded=element?.closest?.('.cm-embed-block')?.querySelector<HTMLElement>('.callout[data-callout="t3-progress"]');
+    const embedded=element?.closest?.('.cm-embed-block')?.querySelector<HTMLElement>(PROGRESS_FOLD);
     return embedded&&controls.has(embedded)?embedded:undefined;
   };
   const targetAt=(element:EventTarget|null)=>{const fold=find(element);return fold?resolve(fold):undefined;};
@@ -81,7 +80,7 @@ export function installStreamStopControls(root:Document,resolve:(fold:HTMLElemen
     if(!target&&!active||same(active,target))return;
     active=target;refresh();
   };
-  const pointer=(event:Event)=>{suppressPointerFocus=!!interactive(event.target);if(active&&!same(active,targetAt(event.target))){active=undefined;refresh();}};
+  const pointer=(event:Event)=>{suppressPointerFocus=interactive(event.target);if(active&&!same(active,targetAt(event.target))){active=undefined;refresh();}};
   const resetPointerFocus=()=>{suppressPointerFocus=false;};
   const blur=(event:FocusEvent)=>{
     const leaving=active;if(!leaving||!same(leaving,targetAt(event.target)))return;
@@ -103,7 +102,7 @@ export function installStreamStopControls(root:Document,resolve:(fold:HTMLElemen
     pending.add(target.id);refresh();
     void Promise.resolve().then(()=>{
       const current=resolve(fold);
-      if(!disposed&&current&&current.view===target.view&&identity(current)===identity(target))return stop(target);
+      if(!disposed&&same(current,target))return stop(target);
     }).catch(onError).finally(()=>{pending.delete(target.id);refresh();});
   };
   // Reveal after a tap resolves its target. Inserting a control on pointerdown
@@ -114,5 +113,5 @@ export function installStreamStopControls(root:Document,resolve:(fold:HTMLElemen
   const stopChanges=observeDocumentChanges(root,changed);
   root.addEventListener(responseControlsChanged,schedule);
   refresh();
-  return ()=>{disposed=true;root.removeEventListener(responseControlsChanged,schedule);stopChanges();resize?.disconnect();root.removeEventListener('pointerdown',pointer,true);root.removeEventListener('pointercancel',resetPointerFocus,true);root.removeEventListener('keydown',resetPointerFocus,true);root.removeEventListener('click',click,true);root.removeEventListener('focusin',reveal,true);root.removeEventListener('focusout',blur,true);for(const [fold,button] of controls){button.remove();fold.classList.remove('send-to-t3-stream-stoppable','send-to-t3-stop-visible');fold.closest('.cm-embed-block')?.classList.remove('send-to-t3-stop-visible');fold.style.removeProperty('--send-to-t3-stop-center');}controls.clear();};
+  return ()=>{disposed=true;root.removeEventListener(responseControlsChanged,schedule);stopChanges();resize?.disconnect();root.removeEventListener('pointerdown',pointer,true);root.removeEventListener('pointercancel',resetPointerFocus,true);root.removeEventListener('keydown',resetPointerFocus,true);root.removeEventListener('click',click,true);root.removeEventListener('focusin',reveal,true);root.removeEventListener('focusout',blur,true);for(const [fold,button] of controls)release(fold,button);};
 }

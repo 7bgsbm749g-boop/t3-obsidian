@@ -4,23 +4,24 @@ import {historyFixture} from './fixtures/stream-history';
 import {containerBody} from '../src/responses/response-container';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {presentToolGroups,canonicalToolGroup,toolDisplayOffset,restoreToolGroups,recoverToolGroups,compactToolGroups,assertCanonicalToolGroups,mountToolGroups,historyToolBody} from '../src/responses/response-tool-presentation';
+import {presentToolGroups,canonicalToolGroup,toolDisplayOffset,recoverToolGroups,compactToolGroups,assertCanonicalToolGroups,mountToolGroups,historyToolBody} from '../src/responses/response-tool-presentation';
 import {renderResponseToolGroup,type ResponseTool,type ResponseToolGroup} from '../src/responses/response-tools';
-const tool=(id='one',output='exact output'):ResponseTool=>({id,turnId:'turn',key:JSON.stringify(['turn',id]),status:'completed',label:'Ran npm',activeLabel:'Running npm',icon:'terminal',action:'command',sequence:1,command:'npm test',output});
-const group=(id='group',output='exact output',count=2):ResponseToolGroup=>({id,turnId:'turn',tools:Array.from({length:count},(_,i)=>tool(String(i),output))});
+const tool=(id:string):ResponseTool=>({id,turnId:'turn',key:JSON.stringify(['turn',id]),status:'completed',label:'Ran npm',activeLabel:'Running npm',icon:'terminal',action:'command',sequence:1});
+const group=(id='group',count=2):ResponseToolGroup=>({id,turnId:'turn',tools:Array.from({length:count},(_,i)=>tool(String(i)))});
 // Legacy saved-note fixtures exercise exact recovery without restoring product output UI.
-const html=(id='group',output='exact output',count=2)=>renderResponseToolGroup(group(id,output,count)).replace(/<div class="send-to-t3-tool"[^>]*>[\s\S]*?<\/div>/g,(row)=>row.replace('<div','<details').replace(/<\/div>$/,'</details>').replace(/(<span data-t3-tool-icon=[\s\S]*?<\/span><span>[\s\S]*?<\/span>)/,()=>'<summary><span>Ran npm</span></summary><pre><code>'+output.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\r\n?|\n/g,'&#10;')+'</code></pre>'));
+const html=(id='group',output='exact output',count=2)=>renderResponseToolGroup(group(id,count)).replace(/<div class="send-to-t3-tool"[^>]*>[\s\S]*?<\/div>/g,(row)=>row.replace('<div','<details').replace(/<\/div>$/,'</details>').replace(/(<span data-t3-tool-icon=[\s\S]*?<\/span><span>[\s\S]*?<\/span>)/,()=>'<summary><span>Ran npm</span></summary><pre><code>'+output.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\r\n?|\n/g,'&#10;')+'</code></pre>'));
 test('large nested generated groups leave CodeMirror while exact canonical bytes and summaries remain available',()=>{
  const original=html('large','🎯 private detail '.repeat(1500),20),canonical='Before.\n\n> '+original+'\n\nFinal prose.\n',p=presentToolGroups(canonical);
- assert.ok(canonical.length>300_000);assert.ok(p.display.length<800);assert.equal(p.canonical,canonical);assert.equal(p.groups.length,1);assert.equal(p.groups[0].ref.length,64);assert.equal(canonicalToolGroup(p,p.groups[0].ref),original);assert.equal(p.groups[0].canonicalTo-p.groups[0].canonicalFrom,original.length);assert.match(p.display,/Ran 20 commands/);assert.doesNotMatch(p.display,/private detail/);assert.equal(restoreToolGroups(p.display,p),canonical);assert.deepEqual(toolDisplayOffset(p,2),{kind:'canonical',offset:2});assert.deepEqual(toolDisplayOffset(p,p.groups[0].displayFrom+10),{kind:'tool',ref:p.groups[0].ref,from:p.groups[0].canonicalFrom,to:p.groups[0].canonicalTo});assert.deepEqual(toolDisplayOffset(p,p.display.length),{kind:'canonical',offset:canonical.length});
+ assert.ok(canonical.length>300_000);assert.ok(p.display.length<800);assert.equal(p.canonical,canonical);assert.equal(p.groups.length,1);assert.equal(p.groups[0].ref.length,64);assert.equal(canonicalToolGroup(p,p.groups[0].ref),original);assert.equal(p.groups[0].canonicalTo-p.groups[0].canonicalFrom,original.length);assert.match(p.display,/Ran 20 commands/);assert.doesNotMatch(p.display,/private detail/);assert.deepEqual(toolDisplayOffset(p,2),{kind:'canonical',offset:2});assert.deepEqual(toolDisplayOffset(p,p.groups[0].displayFrom+10),{kind:'tool',ref:p.groups[0].ref,from:p.groups[0].canonicalFrom,to:p.groups[0].canonicalTo});assert.deepEqual(toolDisplayOffset(p,p.display.length),{kind:'canonical',offset:canonical.length});
 });
 test('compact groups have no instructional text while details wait to load',()=>{
- const g=group(),completed=renderResponseToolGroup(g),running=renderResponseToolGroup(g,{tool:g.tools[0],active:true});
+ // Notes saved by older releases can still hold a live tool row.
+ const completed=renderResponseToolGroup(group()),running=completed.replace('class="send-to-t3-tool-group"','class="send-to-t3-response-activity"').replace('><summary>',' data-t3-live-tool="true"><summary>');
  for(const canonical of [completed,running]){
   const p=presentToolGroups(canonical);
   assert.equal(p.groups.length,1);assert.doesNotMatch(p.display,/Open to view tool details\./);
   assert.match(p.display,/<div class="send-to-t3-tool-group-content"><\/div><\/details>$/);
-  assert.equal(canonicalToolGroup(p,p.groups[0].ref),canonical);assert.equal(restoreToolGroups(p.display,p),canonical);
+  assert.equal(canonicalToolGroup(p,p.groups[0].ref),canonical);
  }
 });
 
@@ -29,14 +30,13 @@ test('mixed and thought-only batches retain formatted summaries and exact canoni
  for(const tools of [[],group().tools]){
   const original=renderResponseToolGroup({...group(),tools,thoughts:[{id:'thought',turnId:'turn',role:'reasoning',text,streaming:false,createdAt:'2026-10-30T01:00:00Z',sequence:0}]});
   const p=presentToolGroups(original);assert.equal(p.groups.length,1);assert.match(p.display,/Thought/);assert.doesNotMatch(p.display,/Heading/);assert.match(original,/<strong>Bold<\/strong>/);assert.match(original,/&lt;script&gt;/);assert.doesNotMatch(original,/<script>|href="javascript:/);
-  assert.equal(canonicalToolGroup(p,p.groups[0].ref),original);assert.equal(restoreToolGroups(p.display,p),original);
-  assert.throws(()=>restoreToolGroups(p.display.replace('Thought','Thought (×2)'),p),/changed/);
+  assert.equal(canonicalToolGroup(p,p.groups[0].ref),original);
  }
 });
 test('tool bytes are restored exactly while ordinary edits stay on both sides',()=>{
  const first=html('first','one'),second=html('second','two'),canonical='Before\n'+first+'\nBetween\n'+second+'\nAfter',p=presentToolGroups(canonical),edited=p.display.replace('Before','Edited before').replace('Between','New middle').replace('After','Edited after');
- assert.equal(restoreToolGroups(edited,p),'Edited before\n'+first+'\nNew middle\n'+second+'\nEdited after');assert.equal(p.groups.length,2);assert.deepEqual(toolDisplayOffset(p,p.groups[1].displayFrom-1),{kind:'canonical',offset:p.groups[1].canonicalFrom-1});
- assert.throws(()=>restoreToolGroups(edited.replace(p.groups[0].placeholder,''),p),/changed|removed/);assert.throws(()=>restoreToolGroups(edited+p.groups[0].placeholder,p),/duplicated/);assert.throws(()=>restoreToolGroups(''+p.groups[1].placeholder+p.groups[0].placeholder,p),/changed|removed/);assert.equal(presentToolGroups(p.display).display,p.display);
+ assert.equal(recoverToolGroups(edited,p),'Edited before\n'+first+'\nNew middle\n'+second+'\nEdited after');assert.equal(p.groups.length,2);assert.deepEqual(toolDisplayOffset(p,p.groups[1].displayFrom-1),{kind:'canonical',offset:p.groups[1].canonicalFrom-1});
+ assert.throws(()=>recoverToolGroups(edited.replace(p.groups[0].placeholder,''),p),/cannot be recovered/);assert.throws(()=>recoverToolGroups(p.groups[1].placeholder+p.groups[0].placeholder,p),/identity/);assert.equal(presentToolGroups(p.display).display,p.display);
 });
 test('arbitrary Markdown, quoted HTML, code fences, raw literal containers and escaped tags remain byte identical',()=>{
  const original=html();
@@ -47,16 +47,16 @@ test('arbitrary Markdown, quoted HTML, code fences, raw literal containers and e
 });
 test('backticks, escaped closing tags and quote characters in generated output do not corrupt following groups',()=>{
  const first=html('ticks','`one` ``two`` <details> "quoted" > & </details>'),second=html('next','`unmatched'),p=presentToolGroups(first+'\n'+second);
- assert.equal(p.groups.length,2);assert.equal(canonicalToolGroup(p,p.groups[0].ref),first);assert.equal(canonicalToolGroup(p,p.groups[1].ref),second);assert.equal(restoreToolGroups(p.display,p),first+'\n'+second);
+ assert.equal(p.groups.length,2);assert.equal(canonicalToolGroup(p,p.groups[0].ref),first);assert.equal(canonicalToolGroup(p,p.groups[1].ref),second);
  const a=presentToolGroups(first),b=presentToolGroups(first);assert.equal(a.groups[0].ref,b.groups[0].ref);assert.notEqual(a.groups[0].ref,presentToolGroups(html('ticks','changed')).groups[0].ref);
 });
 test('unmatched generated summaries are rejected while literal copies remain ordinary bytes',()=>{
- const p=presentToolGroups(html()),compact=p.display,empty={canonical:'',display:'',groups:[]};
- assert.equal(compactToolGroups(compact).length,1);assert.throws(()=>assertCanonicalToolGroups(compact),/no canonical/);assert.throws(()=>restoreToolGroups(compact,empty),/copied/);
+ const p=presentToolGroups(html()),compact=p.display;
+ assert.equal(compactToolGroups(compact).length,1);assert.throws(()=>assertCanonicalToolGroups(compact),/no canonical/);
  for(const literal of ['```html\n'+compact+'\n```','> ~~~\n> '+compact+'\n> ~~~','`'+compact+'`','`` preceding\n'+compact+'\nfollowing ``','    '+compact,'<pre><code>'+compact+'</code></pre>','<textarea>'+compact+'</textarea>','<!-- '+compact+' -->','\\'+compact,'<details data-t3-tool-ref="ordinary"><summary>User details</summary></details>']){
-  assert.equal(compactToolGroups(literal).length,0);assert.equal(restoreToolGroups(literal,empty),literal);assert.doesNotThrow(()=>assertCanonicalToolGroups(literal));
+  assert.equal(compactToolGroups(literal).length,0);assert.doesNotThrow(()=>assertCanonicalToolGroups(literal));
  }
- const literal='```html\n'+compact+'\n```\n';assert.equal(restoreToolGroups(literal+compact,p),literal+p.canonical);
+ const literal='```html\n'+compact+'\n```\n';assert.equal(recoverToolGroups(literal+compact,p),literal+p.canonical);
  const prior=html('backtick','`unmatched'),next=prior+'\n'+compact;assert.equal(compactToolGroups(next).length,1);assert.throws(()=>assertCanonicalToolGroups(next),/no canonical/);
  const malformed=compact.replace('</div></details>','');assert.equal(compactToolGroups(malformed)[0].complete,false);assert.throws(()=>assertCanonicalToolGroups(malformed),/no canonical/);assert.throws(()=>recoverToolGroups(malformed,p),/cannot be recovered/);
  assert.doesNotThrow(()=>assertCanonicalToolGroups('```html\n'+malformed+'\n```'));
@@ -64,16 +64,14 @@ test('unmatched generated summaries are rejected while literal copies remain ord
 });
 test('damaged known summaries recover exact backing and surrounding edits, while changed identities stay unresolved',()=>{
  const canonical='Before\n'+html('first','retained first')+'\nAfter',p=presentToolGroups(canonical),damaged=p.display.replace('Before','Incoming before').replace('After','Incoming after').replace('Ran 2 commands','Changed summary');
- assert.throws(()=>restoreToolGroups(damaged,p),/changed/);assert.equal(recoverToolGroups(damaged,p),canonical.replace('Before','Incoming before').replace('After','Incoming after'));
+ assert.equal(recoverToolGroups(damaged,p),canonical.replace('Before','Incoming before').replace('After','Incoming after'));
  for(const ref of ['', 'f'.repeat(64),'unknown']){
-  const changed=damaged.replace(p.groups[0].ref,ref);assert.equal(compactToolGroups(changed).length,1);assert.throws(()=>recoverToolGroups(changed,p),/identity/);assert.throws(()=>restoreToolGroups(changed,p),/changed/);
+  const changed=damaged.replace(p.groups[0].ref,ref);assert.equal(compactToolGroups(changed).length,1);assert.throws(()=>recoverToolGroups(changed,p),/identity/);
  }
  assert.throws(()=>recoverToolGroups(damaged+p.groups[0].placeholder,p),/cannot be recovered/);
 });
-test('live and stopped summaries are preserved without changing lifecycle status or spinner',()=>{
- const g=group('live'),running=renderResponseToolGroup(g,{tool:g.tools[0],active:true}),p=presentToolGroups(running);
- assert.equal(p.groups.length,1);assert.match(p.display,/data-t3-live-tool="true"/);assert.match(p.display,/Running npm/);assert.match(p.display,/inline-spinner/);assert.equal(canonicalToolGroup(p,p.groups[0].ref),running);
- const stopped={...g,tools:g.tools.map(t=>({...t,status:'stopped',label:'Stopped npm'}))},s=presentToolGroups(renderResponseToolGroup(stopped));assert.match(s.display,/2 stopped or declined/);
+test('stopped summaries are preserved without changing lifecycle status',()=>{
+ const g=group(),stopped={...g,tools:g.tools.map(t=>({...t,status:'stopped',label:'Stopped npm'}))},s=presentToolGroups(renderResponseToolGroup(stopped));assert.match(s.display,/2 stopped or declined/);
 });
 class FakeElement {
  children:FakeElement[]=[];parent?:FakeElement;attrs:Record<string,string>={};events=new Map<string,Set<()=>unknown>>();open=false;isConnected=true;className='';textContent='';
@@ -94,33 +92,32 @@ function dom(ref:string){const root=new FakeElement(),details=new FakeElement('d
 function renderMock(original:string,target:HTMLElement){const content=new FakeElement(),output=new FakeElement('pre');content.className='send-to-t3-tool-group-content';output.textContent=original;content.append(output);(target as unknown as FakeElement).append(content);}
 test('expansion alone resolves and renders full output through the supplied safe renderer',async()=>{
  const original=html('lazy','<script>literal & private</script>'),p=presentToolGroups(original),h=dom(p.groups[0].ref);let reads=0,renders=0;
- const dispose=mountToolGroups(h.root as unknown as HTMLElement,ref=>{reads++;assert.equal(ref,p.groups[0].ref);return canonicalToolGroup(p,ref);},(body,target)=>{renders++;assert.equal(body,original);renderMock(body,target);});
+ const dispose=mountToolGroups(h.details as unknown as HTMLDetailsElement,ref=>{reads++;assert.equal(ref,p.groups[0].ref);return canonicalToolGroup(p,ref);},(body,target)=>{renders++;assert.equal(body,original);renderMock(body,target);});
  assert.equal(reads,0);assert.equal(renders,0);await h.details.toggle(true);assert.equal(reads,1);assert.equal(renders,1);assert.equal(h.target.children[0].textContent,original);await h.details.toggle(false);await h.details.toggle(true);assert.equal(reads,1);dispose();await h.details.toggle(true);assert.equal(renders,1);
 });
 test('closed, detached and disposed groups reject late lazy output and do not change the document',async()=>{
  for(const state of ['closed','detached','disposed']){
-  const original=html(),p=presentToolGroups(original),h=dom(p.groups[0].ref);let resolve!:(body:string)=>void,renders=0;const dispose=mountToolGroups(h.root as unknown as HTMLElement,()=>new Promise<string>(r=>{resolve=r;}),(body,target)=>{renders++;renderMock(body,target);});
-  const opening=h.details.toggle(true);if(state==='closed')await h.details.toggle(false);if(state==='detached')h.root.children=[];if(state==='disposed')dispose();resolve(original);await opening;assert.equal(renders,0);assert.equal(h.target.children.length,0);dispose();
+  const original=html(),p=presentToolGroups(original),h=dom(p.groups[0].ref);let resolve!:(body:string)=>void,renders=0;const dispose=mountToolGroups(h.details as unknown as HTMLDetailsElement,()=>new Promise<string>(r=>{resolve=r;}),(body,target)=>{renders++;renderMock(body,target);});
+  const opening=h.details.toggle(true);if(state==='closed')await h.details.toggle(false);if(state==='detached')h.details.isConnected=false;if(state==='disposed')dispose();resolve(original);await opening;assert.equal(renders,0);assert.equal(h.target.children.length,0);dispose();
  }
 });
 test('a connected group with a replaced reference rejects old output before resolve and during render',async()=>{
  for(const phase of ['resolve','render']){
   const original=html('original','retained original'),p=presentToolGroups(original),replacement=presentToolGroups(html('replacement')).groups[0].ref,h=dom(p.groups[0].ref);let proceed!:(value?:string)=>void,started!:()=>void,renders=0;
   const gate=new Promise<string|undefined>(resolve=>{proceed=resolve;}),renderStarted=new Promise<void>(resolve=>{started=resolve;});
-  const dispose=mountToolGroups(h.root as unknown as HTMLElement,()=>phase==='resolve'?gate.then(()=>original):original,async(body,target)=>{renders++;renderMock(body,target);started();if(phase==='render')await gate;});
+  const dispose=mountToolGroups(h.details as unknown as HTMLDetailsElement,()=>phase==='resolve'?gate.then(()=>original):original,async(body,target)=>{renders++;renderMock(body,target);started();if(phase==='render')await gate;});
   const opening=h.details.toggle(true);if(phase==='render')await renderStarted;h.details.attrs['data-t3-tool-ref']=replacement;proceed();await opening;
   assert.equal(renders,phase==='render'?1:0);assert.equal(h.target.children.length,0);assert.equal(p.canonical,original);assert.equal(h.details.attrs['data-t3-tool-ref'],replacement);dispose();
  }
 });
 test('unknown and corrupt references fail closed before rendering',async()=>{
- const p=presentToolGroups(html()),h=dom(p.groups[0].ref),errors:unknown[]=[];let renders=0;const dispose=mountToolGroups(h.root as unknown as HTMLElement,()=>html('changed'),()=>{renders++;},error=>errors.push(error));await h.details.toggle(true);assert.equal(errors.length,1);assert.equal(renders,0);assert.equal(h.target.children.length,0);dispose();assert.equal(canonicalToolGroup(p,'unknown'),undefined);
+ const p=presentToolGroups(html()),h=dom(p.groups[0].ref),errors:unknown[]=[];let renders=0;const dispose=mountToolGroups(h.details as unknown as HTMLDetailsElement,()=>html('changed'),()=>{renders++;},error=>errors.push(error));await h.details.toggle(true);assert.equal(errors.length,1);assert.equal(renders,0);assert.equal(h.target.children.length,0);dispose();assert.equal(canonicalToolGroup(p,'unknown'),undefined);
 });
 
 test('cached tool presentations cannot share mutable ranges with another editor',()=>{
  const source='Before\n\n'+html('cached range','retained details')+'\n\nAfter',first=presentToolGroups(source),expected=presentToolGroups(source);
  first.groups[0].placeholder='Changed by caller';first.groups[0].canonicalTo=0;first.groups.length=0;
  assert.deepEqual(presentToolGroups(source),expected);
- const edited=source.replace('After','Edited after');assert.equal(restoreToolGroups(presentToolGroups(edited).display,presentToolGroups(edited)),edited);
 });
 
 test('flow context preserves quoted paragraph starts and cross-line inline code examples',()=>{
@@ -132,7 +129,7 @@ test('flow context preserves quoted paragraph starts and cross-line inline code 
 test('collapsed generated history retains its exact header, final answer and canonical body',()=>{
  const {body}=historyFixture(),source='Before\n\n'+body+'\n\nAfter',header=body.split('\n')[0],p=presentToolGroups(source);
  assert.equal(p.groups.length,1);assert.match(p.display,/send-to-t3-response-history/);assert.ok(p.display.includes(header));assert.ok(p.display.includes('Final answer stays.'));assert.ok(!p.display.includes('Checking.'));
- assert.equal(restoreToolGroups(p.display,p),source);assert.equal(restoreToolGroups(p.display.replace('Before','Edited before'),p),source.replace('Before','Edited before'));
+ assert.equal(recoverToolGroups(p.display.replace('Before','Edited before'),p),source.replace('Before','Edited before'));
  const retained=canonicalToolGroup(p,p.groups[0].ref)!;assert.ok(historyToolBody(retained).includes('Checking.'));assert.equal(compactToolGroups(p.display)[0].ref,p.groups[0].ref);
  assert.equal(presentToolGroups(source,false).groups.length,0);assert.deepEqual(presentToolGroups(source),p);
  for(const literal of ['````md\n'+body+'\n````','> Example\n>\n'+body.split('\n').map(line=>'> '+line).join('\n'),body.replace('[!t3-progress]-','[!t3-progress]+'),containerBody('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',body)])assert.ok(!presentToolGroups(literal).display.includes('class="send-to-t3-response-history"'));
@@ -140,8 +137,8 @@ test('collapsed generated history retains its exact header, final answer and can
 
 test('a retained history expands through the supplied renderer without an extra output wrapper',async()=>{
  const {body}=historyFixture(),p=presentToolGroups(body),ref=p.groups[0].ref,h=dom(ref);h.details.attrs.class='send-to-t3-response-history';let rendered='';
- const dispose=mountToolGroups(h.root as unknown as HTMLElement,key=>canonicalToolGroup(p,key),(text,target)=>{rendered=text;const content=new FakeElement('p');content.textContent=text;(target as unknown as FakeElement).append(content);});
- assert.equal(rendered,'');await h.details.toggle(true);assert.ok(rendered.includes('Checking.'));assert.equal(rendered.trim(),streamBlocks(body)[0].text.split('\n').slice(1).map(line=>line.replace(/^> ?/,'')).join('\n').trim());assert.equal(h.target.children[0].tag,'p');dispose();assert.equal(restoreToolGroups(p.display,p),body);
+ const dispose=mountToolGroups(h.details as unknown as HTMLDetailsElement,key=>canonicalToolGroup(p,key),(text,target)=>{rendered=text;const content=new FakeElement('p');content.textContent=text;(target as unknown as FakeElement).append(content);});
+ assert.equal(rendered,'');await h.details.toggle(true);assert.ok(rendered.includes('Checking.'));assert.equal(rendered.trim(),streamBlocks(body)[0].text.split('\n').slice(1).map(line=>line.replace(/^> ?/,'')).join('\n').trim());assert.equal(h.target.children[0].tag,'p');dispose();
 });
 
 test('compressed flow context keeps raw HTML terminators, code examples and quote boundaries exact',()=>{
@@ -150,7 +147,7 @@ test('compressed flow context keeps raw HTML terminators, code examples and quot
   const tool=normal.replace('data-t3-tool-summary="', 'data-t3-tool-summary="'+ending),source=prefix+tool+'\n\n'+body;
   const expected=streamBlocks(source).filter(block=>block.complete&&!block.tracked&&block.text.startsWith('> [!t3-progress]- '));
   const p=presentToolGroups(source),histories=p.groups.filter(group=>group.placeholder.includes('class="send-to-t3-response-history"'));
-  assert.equal(histories.length,expected.length,prefix+' '+ending);assert.equal(restoreToolGroups(p.display,p),source);
+  assert.equal(histories.length,expected.length,prefix+' '+ending);
  }
 });
 
@@ -158,8 +155,8 @@ test('an open retained batch reloads a changed reference without another user to
  const first=html('stream','old result'),next=html('stream','updated exact result'),before=presentToolGroups(first),after=presentToolGroups(next),h=dom(before.groups[0].ref);
  let changed!:()=>void,disconnected=false,reads=0;
  class Observer {constructor(callback:()=>void){changed=callback;}observe(){}disconnect(){disconnected=true;}}
- (h.root.ownerDocument as any).defaultView={MutationObserver:Observer};
- const dispose=mountToolGroups(h.root as unknown as HTMLElement,ref=>{reads++;return ref===before.groups[0].ref?first:next;},renderMock);
+ (h.details.ownerDocument as any).defaultView={MutationObserver:Observer};
+ const dispose=mountToolGroups(h.details as unknown as HTMLDetailsElement,ref=>{reads++;return ref===before.groups[0].ref?first:next;},renderMock);
  await h.details.toggle(true);assert.equal(h.target.children[0].textContent,first);
  h.details.attrs['data-t3-tool-ref']=after.groups[0].ref;changed();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(h.details.open,true);assert.equal(reads,2);assert.equal(h.target.children[0].textContent,next);

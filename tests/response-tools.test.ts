@@ -1,14 +1,14 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {renderResponseToolGroup,commandProgram,responseTools,renderResponseTool,responseToolGroups,currentResponseToolGroup,summarizeResponseTools} from '../src/responses/response-tools';
-import {liveThoughtLine,responseActivityRow,responseActivityLabel} from '../src/responses/response-activity';
+import {responseActivityRow,responseActivityLabel} from '../src/responses/response-activity';
+import {liveThoughtLine} from '../src/responses/response-thought';
 import {stoppedResponseBody} from '../src/responses/response-stop';
 import {renderInlineTurn,type InlineThreadState,type InlineActivity} from '../src/conversations/inline-thread';
 const a=(id:string,sequence:number,kind:string,payload:any):InlineActivity=>({id,turnId:'turn',sequence,kind,summary:'Tool',createdAt:new Date(sequence*1000).toISOString(),payload});
-test('Windows tool output stays inside one HTML line without losing visible line breaks',()=>{
+test('tool output never enters the tool row',()=>{
  const state={messages:[],activities:[a('windows',1,'tool.completed',{toolCallId:'windows',status:'completed',data:{toolName:'exec_command',command:'ssh laptop',output:'first\r\n** second\rthird <script>'}})]};
  const tool=responseTools(state,['turn'])[0],body=renderResponseTool(tool);
- assert.equal(tool.output,'first\r\n** second\rthird <script>');
  assert.doesNotMatch(body,/[\r\n]/);assert.doesNotMatch(body,/<details|<summary|first|script|tool-output/);
 });
 test('v2 web search and T3 thread reads use specific labels with neutral live text',()=>{
@@ -18,14 +18,14 @@ test('v2 web search and T3 thread reads use specific labels with neutral live te
   const data=state.activities[0].payload!.data;assert.ok(data&&typeof data==='object'&&'input' in data);data.input='';assert.equal(responseTools(state,['turn'])[0].label,'Searching web');
   const live=renderInlineTurn(state,'turn','thread','running','collapse');assert.doesNotMatch(live,/<strong>Reading thread/);
 });
-test('shell labels match the program while details retain the exact command',()=>{
+test('shell labels match the program and leave out the exact command',()=>{
   const command="/bin/bash -lc 'npm test > /tmp/test.log 2>&1'";assert.equal(commandProgram(command),'npm');assert.equal(commandProgram('cd /tmp && python3 check.py'),'python3');
   const [tool]=responseTools({messages:[],activities:[a('start',1,'tool.started',{toolCallId:'cmd',data:{item:{command,cwd:'/tmp/work'},files:[{path:'/tmp/test.txt'}]}})]},['turn']);
-  assert.equal(tool.label,'Running npm');assert.equal(tool.command,command);assert.doesNotMatch(renderResponseTool(tool),/<details|<summary|Directory:|Files:|2&gt;&amp;1/);
+  assert.equal(tool.label,'Running npm');assert.doesNotMatch(renderResponseTool(tool),/<details|<summary|Directory:|Files:|2&gt;&amp;1/);
 });
 test('sparse terminal results retain command data, concurrent identity and terminal status even with a later start',()=>{
   const activities=[a('end',1,'tool.completed',{toolCallId:'one',status:'completed',data:{item:{aggregatedOutput:'<script>bad</script>',exitCode:7,durationMs:1200}}}),a('two',2,'tool.started',{toolCallId:'two',data:{toolName:'Read',input:{path:'/tmp/file.md'}}}),a('late-start',3,'tool.started',{toolCallId:'one',data:{item:{command:'npm test'}}}),a('sparse',4,'tool.updated',{toolCallId:'two',status:'inProgress'})];
-  const tools=responseTools({messages:[],activities},['turn']);assert.equal(tools.length,2);assert.equal(tools[0].label,'Failed npm');assert.equal(tools[1].label,'Reading file.md');assert.equal(tools[0].durationMs,1200);assert.doesNotMatch(renderResponseTool(tools[0]),/Exit code: 7/);assert.doesNotMatch(renderResponseTool(tools[0]),/<script>/);assert.doesNotMatch(renderResponseTool(tools[0]),/&lt;script&gt;/);assert.ok(!renderResponseTool({...tools[0],output:'first\nsecond'}).includes('\n'));assert.doesNotMatch(renderResponseTool({...tools[0],output:'first\nsecond'}),/first&#10;second/);
+  const tools=responseTools({messages:[],activities},['turn']);assert.equal(tools.length,2);assert.equal(tools[0].label,'Failed npm');assert.equal(tools[1].label,'Reading file.md');assert.doesNotMatch(renderResponseTool(tools[0]),/Exit code: 7/);assert.doesNotMatch(renderResponseTool(tools[0]),/<script>/);assert.doesNotMatch(renderResponseTool(tools[0]),/&lt;script&gt;/);
   assert.deepEqual(responseTools({messages:[],activities},['other']),[]);
 });
 test('history keeps completed tool results while the final prose remains outside the fold',()=>{

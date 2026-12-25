@@ -64,8 +64,8 @@ test('large notes retain their history index between repeated layout refreshes',
  assert.ok(note.length>2_000_000);
  const first=streamBlock(note,key)!;assert.ok(first.complete);assert.ok(!first.tracked);
  const before=streamBlockCacheStatus();
- for(let i=0;i<30;i++)assert.deepEqual(streamBlock(note,key),first);
- const after=streamBlockCacheStatus();assert.equal(after.sourceParses,before.sourceParses);assert.equal(after.hits-before.hits,30);assert.ok(after.characters<=after.maxCharacters);
+ for(let i=0;i<30;i++)assert.equal(streamBlock(note,key),first);
+ assert.deepEqual(streamBlockCacheStatus(),before);
  assert.equal(streamBlock(note.replace(':complete',':active'),key),undefined);
 });
 
