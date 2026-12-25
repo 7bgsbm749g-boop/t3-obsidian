@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
-const bundle=build({entryPoints:['src/projects/codebase-native.ts'],bundle:true,write:false,platform:'browser',format:'cjs',external:['obsidian']});
+const bundle=build({entryPoints:['src/projects/codebase-native.ts'],bundle:true,write:false,platform:'browser',format:'cjs'});
 const scope={environmentId:'env',projectId:'project',root:'/outside',title:'Project'};
 async function fixture(modern=false){
  class Base{}class Element{children:Element[]=[];textContent='';createEl(_tag:string,options:any={}){const e=new Element();e.textContent=options.text??'';this.children.push(e);return e;}setText(text:string){this.textContent=text;}createDiv(options:any={}){return Reflect.apply(this.createEl,this,['div',options]);}createSpan(options:any={}){return Reflect.apply(this.createEl,this,['span',options]);}}

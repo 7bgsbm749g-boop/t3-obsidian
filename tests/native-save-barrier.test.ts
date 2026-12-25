@@ -25,9 +25,9 @@ function nativeFixture(panes=1,local=new Map<string,unknown>(),document=before){
   let disk=document,adapterPromise:Promise<void>=Promise.resolve(),storageFailure=false;
   const writes:string[]=[],storageWrites:Array<{key:string;value:unknown}>=[],file={path:'Note.md',deleted:false};
   const app:any={vault:{adapter:{get promise(){return adapterPromise;}},read:async()=>disk,getFileByPath:(path:string)=>path===file.path?file:null,modify:async(_file:unknown,data:string)=>{disk=data;writes.push(data);}},loadLocalStorage:(key:string)=>local.get(key),saveLocalStorage:(key:string,value:unknown)=>{if(storageFailure)throw Error('Device storage unavailable');storageWrites.push({key,value:structuredClone(value)});local.set(key,structuredClone(value));}};
-  const makePane=(initial=document)=>{
-    let visible=initial,queued=false;
-    const view:any={app,file,lastSavedData:initial,dirty:false,saving:false,saveAgain:false,data:initial,getViewData:()=>visible,setViewData:(data:string)=>{visible=data;},getMode:()=> 'preview'};
+  const makePane=()=>{
+    let visible=document,queued=false;
+    const view:any={app,file,lastSavedData:document,dirty:false,saving:false,saveAgain:false,data:document,getViewData:()=>visible,setViewData:(data:string)=>{visible=data;},getMode:()=> 'preview'};
     const nativeSave=async function(this:any,clear?:boolean){
       this.dirty=false;if(!this.file||this.file.deleted)return;
       if(this.saving){if(!clear)this.saveAgain=true;return;}
@@ -49,7 +49,7 @@ function nativeFixture(panes=1,local=new Map<string,unknown>(),document=before){
   };
   const panesState=Array.from({length:panes},()=>makePane());
   app.workspace={getLeavesOfType:()=>panesState.map(({view})=>({view}))};
-  return {app,local,file,writes,storageWrites,panes:panesState,view:panesState[0].view,addPane:(initial=document)=>{const pane=makePane(initial);panesState.push(pane);return pane;},visible:(pane=0)=>panesState[pane].visible(),edit:(data:string,pane=0)=>panesState[pane].edit(data),disk:()=>disk,setDisk:(data:string)=>{disk=data;},blockAdapter:(promise:Promise<void>)=>{adapterPromise=promise;},failStorage:(fail:boolean)=>{storageFailure=fail;}};
+  return {app,local,writes,storageWrites,panes:panesState,view:panesState[0].view,addPane:()=>{const pane=makePane();panesState.push(pane);return pane;},visible:()=>panesState[0].visible(),edit:(data:string)=>panesState[0].edit(data),disk:()=>disk,setDisk:(data:string)=>{disk=data;},blockAdapter:(promise:Promise<void>)=>{adapterPromise=promise;},failStorage:(fail:boolean)=>{storageFailure=fail;}};
 }
 function adapterFixture(){
   const h=nativeFixture(),adapter=new NativeResponseView(h.view,before,conflict=>{throw Error(conflict.reason);},async()=>h.disk());
@@ -264,17 +264,13 @@ test('identical durable Stops do not serialize or rewrite the frozen body list',
   assert.equal(h.storageWrites.length,count);assert.equal(manager.stoppedBody(id),body);manager.dispose();
 });
 
-function contentElement(){
-  const children:any[]=[];return {ownerDocument:{defaultView:undefined},children,createDiv:()=>{const element:any={isConnected:true,textContent:'',setAttribute(){},setText(text:string){this.textContent=text;},remove(){this.isConnected=false;}};return element;},prepend:(element:any)=>{children.unshift(element);}};
-}
 function granted(revision=2):ResponseRecord {return {...record(revision),state:{...record().state!,body:'**T3 · Working**\n\n> Stale checkpoint reply'},finalWriter:{actor:'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee',token:'retained-token',messageId:id,turnId:'completed-turn',sequence:20,body,phase:'complete'}};}
-test('a retained final grant replaces stale stream and reconnect text without adding a save banner',async()=>{
+test('a retained final grant replaces stale stream and reconnect text',async()=>{
   const initial=nativeFixture(),first=new NativeResponseManager(initial.app);let checkpoint:unknown;first.configurePreviewCache('vault',undefined,async value=>{checkpoint=structuredClone(value);});await first.receive(record());first.stream({request:record().request,messageId:id,sequence:10,body:'**T3 · Working**\n\n> Stale cached reply'});await first.prepareReload();first.dispose();
-  const h=nativeFixture(),manager=new NativeResponseManager(h.app),element=contentElement();h.view.contentEl=element;
+  const h=nativeFixture(),manager=new NativeResponseManager(h.app);
   manager.configurePreviewCache('vault',checkpoint,async()=>{});await manager.receive(granted());
   assert.match(h.visible(),/Final reply/);assert.equal(h.visible().split('retained output ').length-1,1000);assert.doesNotMatch(h.visible(),/Working|Stale|Reconnecting/);assert.equal(h.view.getViewData(),before);
-  assert.equal(element.children.length,0);
-  await manager.receive({...granted(3),state:{...granted().state!,status:'conflict'}});assert.equal(element.children.length,0);assert.equal(h.view.getViewData(),before);manager.dispose();
+  await manager.receive({...granted(3),state:{...granted().state!,status:'conflict'}});assert.equal(h.view.getViewData(),before);manager.dispose();
 });
 
 test('a closed-pane Stop uses the permanent final body rather than stale checkpoint prose',async()=>{

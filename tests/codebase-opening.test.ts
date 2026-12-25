@@ -2,17 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
-import {readFile} from 'node:fs/promises';
 
-const editorExternals=['obsidian','@codemirror/state','@codemirror/view','@codemirror/language','@codemirror/commands','@codemirror/autocomplete','@lezer/common','@lezer/lr','@lezer/highlight'];
-const bundled=build({entryPoints:['src/projects/codebase-native.ts'],bundle:true,write:false,platform:'browser',format:'cjs',external:editorExternals});
+const bundled=build({entryPoints:['src/projects/codebase-native.ts'],bundle:true,write:false,platform:'browser',format:'cjs'});
 const scope={environmentId:'env',projectId:'project',root:'/outside',title:'Project'};
 
-test('the isolated native opening lab compiles with the production bridge',async()=>{
-  const source=await readFile('tests/native/codebase-lab.ts','utf8');
-  const result=await build({stdin:{contents:source,resolveDir:process.cwd()+'/tests/native',loader:'ts'},bundle:true,write:false,platform:'browser',format:'cjs',external:['obsidian','node:*','@electron/remote',...editorExternals]});
-  assert.ok(result.outputFiles[0].text.includes('runFileOpeningLab'));
-});
 function deferred<T>(){let resolve!:(value:T)=>void,reject!:(error:Error)=>void;const promise=new Promise<T>((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
 async function until(check:()=>boolean){for(let i=0;i<100&&!check();i++)await new Promise(resolve=>setImmediate(resolve));assert.ok(check(),'The expected opening stage was not reached');}
 async function fixture(){

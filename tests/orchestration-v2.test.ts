@@ -1,4 +1,3 @@
-import {readMetadataSnapshot} from '../src/connection/wire-readers';
 import {expectSnapshot,expectRecord} from './wire-fixture';
 import {readThreadSnapshot} from '../src/connection/wire-types';
 import {test} from 'node:test';
