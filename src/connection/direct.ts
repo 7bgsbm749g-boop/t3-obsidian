@@ -13,7 +13,7 @@ import type {InlineStartRequest} from '../conversations/inline-thread';
 import {existingThreadTurn,responseOwnsActiveTurn} from '../conversations/thread-target';
 import {readNewThreadDefaults,type NewThreadDefaults} from '../conversations/model-defaults';
 import {T3HttpError} from '../conversations/thread-access-cache';
-import {t3Api,abortableRead,requestAborted,type AbortableT3Api,type T3RequestOptions} from './t3-api';
+import {t3Api,abortableRead,requestAborted,withDeadline,type AbortableT3Api,type T3RequestOptions} from './t3-api';
 import {T3_PROTOCOL_VERSION,T3_PROTOCOL_HEADER} from './orchestration-v2';
 import type {ThreadAccess} from '../conversations/thread-stream';
 import type {SocketFactory,T3UnaryRpcOwner} from './t3-rpc';
@@ -22,6 +22,8 @@ import {ensureNoProject} from '../projects/no-project';
 import {AUTO_THREAD_TITLE,promptThreadTitle} from '../conversations/thread-title';
 import {ThreadCatalogCache} from './thread-catalog';
 import {isNoteFileAttachment} from './note-attachment';
+/** The list can be large and the connection slow, but a stalled read must end. */
+const FULL_LIST_MS=120_000;
 export interface RemoteEnvironmentDescriptor extends Record<string,unknown>{environmentId:string;label:string;orchestrationProtocolVersion:2}
 export interface PairedConnection {id:string;name:string;url:string;environmentId:string;managed?:boolean;routeKind?:'local'|'https'|'ssh'}
 export interface PairedSession {token:string;expiresAt:number;environmentId:string;url:string;dpopKeyId?:string;accountId?:string;permissions?:string[]}
@@ -91,7 +93,9 @@ export async function environmentApi(c:Connection,s:PairedSession|undefined,fetc
  const d=await descriptor(url,fetcher,signal);if(d.environmentId!==c.environmentId)throw Error('The address now points to a different T3 environment. Nothing was sent; add it as a new connection.');
  const key=s.dpopKeyId?await proofKey(s.dpopKeyId,false):undefined;
  const recentThreads=supportsRecentThreads(d);
- const api=t3Api(async(path:string,payload?:unknown,options?:T3RequestOptions)=>{requestAborted(options?.signal);if(!path.startsWith('/api/')||path.includes('..')||path.includes('\\'))throw Error('Invalid T3 API path.');const target=url+path;const method=payload===undefined?'GET':'POST';return jsonHttp(target,{method,signal:options?.signal,headers:{Authorization:(key?'DPoP ':'Bearer ')+s.token,'Content-Type':'application/json',[T3_PROTOCOL_HEADER]:String(T3_PROTOCOL_VERSION),...(key?{DPoP:await proof(key,method,target,s.token)}:{})},...(payload===undefined?{}:{body:JSON.stringify(payload)})},fetcher,options?.compactImport===true);},url,makeSocket,s.expiresAt-5000,unary,recentThreads);
+ const api=t3Api(async(path:string,payload?:unknown,options?:T3RequestOptions)=>{requestAborted(options?.signal);if(!path.startsWith('/api/')||path.includes('..')||path.includes('\\'))throw Error('Invalid T3 API path.');const target=url+path;const method=payload===undefined?'GET':'POST';const request=async(signal?:AbortSignal)=>jsonHttp(target,{method,signal,headers:{Authorization:(key?'DPoP ':'Bearer ')+s.token,'Content-Type':'application/json',[T3_PROTOCOL_HEADER]:String(T3_PROTOCOL_VERSION),...(key?{DPoP:await proof(key,method,target,s.token)}:{})},...(payload===undefined?{}:{body:JSON.stringify(payload)})},fetcher,options?.compactImport===true);
+  return path===FULL_THREAD_LIST&&method==='GET'?withDeadline(FULL_LIST_MS,()=>Error('T3 did not send its thread list in time.'),request,options?.signal):request(options?.signal);
+ },url,makeSocket,s.expiresAt-5000,unary,recentThreads);
  const transport=fetcher??browserFetch;let catalog=threadCatalogs.get(transport);if(!catalog){catalog=new ThreadCatalogCache();threadCatalogs.set(transport,catalog);}
  const identity=JSON.stringify([url,c.environmentId,s.token,s.expiresAt,s.dpopKeyId,s.accountId,s.permissions]),cache=catalog;
  const routed:import('./t3-rpc').T3Api=async(path,payload,options)=>{

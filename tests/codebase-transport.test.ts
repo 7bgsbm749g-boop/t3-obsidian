@@ -114,6 +114,16 @@ test('a worktree of a thread that ran unseen is found after a pause and by an ex
   h.finish();h.advance(76_000);assert.deepEqual(await Promise.all([has(),has()]),[false,false],'A pause reads the full list again');assert.equal(full(),3);
  }finally{h.io.dispose!();}
 });
+test('an explicit refresh removes the worktree of a thread that was archived a moment ago',async()=>{
+ const h=settledFixture(),project={environmentId:'env',projectId:'project',root:'/project',title:'Project'},has=async(refresh?:boolean)=>(await h.io.workspaces!(project,refresh)).some(value=>value.threadId==='child');
+ h.duration(()=>400);
+ try{
+  h.recent.threads.push(h.child);assert.equal(await has(),true);
+  h.recent.threads.pop();h.advance(5_000);assert.equal(await has(true),false);
+  h.advance(1_000);assert.equal(await has(),false,'The short list from before the refresh does not bring it back');
+  h.advance(15_000);assert.equal(await has(),false);assert.equal(h.paths.filter(path=>path===FULL_THREAD_LIST).length,2);
+ }finally{h.io.dispose!();}
+});
 for(const [name,tick] of [['an open',15_000],['a throttled background',60_000]] as const)test(`${name} Codebase view reads the full list only when it is five minutes old`,async()=>{
  const h=settledFixture(),project={environmentId:'env',projectId:'project',root:'/project',title:'Project'};let reads=0;
  h.duration(path=>path===FULL_THREAD_LIST?6_000:400+reads++%3*250);

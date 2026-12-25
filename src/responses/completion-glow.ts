@@ -123,8 +123,8 @@ export class CompletionGlow {
     const wanted=new Set([...turn,...missing.filter(id=>age(id)>=UNLISTED_READ_INTERVAL_MS)]);
     let read:Record<string,unknown>[]=[],confirmed:ReadonlySet<string>=new Set();
     try{
-      read=await readThreadRows(access,[...wanted]);confirmed=wanted;
-      entry.checked=new Map(missing.map(id=>[id,wanted.has(id)?now:entry.checked.get(id)!]));
+      const answered=new Set(wanted);read=await readThreadRows(access,[...wanted],undefined,id=>answered.delete(id));confirmed=answered;
+      entry.checked=new Map(missing.map(id=>[id,answered.has(id)?now:entry.checked.get(id)??-Infinity]));
     }catch{/* The recent rows are still current. The next read tries these again. */}
     return [...missing.flatMap(id=>{const state=confirmed.has(id)?undefined:entry.threads.get(id);return state?[{...state}]:[];}),...read];
   }

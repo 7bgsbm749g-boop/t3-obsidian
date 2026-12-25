@@ -39,14 +39,14 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
   const reads={
     /** Projects and recent threads. Also the whole list on an older server. */
     recent:sharedRead(15_000,16,now,environmentId=>measured('catalog',async()=>{
-      const borrowed=await active(access.get(environmentId)),value:unknown=await active(borrowed.api(RECENT_THREAD_LIST));
-      if(!isRecord(value))throw Error('T3 returned an invalid project catalog.');return value;
+      const borrowed=await active(access.get(environmentId)),at=now(),shell:unknown=await active(borrowed.api(RECENT_THREAD_LIST));
+      if(!isRecord(shell))throw Error('T3 returned an invalid project catalog.');return {shell,at};
     })),
     /** Worktrees of every thread, including those that a recent list leaves out. */
     worktrees:sharedRead(300_000,16,now,environmentId=>measured('worktrees',async()=>{
-      const borrowed=await active(access.get(environmentId)),value:unknown=await active(borrowed.api(FULL_THREAD_LIST));
+      const borrowed=await active(access.get(environmentId)),at=now(),value:unknown=await active(borrowed.api(FULL_THREAD_LIST));
       if(!isRecord(value))throw Error('T3 returned an invalid project catalog.');
-      return new Map(records(value.threads).flatMap(thread=>{const found=worktree(thread);return found?[[found.id,found] as const]:[];}));
+      return {threads:new Map(records(value.threads).flatMap(thread=>{const found=worktree(thread);return found?[[found.id,found] as const]:[];})),at};
     })),
     exact:sharedRead(15_000,64,now,key=>measured('thread',async()=>{
       const [environmentId,threadId]=parseJson(key) as [string,string];
@@ -55,19 +55,21 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
   };
   /** Every project and thread workspace. */
   async function catalog(environmentId:string,refresh=false){
-    const shell=await reads.recent.get(environmentId);if(!omitsThreads(shell))return shell;
-    // Regular reads see each thread while it runs. After a pause, a thread can
+    const {shell,at}=await reads.recent.get(environmentId);if(!omitsThreads(shell))return shell;
+    // Regular reads see each subagent while it runs. After a pause, one can
     // have started and stopped unseen, so only a new full list is complete.
     // A view reads every 30 seconds, or every minute in a background window.
     const paused=now()-(lastCatalog.get(environmentId)??-Infinity)>75_000;
-    const threads=await reads.worktrees.get(environmentId,refresh||paused?15_000:undefined);
-    for(const thread of records(shell.threads)){const found=worktree(thread);if(found)threads.set(found.id,found);else threads.delete(thread.id);}
+    // The projects of one requested refresh share a new full list.
+    const {threads,at:listed}=await reads.worktrees.get(environmentId,refresh?2_000:paused?15_000:undefined);
+    // Rows of an earlier read can hold a thread that was archived since then.
+    if(at>=listed)for(const thread of records(shell.threads)){const found=worktree(thread);if(found)threads.set(found.id,found);else threads.delete(thread.id);}
     lastCatalog.set(environmentId,now());
     return {...shell,threads:[...threads.values()]};
   }
   /** The project and thread of one scope. */
   async function located(scope:CodebaseScope,fresh:boolean){
-    const shell=await reads.recent.get(scope.environmentId,undefined,fresh);
+    const {shell}=await reads.recent.get(scope.environmentId,undefined,fresh);
     if(!scope.threadId||!omitsThreads(shell)||records(shell.threads).some(thread=>thread.id===scope.threadId))return shell;
     return {...shell,threads:await reads.exact.get(JSON.stringify([scope.environmentId,scope.threadId]),undefined,fresh)};
   }
@@ -87,7 +89,7 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
     // One attempt only. A lost reply is reconciled by the fresh project catalog.
     let failure:unknown;
     try{await active(borrowed.api('/api/orchestration/dispatch',command));}catch(error){failure=error;}
-    const shell=await reads.recent.get(scope.environmentId,undefined,true),project=records(shell.projects).find(p=>p.id===scope.projectId);
+    const {shell}=await reads.recent.get(scope.environmentId,undefined,true),project=records(shell.projects).find(p=>p.id===scope.projectId);
     const confirmed='title' in change?project?.workspaceRoot===scope.root&&project?.title===change.title:!project;
     if(!confirmed)throw failure===undefined?Error('The project change could not be confirmed. Refresh before trying again.'):toError(failure);
   }

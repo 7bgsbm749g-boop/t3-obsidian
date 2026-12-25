@@ -1,6 +1,7 @@
 import {readListWithThread} from '../connection/thread-list';
 import {browserFetch} from '../connection/browser-fetch';
 import {toError} from '../shared/values';
+import {SharedRefresh} from '../shared/shared-refresh';
 import {nativeHost,type NativeSwitcher} from '../shared/native-host';
 import {isRecord,parseJson} from '../shared/values';
 import {watchWorkspaceDocuments} from '../ui/workspace-documents';
@@ -56,7 +57,7 @@ export class CodebaseBridge {
   private browseTimer?:ReturnType<typeof setTimeout>;
   private persistTimer?:ReturnType<typeof setTimeout>;
   private rendering=false;
-  private refreshing?:Promise<void>;
+  private refreshes=new SharedRefresh();
   private searches=new Map<string,Promise<void>>();
   private searchAt=new Map<string,number>();
   private viewBases=new WeakMap<MarkdownView,{path:string;text:string}>();
@@ -608,8 +609,9 @@ export class CodebaseBridge {
   async show(active=true){let leaf=this.app.workspace.getLeavesOfType(VIEW)[0];if(!leaf){leaf=this.app.workspace.getLeftLeaf(false)!;await leaf.setViewState({type:VIEW,active});}if(active)await this.app.workspace.revealLeaf(leaf);}
   attach(view:CodebaseView){this.views.add(view);}detach(view:CodebaseView){this.views.delete(view);}
   refresh(force=true):Promise<void>{
-    if(this.stopped)return Promise.resolve();if(this.refreshing)return this.refreshing;
-    const work=(async()=>{
+    if(this.stopped)return Promise.resolve();
+    return this.refreshes.run(force,async()=>{
+      if(this.stopped)return;
       await Promise.all([...this.views].filter(view=>force||view.visible()).map(view=>view.refresh(force)));
       const groups=new Map<RegisteredFile,MarkdownView[]>();
       for(const leaf of this.editorLeaves()){const view=leaf.view as MarkdownView,item=view.file?this.files.get(view.file.path):undefined;if(item){const views=groups.get(item)??[];views.push(view);groups.set(item,views);}}
@@ -621,7 +623,7 @@ export class CodebaseBridge {
           item.document.base=text;item.text=text;this.synchronizePeers(item,base,text);
         }catch{/* Keep both the native editors and cached tree when offline. */}
       }));
-    })();this.refreshing=work;void work.finally(()=>{if(this.refreshing===work)this.refreshing=undefined;}).catch(()=>{});return work;
+    });
   }
   dispose(){this.stopped=true;for(const progress of this.openingFiles.values())progress.notice.hide();this.openingFiles.clear();this.languageViews.dispose();for(const observer of this.chrome.values())observer.disconnect();this.chrome.clear();clearTimeout(this.browseTimer);if(this.persistTimer){clearTimeout(this.persistTimer);void this.persist().catch(()=>{});}this.browse.flush();this.browse.dispose();void this.io.dispose?.();this.app.workspace.iterateAllLeaves?.(leaf=>{const view=leaf.view as MarkdownView,item=view.file?this.files.get(view.file.path):undefined;if(item){const text=this.viewText(view);if(text!==undefined&&text!==item.document.base&&text!==this.viewBase(view,item)?.text)this.retain(item.file.path,text);leaf.detach();}});for(const undo of this.undo.reverse())undo();}
 }

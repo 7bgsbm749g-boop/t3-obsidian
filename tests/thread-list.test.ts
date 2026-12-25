@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {T3RpcError} from '../src/connection/t3-rpc';
 import {FULL_THREAD_LIST,RECENT_THREAD_LIST,readListWithThread,readThreadRows,supportsRecentThreads} from '../src/connection/thread-list';
 
 const older={counts:[{projectId:'project',count:2}]};
@@ -26,6 +27,32 @@ test('exact rows need one read for a whole family, omit unknown threads and retu
  await assert.rejects(readThreadRows(h.access,['unreachable']),/offline/);assert.equal(h.leases(),0);assert.deepEqual(h.paths,[]);
 });
 
+test('a thread that T3 cannot read does not end the read of the others',async()=>{
+ const refused:string[]=[],h=fixture({},{root:[{id:'root'},{id:'child'}],other:[{id:'other'}]}),rpc=await h.access.api.acquireUnaryRpc();
+ let failure:Error=new T3RpcError('OrchestrationV2GetShellSnapshotError');
+ h.access.api.acquireUnaryRpc=async()=>({...rpc,close(){},call:async(tag:string,payload:any)=>{if(['child','broken'].includes(payload.threadId))throw failure;return rpc.call(tag,payload);}});
+ const read=(report?:(id:string)=>void)=>readThreadRows(h.access,['child','broken','root','other'],undefined,report);
+ assert.deepEqual((await read(id=>refused.push(id))).map(row=>row.id).sort(),['child','other','root']);assert.deepEqual(refused,['broken'],'A family read can still give a refused thread');
+ await assert.rejects(read(),T3RpcError);
+ failure=Error('The connection closed');await assert.rejects(read(id=>refused.push(id)),/connection closed/);assert.deepEqual(refused,['broken']);
+});
+test('an exact read that gets no answer ends after a time limit and returns the connection',async context=>{
+ context.mock.timers.enable({apis:['setTimeout']});const settle=async()=>{for(let n=0;n<20;n++)await Promise.resolve();};
+ for(const silent of ['open','call']){
+  let closed=0,failure:Error|undefined;const api=Object.assign(async()=>({}),{acquireUnaryRpc:()=>silent==='open'?new Promise<never>(()=>{}):Promise.resolve({closed:false,close(){closed++;},call:()=>new Promise<never>(()=>{})})});
+  const work=readThreadRows({api,origin:'https://synthetic'},['thread']).catch((error:Error)=>{failure=error;});
+  await settle();context.mock.timers.tick(14_999);await settle();assert.equal(failure,undefined);
+  context.mock.timers.tick(1);await work;assert.match(failure!.message,/took too long/);assert.equal(closed,silent==='call'?1:0);
+ }
+});
+test('exact rows have the same form as the rows of a list',async()=>{
+ const row={id:'thread',activeRunId:'run',status:'running',activityRunStatus:'running',latestRunId:'run',pendingRuntimeRequest:{kind:'user_input'},pendingBackgroundTasks:[{}]};
+ const exact=fixture({},{thread:[row]}),full=fixture({[FULL_THREAD_LIST]:{threads:[row]}}),many=Array.from({length:64},(_,index)=>'absent-'+index);
+ for(const rows of [await readThreadRows(exact.access,['thread']),await readThreadRows(full.access,['thread',...many])]){
+  const [found]=rows as any[];assert.equal(rows.length,1);
+  assert.deepEqual([found.session.status,found.latestTurn.turnId,found.hasPendingUserInput,found.backgroundLiveness],['running','run',true,true]);
+ }
+});
 test('many exact rows come from one full list',async()=>{
  const ids=Array.from({length:65},(_,index)=>'thread-'+index),h=fixture({[FULL_THREAD_LIST]:{threads:[...ids,'other'].map(id=>({id}))}});
  assert.deepEqual((await readThreadRows(h.access,ids)).map(row=>row.id),ids);assert.deepEqual(h.paths,[FULL_THREAD_LIST]);assert.deepEqual(h.asked,[]);

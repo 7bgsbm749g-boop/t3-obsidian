@@ -6,7 +6,8 @@ import {projectThreads,type ThreadChoice} from '../conversations/thread-target';
 export class ThreadCatalogCache {
  private entries=new Map<string,{until:number;refreshAt?:number;projects:Map<string,ThreadChoice[]>}>();
  private identities=new Map<string,object>();
- private refreshing=new Map<string,Promise<void>>();
+ /** Each resolves to whether the list was read. */
+ private refreshing=new Map<string,Promise<boolean>>();
  private listeners=new Map<string,Set<()=>void>>();
  constructor(private now=()=>Date.now()){}
  scope(identity:string){
@@ -43,14 +44,16 @@ export class ThreadCatalogCache {
  needsRefresh(identity:string){const entry=this.entries.get(identity);return !entry||entry.refreshAt===undefined||entry.refreshAt<=this.now()||entry.until<=this.now();}
  observe(identity:string,read:Promise<unknown>){
   if(this.refreshing.has(identity))return;
-  const work=read.then(()=>{},()=>{}).finally(()=>{if(this.refreshing.get(identity)===work)this.refreshing.delete(identity);});
+  const work=read.then(()=>true,()=>false).finally(()=>{if(this.refreshing.get(identity)===work)this.refreshing.delete(identity);});
   this.refreshing.set(identity,work);
  }
- prepare(identity:string,read:()=>Promise<unknown>):Promise<void>{
-  if(!this.needsRefresh(identity))return Promise.resolve();
-  const pending=this.refreshing.get(identity);if(pending)return pending;
-  const work=Promise.resolve().then(read).then(()=>{}).finally(()=>{if(this.refreshing.get(identity)===work)this.refreshing.delete(identity);});
-  this.refreshing.set(identity,work);return work;
+ async prepare(identity:string,read:()=>Promise<unknown>):Promise<void>{
+  // Another owner's read can fail for its own reason, so it does not count as an attempt.
+  while(this.needsRefresh(identity)){
+   const pending=this.refreshing.get(identity);if(pending){if(await pending)return;continue;}
+   const work=Promise.resolve().then(read).then(()=>true).finally(()=>{if(this.refreshing.get(identity)===work)this.refreshing.delete(identity);});
+   this.refreshing.set(identity,work);await work;return;
+  }
  }
  watch(identity:string,changed:()=>void){
   const listeners=this.listeners.get(identity)??new Set<()=>void>();listeners.add(changed);this.listeners.set(identity,listeners);

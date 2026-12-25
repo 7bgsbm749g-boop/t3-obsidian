@@ -1,6 +1,7 @@
 import {expectRecord} from './wire-fixture';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {T3RpcError} from '../src/connection/t3-rpc';
 import {RECENT_THREAD_LIST} from '../src/connection/thread-list';
 import {CompletionGlow,COMPLETION_READ_INTERVAL_MS,UNLISTED_READ_INTERVAL_MS,unreadCompletionFolders} from '../src/responses/completion-glow';
 import type {ExplorerResponse} from '../src/responses/explorer-responses';
@@ -184,6 +185,14 @@ test('a failed exact read keeps confirmed states, applies the recent rows and tr
   h.family(async()=>{throw Error('offline');});listed=[{...recent,lastVisitedAt:completed}];h.advance(UNLISTED_READ_INTERVAL_MS);await h.glow.refresh();
   assert.deepEqual(unread(h.glow),['App/Nested/Note.md'],'Offline is never a read receipt for the older thread');
   h.glow.dispose();
+});
+
+test('one thread that T3 cannot read keeps its marker while the others follow T3',async()=>{
+  const h=fixture(),ids=['broken','first','second'],server=new Map(ids.map(id=>[id,{...h.thread,id}]));let refuse=false;
+  h.read(async()=>({threads:[],olderSettled:{counts:[]}}));h.family(async id=>{if(refuse&&id==='broken')throw new T3RpcError('OrchestrationV2GetShellSnapshotError');return {threads:[structuredClone(server.get(id))]};});
+  h.glow.observe(ids.map(id=>response({id,notePath:id+'.md',completion:{...source,threadId:id}})));await h.glow.refresh();assert.equal(unread(h.glow).length,3);
+  for(const thread of server.values())thread.lastVisitedAt=completed;refuse=true;h.advance();await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),['broken.md']);refuse=false;h.advance();await h.glow.refresh();assert.deepEqual(unread(h.glow),[]);h.glow.dispose();
 });
 
 test('a thread that is archived after it left the recent list loses its marker',async()=>{
