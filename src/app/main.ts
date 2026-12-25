@@ -820,7 +820,7 @@ export default class SendToT3 extends Plugin {
     });
     this.registerEvent(this.app.workspace.on('file-open',()=>{this.prepareConnectionRenewal();this.inlineChat?.flushAvailable();}));
     this.registerEvent(this.app.workspace.on('layout-change',()=>this.inlineChat?.flushAvailable()));
-    this.app.workspace.onLayoutReady(()=>{if(!this.stopped&&this.app.workspace.containerEl)this.startPluginUpdates();});
+    this.app.workspace.onLayoutReady(()=>{if(!this.stopped)this.startPluginUpdates();});
     const changed=(file:TAbstractFile)=>{this.deviceInline?.changed(file.path);};
     this.registerEvent(this.app.vault.on('create',changed));this.registerEvent(this.app.vault.on('modify',changed));
     this.registerEvent(this.app.vault.on('delete',file=>{this.completionGlow?.relocate(file.path);this.deviceInline?.deleted(file.path);nativeResponses(this.app).deleted(file.path);this.folderIndicators?.refresh();}));
