@@ -14,21 +14,18 @@ test('workspace parents preserve POSIX, Windows drive and network roots',()=>{
 });
 
 test('saved defaults select the most recent machine, restore per-machine folders and survive connection aliases',()=>{
-  const machines=[{id:'local',local:true},{id:'laptop-new',environmentId:'laptop'},{id:'vps',environmentId:'vps'}];
+  const machines=[{id:'other'},{id:'laptop-new',environmentId:'laptop'},{id:'vps',environmentId:'vps'}];
   const locations=[{connectionId:'laptop-old',environmentId:'laptop',parentPath:'C:\\Projects',selectedAt:'2026-10-20T12:00:00Z'},{connectionId:'vps',environmentId:'vps',parentPath:'/work',selectedAt:'2026-10-20T11:00:00Z'}];
-  assert.deepEqual(projectCreationDefaults(locations,machines,'device'),{machineId:'laptop-new',parentPath:'C:\\Projects'});
-  assert.deepEqual(projectCreationDefaults(locations,machines,'device','vps'),{machineId:'vps',parentPath:'/work'});
-  assert.deepEqual(projectCreationDefaults(locations,[machines[0]],'device'),{machineId:'local',parentPath:'~'});
+  assert.deepEqual(projectCreationDefaults(locations,machines),{machineId:'laptop-new',parentPath:'C:\\Projects'});
+  assert.deepEqual(projectCreationDefaults(locations,machines,'vps'),{machineId:'vps',parentPath:'/work'});
+  assert.deepEqual(projectCreationDefaults(locations,[machines[0]]),{machineId:'other',parentPath:'~'});
   const next=rememberProjectCreationLocation(locations,{...locations[1],parentPath:'/new',selectedAt:'2026-10-20T13:00:00Z'});
-  assert.equal(next.length,2);assert.equal(projectCreationDefaults(next,machines,'device').parentPath,'/new');
+  assert.equal(next.length,2);assert.equal(projectCreationDefaults(next,machines).parentPath,'/new');
 });
 
-test('local defaults cannot follow This computer to a different desktop; known environments can become remote',()=>{
+test('a saved location without a connection follows its environment; invalid locations are ignored',()=>{
   const locations=[{connectionId:'',environmentId:'desktop-a',deviceId:'a',parentPath:'C:\\Projects',selectedAt:'2026-10-20T12:00:00Z'}];
-  assert.equal(projectCreationDefaults(locations,[{id:'local',local:true}],'b').parentPath,'~');
-  assert.equal(projectCreationDefaults(locations,[{id:'remote',environmentId:'desktop-a'}],'b').parentPath,'C:\\Projects');
-  assert.equal(projectCreationDefaults(locations,[{id:'local',local:true}],'a').parentPath,'C:\\Projects');
-  const remote={...locations[0],connectionId:'remote',deviceId:undefined};
-  assert.equal(projectCreationDefaults([remote],[{id:'local',local:true,environmentId:'desktop-a'},{id:'remote',environmentId:'desktop-a'}],'a').machineId,'remote');
+  assert.equal(projectCreationDefaults(locations,[{id:'other',environmentId:'desktop-b'}]).parentPath,'~');
+  assert.equal(projectCreationDefaults(locations,[{id:'remote',environmentId:'desktop-a'}]).parentPath,'C:\\Projects');
   assert.deepEqual(loadProjectCreationLocations([null,{}, {...locations[0],selectedAt:'invalid'},...locations]),locations);
 });

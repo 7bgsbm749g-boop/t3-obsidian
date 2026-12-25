@@ -7,7 +7,6 @@ import type {ThreadAccess,ThreadAccessCloseReason} from '../conversations/thread
 import type {InlineStartRequest} from '../conversations/inline-thread';
 import type {SteeringInput} from '../conversations/inline-steering';
 import type {ReplyReference} from './reply-assets';
-import type {T3ConnectionTimeoutError} from '../connection/t3-rpc';
 import type {ResponseStopReceipt} from './response-stop-receipt';
 import type {ResponseConnectionIssue} from '../connection/sign-in-state';
 import type {LocalResponseSaveResult} from './local-response-save';
@@ -35,8 +34,6 @@ export interface DeviceResponseIO {
   savedResponse?(request:ResponseRequest,document:string):Promise<boolean>;
   isVisible?(path:string):boolean;
   localQuestions?(update:DirectInlineUpdate):void;
-  connectionTimeout?(target:ResponseStorageTarget,error:T3ConnectionTimeoutError):void;
-  connectionRecovered?(target:ResponseStorageTarget):void;
   completionActor?:string;
   completionFailed?(error:unknown,id:string):void;
   loadStops?():string[];

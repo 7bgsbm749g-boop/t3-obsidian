@@ -3,28 +3,28 @@ import type {VaultHost} from '../app/vault-host';
 import type {VaultRemote} from './vault-connection';
 import {discoverVaultRoots} from './vault-connection';
 
-export interface VaultMachine {id:string;name:string;detail?:string;local?:boolean;environmentId?:string}
-export interface VaultSetupHost {
+export interface VaultMachine {id:string;name:string;detail?:string;environmentId?:string}
+interface VaultSetupHost {
   vaultId:string;vaultName:string;settingsPath:string;
   machines():VaultMachine[];
   refresh():Promise<void>;
   connect(machine:VaultMachine):Promise<VaultRemote>;
   roots(machine:VaultMachine):string[];
-  link(machine:VaultMachine,root?:string,remote?:VaultRemote):Promise<VaultHost>;
+  link(machine:VaultMachine,root:string):Promise<VaultHost>;
 }
 export class VaultSetupCancelled extends Error {constructor(){super('Vault setup closed. Your message is still ready to send.');}}
 
 export class VaultSetupModal extends Modal {
   private machineId='';private machine?:VaultMachine;private remote?:VaultRemote;
   private roots:string[]=[];private folder='~';private entries:{name:string;fullPath:string}[]=[];
-  private status='';private working=false;private ended=false;private generation=0;private completed=false;
+  private status='';private working=false;private ended=false;private generation=0;
   private resolve!:(host:VaultHost)=>void;private reject!:(error:Error)=>void;
   private readonly result=new Promise<VaultHost>((resolve,reject)=>{this.resolve=resolve;this.reject=reject;});
   constructor(app:App,private host:VaultSetupHost){super(app);}
   wait(){this.open();return this.result;}
   get isClosed(){return this.ended;}
   onOpen(){this.draw();}
-  onClose(){this.ended=true;this.generation++;this.remote?.close();this.contentEl.empty();if(!this.completed)this.reject(new VaultSetupCancelled());}
+  onClose(){this.ended=true;this.generation++;this.remote?.close();this.contentEl.empty();this.reject(new VaultSetupCancelled());}
   private draw(){
     if(this.ended)return;
     this.titleEl.setText(`Connect ${this.host.vaultName}`);this.contentEl.empty();
@@ -60,7 +60,6 @@ export class VaultSetupModal extends Modal {
   async find(){await this.work(async()=>{
     const machine=this.host.machines().find(m=>m.id===this.machineId);if(!machine)return;
     const generation=++this.generation;this.remote?.close();this.remote=undefined;this.machine=machine;this.entries=[];this.roots=[];
-    if(machine.local){const project=await this.host.link(machine);if(!this.ended)this.finish(project);return;}
     const remote=await this.host.connect(machine);
     if(this.ended||generation!==this.generation){remote.close();return;}this.remote=remote;
     const projects=await remote.projects();
@@ -76,7 +75,7 @@ export class VaultSetupModal extends Modal {
     const folder=(await remote.browse(root)).parentPath;
     if(!await remote.matches(folder,this.host.settingsPath,this.host.vaultId))throw Error('This folder has not synced this vault’s plugin settings yet, or belongs to another vault. Finish Obsidian Sync on both devices, then try Use this folder again.');
     if(this.ended)return;
-    const project=await this.host.link(machine,folder,remote);if(!this.ended)this.finish(project);
+    const project=await this.host.link(machine,folder);if(!this.ended)this.finish(project);
   });}
-  private finish(host:VaultHost){this.completed=true;this.resolve(host);this.close();}
+  private finish(host:VaultHost){this.resolve(host);this.close();}
 }

@@ -8,7 +8,6 @@ import {logEvent,diagnosticEnabled} from '../app/diagnostics';
 import {contentHash} from '../responses/completion';
 import {applyThreadItem,turnForMessage,type InlineThreadState} from './inline-thread';
 import {T3_PROTOCOL_VERSION,normalizeV2StreamItem,normalizeV2Snapshot} from '../connection/orchestration-v2';
-import {responseTooLarge} from '../connection/t3-response-limits';
 import {readWorktreeSetup,workspacePreparation} from '../projects/worktree-setup';
 import type {T3Api} from '../connection/t3-rpc';
 import {T3HttpError} from './thread-access-cache';
@@ -16,7 +15,7 @@ import {T3HttpError} from './thread-access-cache';
 export type ThreadAccessCloseReason='cache-expired'|'auth-rejected'|'host-disposed'|'stop-complete'|'stop-timeout'|'stream-reconnect'|'stream-stopped'|'late-access'|'caller-closed';
 export interface ThreadAccess {origin:string;api:T3Api;expiresAt?:number;diagnosticRoute?:{routeId:string;environmentId:string;routeKind:'local'|'remote'};close?:(reason?:ThreadAccessCloseReason)=>Promise<void>|void}
 export type ThreadAccessFactory=()=>Promise<ThreadAccess>;
-export interface ThreadStreamCallbacks {item:(item:ThreadStreamItem)=>void;reconnecting:(error:Error)=>void;failure?:(error:Error)=>void}
+export interface ThreadStreamCallbacks {item:(item:ThreadStreamItem)=>void;reconnecting:(error:Error)=>void}
 export interface ThreadWatch {stop():void;refresh?(read?:boolean,acknowledgement?:string):void}
 /** Only a missing exact snapshot can be a pending creation, never a transport failure. */
 export class PendingThreadError extends Error {
@@ -39,7 +38,7 @@ export async function readInlineSnapshot(access:ThreadAccess,threadId:string,pro
   const current=()=>version===undefined||currentTargets()?.recoveryVersion===version;
   const read=async(all:boolean)=>{
     requestAborted(signal);const started=Date.now();
-    const raw=await abortableRead(access.api(`/api/orchestration/threads/${encodeURIComponent(threadId)}?reasoningMessages=true${all?'':'&turnLimit=20'}${importOnly?'&importRuns=true':''}${importRunId?'&importRunId='+encodeURIComponent(importRunId):''}`,undefined,{signal,...(!full&&!importOnly&&!importRunId?{deferHistoricalDetails:currentTargets()??{messageIds:[],turnIds:[]}}:{}),...(all&&typeof targets==='function'?{continueHistory:current}:{})}),signal).catch((error:unknown)=>{if(error instanceof T3HttpError&&error.status===404)throw new PendingThreadError(threadId);throw error;});
+    const raw=await abortableRead(access.api(`/api/orchestration/threads/${encodeURIComponent(threadId)}?${all?'':'turnLimit=20'}${importOnly?'&importRuns=true':''}${importRunId?'&importRunId='+encodeURIComponent(importRunId):''}`,undefined,{signal,...(!full&&!importOnly&&!importRunId?{deferHistoricalDetails:currentTargets()??{messageIds:[],turnIds:[]}}:{}),...(all&&typeof targets==='function'?{continueHistory:current}:{})}),signal).catch((error:unknown)=>{if(error instanceof T3HttpError&&error.status===404)throw new PendingThreadError(threadId);throw error;});
     requestAborted(signal);
     const snapshot=readThreadSnapshot(normalizeV2Snapshot(raw));
     if(snapshot?.thread?.id!==threadId||projectId&&snapshot.thread.projectId!==projectId)throw Error('Waiting for the requested T3 thread.');
@@ -92,14 +91,14 @@ export async function readInlineEvents(access:ThreadAccess,threadId:string,after
 export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,callbacks:ThreadStreamCallbacks,makeSocket:(url:string)=>WebSocket=url=>new WebSocket(url),historyTargets?:()=>InlineHistoryTargets,replay?:{afterSequence:()=>number|undefined;pollSnapshots?:boolean|(()=>boolean);pollImmediately?:boolean;jitter?:boolean;diagnostics?:()=>StreamDiagnosticContext}):ThreadWatch {
   let stopped=false,socket:WebSocket|undefined,timer:ReturnType<typeof setTimeout>|undefined,pollTimer:ReturnType<typeof setTimeout>|undefined,attempt=0;
   let access:ThreadAccess|undefined;
-  let snapshotBlocked=false,lastFrameDiagnostic=0;
+  let lastFrameDiagnostic=0;
   let readNow:((force?:boolean)=>void)|undefined;
   type Attempt={id:string;startedAt:number;openedAt?:number;lastFrameAt?:number;lastDataAt?:number;lastReceivedSequence?:number;lastEventOccurredAt?:string;recoveryAt?:number;expiresAt?:number;pollFailed?:boolean;socketData?:boolean;closeReported?:boolean;route?:ThreadAccess['diagnosticRoute'];cause?:string};
   const monitorId=`stream-${++streamMonitors}`;let generation=0,current:Attempt|undefined,recoveringAt:number|undefined;
   const report=(state:Attempt|undefined,event:string,fields:Record<string,unknown>={},level:'info'|'warning'='info')=>{
     try{const now=Date.now();logEvent(event,{threadId,monitorId,streamId:state?.id,role:'response',...replay?.diagnostics?.(),...state?.route,afterSequence:replay?.afterSequence(),lastReceivedSequence:state?.lastReceivedSequence,lastEventOccurredAt:state?.lastEventOccurredAt,authExpiresInMs:state?.expiresAt===undefined?undefined:state.expiresAt-now,openedMs:state?.openedAt===undefined?undefined:Math.max(0,now-state.openedAt),lastFrameAgeMs:state?.lastFrameAt===undefined?undefined:Math.max(0,now-state.lastFrameAt),lastDataAgeMs:state?.lastDataAt===undefined?undefined:Math.max(0,now-state.lastDataAt),...fields},level);}catch{/* Diagnostics cannot alter stream delivery. */}
   };
-  const pollEnabled=()=>!snapshotBlocked&&(typeof replay?.pollSnapshots==='function'?replay.pollSnapshots():replay?.pollSnapshots!==false);
+  const pollEnabled=()=>typeof replay?.pollSnapshots==='function'?replay.pollSnapshots():replay?.pollSnapshots!==false;
   const closeAccess=(reason:ThreadAccessCloseReason)=>{if(pollTimer)clearTimeout(pollTimer);pollTimer=undefined;readNow=undefined;const old=access;access=undefined;if(old?.close)void Promise.resolve(old.close(reason)).catch(()=>{});};
   const retry=(error:Error,state:Attempt,cause:string,fields:Record<string,unknown>={})=>{
     if(stopped)return;
@@ -141,7 +140,7 @@ export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,ca
         pollDue=due;pollTimer=setTimeout(()=>{pollTimer=undefined;void poll();},delay);
       };
       const poll=async(force=false)=>{
-        if(stopped||ended||access!==ready||snapshotBlocked||!force&&!pollEnabled())return;
+        if(stopped||ended||access!==ready||!force&&!pollEnabled())return;
         if(polling){if(force)pollAgain=true;return;}
         polling=true;const beforeActivity=activityVersion;
         try{
@@ -155,7 +154,7 @@ export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,ca
             lastSnapshotHash=hash;deliver({kind:'snapshot',snapshot},'snapshot');
             if(state.pollFailed){state.pollFailed=false;report(state,'stream.poll.recovered',{cause:'snapshot-read'});}
           }else pollDelay=1200;
-        }catch(error){pollDelay=1200;if(!stopped&&!ended&&access===ready){if(!state.pollFailed)report(state,'stream.poll.failed',{cause:'snapshot-read',error,socketOpen},'warning');state.pollFailed=true;if(responseTooLarge(error)){snapshotBlocked=true;callbacks.failure?.(error as Error);}else callbacks.reconnecting(error instanceof Error?error:Error('Cannot read the T3 response.'));}}
+        }catch(error){pollDelay=1200;if(!stopped&&!ended&&access===ready){if(!state.pollFailed)report(state,'stream.poll.failed',{cause:'snapshot-read',error,socketOpen},'warning');state.pollFailed=true;callbacks.reconnecting(error instanceof Error?error:Error('Cannot read the T3 response.'));}}
         finally{polling=false;if(pollAgain){pollAgain=false;void poll(true);}else schedulePoll(pollDelay);}
       };
       readNow=force=>{if(pollTimer)clearTimeout(pollTimer);pollTimer=undefined;void poll(force);};

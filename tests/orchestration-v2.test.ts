@@ -260,15 +260,6 @@ test('import previews retain HTML references without retaining huge tool inputs 
  assert.ok(JSON.stringify(result).length<5000);assert.equal(expectRecord(result.thread.activities[0].payload).itemId,'html');
 });
 
-test('a saved v1 request with a lost receipt checks migrated history before any resend',async()=>{
-  const command={type:'thread.turn.start',commandId:'command',threadId:'thread',__legacyV1:true,message:{messageId:'old',text:'Original',attachments:[]}};
-  let dispatches=0;
-  const Socket=settingsSocket(undefined,undefined,()=>{dispatches++;return {};});
-  const api=t3Api(async path=>path.endsWith('/bounded?compactTurnItems=1')?{...snapshot({messages:[]}),historyCursor:'older',hasMoreHistory:true}:path.includes('/history?')?{items:[{item:{type:'user_message',messageId:'old',text:'Original'}}],hasMoreHistory:false}:{ticket:'ticket'},'https://t3.example',url=>new Socket(url) as any);
-  await api('/api/orchestration/dispatch',command);assert.equal(dispatches,0);
-  await assert.rejects(api('/api/orchestration/dispatch',{...command,message:{...command.message,text:'Changed'}}),/different content/);assert.equal(dispatches,0);
-});
-
 test('omitted tool output is fetched by exact revision and cached without changing reply state',async()=>{
   const item={id:'tool',type:'command_execution',runId:run.id,ordinal:2,status:'completed',input:'echo test',outputOmitted:true,updatedAt:at};let reads=0;
   const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{assert.equal(tag,'orchestration.getTurnItem');assert.deepEqual(payload,{threadId:'thread',itemId:'tool',revision:at});reads++;return {item:{...item,output:'test',outputOmitted:false}};});

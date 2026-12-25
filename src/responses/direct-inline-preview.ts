@@ -9,7 +9,7 @@ import {watchThread,readInlineSnapshot,PendingThreadError,type ThreadAccess,type
 import {logEvent,logFailure,diagnosticEnabled} from '../app/diagnostics';
 import {streamMemory} from '../app/stream-memory-diagnostics';
 import {checkFinalResponse,finalResponseKey} from './final-response';
-import {responseTooLarge,type StreamReadFailure} from '../connection/t3-response-limits';
+import type {StreamReadFailure} from '../connection/t3-response-limits';
 import {signInRequired,type ResponseConnectionIssue} from '../connection/sign-in-state';
 import {delegatedWork} from '../conversations/inline-delegation';
 import {failedContinuations} from './failed-continuation';
@@ -145,8 +145,7 @@ export class DirectInlinePreview {
         if(this.stopped||generation!==this.generation)return;
         logFailure('stream.direct.import-read',error,{bindingId:request.id});
         this.monitor=undefined;this.importedRead=false;this.nextImportedRead=this.clock.now()+1000;
-        if(responseTooLarge(error)){this.failure={kind:'response-too-large',operation:'snapshot'};this.receive({request,messageId:this.messageId(),sequence:this.state.sequence??0,body:this.record.state?.body??'> **T3 · Working**',failure:this.failure,completionVerified:false});}
-        else this.connectionFailed(error,'import-read');
+        this.connectionFailed(error,'import-read');
       });
       return;
     }
@@ -157,7 +156,6 @@ export class DirectInlinePreview {
     this.monitor=this.watch(record.request.threadId,this.access,{
       item:item=>{if(!this.stopped&&this.generation===generation)this.item(item);},
       reconnecting:error=>{if(!this.stopped&&this.generation===generation)this.connectionFailed(error,'stream-or-snapshot');},
-      failure:error=>{if(!this.stopped&&this.generation===generation&&responseTooLarge(error)){this.failure??={kind:'response-too-large',operation:'snapshot'};if(!this.render())this.receive({request:this.record.request,messageId:this.messageId(),sequence:this.state.sequence??0,body:this.record.state?.body??'> **T3 · Working**',failure:this.failure,completionVerified:false});}},
     },undefined,()=>({messageIds:[...(this.messageId()===this.unsentMessageId?[]:[this.messageId()]),...this.record.state?.steering?.map(input=>input.messageId)??[],...this.follows?.filter(item=>!item.dismissed).map(item=>`async-answer:${item.requestId}`)??[]],turnIds:this.turnIds,recoveryVersion:String(this.recoveryVersion)}),{afterSequence:()=>this.state.sequence??0,pollImmediately:true,pollSnapshots:()=>this.state.protocolVersion!==2&&this.failure?.operation!=='snapshot',diagnostics:()=>this.diagnosticContext()});
   }
   private messageId(){return this.record.state?.pendingMessageId??this.record.state?.messageId??this.record.request.messageId;}
@@ -251,7 +249,7 @@ export class DirectInlinePreview {
       const next=applyThreadItem(this.state,{kind:'snapshot',snapshot}).state;this.state=next;
       this.nextInterruptionVerification=this.clock.now()+1200;
       this.schedule(true);
-    }).catch(error=>{if(!this.stopped&&generation===this.generation){if(!this.connectionIssue)logFailure('stream.direct.interruption-verification',error,this.diagnosticContext());if(responseTooLarge(error)){this.failure={kind:'response-too-large',operation:'snapshot'};this.schedule(true);}else this.connectionFailed(error,'interruption-verification');}})
+    }).catch(error=>{if(!this.stopped&&generation===this.generation){if(!this.connectionIssue)logFailure('stream.direct.interruption-verification',error,this.diagnosticContext());this.connectionFailed(error,'interruption-verification');}})
       .finally(()=>{if(this.interruptionVerification===work){this.interruptionVerification=undefined;this.nextInterruptionVerification=this.clock.now()+1200;}});
     this.interruptionVerification=work;
   }
@@ -289,7 +287,7 @@ export class DirectInlinePreview {
         this.verifiedSequence=result.snapshotSequence;
       }
       this.schedule(true);
-    }).catch(error=>{if(!this.stopped&&generation===this.generation){if(!this.connectionIssue)logFailure('stream.direct.completion-verification',error,this.diagnosticContext());if(responseTooLarge(error)){this.failure={kind:'response-too-large',operation:state.protocolVersion===2?'final-reply':'snapshot',key};this.schedule(true);}else this.connectionFailed(error,'completion-verification');}}).finally(()=>{cancel();if(this.closeVerification===cancel)this.closeVerification=undefined;if(this.verification===work){this.verification=undefined;this.nextVerification=this.clock.now()+1000;}});
+    }).catch(error=>{if(!this.stopped&&generation===this.generation){if(!this.connectionIssue)logFailure('stream.direct.completion-verification',error,this.diagnosticContext());this.connectionFailed(error,'completion-verification');}}).finally(()=>{cancel();if(this.closeVerification===cancel)this.closeVerification=undefined;if(this.verification===work){this.verification=undefined;this.nextVerification=this.clock.now()+1000;}});
     this.verification=work;
   }
   reconnect(open:boolean){if(this.stopped)return;logEvent('stream.direct.reset',{...this.diagnosticContext(),cause:'requested-reconnect',open});this.suspend();this.connectionIssue=undefined;this.connectionChanged?.();this.tick(open);}

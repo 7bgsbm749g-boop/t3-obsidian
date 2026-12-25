@@ -648,7 +648,6 @@ export default class SendToT3 extends Plugin {
       localConnection:(id,issue)=>nativeResponses(this.app).connection(id,issue),
       localQuestions:update=>{if(update.questionActivities)this.questions?.observe(update.request.threadEnvironmentId,update.request.threadId,update.questionActivities,update.sequence);},
       localFinalBody:async update=>rewriteReplyReferences(update.body,async reference=>{try{return await resolveReplyReference(this.app,reference,update.request,await this.inlineThreadAccess(update.request.threadEnvironmentId));}catch{return undefined;}}),
-      connectionTimeout:(_target,error)=>this.recordSendFailure(undefined,error,'connection-timeout',Date.now()-error.elapsedMs),
       completionActor:this.deviceId,
       completionFailed:error=>new Notice(`T3 Code: ${message(error)}`,10000),
       loadStops:()=>{const value:unknown=this.app.loadLocalStorage(`t3-stopped-responses:${this.settings.vaultId}`);return Array.isArray(value)?value.filter((id:unknown):id is string=>typeof id==='string'):[];},
@@ -1566,7 +1565,7 @@ export default class SendToT3 extends Plugin {
           const environmentId=request.directPlan?.environmentId??request.connection.environmentId;
           if(!environmentId){edit.finish('T3 accepted the message, but its machine is unavailable for inline typing.');return;}
           entry.target={environmentId,projectId:request.project.id,threadId,title:request.title,kind:'thread'};
-          edit.subscribe(watchThread(threadId,()=>this.inlineThreadAccess(environmentId),{item:item=>edit.receive(item,messageId),reconnecting:()=>edit.reconnect(),failure:error=>edit.finish(error.message)}));
+          edit.subscribe(watchThread(threadId,()=>this.inlineThreadAccess(environmentId),{item:item=>edit.receive(item,messageId),reconnecting:()=>edit.reconnect()}));
         }});
       }catch(error){edit.finish(message(error));throw error;}
     };
@@ -2325,7 +2324,7 @@ export default class SendToT3 extends Plugin {
     while(this.unaryOwners.size>16)this.disposeUnaryOwner(this.unaryOwners.keys().next().value!);
     const verified=(ownerKey:string,credential:PairedSession|undefined,owner:T3UnaryRpcOwner,force=false)=>this.verifiedConnections.open(ownerKey,async setupSignal=>{
       const authority=this.sendAuthority(credential);
-      const candidate=await environmentApi(connection,credential,undefined,undefined,setupSignal,owner);
+      const candidate=await environmentApi(connection,credential,undefined,setupSignal,owner);
       await this.routeStatus.request(paired.id,()=>verifyOrchestrationRead((path,payload)=>candidate(path,payload,{signal:setupSignal})));
       return {api:candidate,authority};
     },force,(credential?.expiresAt??0)-5000,this.connectionSetupOwner.signal);
@@ -2426,7 +2425,7 @@ export default class SendToT3 extends Plugin {
   }
   private registerInlineInterval(callback:()=>void,milliseconds:number){
     if(Platform.isMobile){this.registerInterval(window.setInterval(callback,milliseconds));return;}
-    void import('../connection/desktop-timers').then(d=>d.desktopTimers()).then(({interval})=>{
+    void import('../connection/desktop-timers').then(d=>d.desktopTimers()).then(interval=>{
       if(!this.stopped)this.register(interval(callback,milliseconds));
     });
   }
@@ -2724,16 +2723,9 @@ export default class SendToT3 extends Plugin {
       connect:async machine=>{if(machine.id.startsWith('environment:')){const cloud=this.cloudMachines.find(m=>'environment:'+m.environmentId===machine.id);if(cloud)await this.connectAccountMachine(cloud);}const c=selected(machine);return connectVaultRemote({transport:'direct',host:'direct',executable:'',url:c.url,environmentId:c.environmentId,connectionId:c.id},await this.sessionFor(c.id));},
       roots:machine=>{const c=selected(machine),host=this.vaultConnection();return [...this.settings.vaultLocations.filter(l=>l.environmentId===c.environmentId).map(l=>l.workspaceRoot),...(host&&(host.connectionId===c.id||host.environmentId===c.environmentId)?[host.workspaceRoot]:[])];},
       link:async(machine,root)=>{
-        let host:VaultHost;
-        if(machine.local){
-          const workspaceRoot=(this.app.vault.adapter as {getFullPath?:(path:string)=>string}).getFullPath?.('');
-          if(!workspaceRoot)throw Error('This vault does not expose a local filesystem path.');
-          host={connectionId:'',environmentId:await this.localInlineEnvironment(),workspaceRoot};
-        }else{
-          const c=selected(machine);
-          if(!root)throw Error('Choose a synced vault folder.');
-          host={connectionId:c.id,environmentId:c.environmentId,workspaceRoot:root};
-        }
+        const c=selected(machine);
+        if(!root)throw Error('Choose a synced vault folder.');
+        const host:VaultHost={connectionId:c.id,environmentId:c.environmentId,workspaceRoot:root};
         if(this.stopped||modal.isClosed)throw new VaultSetupCancelled();
         if(this.settings.vaultId!==identity)throw Error('Vault settings changed during setup. Open Connect vault again.');
         const before={vaultHost:this.settings.vaultHost,vaultLocations:this.settings.vaultLocations};
@@ -3243,9 +3235,9 @@ export default class SendToT3 extends Plugin {
       const c=this.settings.paired.find(c=>c.id===link.connectionId);
       const change=this.settings.folderLinkChanges.find(change=>change.folderPath===link.folderPath&&change.link?.id===link.id);
       const environmentId=link.environmentId??c?.environmentId;
-      locations.push({connectionId:link.connectionId,environmentId,...(!link.connectionId&&(!environmentId||environmentId===this.eventLocalEnvironmentId)?{deviceId:this.deviceId}:{}),parentPath:workspaceParentPath(link.workspaceRoot),selectedAt:change?.at??'1970-01-01T00:00:00.000Z'});
+      locations.push({connectionId:link.connectionId,environmentId,parentPath:workspaceParentPath(link.workspaceRoot),selectedAt:change?.at??'1970-01-01T00:00:00.000Z'});
     }
-    return projectCreationDefaults(locations,this.vaultMachines(),this.deviceId,machineId);
+    return projectCreationDefaults(locations,this.vaultMachines(),machineId);
   }
   private pickFolderProject(folderPath:string|undefined,name:string,onChosen?:(project:Project,folderPath?:string)=>Promise<void>,machineId?:string):Promise<{project:Project;folderPath?:string}|undefined>{
     if(this.projectCreateModal)throw Error('Choose or cancel the open project workspace first.');
@@ -3296,9 +3288,9 @@ export default class SendToT3 extends Plugin {
   private checkProjectWorkspace(machine:VaultMachine,path:string){
     const c=this.settings.paired.find(c=>c.id===machine.id||'environment:'+c.environmentId===machine.id);
     const roots=this.settings.vaultLocations.filter(location=>location.environmentId===c?.environmentId).map(location=>location.workspaceRoot);
-    roots.push(...this.settings.folderLinks.filter(link=>link.folderPath==='/'&&(machine.local?!link.connectionId:link.connectionId===c?.id||!!c&&link.environmentId===c.environmentId)).map(link=>link.workspaceRoot));
-    const host=this.vaultConnection();if(host&&(machine.local?!host.connectionId:host.connectionId===c?.id||host.environmentId===c?.environmentId))roots.push(host.workspaceRoot);
-    if(machine.local||c&&localRoute(c)){const root=this.localVaultPath();if(root)roots.push(root);}
+    roots.push(...this.settings.folderLinks.filter(link=>link.folderPath==='/'&&(link.connectionId===c?.id||!!c&&link.environmentId===c.environmentId)).map(link=>link.workspaceRoot));
+    const host=this.vaultConnection();if(host&&(host.connectionId===c?.id||host.environmentId===c?.environmentId))roots.push(host.workspaceRoot);
+    if(c&&localRoute(c)){const root=this.localVaultPath();if(root)roots.push(root);}
     if(roots.some(root=>workspaceInsideVault(path,root)))throw Error('Choose a workspace outside the Obsidian vault.');
   }
   async projectLocation(machine:VaultMachine):Promise<ProjectLocation>{
@@ -3796,7 +3788,7 @@ export default class SendToT3 extends Plugin {
               const session=await abortableRead(this.sessionFor(paired.id,false,[...PLUGIN_PERMISSIONS,'settings:write']),signal);
               requestAborted(signal);
               stage='route-identity';
-              const api=await environmentApi({transport:'direct',host:'direct',executable:'',url:paired.url,environmentId,connectionId:paired.id},session,undefined,undefined,signal);
+              const api=await environmentApi({transport:'direct',host:'direct',executable:'',url:paired.url,environmentId,connectionId:paired.id},session,undefined,signal);
               await verifyOrchestrationRead((path,payload)=>{
                 stage=path==='/api/auth/session'?'session-check':'orchestration-read';
                 return api(path,payload,{signal});

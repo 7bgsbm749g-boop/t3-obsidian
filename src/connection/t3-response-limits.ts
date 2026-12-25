@@ -1,12 +1,3 @@
-import {isRecord} from '../shared/values';
-export class T3ResponseTooLargeError extends Error {
-  readonly name='T3ResponseTooLargeError';
-  readonly kind='response_too_large';
-  constructor(){super('T3 rejected an oversized response.');}
-}
-export function responseTooLarge(error:unknown):boolean {
-  return error instanceof T3ResponseTooLargeError||isRecord(error)&&(error.kind==='response_too_large'||error.code==='response_too_large');
-}
 export interface StreamReadFailure {kind:'response-too-large';operation:'snapshot'|'final-reply';key?:string}
 export const RESPONSE_SIZE_FAILURE='Reply not saved: T3 rejected the response size.';
 /** A display-only warning. Retain all received text and the original body. */

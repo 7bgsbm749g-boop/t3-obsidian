@@ -8,7 +8,7 @@ import {settingsSocket} from './rpc-fixture';
 const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
 function fixture(){
  let tickets=0,now=0,next=0;const timers=new Map<number,{at:number;run:()=>void}>(),sockets:any[]=[],requests:any[]=[];
- const time:RpcClock={now:()=>now,timer:(run,ms)=>{const id=++next;timers.set(id,{at:now+ms,run});return id as any;},clear:id=>{timers.delete(id as any);}};
+ const time:RpcClock={timer:(run,ms)=>{const id=++next;timers.set(id,{at:now+ms,run});return id as any;},clear:id=>{timers.delete(id as any);}};
  const pool=new T3UnaryRpcPool(async()=>{tickets++;return {ticket:'synthetic'};},'https://synthetic',()=>{
   const socket:any={closed:false,send:(data:string)=>requests.push({socket,...JSON.parse(data)}),close:()=>{socket.closed=true;socket.onclose?.();}};
   sockets.push(socket);queueMicrotask(()=>socket.onopen?.());return socket;
@@ -165,10 +165,10 @@ test('cancellation during ticket creation fences late sockets and disposal fence
 });
 
 test('a stuck socket open has a bounded deadline; credential expiry rejects new borrows',async()=>{
- let now=0,expired=0;const timers=new Map<number,()=>void>();
- const time:RpcClock={now:()=>now,timer:(run,ms)=>{timers.set(ms,run);return ms as any;},clear:id=>{timers.delete(id as any);}};
+ let expired=0;const timers=new Map<number,()=>void>();
+ const time:RpcClock={timer:(run,ms)=>{timers.set(ms,run);return ms as any;},clear:id=>{timers.delete(id as any);}};
  const pool=new T3UnaryRpcPool(async()=>({ticket:'synthetic'}),'https://synthetic',()=>({close:()=>{expired++;}} as any),time);
- const opening=pool.acquire(),rejected=assert.rejects(opening,/open in time/);await flush();now=15_000;timers.get(15000)!();await rejected;assert.equal(expired,1);pool.dispose();
+ const opening=pool.acquire(),rejected=assert.rejects(opening,/open in time/);await flush();timers.get(15000)!();await rejected;assert.equal(expired,1);pool.dispose();
  const old=new T3UnaryRpcPool(async()=>{throw Error('Must not request');},'https://synthetic',undefined,undefined,Date.now()-1);
  await assert.rejects(old.acquire(),/stopped/);
 });

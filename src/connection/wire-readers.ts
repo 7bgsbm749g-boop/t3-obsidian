@@ -23,7 +23,7 @@ export function readHistory(value:unknown):WireHistory{
   return value as unknown as WireHistory;
 }
 
-export interface ControlsSnapshot {
+interface ControlsSnapshot {
   thread:Pick<import('./wire-types').NormalizedThread,'id'|'activities'|'session'|'latestTurn'|'v2Requests'>;
   snapshotSequence?:number;
 }
@@ -38,8 +38,8 @@ export function readWireProjects(value:unknown):import('./wire-types').WireProje
   if(!isRecord(value)||!Array.isArray(value.projects))throw Error('T3 returned an invalid project catalog.');
   return value.projects as import('./wire-types').WireProject[];
 }
-export type ThreadMetadata=Partial<import('./wire-types').NormalizedThread>&{id:string;projectId:string;runs?:import('./wire-types').WireRun[]};
-export interface MetadataSnapshot {thread:ThreadMetadata;snapshotSequence?:number;page?:{hasMore:boolean}}
+type ThreadMetadata=Partial<import('./wire-types').NormalizedThread>&{id:string;projectId:string;runs?:import('./wire-types').WireRun[]};
+interface MetadataSnapshot {thread:ThreadMetadata;snapshotSequence?:number;page?:{hasMore:boolean}}
 export function readMetadataSnapshot(value:unknown):MetadataSnapshot{
   if(!isRecord(value)||!isRecord(value.thread)||typeof value.thread.id!=='string'||typeof value.thread.projectId!=='string')throw Error('T3 returned an invalid thread identity.');
   return value as unknown as MetadataSnapshot;

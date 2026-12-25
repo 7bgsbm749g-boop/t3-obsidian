@@ -27,6 +27,6 @@ export function sendFailureLog(saved:unknown,pluginVersion:string,deviceId:strin
 export function appendSendFailure(saved:unknown,failure:SendFailure):SendFailure[]{
   // Keep legacy entries here; the bounded export independently validates and redacts them.
   const previous=records(saved).filter(entry=>typeof entry.at==='string'&&typeof entry.stage==='string') as unknown as SendFailure[];
-  const cause=(error:unknown,depth=0):unknown=>{if(error&&typeof error==='object'&&'message' in error){const result:Record<string,unknown>={name:(error as Error).name,message:(error as Error).message,stack:(error as Error).stack};for(const key of ['kind','requiredPermission','rpcMethod','connectionId','elapsedMs','pendingCount','idleMs','confirmed'])if(key in error)result[key]=Reflect.get(error,key) as unknown;if('cause' in error&&depth<3)result.cause=cause(error.cause,depth+1);return result;}return error;};
+  const cause=(error:unknown,depth=0):unknown=>{if(error&&typeof error==='object'&&'message' in error){const result:Record<string,unknown>={name:(error as Error).name,message:(error as Error).message,stack:(error as Error).stack};for(const key of ['kind','requiredPermission','rpcMethod','elapsedMs'])if(key in error)result[key]=Reflect.get(error,key) as unknown;if('cause' in error&&depth<3)result.cause=cause(error.cause,depth+1);return result;}return error;};
   return [...previous,{...failure,error:redact(cause(failure.error))}].slice(-64);
 }

@@ -190,7 +190,6 @@ export class SidebarThreadView extends ItemView {
         this.updateControls();
       },
       reconnecting:error=>{if(!this.closed&&epoch===this.epoch){this.online=false;this.setStatus('Reconnecting · '+error.message);this.updateControls();}},
-      failure:error=>{if(!this.closed&&epoch===this.epoch){this.online=false;this.setStatus(error.message);this.updateControls();}},
     };
     this.monitor=this.owner.host.watch?this.owner.host.watch(target,callbacks):this.owner.watch(target.threadId,()=>this.owner.host.access(target.environmentId),callbacks);
     if(target.parent){
@@ -208,7 +207,7 @@ export class SidebarThreadView extends ItemView {
         if(!parentOnline)return;
         state=applyThreadItem(state,item).state;this.parentBusy=sidebarRunning(state);
         this.breadcrumb?.setText('Context from \u00b7 '+(state.title||'Parent thread'));this.updateControls();
-      },reconnecting:unavailable,failure:unavailable};
+      },reconnecting:unavailable};
       this.parentMonitor=this.owner.host.watch?this.owner.host.watch(parent,parentCallbacks):this.owner.watch(parent.threadId,()=>this.owner.host.access(parent.environmentId),parentCallbacks);
     }
     this.updateControls();

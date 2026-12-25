@@ -11,10 +11,9 @@ export interface CloudAccount {accessToken:string;refreshToken?:string;expiresAt
 export interface DeviceLogin {deviceCode:string;userCode:string;verificationUrl:string;expiresAt:number;interval:number;nextPollAt:number}
 export interface CloudMachine {environmentId:string;name:string;url:string}
 export class CloudError extends Error {constructor(public code:string,public status=0){super(code==='environment_setup_access_required'?'This T3 connection does not permit MCP setup. Reconnect this computer with agent configuration access.':code==='environment_note_access_required'?'This T3 connection does not permit note access. Reconnect this machine with filesystem read and write access.':code==='access_denied'?'T3 sign-in was denied.':code==='expired_token'?'T3 sign-in expired. Start again.':code==='invalid_grant'?'T3 sign-in expired or was revoked. Sign in again.':`T3 Connect request failed (${code}).`);}}
-async function request(url:string,options:RequestInit={},fetcher:Fetcher=browserFetch):Promise<Record<string,unknown>>{
- const ctrl=new AbortController();
+async function request(url:string,options:RequestInit,fetcher:Fetcher=browserFetch):Promise<Record<string,unknown>>{
  try{
-  const r=await fetcher(url,{...options,credentials:'omit',redirect:'error',cache:'no-store',signal:ctrl.signal});
+  const r=await fetcher(url,{...options,credentials:'omit',redirect:'error',cache:'no-store'});
   const text=await r.text();
   let body:Record<string,unknown>;try{const parsed=parseJson(text);if(!isRecord(parsed))throw Error('Expected an object.');body=parsed;}catch{throw new CloudError('invalid_response',r.status);}
   if(!r.ok){const code=typeof body.error==='string'&&/^[a-z_]{1,60}$/.test(body.error)?body.error:'http_'+r.status;throw new CloudError(code,r.status);}
@@ -26,8 +25,8 @@ function account(body:Record<string,unknown>,old?:CloudAccount):CloudAccount{
  if(typeof body.access_token!=='string'||!body.access_token||typeof body.expires_in!=='number'||!Number.isFinite(body.expires_in)||body.expires_in<=0||String(body.token_type).toLowerCase()!=='bearer')throw new CloudError('invalid_token_response');
  let identity=old?.identity??'T3 account';
  // Display only. Identity claims are never used to authorize a request.
- try{if(typeof body.id_token==='string'){const claims=parseJson(Buffer.from(body.id_token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'),'base64').toString());if(isRecord(claims)){const label=claims.email??claims.preferred_username;if(typeof label==='string')identity=label;}}}catch{/* An optional display claim does not authorize the account. */}
- return {accessToken:body.access_token,refreshToken:typeof body.refresh_token==='string'?body.refresh_token:old?.refreshToken,expiresAt:Date.now()+body.expires_in*1000,identity:String(identity)};
+ try{if(typeof body.id_token==='string'){const claims=parseJson(Buffer.from(body.id_token.split('.')[1],'base64').toString());if(isRecord(claims)){const label=claims.email??claims.preferred_username;if(typeof label==='string')identity=label;}}}catch{/* An optional display claim does not authorize the account. */}
+ return {accessToken:body.access_token,refreshToken:typeof body.refresh_token==='string'?body.refresh_token:old?.refreshToken,expiresAt:Date.now()+body.expires_in*1000,identity};
 }
 export async function beginLogin(fetcher?:Fetcher):Promise<DeviceLogin>{
  const d=await request(CLOUD.issuer+'/oauth/device_authorization',form({client_id:CLOUD.clientId,scope:'openid profile email offline_access'}),fetcher);
