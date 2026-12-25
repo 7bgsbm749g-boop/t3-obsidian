@@ -48,7 +48,7 @@ async function harness(existing:boolean){
     Plugin:class {
       app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},
         workspace:{getLeavesOfType:()=>[],onLayoutReady:()=>{},on:()=>{},getActiveViewOfType:()=>activeFile?{file:activeFile}:undefined},
-        vault:{getAbstractFileByPath:(path:string)=>folders.get(path),getRoot:()=>root,getName:()=> 'Vault café with spaces',adapter:new FileAdapter(),
+        vault:{getFileByPath:()=>null,getAbstractFileByPath:(path:string)=>folders.get(path),getRoot:()=>root,getName:()=> 'Vault café with spaces',adapter:new FileAdapter(),
           read:()=>assert.fail('Chat must not read Markdown'),readBinary:()=>assert.fail('Chat must not read images')},
       };
       async loadData(){return shared.at(-1)??{};}
@@ -85,7 +85,7 @@ async function harness(existing:boolean){
 for(const existing of [false,true])test(`desktop chat uses No project with ${existing?'an existing':'no'} vault project without creating a root link`,{timeout:20_000},async()=>{
   const h=await harness(existing);
   try{
-    h.setNote('draft.md');await h.plugin.sendChat('Edit this note',{path:'draft.md',absolutePath:join(h.vaultRoot,'draft.md')});
+    h.setNote('draft.md');await h.plugin.sendChat('Edit this note',{path:'draft.md'});
     assert.equal(h.commands[0].projectId,h.noProject.id);
     assert.equal(h.commands[0].title,'draft');
     assert.match(h.commands[1].text,/draft.md/);
@@ -108,12 +108,12 @@ test('desktop unlinked notes choose an external workspace and persist the link o
     await h.addFolder('Fresh/deep');
     const external=join(h.vaultRoot,'..','External project');await mkdir(external);
     h.plugin.pickFolderProject=async(folderPath:string,name:string)=>{const location=await h.plugin.projectLocation({id:'loopback',name:'This computer'});return {project:await location.create(external,name),folderPath};};
-    await h.plugin.sendChat('Reply only OK',{path:'Fresh/deep/note.md',absolutePath:join(h.vaultRoot,'Fresh/deep/note.md')},{projectOverrideKey:'folder:new'});
+    await h.plugin.sendChat('Reply only OK',{path:'Fresh/deep/note.md'},{projectOverrideKey:'folder:new'});
     const link=h.plugin.settings.folderLinks.find((link:any)=>link.folderPath==='Fresh/deep');
     assert.equal(link.projectTitle,'deep');assert.equal(link.self,false);
     assert.equal(link.workspaceRoot,external);
     assert.equal(h.commands[0].projectId,link.projectId);
-    await h.plugin.sendChat('Another note',{path:'Fresh/deep/child/note.md',absolutePath:join(h.vaultRoot,'Fresh/deep/child/note.md')},{newThread:true});
+    await h.plugin.sendChat('Another note',{path:'Fresh/deep/child/note.md'},{newThread:true});
     assert.equal(h.commands[2].projectId,link.projectId);
     assert.equal(h.projectMutations.length,1);
   }finally{await h.dispose();}
@@ -181,7 +181,8 @@ test('old vault conversations remain selectable while new notes ignore the legac
   try{
     const link={id:'old-root',folderPath:'/',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.vaultRoot,connectionId:'',self:true};
     const remembered={notePath:'Old.md',projectId:h.project.id,workspaceRoot:h.vaultRoot,connectionId:'',threadId:randomUUID(),selectedAt:new Date().toISOString()};
-    h.plugin.settings.folderLinks=[link];h.plugin.settings.projects=[h.project];h.plugin.settings.noteThreads=[remembered];
+    h.plugin.app.vault.getFileByPath=(path:string)=>({path});
+    h.plugin.settings.folderLinks=[link];h.plugin.settings.directProjects=[h.project];h.plugin.settings.noteThreads=[remembered];
     const before=JSON.stringify({links:h.plugin.settings.folderLinks,threads:h.plugin.settings.noteThreads});
     assert.equal((await h.plugin.chatTarget('Old.md')).project.id,h.project.id);
     assert.equal((await h.plugin.chatTarget('Fresh.md')).project.id,h.noProject.id);

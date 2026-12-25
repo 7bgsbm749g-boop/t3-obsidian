@@ -4,7 +4,6 @@ import type {Project} from '../app/bridge';
 export interface ProjectSource {
   /** Includes the exact connection, environment and endpoint (or local config). */
   key:string;
-  enabled:boolean;
   read:()=>Promise<Project[]>;
 }
 export interface ProjectSnapshot {key:string;projects:Project[];fingerprint:string}
@@ -36,7 +35,7 @@ export class ProjectDiscovery {
     for(const [key] of this.snapshots)if(!keys.has(key)){this.snapshots.delete(key);changed=true;}
     for(const source of sources){
       const old=this.sources.get(source.key);
-      if(old&&old.source.enabled===source.enabled)old.source=source;
+      if(old)old.source=source;
       else this.sources.set(source.key,{source,failures:0,nextAttempt:0,availability:'unverified'});
     }
     if(changed){this.changed();void this.save().catch(()=>{});}
@@ -53,12 +52,12 @@ export class ProjectDiscovery {
     const snapshot=[...this.snapshots.values()].map(s=>({...s,projects:s.projects.map(p=>({...p}))}));
     this.saving=this.saving.catch(()=>{}).then(()=>this.persist(snapshot));return this.saving;
   }
-  due(){return [...this.sources.values()].some(s=>s.source.enabled&&s.nextAttempt<=this.now());}
+  due(){return [...this.sources.values()].some(s=>s.nextAttempt<=this.now());}
   refresh(force=false):Promise<void>{
     if(this.stopped)return Promise.resolve();
     if(this.running)return this.running;
     const generation=this.generation;
-    const queue=[...this.sources.values()].filter(s=>s.source.enabled&&(force||s.nextAttempt<=this.now()));
+    const queue=[...this.sources.values()].filter(s=>force||s.nextAttempt<=this.now());
     const valid=(state:SourceState)=>!this.stopped&&generation===this.generation&&this.sources.get(state.source.key)===state;
     const worker=async()=>{for(;;){const state=queue.shift();if(!state)return;if(!valid(state))continue;
       const previous=state.availability;state.availability='checking';

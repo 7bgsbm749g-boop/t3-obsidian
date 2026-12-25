@@ -47,8 +47,8 @@ async function fixture(){
   let reads=0,saves=0;
   p.app={workspace:{getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},vault:{getFileByPath:(path:string)=>files.get(path),getAbstractFileByPath:(path:string)=>files.get(path),getMarkdownFiles:()=>assert.fail('Vault enumeration is retired'),getName:()=> 'Test',adapter:{},read:async(file:any)=>{reads++;return file.text;},process:async(file:any,change:any)=>file.text=change(file.text)}};
   const project={id:'project',title:'Test project',workspaceRoot:'/project'};
-  p.settings={smartSend:smart,threadNoteMode:'free',noteThreads:[link(id)],noteContexts:[],projects:[project],directProjects:[],paired:[],folderLinks:[],responseBindings:{},inlineStreaming:{enabled:false},pending:[],completion:{action:'keep'},settlementJobs:[]};
-  p.save=async()=>{saves++;};p.mode='desktop';p.localNoProjectId='machine';p.eventLocalEnvironmentId='machine';
+  p.settings={smartSend:smart,threadNoteMode:'free',noteThreads:[link(id)],noteContexts:[],directProjects:[project],paired:[],folderLinks:[],responseBindings:{},inlineStreaming:{enabled:false},pending:[],settlementJobs:[]};
+  p.save=async()=>{saves++;};p.localNoProjectId='machine';p.eventLocalEnvironmentId='machine';
   p.connection=()=>({environmentId:'machine'});p.projectForNoteThread=()=>project;p.readChatThread=async()=>({id:'thread',projectId:'project',title:'Original conversation'});
   p.previewSend=()=>()=>{};p.requestTitle=async()=> 'Original conversation';p.prepareImages=async(markdown:string)=>({markdown});p.recordSendFailure=()=>{};
   const dispatched:any[]=[];p.dispatch=async(request:any)=>{dispatched.push(request);return request.threadId;};

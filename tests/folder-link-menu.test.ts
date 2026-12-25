@@ -1,5 +1,6 @@
 import {rememberResponse,prepareSmartSend} from '../src/notes/smart-send';
 import {moveSmartNotes} from '../src/notes/smart-send';
+import {contextBindingIds} from '../src/notes/note-context';
 import {commandId} from '../src/connection/direct';
 import {sendDirect} from '../src/connection/direct';
 import {applyThreadItem} from '../src/conversations/inline-thread';
@@ -194,7 +195,6 @@ for(const mobile of [false,true])test(`note menu in a linked folder offers new a
   try{
     const nested={...h.project,id:'nested',title:'Nested'};
     h.plugin.settings.directProjects.push(nested);
-    h.plugin.settings.directSelected=[];
     h.plugin.settings.folderLinks=[{id:'parent',folderPath:'Notes',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.project.workspaceRoot,connectionId:'c',self:false},
       {id:'inner',folderPath:'Notes/Inner',projectId:nested.id,projectTitle:nested.title,workspaceRoot:nested.workspaceRoot,connectionId:'c',self:false}];
     h.plugin.chatReadinessError=()=>undefined;
@@ -619,7 +619,7 @@ test('linking remembers the parent and machine across restart, browsing and canc
   const h=await folderMenuHarness();
   try{
     const project={...h.project,workspaceRoot:'C:\\Projects\\Writing'};
-    await h.plugin.saveFolderLink(h.plugin.app.vault.getAbstractFileByPath('Notes'),project,false);
+    await h.plugin.saveFolderLink(h.plugin.app.vault.getAbstractFileByPath('Notes'),project);
     assert.equal(h.shared.at(-1).projectCreationLocations[0].parentPath,'C:\\Projects');
     const restarted=await folderMenuHarness(h.shared.at(-1));
     try{
@@ -634,7 +634,7 @@ test('linking remembers the parent and machine across restart, browsing and canc
       assert.equal(restarted.setting(modal,'Parent folder').controls[0].value,'C:\\Projects');modal.close();
     }finally{restarted.plugin.onunload();}
     const previous=JSON.stringify(h.plugin.settings.projectCreationLocations);h.setFailSave(true);
-    await assert.rejects(h.plugin.saveFolderLink(h.plugin.app.vault.getAbstractFileByPath('Notes'),{...project,workspaceRoot:'D:\\Other\\Writing'},false),/storage failure/);
+    await assert.rejects(h.plugin.saveFolderLink(h.plugin.app.vault.getAbstractFileByPath('Notes'),{...project,workspaceRoot:'D:\\Other\\Writing'}),/storage failure/);
     assert.equal(JSON.stringify(h.plugin.settings.projectCreationLocations),previous);
   }finally{h.plugin.onunload();}
 });
@@ -760,11 +760,11 @@ test('whole-note sends, command-bar asks and confirmed receipts use one Smart Se
   h.plugin.requestTitle=async()=> 'Smart';
   h.plugin.readChatThread=async()=>({id:'smart-thread',projectId:h.project.id,title:'Smart',session:{status:'ready',activeTurnId:null},latestTurn:{state:'completed'}});
   h.plugin.dispatch=async(request:any)=>{sent.push(request);h.plugin.rememberStarted(request,'smart-thread');await h.plugin.save();return 'smart-thread';};
-  await h.plugin.send(file,h.project,{streamReply:false,throwOnError:true});assert.equal(sent.length,1);assert.match(sent[0].prompt,/First instruction/);
+  await h.plugin.send(file,h.project,{streamReply:false});assert.equal(sent.length,1);assert.match(sent[0].prompt,/First instruction/);
   const response='Agent final answer.';await rememberResponse(h.plugin.smartData(),file.path,'reply',response,'First instruction.\n','',19);
   document+='\n'+response+'\nSecond instruction.';
-  await h.plugin.send(file,h.project,{streamReply:false,throwOnError:true});assert.equal(sent.length,2);assert.match(sent[1].prompt,/Second instruction/);assert.doesNotMatch(sent[1].prompt,/First instruction|Agent final/);
-  await h.plugin.send(file,h.project,{streamReply:false,throwOnError:true});assert.equal(sent.length,2);assert.ok(h.notices.includes('Nothing new to send.'));
+  await h.plugin.send(file,h.project,{streamReply:false});assert.equal(sent.length,2);assert.match(sent[1].prompt,/Second instruction/);assert.doesNotMatch(sent[1].prompt,/First instruction|Agent final/);
+  await h.plugin.send(file,h.project,{streamReply:false});assert.equal(sent.length,2);assert.ok(h.notices.includes('Nothing new to send.'));
   const editor={getValue:()=>document,getSelection:()=>'',getCursor:()=>({line:0,ch:0}),posToOffset:()=>0},view={file,editor};
   h.plugin.app.workspace.getActiveViewOfType=()=>view;
   await h.plugin.openManualAction(file,'Why?', '',{editor,view},false);
@@ -791,7 +791,7 @@ for(const confirmed of [false,true])test(`import selects its source but only con
   const threadId=randomUUID(),messageId=randomUUID(),source={environmentId:'env',projectId:h.project.id,threadId};
   h.plugin.readChatThread=async()=>({id:threadId,projectId:h.project.id,title:'Imported thread',session:{status:'ready',activeTurnId:null},latestTurn:{state:'completed'}});
   h.plugin.dispatch=async(request:any)=>{sent.push(request);h.plugin.rememberStarted(request,threadId);await h.plugin.save();return threadId;};
-  if(confirmed)await h.plugin.send(file,h.project,{threadId,streamReply:false,throwOnError:true});
+  if(confirmed)await h.plugin.send(file,h.project,{threadId,streamReply:false});
   h.plugin.rememberNoteThread(h.plugin.noteThreadIntent(file.path,h.project,{environmentId:'env'}),'other-thread');
   const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{thread:{messages:[{id:messageId,role:'user',text:'Imported prompt',createdAt:'2026-10-20T00:00:00Z',turnId:'run',streaming:false},{id:'answer',role:'assistant',text:'Imported answer',createdAt:'2026-10-20T00:01:00Z',turnId:'run',streaming:false}],activities:[],latestTurn:{turnId:'run',messageId,requestedAt:'2026-10-20T00:00:00Z',state:'completed'},session:{status:'ready',activeTurnId:null}}}}).state;
   h.plugin.readImportHistory=async()=>({source,state,title:'Imported thread'});
@@ -833,14 +833,14 @@ test('delete/create without an observed rename starts fresh coverage without sca
   h.plugin.settings.autoSettleThreads=false;h.plugin.settings.inlineStreaming.enabled=false;
   h.plugin.settings.folderLinks=[{id:'link',folderPath:'Notes',connectionId:'c',environmentId:'env',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.project.workspaceRoot}];
   h.plugin.requestTitle=async()=> 'Named';h.plugin.dispatch=async(request:any)=>{sent.push(request);h.plugin.rememberStarted(request,'smart-thread');await h.plugin.save();return 'smart-thread';};
-  await h.plugin.send(file,h.project,{id:requestId,streamReply:false,throwOnError:true});
+  await h.plugin.send(file,h.project,{id:requestId,streamReply:false});
   const oldId=sent[0].smartSend.noteId;
   moveSmartNotes(h.plugin.smartData(),original);file.path=renamed;
   document+=` Added detail.\n:::send-to-t3-response data-t3-response="${binding}"\n\n\n\n:::/send-to-t3-response`;
   document+=`\n<!-- t3-note-id:${oldId} -->\n`;await h.plugin.ensureNoteIdentity(renamed);
   // The explicit current path starts fresh; no vault-wide history recovery.
   await rememberResponse(h.plugin.smartData(),renamed,'unrelated-reply','Other response.','','',0);
-  await h.plugin.send(file,h.project,{threadId:'smart-thread',streamReply:false,throwOnError:true});
+  await h.plugin.send(file,h.project,{threadId:'smart-thread',streamReply:false});
   assert.equal(sent.length,2);assert.match(sent[1].prompt,/Added detail/);assert.match(sent[1].prompt,/First instruction/);
   assert.ok(h.plugin.smartData().notes[oldId].deleted);assert.notEqual(sent[1].smartSend.noteId,oldId);
   const editor={getValue:()=>document,getSelection:()=>'',getCursor:()=>({line:0,ch:0}),posToOffset:()=>0},view={file,editor};
@@ -875,9 +875,9 @@ test('explicit selections always send in full while automatic note context keeps
   assert.match(sent[2].prompt,/\*\*USER ASKS:\*\*\nExplain the final selected sentence\./);
   const extended=selected+'\nA newly selected addition.';document=document.replace(selected,extended);
   await select(extended);assert.equal(sent.length,4);assert.equal(sent[3].prompt.slice(0,extended.length),extended);
-  await h.plugin.send(file,h.project,{streamReply:false,throwOnError:true});assert.equal(sent.length,5);
+  await h.plugin.send(file,h.project,{streamReply:false});assert.equal(sent.length,5);
   assert.match(sent[4].prompt,/Unsent opening/);assert.match(sent[4].prompt,/Unsent ending/);assert.doesNotMatch(sent[4].prompt,/Repeat this|Final selected|newly selected/);
-  await h.plugin.send(file,h.project,{streamReply:false,throwOnError:true});assert.equal(sent.length,5);
+  await h.plugin.send(file,h.project,{streamReply:false});assert.equal(sent.length,5);
   await select(extended,'Repeat the explanation.');assert.equal(sent.length,6);assert.equal(sent[5].prompt.slice(0,extended.length),extended);
  }finally{h.plugin.onunload();}
 });
@@ -897,7 +897,7 @@ async function runningSmartSendHarness(){
  let active=true;
  h.plugin.readChatThread=async()=>({id:'smart-thread',projectId:h.project.id,title:'Steering',session:{status:active?'running':'ready',activeTurnId:active?'turn':null},latestTurn:{turnId:'turn',state:active?'running':'completed'}});
  h.plugin.dispatch=async(request:any)=>{sent.push(request);h.plugin.rememberStarted(request,'smart-thread');await h.plugin.save();return 'smart-thread';};
- await h.plugin.send(file,h.project,{newThread:true,streamReply:false,throwOnError:true});
+ await h.plugin.send(file,h.project,{newThread:true,streamReply:false});
  const id=randomUUID(),host={environmentId:'env',workspaceRoot:'/writing',directory:'.obsidian/t3-code'};
  const binding={version:4,localOnly:true,nativeProjection:true,responseContainer:true,id,vaultId:h.plugin.settings.vaultId,host,notePath:file.path,threadId:'smart-thread',messageId:randomUUID(),projectId:h.project.id,threadEnvironmentId:'env',initialOwner:randomUUID(),initialHash:'a'.repeat(64),createdAt:new Date().toISOString(),keepIntermediate:true,intermediateMode:'collapse',finalAnswerFormat:'raw-markdown'};
  const record={request:binding,state:{turnId:'turn',status:'running',notePath:file.path}};
@@ -923,7 +923,7 @@ test('whole-note Smart Send steers the running response without a new stream',as
   assert.match(request.inlineSteering.input.text,/Second instruction/);assert.doesNotMatch(request.inlineSteering.input.text,/First instruction|Sent from Obsidian/);
   assert.equal(request.inlineSteering.input.selection.text.trim(),'Second instruction.');assert.equal(request.inlineSteering.input.sourceResponseId,h.id);
   assert.equal(request.jobOptions.inline.intermediateMode,'collapse');assert.equal(request.jobOptions.inline.finalAnswerFormat,'raw-markdown');
-  assert.deepEqual(Array.from(h.plugin.requestBindingIds(request)),[h.id]);
+  assert.deepEqual(Array.from(contextBindingIds(request)),[h.id]);
  }finally{h.plugin.onunload();}
 });
 
@@ -1000,10 +1000,10 @@ test('a reloaded unbound response blocks a second stream until its turn is known
  const h=await runningSmartSendHarness();
  try{
   h.record.state.turnId=undefined as any;
-  await assert.rejects(h.plugin.send(h.file,h.project,{throwOnError:true}),/reconnecting/);
+  await assert.rejects(h.plugin.send(h.file,h.project),/reconnecting/);
   assert.equal(h.sent.length,1);assert.equal(h.newBlocks(),0);
   h.record.state.turnId='turn';
-  await h.plugin.send(h.file,h.project,{throwOnError:true});
+  await h.plugin.send(h.file,h.project);
   assert.equal(h.sent.length,2);assert.equal(h.sent.at(-1).inlineSteering.jobId,h.id);
  }finally{h.plugin.onunload();}
 });
@@ -1013,7 +1013,7 @@ test('a completed response permits a new stream and explicit New remains indepen
   const h=await runningSmartSendHarness();
   try{
    if(!newThread){h.setActive(false);h.setDocument('First instruction.\nSaved final reply.\nSecond instruction.');}
-   await h.plugin.send(h.file,h.project,{newThread,throwOnError:true});
+   await h.plugin.send(h.file,h.project,{newThread});
    const request=h.sent.at(-1);assert.equal(request.inlineSteering,undefined);assert.equal(h.newBlocks(),1);
    assert.notEqual(request.inlineBindings[0].id,h.id);
   }finally{h.plugin.onunload();}
@@ -1031,11 +1031,11 @@ for(const sourceFirst of [true,false])test(`mirrored destinations retain the sou
   h.plugin.app.vault.getFileByPath=(path:string)=>path===h.file.path?h.file:path===mirror.notePath?mirrorFile:path===fresh.path?fresh:undefined;
   h.plugin.app.vault.read=async(file:any)=>file.path===h.file.path?h.document():docs.get(file.path);
   h.plugin.app.vault.process=async(file:any,change:Function)=>{const next=change(docs.get(file.path));docs.set(file.path,next);return next;};
-  await h.plugin.send(h.file,h.project,{threadId:'smart-thread',destinations:sourceFirst?[h.file.path,mirror.notePath,fresh.path]:[mirror.notePath,fresh.path,h.file.path],throwOnError:true});
+  await h.plugin.send(h.file,h.project,{threadId:'smart-thread',destinations:sourceFirst?[h.file.path,mirror.notePath,fresh.path]:[mirror.notePath,fresh.path,h.file.path]});
   const request=h.sent.at(-1);assert.equal(h.newBlocks(),1);assert.equal(request.inlineBindings[0].notePath,fresh.path);
   const targets=sourceFirst?[h.id,mirror.id]:[mirror.id,h.id];
   assert.deepEqual(Array.from(request.inlineSteering.targets,(target:any)=>target.jobId),targets);
-  assert.deepEqual(Array.from(h.plugin.requestBindingIds(request)),[request.inlineBindings[0].id,...targets]);
+  assert.deepEqual(Array.from(contextBindingIds(request)),[request.inlineBindings[0].id,...targets]);
   assert.equal(request.inlineSteering.input.sourceResponseId,h.id);assert.equal(request.inlineSteering.input.selection.text.trim(),'Second instruction.');
   assert.equal((docs.get(mirror.notePath)!.match(/data-t3-response=/g)??[]).length,1);
  }finally{h.plugin.onunload();}
@@ -1048,9 +1048,9 @@ test('a failed preparation neither stops the old stream nor confirms its added t
   h.plugin.deviceInline.discardSteering=async()=>{discarded++;};
   h.plugin.deviceInline.stopLocally=()=>{stopped++;};
   const before=h.document();
-  await assert.rejects(h.plugin.send(h.file,h.project,{throwOnError:true,onPrepared:async()=>{throw Error('Synthetic preparation failure');}}),/Synthetic preparation failure/);
+  await assert.rejects(h.plugin.send(h.file,h.project,{onPrepared:async()=>{throw Error('Synthetic preparation failure');}}),/Synthetic preparation failure/);
   assert.equal(discarded,1);assert.equal(stopped,0);assert.equal(h.document(),before);assert.equal(h.sent.length,1);
-  await h.plugin.send(h.file,h.project,{throwOnError:true});
+  await h.plugin.send(h.file,h.project);
   assert.equal(h.sent.length,2);assert.equal(h.sent.at(-1).inlineSteering.jobId,h.id);assert.match(h.sent.at(-1).inlineSteering.input.text,/Second instruction/);
  }finally{h.plugin.onunload();}
 });
@@ -1069,7 +1069,7 @@ test('mobile note send preserves YAML task IDs and adds the shared vault identit
   h.plugin.settings.autoSettleThreads=false;h.plugin.settings.inlineStreaming.enabled=false;
   h.plugin.requestTitle=async()=> 'Associated';
   h.plugin.dispatch=async(request:any)=>{sent.push(request);return 'associated-thread';};
-  await h.plugin.send(file,h.project,{streamReply:false,throwOnError:true});
+  await h.plugin.send(file,h.project,{streamReply:false});
   assert.equal(sent.length,1);assert.ok(sent[0].prompt.startsWith(properties));
   assert.match(sent[0].prompt,/Do the assigned work\./);
   assert.equal(sent[0].prompt.split('12345678-1234-4234-8234-123456789abc').length-1,1);
