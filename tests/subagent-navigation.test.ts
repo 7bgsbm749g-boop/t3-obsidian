@@ -7,11 +7,11 @@ import {parseHTML} from 'linkedom';
 const compiled=build({entryPoints:['src/conversations/sidebar-thread-view.ts'],bundle:true,platform:'browser',format:'cjs',write:false});
 const reference={version:1 as const,environmentId:'local',threadId:'parent',runId:'run',subagentId:'task'};
 async function fixture(remote=false){
- const module={exports:{} as any};class Component{};const {document,window}=parseHTML('<html><body></body></html>');
- runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({Component,ItemView:Component,FuzzySuggestModal:Component,Modal:Component,Setting:Component,Notice:Component,setIcon(){}}),console,setTimeout,clearTimeout,URL,URLSearchParams,AbortController,document,window,performance});
+ const module={exports:{} as any};class Component{}const {document}=parseHTML('<html><body></body></html>');
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({Component,ItemView:Component,FuzzySuggestModal:Component,Modal:Component,Setting:Component,Notice:Component,setIcon(){}}),document});
  const opened:any[]=[],reads:any[]=[];
- let status='running',runId='run',removed=false,deleted=false,wrongIdentity=false;
- const child=()=>({id:'task',runId,title:'Check configuration',status,childThreadId:remote?null:'child',...(remote?{remoteChild:{environmentId:'remote',threadId:'child',label:'Remote'}}:{})});
+ let runId='run',removed=false,deleted=false,wrongIdentity=false;
+ const child=()=>({id:'task',runId,title:'Check configuration',status:'running',childThreadId:remote?null:'child',...(remote?{remoteChild:{environmentId:'remote',threadId:'child',label:'Remote'}}:{})});
  const owner=new module.exports.SidebarThreads({}, {}, {uuid:()=>'',access:async(environment:string)=>({origin:'https://synthetic.invalid',api:async(path:string)=>{
   reads.push([environment,path]);const parent=path.includes('/parent?');
   return {snapshotSequence:1,projection:{thread:{id:wrongIdentity?'wrong':parent?'parent':'child',projectId:parent?'parent-project':'child-project',...(deleted&&!parent?{deletedAt:'2026-01-01T00:00:00Z'}:{})},runs:parent?[{id:'run',ordinal:1,status:'completed',userMessageId:'prompt'}]:[],messages:[],runtimeRequests:[],turnItems:[],subagents:parent&&!removed?[child()]:[]}};

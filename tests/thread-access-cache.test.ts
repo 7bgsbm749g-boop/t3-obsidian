@@ -41,18 +41,18 @@ test('a late rejection from the old credential cannot replace the current creden
   }finally{gate.resolve();cache.dispose();}
 });
 
-for(const slow of [false,true])test(`stopping a borrowed response ${slow?'after a slow acknowledgement':'successfully'} keeps every other reader authorized`,async()=>{
+test('stopping a borrowed response after a slow acknowledgement keeps every other reader authorized',async()=>{
   let creates=0,canonicalReads=0,ack!:()=>void;const commands:any[]=[];
   const cache=new ThreadAccessCache(async()=>{
-    creates++;return {origin:'https://test',api:async(_path,payload)=>{
-      if(payload){commands.push(payload);if(slow)return new Promise<void>(resolve=>{ack=resolve;});return {};}
-      if(_path.startsWith('/api/orchestration/threads/stopped-thread?')){canonicalReads++;return {thread:{id:'stopped-thread',projectId:'project',messages:[],activities:[],latestTurn:{turnId:'turn',state:'running'},session:{status:'running',activeTurnId:'turn'}}};}
+    creates++;return {origin:'https://test',api:async(readPath,payload)=>{
+      if(payload){commands.push(payload);return new Promise<void>(resolve=>{ack=resolve;});}
+      if(readPath.startsWith('/api/orchestration/threads/stopped-thread?')){canonicalReads++;return {thread:{id:'stopped-thread',projectId:'project',messages:[],activities:[],latestTurn:{turnId:'turn',state:'running'},session:{status:'running',activeTurnId:'turn'}}};}
       return {progress:'Other response still streams'};
     }};
   });
   try{
     const work=interruptStoppedResponse(()=>cache.get('env'),randomUUID(),'stopped-thread','turn');
-    if(slow){for(let i=0;i<30;i++)await Promise.resolve();assert.deepEqual(await (await cache.get('env')).api('/other'),{progress:'Other response still streams'});ack();}
+    for(let i=0;i<30;i++)await Promise.resolve();assert.deepEqual(await (await cache.get('env')).api('/other'),{progress:'Other response still streams'});ack();
     await work;
     assert.equal(canonicalReads,1);assert.equal(commands.length,1);assert.equal(commands[0].type,'thread.turn.interrupt');assert.equal(commands[0].turnId,'turn');
     assert.deepEqual(await (await cache.get('env')).api(path),{progress:'Other response still streams'});

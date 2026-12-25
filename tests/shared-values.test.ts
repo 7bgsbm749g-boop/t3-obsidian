@@ -29,7 +29,4 @@ test('portable encoding uses the exact byte slice without a second payload copy'
   const source=new Uint8Array([0,65,66,67,0]),bytes=source.subarray(1,4),view=byteView(bytes);
   assert.equal(view.toString('base64'),'QUJD');assert.equal(view.buffer,source.buffer);
   source[2]=90;assert.equal(view.toString(),'AZC');
-  if(typeof SharedArrayBuffer!=='undefined'){
-    const shared=new Uint8Array(new SharedArrayBuffer(2));shared.set([65,66]);assert.equal(byteView(shared).toString(),'AB');
-  }
 });

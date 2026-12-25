@@ -1,13 +1,11 @@
 import {parseHTML} from 'linkedom';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
+import {installElementHelpers} from './dom-factories';
 const compiled=build({entryPoints:['src/notes/note-inbox-view.ts','src/notes/native-inbox-tree.ts','src/projects/folder-indicator.ts'],bundle:true,platform:'browser',format:'cjs',outdir:'fixture',write:false});
 export async function nativeInboxFixture(saved?:unknown){
  const {document,window}=parseHTML('<html><body><div class="workspace-tab-header-container"><div class="workspace-tab-header is-active" data-type="file-explorer"></div><div class="workspace-tab-header" data-type="t3-codebase"></div></div><div data-type="file-explorer" class="workspace-leaf-content"><div class="nav-header"><div class="nav-buttons-container"><button>Native button</button></div></div><div class="nav-files-container"></div></div></body></html>');
- const proto=window.HTMLElement.prototype as any;
- proto.createEl=function(tag:string,options:any={}){const el=document.createElement(tag);el.textContent=options.text??'';el.className=options.cls??'';for(const [key,value] of Object.entries(options.attr??{}))el.setAttribute(key,String(value));this.appendChild(el);return el;};
- proto.setCssProps=function(props:Record<string,string>){for(const [key,value] of Object.entries(props))this.style.setProperty(key,value);};
- proto.createDiv=function(options:any){return this.createEl('div',options);};proto.createSpan=function(options:any){return this.createEl('span',options);};
+ installElementHelpers(window);
  window.requestAnimationFrame=()=>1;window.cancelAnimationFrame=()=>{};
  class TFile {parent:any;constructor(public path:string){this.parent={path:'Docs'};}}
  const opened:string[]=[],dragged:string[]=[],changes:any[]=[],notices:string[]=[],handlers=new Map<string,Function>();let disconnected=0,sorts=0,foldSaves=0,foldRequests=0,foldCancels=0;

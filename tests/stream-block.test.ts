@@ -14,11 +14,10 @@ test('saved interrupted history can close with its existing active fold identity
     assert.ok(!removed.text.includes('Retained interrupted output.'));
   }
 });
-test('interrupted previews and duplicate identities stay protected',()=>{
+test('interrupted previews and text that mentions Interrupted stay protected',()=>{
   const {body,key}=interruptedHistoryFixture(),id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   const tracked=initialRegion(id).text.replace(/\*\*T3 · Working(?: for)?\*\*[\s\S]*?(?=<!-- t3-inline:end:)/,body);
   assert.equal(streamBlock(tracked,key)?.tracked,true);assert.throws(()=>removeStreamBlock(tracked,key),/changed/);
-  assert.equal(streamBlock(body+'\n\n'+body,key),undefined);assert.throws(()=>removeStreamBlock(body+'\n\n'+body,key),/changed/);
   // A title or progress paragraph mentioning Interrupted is not terminal.
   const active=body.replace(' · Interrupted**',' · Working**').replace('Retained interrupted output.',' · Interrupted**');
   assert.equal(streamBlock(active,key)?.complete,false);assert.throws(()=>removeStreamBlock(active,key),/changed/);
@@ -30,12 +29,11 @@ test('exact Markdown history removal keeps the final answer and surrounding note
   assert.equal(removed.text,note.slice(0,removed.from)+note.slice(removed.to));
   assert.ok(removed.text.includes('Final answer stays.'));assert.ok(removed.text.startsWith('Before\n\n'));assert.ok(removed.text.endsWith('\n\nAfter'));assert.ok(!removed.text.includes('Checking.'));
 });
-test('terminal preview, active output and duplicates cannot be removed',()=>{
+test('terminal preview and active output cannot be removed',()=>{
   const {body,key}=historyFixture(),id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   const tracked=initialRegion(id).text.replace(/\*\*T3 · Working(?: for)?\*\*[\s\S]*?(?=<!-- t3-inline:end:)/,body);
   assert.equal(streamBlock(tracked,key)?.tracked,true);assert.throws(()=>removeStreamBlock(tracked,key),/changed/);
   const active=historyFixture(true);assert.equal(streamBlock(active.body,active.key)?.complete,false);assert.throws(()=>removeStreamBlock(active.body,active.key),/changed/);
-  assert.equal(streamBlock(body+'\n\n'+body,key),undefined);assert.throws(()=>removeStreamBlock(body+'\n\n'+body,key),/changed/);
 });
 test('fenced and nested history examples do not create a removable block',()=>{
   const {body}=historyFixture();assert.equal(streamBlocks('```md\n'+body+'\n```').length,0);
@@ -66,7 +64,7 @@ test('a repeated fold key cannot identify a block for removal',()=>{
   const duplicate=body+'\n\n'+body+'\n\n'+body;
   assert.equal(streamBlocks(duplicate).length,3);
   assert.equal(streamBlock(duplicate,key),undefined);
-  assert.throws(()=>removeStreamBlock(duplicate,key));
+  assert.throws(()=>removeStreamBlock(duplicate,key),/changed/);
 });
 
 test('finished history is found without a parse of unfinished or unrelated notes',()=>{

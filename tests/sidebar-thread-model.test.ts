@@ -60,7 +60,6 @@ test('model, effort, permissions and plan changes use the stock thread controls;
  await assert.rejects(f.transport.deleteSideChat(target),/side chat/);const side=await f.transport.fork(target);await f.transport.deleteSideChat(side);assert.equal(f.dispatch().at(-1).body.type,'thread.delete');assert.equal(f.dispatch().at(-1).body.threadId,side.threadId);
 });
 
-
 test('bring back rejects unfinished waking subagents in either completed conversation',async()=>{
  for(const which of ['parent','side']){
   const f=fixture(),side=await f.transport.fork(target),thread=f.threads.get(which==='parent'?'parent':side.threadId)!;

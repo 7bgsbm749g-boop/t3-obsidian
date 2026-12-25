@@ -1,7 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {EditorState} from '@codemirror/state';
-import type {StateField} from '@codemirror/state';
+import {EditorState,type StateField} from '@codemirror/state';
 import {responseAnchor,renderResponse,projectResponses,savedProjection,responseRegion} from '../src/responses/native-response-projection';
 import {containerBody,containerStart,containerEnd,responseFrame,responseIds,responseBoundaries} from '../src/responses/response-container';
 import {regionBody,inlineTargetAt,activeInlineIds,initialRegion,finalizeRegion,startMarker,endMarker} from '../src/conversations/inline-thread';

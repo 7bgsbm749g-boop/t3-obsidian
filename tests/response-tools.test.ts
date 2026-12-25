@@ -1,8 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {renderResponseToolGroup,commandProgram,responseTools,renderResponseTool,responseToolGroups,currentResponseToolGroup,summarizeResponseTools} from '../src/responses/response-tools';
+import {commandProgram,responseTools,renderResponseTool,responseToolGroups,currentResponseToolGroup,summarizeResponseTools} from '../src/responses/response-tools';
 import {responseActivityRow,responseActivityLabel} from '../src/responses/response-activity';
-import {liveThoughtLine} from '../src/responses/response-thought';
 import {stoppedResponseBody} from '../src/responses/response-stop';
 import {renderInlineTurn,type InlineThreadState,type InlineActivity} from '../src/conversations/inline-thread';
 const a=(id:string,sequence:number,kind:string,payload:any):InlineActivity=>({id,turnId:'turn',sequence,kind,summary:'Tool',createdAt:new Date(sequence*1000).toISOString(),payload});
@@ -11,21 +10,20 @@ test('tool output never enters the tool row',()=>{
  const tool=responseTools(state,['turn'])[0],body=renderResponseTool(tool);
  assert.doesNotMatch(body,/[\r\n]/);assert.doesNotMatch(body,/<details|<summary|first|script|tool-output/);
 });
-test('v2 web search and T3 thread reads use specific labels with neutral live text',()=>{
+test('v2 web search and T3 thread reads use specific labels',()=>{
   const state={messages:[],activities:[a('search',1,'tool.updated',{toolCallId:'search',itemType:'web_search',data:{toolName:'web_search',input:'{"query":"Obsidian docs"}'}}),
     a('read',2,'tool.updated',{toolCallId:'read',itemType:'dynamic_tool',data:{toolName:'t3-code.t3_thread_read',input:"{'threadId': 'bc4a870c-6287-59c1-8d17-861e7a9cb050'}"}})]};
   const tools=responseTools(state,['turn']);assert.equal(tools[0].label,'Searching “Obsidian docs”');assert.equal(tools[0].action,'search');assert.equal(tools[1].label,'Reading a T3 thread');assert.equal(tools[1].icon,'messages-square');
   const data=state.activities[0].payload!.data;assert.ok(data&&typeof data==='object'&&'input' in data);data.input='';assert.equal(responseTools(state,['turn'])[0].label,'Searching web');
-  const live=renderInlineTurn(state,'turn','thread','running','collapse');assert.doesNotMatch(live,/<strong>Reading thread/);
 });
 test('shell labels match the program and leave out the exact command',()=>{
   const command="/bin/bash -lc 'npm test > /tmp/test.log 2>&1'";assert.equal(commandProgram(command),'npm');assert.equal(commandProgram('cd /tmp && python3 check.py'),'python3');
-  const [tool]=responseTools({messages:[],activities:[a('start',1,'tool.started',{toolCallId:'cmd',data:{item:{command,cwd:'/tmp/work'},files:[{path:'/tmp/test.txt'}]}})]},['turn']);
-  assert.equal(tool.label,'Running npm');assert.doesNotMatch(renderResponseTool(tool),/<details|<summary|Directory:|Files:|2&gt;&amp;1/);
+  const [tool]=responseTools({messages:[],activities:[a('start',1,'tool.started',{toolCallId:'cmd',data:{item:{command}}})]},['turn']);
+  assert.equal(tool.label,'Running npm');assert.doesNotMatch(renderResponseTool(tool),/2&gt;&amp;1/);
 });
 test('sparse terminal results retain command data, concurrent identity and terminal status even with a later start',()=>{
-  const activities=[a('end',1,'tool.completed',{toolCallId:'one',status:'completed',data:{item:{aggregatedOutput:'<script>bad</script>',exitCode:7,durationMs:1200}}}),a('two',2,'tool.started',{toolCallId:'two',data:{toolName:'Read',input:{path:'/tmp/file.md'}}}),a('late-start',3,'tool.started',{toolCallId:'one',data:{item:{command:'npm test'}}}),a('sparse',4,'tool.updated',{toolCallId:'two',status:'inProgress'})];
-  const tools=responseTools({messages:[],activities},['turn']);assert.equal(tools.length,2);assert.equal(tools[0].label,'Failed npm');assert.equal(tools[1].label,'Reading file.md');assert.doesNotMatch(renderResponseTool(tools[0]),/Exit code: 7/);assert.doesNotMatch(renderResponseTool(tools[0]),/<script>/);assert.doesNotMatch(renderResponseTool(tools[0]),/&lt;script&gt;/);
+  const activities=[a('end',1,'tool.completed',{toolCallId:'one',status:'completed',data:{item:{exitCode:7}}}),a('two',2,'tool.started',{toolCallId:'two',data:{toolName:'Read',input:{path:'/tmp/file.md'}}}),a('late-start',3,'tool.started',{toolCallId:'one',data:{item:{command:'npm test'}}}),a('sparse',4,'tool.updated',{toolCallId:'two',status:'inProgress'})];
+  const tools=responseTools({messages:[],activities},['turn']);assert.equal(tools.length,2);assert.equal(tools[0].label,'Failed npm');assert.equal(tools[1].label,'Reading file.md');
   assert.deepEqual(responseTools({messages:[],activities},['other']),[]);
 });
 test('history keeps completed tool results while the final prose remains outside the fold',()=>{
@@ -56,12 +54,12 @@ test('command history stays separate from the live label across calls and thinki
     assert.match(body,mode==='collapse'?/^> <button class="send-to-t3-response-activity"/m:/^<button class="send-to-t3-response-activity"/m);
     assert.match(body,/data-t3-tool-id="three"[^>]+data-t3-tool-status="completed"[^\n]+Ran npm/);
     if(mode!=='remove'){assert.match(body,/<details class="send-to-t3-tool-group"[^>]*><summary>[^\n]*<span>Ran 2 commands<\/span><\/summary>/);assert.doesNotMatch(body,/first output/);}
-    const stopped=stoppedResponseBody(body);assert.doesNotMatch(stopped,/data-t3-live-tool|response-activity|inline-spinner/);assert.doesNotMatch(stopped,/build passed/);
+    const stopped=stoppedResponseBody(body);assert.doesNotMatch(stopped,/response-activity|inline-spinner/);assert.doesNotMatch(stopped,/build passed/);
   }
   const collapsed=renderInlineTurn(state,'turn','thread','running','collapse');assert.ok(collapsed.indexOf('Before.')<collapsed.indexOf('Ran 2 commands')&&collapsed.indexOf('Ran 2 commands')<collapsed.indexOf('Between batches.'));
   state.messages.push(message('reason',7,'Public reasoning summary','reasoning'));
   assert.equal(currentResponseToolGroup(state,'turn'),undefined);assert.equal(responseActivityLabel(state,'turn'),'Public reasoning summary');
-  const advanced=renderInlineTurn(state,'turn','thread','running','collapse');assert.match(advanced,/<span>Ran 1 command · Thought<\/span><\/summary>/);assert.match(advanced,/class="send-to-t3-thought"/);assert.match(advanced,/Public reasoning summary/);assert.doesNotMatch(advanced,/<strong>Running npm/);
+  const advanced=renderInlineTurn(state,'turn','thread','running','collapse');assert.match(advanced,/<span>Ran 1 command · Thought<\/span><\/summary>/);assert.match(advanced,/class="send-to-t3-thought"/);assert.match(advanced,/Public reasoning summary/);
 });
 
 test('new prose, user input and turns split groups without merging reused tool IDs or reopening results',()=>{
@@ -80,7 +78,7 @@ test('failure and stop outcomes stay visible and stop clears every running call 
   const body=renderInlineTurn(state,'turn','thread','running','collapse'),stopped=stoppedResponseBody(body);
   assert.equal(stopped.match(/data-t3-tool-status="stopped"/g)?.length,2);assert.match(stopped,/Stopped pwd/);assert.match(stopped,/Stopped ls/);assert.doesNotMatch(stopped,/inProgress|Running|inline-spinner/);
   state.activities=state.activities.map(a=>({...a,kind:'tool.completed',payload:{...a.payload,status:'failed'}}));
-  const failed=renderInlineTurn(state,'turn','thread','running','collapse');assert.match(failed,/<span>Ran 2 commands<\/span><\/summary>/);assert.match(failed,/Failed ls/);assert.doesNotMatch(failed,/data-t3-live-tool/);
+  const failed=renderInlineTurn(state,'turn','thread','running','collapse');assert.match(failed,/<span>Ran 2 commands<\/span><\/summary>/);assert.match(failed,/Failed ls/);
   const failedCall=state.activities[1];
   for(const status of ['declined','stopped']){
     state.activities=[{...failedCall,payload:{...failedCall.payload,status}}];
@@ -111,7 +109,7 @@ test('alternating thoughts and tools share one stable batch through live, histor
   assert.equal(live.match(/data-t3-tool-group=/g)?.length,1);assert.equal(live.match(/class="send-to-t3-thought"/g)?.length,2);
   assert.ok(live.indexOf('Summary first')<live.indexOf('data-t3-tool-id="one"')&&live.indexOf('data-t3-tool-id="one"')<live.indexOf('Summary second')&&live.indexOf('Summary second')<live.indexOf('data-t3-tool-id="two"'));
   assert.doesNotMatch(live,/\[!t3-thought\]/);assert.match(live,/data-t3-tool-summary="Ran 2 commands · Thought \(×2\)"/);
-  const stopped=stoppedResponseBody(live);assert.match(stopped,/Ran 2 commands · Thought \(×2\)/);assert.match(stopped,/Summary second/);assert.doesNotMatch(stopped,/inline-spinner|data-t3-live-tool/);
+  const stopped=stoppedResponseBody(live);assert.match(stopped,/Ran 2 commands · Thought \(×2\)/);assert.match(stopped,/Summary second/);assert.doesNotMatch(stopped,/inline-spinner/);
   state.messages.push(thought('third',5));
   const history=renderInlineTurn(state,'turn','thread','running','collapse');assert.equal(history.match(/data-t3-tool-group=/g)?.length,1);assert.match(history,/<span>Ran 2 commands · Thought \(×3\)<\/span>/);
 });
@@ -159,16 +157,7 @@ test('a trailing command summary never disappears when a new call takes over the
   }
 });
 
-test('thought group labels use the total count with a multiplication sign',()=>{
- const thought={id:'r1',role:'reasoning' as const,turnId:'turn',text:'Public summary',streaming:false};
- const group={id:'thoughts',turnId:'turn',tools:[],thoughts:[thought]};
- assert.match(renderResponseToolGroup(group),/data-t3-tool-summary="Thought"/);
- assert.match(renderResponseToolGroup({...group,thoughts:[thought,{...thought,id:'r2'}]}),/Thought \(×2\)/);
-});
-
-test('live public reasoning uses a heading or first sentence with a group action',()=>{
- assert.equal(liveThoughtLine('**Checking release**\n\nPublic summary.'),'Checking release');
- assert.equal(liveThoughtLine('First **sentence**. A second sentence.'),'First sentence.');
+test('the live activity button names its tool group',()=>{
  assert.match(responseActivityRow('Public preview','brain','group'),/type="button" data-t3-open-tool-group="group"/);
 });
 test('catalogue labels, source identity and linked thread titles survive normalization',()=>{

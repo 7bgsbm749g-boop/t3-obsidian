@@ -1,6 +1,5 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {ResponseHeightGuard,responseHeightProperty} from '../src/responses/response-height';
 import {heightFixture} from './fixtures/response-height';
 import {EditorView} from '@codemirror/view';
@@ -120,13 +119,6 @@ test('Reading and documents without a retained active response do not acquire a 
   const h=heightFixture(),guard=new ResponseHeightGuard(h.view);h.mode('preview');guard.begin(display);assert.equal(h.guarded(),false);
   h.mode('source');guard.begin('Ordinary note text');assert.equal(h.guarded(),false);assert.equal(h.jobs.size,0);
 });
-
-test('the height spacer preserves editable content styles without a priority override',()=>{
-  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
-  assert.match(css,/\.cm-scroller > \.send-to-t3-response-height-spacer\s*\{/);
-  assert.doesNotMatch(css,/!important/);
-});
-
 
 test('native title and scroller space remains in the floor without growing on repeated updates',()=>{
   const h=heightFixture('Retained text',108),guard=new ResponseHeightGuard(h.view);

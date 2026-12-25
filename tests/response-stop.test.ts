@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {interruptStoppedResponse,stopResponseEdit,stoppedResponseBody} from '../src/responses/response-stop';
 import {initialRegion,regionBody} from '../src/conversations/inline-thread';
+import {renderQuestion} from '../src/interaction/questions';
 import {normalizeV2Snapshot} from '../src/connection/orchestration-v2';
 import {handoffProjection,handoffSource,handoffRun,interruptedHandoffItem} from './fixtures/worktree-handoff';
 
@@ -43,6 +44,12 @@ test('Stop freezes a Moving to worktree header and removes its spinner',()=>{
  assert.match(body,/Test · Interrupted/);assert.doesNotMatch(body,/Moving to worktree|inline-spinner/);assert.match(body,/Previous progress/);
 });
 
+test('Stop turns a live tool group of an older release into finished history',()=>{
+ const group=(kind:string,live:string,summary:string)=>`> <details class="${kind}" data-t3-tool-group="group" data-t3-tool-summary="Ran 2 commands"${live}><summary>${summary}</summary><div class="send-to-t3-tool-group-content"></div></details>`;
+ const running=group('send-to-t3-response-activity',' data-t3-live-tool="true"','<span data-t3-tool-icon="terminal" aria-hidden="true"></span><span>Running npm</span> <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>');
+ assert.equal(stoppedResponseBody(running),group('send-to-t3-tool-group','','<span data-t3-tool-icon="hammer" aria-hidden="true"></span><span>Ran 2 commands · stopped</span>'));
+});
+
 test('stop cleanup preserves the displayed transcript and status/tag examples inside code',()=>{
   const id=randomUUID(),initial=initialRegion(id);
   const body='> [!t3-steering] You\n> Continue\n\n**Named thread · Reconnecting** <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>\n\n> Partial answer\n\n```text\n**T3 · Working**\n<!-- t3-inline:start:'+id+' -->\n<!-- t3-inline:end:'+id+' -->\n```';
@@ -58,8 +65,8 @@ test('stop cleanup preserves the displayed transcript and status/tag examples in
 
 test('stop formatting closes raw and quoted open fences and preserves literal prose',()=>{
   assert.equal(stoppedResponseBody('**T3 · Working**\n\n```js\nlet x = 1;'),'```js\nlet x = 1;\n```');
-  assert.equal(stoppedResponseBody('> ```\n> partial'),' > ```\n> partial\n> ```'.trim());
-  assert.equal(stoppedResponseBody('> **T3 · Working**\n\nUser edits'),' > **T3 · Working**\n\nUser edits'.trim());
+  assert.equal(stoppedResponseBody('> ```\n> partial'),'> ```\n> partial\n> ```');
+  assert.equal(stoppedResponseBody('> **T3 · Working**\n\nUser edits'),'> **T3 · Working**\n\nUser edits');
 });
 
 test('stop refuses nested or incomplete boundaries',()=>{
@@ -69,7 +76,7 @@ test('stop refuses nested or incomplete boundaries',()=>{
   assert.equal(stopResponseEdit(nested,id),null);
 });
 
-test('late Stop access and acknowledgement remain valid after the former deadlines',async context=>{
+test('late Stop access and acknowledgement remain valid after a long delay',async context=>{
  context.mock.timers.enable({apis:['setTimeout']});
  let grant!:(value:any)=>void,ack!:()=>void,calls=0,settled=false;
  const access=new Promise<any>(resolve=>{grant=resolve;});
@@ -83,8 +90,7 @@ test('late Stop access and acknowledgement remain valid after the former deadlin
  context.mock.timers.tick(80_000);await Promise.resolve();assert.equal(settled,false);ack();await work;
 });
 
-test('stopping removes pending question controls while preserving the prompt and code examples',async()=>{
-  const {renderQuestion}=await import('../src/interaction/questions');
+test('stopping removes pending question controls while preserving the prompt and code examples',()=>{
   const question=renderQuestion({requestId:'q',turnId:'turn',createdAt:'',questions:[{id:'choice',header:'Choice',question:'Which approach?',options:[],multiSelect:false}]},{environmentId:'env',threadId:'thread',requestId:'q'});
   const stopped=stoppedResponseBody('**T3 · Working**\n\n'+question+'\n\n```text\n'+question+'\n```');
   assert.match(stopped,/<p class="send-to-t3-question-prompt">Which approach\?<\/p>/);assert.ok(stopped.startsWith('<p'));

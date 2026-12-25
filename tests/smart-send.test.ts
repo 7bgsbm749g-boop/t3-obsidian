@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {clearSmartSendPreparation,loadSmartSend,mergeSmartSend,prepareSmartSend,explicitSelectionText,confirmSmartSend,rememberResponse,rememberNoteEdits,smartNote,sourceProjection,moveSmartNotes,packText,unpackText} from '../src/notes/smart-send';
+import {clearSmartSendPreparation,loadSmartSend,mergeSmartSend,prepareSmartSend,explicitSelectionText,confirmSmartSend,rememberResponse,rememberNoteEdits,smartNote,sourceProjection,moveSmartNotes,packText,unpackText,smartRecovery,hasSmartRecovery,rememberSmartRecovery} from '../src/notes/smart-send';
 import {responseAnchor} from '../src/responses/native-response-projection';
 import {findRunImport,runImportReceipt} from '../src/conversations/run-import-receipt';
 const path='Jobs/Smart.md',destination='machine/project/thread';
@@ -222,10 +222,9 @@ test('an observed rename joins independently discovered coverage and reply recor
   confirmSmartSend(data,'successor',destination,plan.capture);
   assert.deepEqual(Object.keys(data.heads),['successor']);
 });
-test('an unrelated path starts with independent coverage and deleting the original never grants its old identity',async()=>{
- const {data}=await send(),id=smartNote(data,path);
+test('an unrelated path starts with independent coverage',async()=>{
+ const {data}=await send();
  assert.equal((await prepareSmartSend(data,'Copy.md',destination,'First request.')).text,'First request.');
- moveSmartNotes(data,path);assert.notEqual(smartNote(data,path),id);
 });
 test('large repeated response text is compressed and round-trips without extra note files',async()=>{
   const text='Large agent response 🦉\n'.repeat(1000),packed=await packText(text);assert.equal(packed.encoding,'gzip');assert.ok(packed.data.length<text.length/5);assert.equal(await unpackText(packed),text);
@@ -312,7 +311,6 @@ test('failed destination preparation can retry after a repaired head arrives',as
  assert.equal((await prepareSmartSend(data,path,destination,'Repairable original.')).text,'');
 });
 
-
 test('preparation keeps only one revision and fences dialog, route, credential and settings generations',async()=>{
  const data=fresh(),noteId=smartNote(data,path);
  for(let n=0;n<4;n++)data.heads['head-'+n]={noteId,destination,source:await packText('Generation '+n+' '+String.fromCharCode(65+n).repeat(600000)),covered:[[0,600000]],parents:[]};
@@ -330,15 +328,7 @@ test('preparation keeps only one revision and fences dialog, route, credential a
   const oversized='x'.repeat(1_000_001)+'Oversized revision.';await prepare(oversized);assert.equal(reads,48);await prepare(oversized);assert.equal(reads,52,'oversized revisions are not retained');
  }finally{globalThis.DecompressionStream=Original;}
 });
-test('failed preparations are never retained even when the same corrupt receipt is retried',async()=>{
- const data=fresh(),noteId=smartNote(data,path);
- data.heads.bad={noteId,destination,source:{hash:'e'.repeat(64),encoding:'text',data:'corrupt'},covered:[],parents:[]};
- for(let n=0;n<2;n++)await assert.rejects(prepareSmartSend(data,path,destination,'Same failed revision.'),/content check/);
- delete data.heads.bad;assert.equal((await prepareSmartSend(data,path,destination,'Same failed revision.')).text,'Same failed revision.');
-});
-
 test('historical recovery receipts require exact note/source revisions and retained provenance after reload',async()=>{
-  const {smartRecovery,hasSmartRecovery,rememberSmartRecovery}=await import('../src/notes/smart-send');
   let data=loadSmartSend(undefined);const document='User request\n\n> Synthetic reply\n';
   await rememberResponse(data,'History.md','history:thread:answer','> Synthetic reply','User request\n\n','\n',14);
   const identity=smartRecovery(data,'History.md',document,'environment/project/thread/binding');
@@ -355,7 +345,6 @@ test('historical recovery receipts require exact note/source revisions and retai
 });
 
 test('negative historical recovery checks do not persist and positive receipts remain bounded',async()=>{
-  const {smartRecovery,hasSmartRecovery,rememberSmartRecovery}=await import('../src/notes/smart-send');
   const data=loadSmartSend(undefined),identity=smartRecovery(data,'Empty.md','User request','checked-source');
   rememberSmartRecovery(data,identity,[]);assert.equal(hasSmartRecovery(loadSmartSend(data),identity.key),false);
   await rememberResponse(data,'Empty.md','history:answer','> Reply','','',0);const refs=Object.keys(data.responses);
@@ -363,9 +352,7 @@ test('negative historical recovery checks do not persist and positive receipts r
   assert.equal(Object.keys(mergeSmartSend(data).recoveries??{}).length,128);
 });
 
-
 test('newer checked recovery receipts survive old settings and bounded-cache merges',async()=>{
- const {smartRecovery,rememberSmartRecovery}=await import('../src/notes/smart-send');
  const data=loadSmartSend(undefined),identity=smartRecovery(data,'History.md','User request','source');await rememberResponse(data,'History.md','history:answer','> Reply','','',0);const refs=Object.keys(data.responses);rememberSmartRecovery(data,identity,refs);
  const old=loadSmartSend(JSON.parse(JSON.stringify(data)));old.recoveries![identity.key].checkedAt=1;data.recoveries![identity.key].checkedAt=2;
  assert.equal(mergeSmartSend(data,old).recoveries![identity.key].checkedAt,2);

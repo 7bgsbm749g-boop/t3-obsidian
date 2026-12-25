@@ -173,7 +173,6 @@ test('a stuck socket open has a bounded deadline; credential expiry rejects new 
  await assert.rejects(old.acquire(),/stopped/);
 });
 
-
 test('two API adapters for the same credential owner reuse one pool across authorization refresh',async()=>{
  let tickets=0,opens=0;const owner=new T3UnaryRpcOwner(),Socket=settingsSocket(undefined,undefined,()=>({projectId:'scratch'}));
  const raw=async()=>{tickets++;return {ticket:'synthetic'};},socket=(url:string)=>{opens++;return new Socket(url) as any;};

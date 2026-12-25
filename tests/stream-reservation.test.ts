@@ -1,8 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
-import {webcrypto,randomUUID} from 'node:crypto';
+import {loadPlugin} from './plugin-fixture';
+import {randomUUID} from 'node:crypto';
 import {commandId} from '../src/connection/direct';
 import {validateAgentCommand} from '../src/notes/note-command';
 import {isThreadCommand} from '../src/conversations/thread-displays';
@@ -16,8 +15,7 @@ test('stream reservation validation rejects ambiguous destinations and invalid i
 
 async function fixture(){
   class Base{}
-  const module={exports:{} as any},api={Plugin:Base,PluginSettingTab:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,Notice:Base,Platform:{isMobile:true}};
-  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(id:string)=>{assert.equal(id,'obsidian');return api;},crypto:webcrypto,URL,TextEncoder,TextDecoder,console,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
+  const module=await loadPlugin({Plugin:Base,PluginSettingTab:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,Notice:Base,Platform:{isMobile:true}});
   const plugin=new module.exports.default(),commands:any[]=[],failures:any[]=[];
   plugin.settings={};plugin.vaultConnection=()=>({workspaceRoot:'/synthetic-vault'});plugin.localInlineEnvironment=async()=>source.environmentId;
   plugin.executeAgentCommand=async(input:any)=>{commands.push(JSON.parse(JSON.stringify(input)));return {id:input.id,ok:true};};
@@ -60,7 +58,6 @@ test('dispatch resumes recovery only when an existing plan could have sent a mes
   assert.deepEqual(attempts,'directPlan' in saved?[h.binding.id]:[],'Only a possibly transmitted message needs recovery');
  }
 });
-
 
 test('fresh registration proof is opt-in for newly prepared sends and never replaces the unsent identity fence',async()=>{
  for(const fresh of [false,true])for(const planned of [false,true]){

@@ -1,13 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {webcrypto} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
+import {loadPlugin} from './plugin-fixture';
 
 async function plugin(){
  class Base{}
- const module={exports:{} as any};
- runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(id:string)=>{assert.equal(id,'obsidian');return {Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:false},Notice:class{}};},crypto:webcrypto,URL,TextEncoder,TextDecoder,console,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
+ const module=await loadPlugin({Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:false},Notice:class{}});
  const value=new module.exports.default();
  value.settings={paired:[
   {id:'connect',name:'T3 Connect',url:'https://relay.invalid',environmentId:'machine'},
@@ -34,7 +31,7 @@ test('a steered thread still refuses another machine, project or workspace',asyn
 async function steer(composerKey:string,composerProject:ReturnType<typeof project>){
  const p=await plugin(),sent:any[]=[];
  const request={id:'reply',threadId:'thread',projectId:'no-project',threadEnvironmentId:'machine',notePath:'Note.md'};
- p.deviceInline={localResponse:()=>({record:{request,state:{turnId:'turn'}},host:{environmentId:'machine'}})};p.checkRecoveryBlock=async()=>{};
+ p.deviceInline={localResponse:()=>({record:{request,state:{turnId:'turn'}}})};p.checkRecoveryBlock=async()=>{};
  p.recoveryProject=async()=>project('connect');p.projects=()=>[];
  p.noProjectTarget=async()=>({project:composerProject});
  p.readChatThread=async()=>({id:'thread',projectId:'no-project',session:{activeTurnId:'turn'}});
