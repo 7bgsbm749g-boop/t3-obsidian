@@ -12,7 +12,7 @@ test('project reads share one cached connection until it is disposed',async()=>{
  const cache=new ThreadAccessCache(async()=>{opened++;return {origin:'http://127.0.0.1:1234',api:async(path:string)=>path.endsWith('no-project')?{projectId:project.id}:{projects:[project]}};});
  configureBridge({access:()=>cache.get('local')});
  try{
-  const connection={host:'direct',transport:'direct' as const,environmentId:'local',url:'http://127.0.0.1:1234',executable:''};
+  const connection={host:'direct',transport:'direct' as const,environmentId:'local',url:'http://127.0.0.1:1234'};
   assert.deepEqual(await runBridge(connection,['no-project']),project);
   assert.deepEqual(await runBridge(connection,['projects']),{projects:[project]});
   assert.equal(opened,1);

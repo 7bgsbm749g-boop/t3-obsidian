@@ -33,13 +33,13 @@ test('No project choices retain an exact machine and cannot match ordinary proje
 });
 
 test('remote setup retains connection validation before opening No project',async()=>{
-  await assert.rejects(readDirect({transport:'direct',host:'direct',executable:'',url:'https://t3.example',connectionId:'c',environmentId:'env'},['no-project']),/Pair this connection/);
+  await assert.rejects(readDirect({transport:'direct',host:'direct',url:'https://t3.example',connectionId:'c',environmentId:'env'},['no-project']),/Pair this connection/);
 });
 
 test('authenticated No project setup and automatic naming share the native launch path',async(t)=>{
   const original=globalThis.WebSocket;t.after(()=>{globalThis.WebSocket=original;});
   const url='https://t3.example',environmentId='env',nativeProject={id:'native-no-project',title:'Server title',workspaceRoot:'/t3/scratch'};
-  const connection={transport:'direct' as const,host:'direct',executable:'',url,connectionId:'c',environmentId};
+  const connection={transport:'direct' as const,host:'direct',url,connectionId:'c',environmentId};
   const session={url,environmentId,token:'test-session',expiresAt:Date.now()+600000};
   const calls:string[]=[],launches:any[]=[];let saved=false;
   globalThis.WebSocket=settingsSocket(undefined,undefined,(tag,payload)=>{

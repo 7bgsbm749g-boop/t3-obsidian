@@ -114,7 +114,7 @@ export function installPaletteChat<Context = unknown>(
         if (!own) return originals.onChooseSuggestion.apply(this, args);
         if (!active || own.epoch !== epoch || own.query !== modal.inputEl.value || submitted || composing || (isRecord(args[1])&&args[1].isComposing)) return;
         submitted = true;
-        try { if(own.error)throw toError(own.error);Promise.resolve(onSubmit(own.query,own.selection,Boolean((isRecord(args[1])&&args[1].ctrlKey)),own.context)).catch(error => options.onError?.(error)); }
+        try { if(own.error)throw toError(own.error);Promise.resolve(onSubmit(own.query,own.selection,Boolean(isRecord(args[1])&&args[1].ctrlKey),own.context)).catch(error => options.onError?.(error)); }
         catch (error) { options.onError?.(error); }
       },
       onOpen(...args) {

@@ -104,7 +104,7 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
     const uploads=message.attachments.filter(a=>typeof a.dataUrl==='string');
     if(!uploads.length)return message;
     const result=await rpc.call('assets.persistChatAttachments',{threadId,messageId:message.messageId,attachments:uploads});
-    if(!isRecord(result)||!Array.isArray(result.attachments)||result.attachments.length!==uploads.length)throw Error('T3 did not confirm the image upload. Retry the saved request.');
+    if(!isRecord(result)||!Array.isArray(result.attachments)||result.attachments.length!==uploads.length)throw Error('T3 did not confirm the image upload.');
     const stored:unknown[]=result.attachments;
     const attachments=stored.map(value=>{if(!isRecord(value)||typeof value.id!=='string')throw Error('T3 did not confirm an image upload identity.');return value as unknown as OutgoingAttachment;});
     const ids=new Map(uploads.map((a,i)=>[a.id,attachments[i].id]));let index=0;

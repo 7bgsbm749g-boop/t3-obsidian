@@ -9,7 +9,7 @@ import {vaultIdentityPath} from '../src/app/vault-identity';
 
 function harness(initialPermissions:readonly string[]=PLUGIN_PERMISSIONS){
   let permissions=initialPermissions;
-  const id=randomUUID(),c={host:'direct',executable:'',transport:'direct' as const,url:'https://laptop.example',environmentId:'laptop-env'};
+  const id=randomUUID(),c={host:'direct',transport:'direct' as const,url:'https://laptop.example',environmentId:'laptop-env'};
   const session={url:c.url,environmentId:c.environmentId,token:'private-token',expiresAt:Date.now()+600_000};
   const projects:any[]=[];let lose=false,closed=0,noteChecks=0,folderEntries:any[]|undefined;
   const files=new Map<string,string>();

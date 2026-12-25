@@ -26,7 +26,6 @@ const DIRECT_DISPLAY_INTERVAL_MS=80;
  * preview never mutates the note. */
 export class DirectInlinePreview {
   private state:InlineThreadState={messages:[],activities:[]};
-  private record:ResponseRecord;
   private monitor?:ThreadWatch;
   private pendingDelivery?:string;
   private generation=0;
@@ -58,7 +57,7 @@ export class DirectInlinePreview {
   private recoveryVersion=0;
   private nextImportedRead=0;
   private importedSnapshot?:ThreadSnapshot;
-  constructor(record:ResponseRecord,private access:()=>Promise<ThreadAccess>,private receive:(update:DirectInlineUpdate)=>void,private watch:Watch=watchThread,private clock:PreviewClock=displayClock,private connectionChanged?:(issue?:ResponseConnectionIssue)=>void,private readImported=readImportRun){this.record=record;this.minimumSequence=record.state?.bindingCheckpoint?.sequence??0;this.update(record);}
+  constructor(private record:ResponseRecord,private access:()=>Promise<ThreadAccess>,private receive:(update:DirectInlineUpdate)=>void,private watch:Watch=watchThread,private clock:PreviewClock=displayClock,private connectionChanged?:(issue?:ResponseConnectionIssue)=>void){this.minimumSequence=record.state?.bindingCheckpoint?.sequence??0;this.update(record);}
   private diagnosticContext(){const request=this.record.request;return {role:'response' as const,bindingId:request.id,threadId:request.threadId,environmentId:request.threadEnvironmentId,projectId:request.projectId,messageId:this.messageId(),turnId:turnForMessage(this.state,this.messageId()),afterSequence:this.state.sequence,generation:this.generation};}
   private connectionFailed(error:unknown,cause:string){
     if(error instanceof PendingThreadError&&error.threadId===this.record.request.threadId&&this.pendingDelivery===this.messageId())return;
@@ -115,7 +114,7 @@ export class DirectInlinePreview {
       this.monitor={stop:()=>abort.abort()};
       void this.access().then(async access=>{
         const seeded=this.importedSnapshot;this.importedSnapshot=undefined;
-        let result=seeded?{snapshot:seeded,state:snapshotState(seeded)}:await this.readImported(access,request.threadId,request.projectId,request.importTurn!.turnId,{signal:abort.signal,firstPageOnly:true});
+        let result=seeded?{snapshot:seeded,state:snapshotState(seeded)}:await readImportRun(access,request.threadId,request.projectId,request.importTurn!.turnId,{signal:abort.signal,firstPageOnly:true});
         if(this.stopped||generation!==this.generation)return;
         this.importedRead=true;
         if(result.state.turns?.[request.importTurn!.turnId]?.state!=='completed'){this.monitor=undefined;this.tick(open);return;}
@@ -123,7 +122,7 @@ export class DirectInlinePreview {
         // snapshot can omit it and replace it with a later continuation.
         this.item({kind:'snapshot',snapshot:result.snapshot},true);
         if(result.state.historyComplete===false){
-          result=await this.readImported(access,request.threadId,request.projectId,request.importTurn!.turnId,{signal:abort.signal});
+          result=await readImportRun(access,request.threadId,request.projectId,request.importTurn!.turnId,{signal:abort.signal});
           if(this.stopped||generation!==this.generation)return;
           this.item({kind:'snapshot',snapshot:result.snapshot},true);
         }

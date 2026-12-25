@@ -22,8 +22,8 @@ test('local and remote API access share authorization and environment-identity p
  for(const route of [local,https,ssh]){
   const calls:string[]=[];const session={token:'device-secret',url:route.url,environmentId:'same',expiresAt:Date.now()+60000};
   const fetcher:typeof fetch=async input=>{const url=String(input);calls.push(url);return new Response(JSON.stringify(url.endsWith('/environment')?{environmentId:'same',label:'Computer',orchestrationProtocolVersion:2}:{ready:true}),{status:200});};
-  const api=await environmentApi({host:'direct',executable:'',transport:'direct',...route},session,fetcher);
+  const api=await environmentApi({host:'direct',transport:'direct',...route},session,fetcher);
   assert.deepEqual(await api('/api/test'),{ready:true});assert.deepEqual(calls,[route.url+'/.well-known/t3/environment',route.url+'/api/test']);
-  await assert.rejects(environmentApi({host:'direct',executable:'',transport:'direct',...route},{...session,environmentId:'another'},fetcher),/Pair this connection/);
+  await assert.rejects(environmentApi({host:'direct',transport:'direct',...route},{...session,environmentId:'another'},fetcher),/Pair this connection/);
  }
 });

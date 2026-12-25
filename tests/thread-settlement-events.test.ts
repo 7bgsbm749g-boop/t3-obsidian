@@ -4,7 +4,7 @@ import {ThreadSettlementEvents,watchSettlementShell} from '../src/conversations/
 import type {ThreadSettlementJob} from '../src/conversations/thread-settlement';
 import type {ThreadAccess} from '../src/conversations/thread-stream';
 
-const job:ThreadSettlementJob={requestId:'request',messageId:'message',threadId:'thread',projectId:'project',connection:{executable:'',host:'direct',transport:'direct',environmentId:'environment'},inlineJobId:'binding'};
+const job:ThreadSettlementJob={requestId:'request',messageId:'message',threadId:'thread',projectId:'project',connection:{host:'direct',transport:'direct',environmentId:'environment'},inlineJobId:'binding'};
 const drain=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
 function harness(check:(job:ThreadSettlementJob)=>Promise<void>=async()=>{}){
   const streams:Array<{changed:(threadId?:string)=>void;stopped:boolean}>=[],checks:string[]=[];let blocked=false;

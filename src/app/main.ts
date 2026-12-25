@@ -24,7 +24,7 @@ import {connectAgentFiles,connectCommandFiles,connectDiagnosticFiles} from '../n
 import {CheckedNoteEdits,isNoteEditCommand,checkedStageDraft,checkMoveSource,type EditSnapshot} from '../notes/checked-note-edits';
 import {acquireT3UnaryRpc,connectT3Rpc,T3RpcError,T3UnaryRpcOwner,type T3Api} from '../connection/t3-rpc';
 import {ThreadDisplays,isThreadCommand,type ThreadDisplayResult} from '../conversations/thread-displays';
-import {threadTargetKey,type ThreadTarget} from '../conversations/thread-target';
+import {threadTargetKey,type ThreadTarget,projectThreads,type ThreadChoice,threadIsActive,responseOwnsActiveTurn} from '../conversations/thread-target';
 import {readPrivateStorageRoute} from '../storage/private-storage';
 import {EditorState} from '@codemirror/state';
 import {loadQuestionRecords,QuestionController} from '../interaction/question-controller';
@@ -123,7 +123,6 @@ import {loadFolderLinkChanges,mergeFolderLinkChanges,applyFolderLinkChanges,chan
 import {installPaletteChat,type PaletteChatController} from '../conversations/palette-chat';
 import {SendGesture} from '../responses/send-gesture';
 import {NoteSendDestination,SendComposer,openChatFlow,openNoteSendFlow,type ChatHost,type ChatDestination,type SendPreparation} from '../conversations/chat-ui';
-import {projectThreads,type ThreadChoice,threadIsActive,responseOwnsActiveTurn} from '../conversations/thread-target';
 import {assertThreadNoteMode,oneToOneNoteThreads,threadNoteMode,type ThreadNoteMode,type ModeThread} from '../conversations/thread-note-mode';
 import {lastUsedNoteThread,loadNoteThreads,mergeNoteThreads,mutateNoteThreads,previousNoteThreads,bindNoteThreadIds,resolveNoteThreadPaths,type NoteThread} from '../notes/note-threads';
 import {noteIndicators,type NoteIndicator} from '../responses/explorer-responses';
@@ -156,7 +155,7 @@ import {ThreadVisibility,threadHiding} from '../conversations/thread-visibility'
 type EarlyNoteUpload={environmentId:string;origin:string;file:NoteFileAttachment};
 type NoteFileUse={environmentId?:string;file?:NoteFileAttachment};
 type EditorChatContext={editor:Editor;view:MarkdownView|MarkdownFileInfo;anchor?:SelectionAnchor;canonicalAnchor?:SelectionAnchor;insertion?:CursorInsertion;referenceSelection?:boolean;initialQuestion?:string;responseId?:string;snapshot?:string;smartDocument?:string;smartScope?:Span;smartQuestion?:string};
-const directConnection=(paired:PairedConnection):Connection&{connectionId:string;environmentId:string}=>({transport:'direct',host:'direct',executable:'',url:paired.url,connectionId:paired.id,environmentId:paired.environmentId});
+const directConnection=(paired:PairedConnection):Connection&{connectionId:string;environmentId:string}=>({transport:'direct',host:'direct',url:paired.url,connectionId:paired.id,environmentId:paired.environmentId});
 /** A send of selected text only: it does not carry the whole note. */
 const scopedSend=(context?:EditorChatContext,prompt?:string)=>!!(context?.anchor||context?.canonicalAnchor||context?.smartScope||context?.referenceSelection)||!!prompt?.startsWith('Selected text:\n');
 type SteeringSource={document:string;ranges:Span[]};
@@ -463,12 +462,6 @@ export default class SendToT3 extends Plugin {
       };
       const closedHistory='details.send-to-t3-response-history[data-t3-tool-ref]:not([open])';
       const isClosedHistory=(element:Element)=>element.tagName==='DETAILS'&&element.classList.contains('send-to-t3-response-history')&&element.hasAttribute('data-t3-tool-ref')&&!element.hasAttribute('open');
-      const openHistories=(candidates:Iterable<HTMLDetailsElement>)=>{
-        if(this.stopped)return;
-        for(const details of candidates){
-          const fold=details.closest(PROGRESS_FOLD);if(fold&&!fold.classList.contains('is-collapsed'))details.open=true;
-        }
-      };
       root.addEventListener('toggle',toggle,true);
       const stopChanges=observeDocumentChanges(root,batch=>{
         if(batch.removed)for(const [details,rendering] of this.toolRenderings)if(!details.isConnected){rendering.dispose();this.removeChild(rendering.child);this.toolRenderings.delete(details);}
@@ -477,7 +470,7 @@ export default class SendToT3 extends Plugin {
         for(const {target} of batch.attributes()){const fold=target as Element;if(isProgressFold(fold)&&!fold.classList.contains('is-collapsed'))expanded.add(fold);}
         const candidates=new Set<HTMLDetailsElement>(batch.within(isClosedHistory) as HTMLDetailsElement[]);
         for(const fold of expanded)for(const details of Array.from(fold.querySelectorAll<HTMLDetailsElement>(closedHistory)))candidates.add(details);
-        if(candidates.size)openHistories(candidates);
+        if(!this.stopped)for(const details of candidates){const fold=details.closest(PROGRESS_FOLD);if(fold&&!fold.classList.contains('is-collapsed'))details.open=true;}
       });
       return ()=>{root.removeEventListener('toggle',toggle,true);stopChanges();for(const [details,rendering] of this.toolRenderings)if(details.ownerDocument===root){rendering.dispose();this.removeChild(rendering.child);this.toolRenderings.delete(details);}};
     }));
@@ -621,7 +614,7 @@ export default class SendToT3 extends Plugin {
     }});
     this.app.workspace.onLayoutReady(()=>{
       const refresh=()=>{void this.refreshNoteCommandHost().then(()=>this.startThreadDisplays()).catch(()=>{});};
-      refresh();void this.startThreadDisplays().catch(()=>{});this.registerInlineInterval(refresh,5000);this.registerInlineInterval(()=>{void this.tickCommandHosts();},1000);
+      refresh();void this.startThreadDisplays().catch(()=>{});this.registerInlineInterval(refresh,5000);this.registerInlineInterval(()=>this.tickCommandHosts(),1000);
     });
     this.addCommand({id:'send-note-to-multiple-notes',name:'Send note with streaming destinations…',checkCallback:checking=>{
       const file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file;if(!file||this.busy||this.settings.threadNoteMode==='one-to-one')return false;
@@ -907,7 +900,7 @@ export default class SendToT3 extends Plugin {
         if(failed){
           menu.addItem(item=>item.setTitle('Continue T3 response'+suffix).setIcon('rotate-cw').setDisabled(this.busy).onClick(()=>this.continueInline(id,file.path).catch(error=>new Notice(`T3: ${message(error)}`,10000))));
           menu.addItem(item=>item.setTitle('Attach latest T3 continuation'+suffix).setIcon('link').setDisabled(this.busy).onClick(()=>{void this.attachInline(id,file.path).catch(error=>new Notice(`T3: ${message(error)}`,10000));}));
-        }else {if(captured)menu.addItem(item=>item.setTitle('Ask T3 in this response'+suffix).setIcon('message-circle').onClick(()=>this.openAsk(file,selection,{editor,view,...captured,responseId:id})));}
+        }else if(captured)menu.addItem(item=>item.setTitle('Ask T3 in this response'+suffix).setIcon('message-circle').onClick(()=>this.openAsk(file,selection,{editor,view,...captured,responseId:id})));
         menu.addItem(item=>item.setTitle('Stop T3 response'+suffix).setIcon('square').onClick(()=>{void this.inlineChat!.stopAt(id,editor,view).catch(error=>new Notice(`T3: ${message(error)}`,10000));}));
       }
       menu.addItem(item=>item.setTitle('Ask agent…').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(()=>this.openAsk(file,selection,{editor,view,...captured})));
@@ -1996,7 +1989,7 @@ export default class SendToT3 extends Plugin {
           if(thread.hasPendingApprovals||thread.hasPendingUserInput)throw Error('This conversation is waiting for approval or input. Resolve it in T3 before sending.');
           if(active&&responseId&&!responseOwnsActiveTurn(thread,hosted?.record.state))throw Error('The selected response is not bound to the current active turn. Wait for its checkpoint or explicitly choose a thread.');
           return {preparation:this.titlePreparation(connection,thread),threadId,projectKey:projectKey(project),...(active&&responseId?{responseId}:{}),label:typeof thread.title==='string'?thread.title:'T3 thread',status:active?'Running':'Idle',detail:`${typeof thread.title==='string'?thread.title:'T3 thread'} · ${threadId.slice(0,8)}${active&&responseId?' · Keeps this response’s streaming choices.':''}`} satisfies ChatDestination;
-        }catch(error){return {label:'Thread unavailable',unavailable:true,detail:`${unsavedMessage(error)} No message was sent. Use New thread or Existing thread…`};}
+        }catch(error){return {label:'Thread unavailable',unavailable:true,detail:`${message(error)} No message was sent. Use New thread or Existing thread…`};}
       },
     };
   }
@@ -2573,7 +2566,7 @@ export default class SendToT3 extends Plugin {
   private async prepareImages(markdown:string,sourcePath:string,snapshot?:string){
     let definitions='';
     if(sourcePath&&/!\[(?!\[)[^\]\n]*\](?!\()/.test(markdown)){
-      const view=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.file?.path===sourcePath);
+      const view=this.noteView(sourcePath);
       const file=this.app.vault.getFileByPath(sourcePath);
       const source=snapshot??(view?this.notePromptDocument(view):file?await this.app.vault.read(file):'');
       definitions=imageReferenceDefinitions(source);
@@ -2625,7 +2618,6 @@ export default class SendToT3 extends Plugin {
     const startedAt=Date.now();let request:Request|undefined;
     let early:Promise<EarlyNoteUpload|undefined>|undefined,use:NoteFileUse|undefined;
     try{
-
       let smartCapture:SmartCapture|undefined,steeringSource:SteeringSource|undefined;
       const historical=note&&options?.threadId&&!options.expectedProjectKey?this.previousNoteThread(note.path,options.threadId):undefined;
       let {project,link}=await this.chatTarget(note?.path,historical,Boolean(options?.newThread||options?.expectedProjectKey),options?.projectOverrideKey??options?.expectedProjectKey);
@@ -2686,7 +2678,7 @@ export default class SendToT3 extends Plugin {
         const draft:unknown=this.app.loadLocalStorage(this.chatDraftKey);
         if(typeof draft==='string'&&draft&&(draft===prompt||prompt.endsWith(`\n\n**USER ASKS:**\n${draft}`)))this.app.saveLocalStorage(this.chatDraftKey,'');
       }catch(error){this.recordSendFailure(request,error,'draft-cleanup',startedAt);}
-    }catch(e){if(request)await this.failRequest(request,e,'preparation',startedAt);else if(!(e instanceof ProjectCreationCancelled))this.recordSendFailure(undefined,e,'preparation',startedAt);if(e instanceof ProjectCreationCancelled||e instanceof RequestDeliveryError)throw e;throw new RequestDeliveryError(`${unsavedMessage(e)} No message was sent or queued.`,Boolean(request));}
+    }catch(e){if(request)await this.failRequest(request,e,'preparation',startedAt);else if(!(e instanceof ProjectCreationCancelled))this.recordSendFailure(undefined,e,'preparation',startedAt);if(e instanceof ProjectCreationCancelled||e instanceof RequestDeliveryError)throw e;throw new RequestDeliveryError(`${message(e)} No message was sent or queued.`,Boolean(request));}
     finally{clearSmartSendPreparation(this.smartData());this.busy=false;if(early&&note)this.discardUnusedUpload(early,Promise.resolve(use));}
   }
   async exportDiagnostics(){
@@ -3184,7 +3176,6 @@ export default class SendToT3 extends Plugin {
     const startedAt=Date.now();let request:Request|undefined;
     let early:Promise<EarlyNoteUpload|undefined>|undefined,use:NoteFileUse|undefined;
     try {
-
       const savedThread=this.noteThread(file.path);
       const remembered=!options?.newThread&&!options?.threadId&&!options?.folderPicker&&(!options?.projectOverrideKey||savedThread&&`${savedThread.connectionId?savedThread.connectionId+':':''}${savedThread.projectId}`===options.projectOverrideKey)?savedThread:undefined;
       const historical=options?.threadId&&!options.folderPicker&&!options.projectOverrideKey?this.previousNoteThread(file.path,options.threadId):undefined;
@@ -3215,7 +3206,7 @@ export default class SendToT3 extends Plugin {
       const sentThreadId=await this.dispatch(request,false,true,preparing);
       use=this.noteFileUse(request,noteFile);
       return {threadId:sentThreadId,request};
-    } catch(e) {if(request)await this.failRequest(request,e,'preparation',startedAt);else this.recordSendFailure(undefined,e,'preparation',startedAt);throw e instanceof RequestDeliveryError?e:new RequestDeliveryError(`${unsavedMessage(e)} No message was sent or queued.`,Boolean(request));}
+    } catch(e) {if(request)await this.failRequest(request,e,'preparation',startedAt);else this.recordSendFailure(undefined,e,'preparation',startedAt);throw e instanceof RequestDeliveryError?e:new RequestDeliveryError(`${message(e)} No message was sent or queued.`,Boolean(request));}
     finally {clearSmartSendPreparation(this.smartData());finishPreview();this.busy = false;if(early)this.discardUnusedUpload(early,Promise.resolve(use));}
   }
   /** Resolve against the final thread and its provider turn, never the cursor.
@@ -3244,7 +3235,7 @@ export default class SendToT3 extends Plugin {
       await this.checkResponseNote(target.id,target.hosted.record.state?.notePath??target.hosted.record.request.notePath,path);
       await this.deviceInline!.relocateResponse(target.hosted.record,path);
     }
-    const view=context?.view??this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).find(view=>view.file?.path===path);
+    const view=context?.view??this.noteView(path);
     if(!source&&context&&!context.referenceSelection){
       const anchor=context.canonicalAnchor??context.anchor;
       if(anchor){const current=this.notePromptDocument(context.view),range=selectionRange(current,anchor);if(!range)throw Error('The selected text changed. Select it again.');if(!selectionOverlapsInlineResponse(current,{start:range.from,end:range.to}))source={document:current,ranges:[[range.from,range.to]]};}
@@ -3449,10 +3440,10 @@ export default class SendToT3 extends Plugin {
     // missed it. This is orchestration delivery, not a guessed provider turn.
     const delivery=request.directPlan?.delivery;
     if(this.deviceInline){
-      const accepted=(id:string)=>{if(delivery)return this.deviceInline!.delivered(id,delivery);this.deviceInline!.accepted(id,commandId(request.id,'message'));};
-      for(const binding of bindings)if([2,3,4].includes(binding.version))await accepted(binding.id);
-      if(request.inlineSteering)for(const target of request.inlineSteering.targets??[request.inlineSteering])if(target.host)await accepted(target.jobId);
-      if(request.inlineFollow?.host)await accepted(request.inlineFollow.jobId);
+      const accepted=(id:string)=>{if(delivery)this.deviceInline!.delivered(id,delivery);else this.deviceInline!.accepted(id,commandId(request.id,'message'));};
+      for(const binding of bindings)if([2,3,4].includes(binding.version))accepted(binding.id);
+      if(request.inlineSteering)for(const target of request.inlineSteering.targets??[request.inlineSteering])if(target.host)accepted(target.jobId);
+      if(request.inlineFollow?.host)accepted(request.inlineFollow.jobId);
     }
     stage='local-confirmation';this.persistAgentCommand(request,result.threadId);
     const before={settlementJobs:this.settings.settlementJobs,pending:this.settings.pending,noteThreads:this.settings.noteThreads,folderLinks:this.settings.folderLinks};
@@ -3470,7 +3461,7 @@ export default class SendToT3 extends Plugin {
       await this.failRequest(request,error,stage,startedAt,uncertain);
       const accepted=acceptedRequestThread(request);
       if(accepted){new Notice(`T3 received your message in thread ${accepted.slice(0,8)}. The local response needs recovery. See the send failure log.`,12000);return accepted;}
-      throw new RequestDeliveryError(`${unsavedMessage(error)} ${uncertain?'T3 did not confirm delivery. Check the thread before sending again.':'No message was sent or queued.'}`,true,uncertain);
+      throw new RequestDeliveryError(`${message(error)} ${uncertain?'T3 did not confirm delivery. Check the thread before sending again.':'No message was sent or queued.'}`,true,uncertain);
     }finally{if(request.hideObsidianThread)void this.syncThreadVisibility(true);}
   }
   onunload(){for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questionModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
@@ -3602,9 +3593,7 @@ export default class SendToT3 extends Plugin {
       await this.save();
     }catch{/* The next thread event checks this job again. */}
   }
-
 }
-function unsavedMessage(e:unknown){return message(e).replace(/\s*Retry the saved request\./g,'');}
 class ExistingThreadModal extends FuzzySuggestModal<ThreadChoice>{
   constructor(app:App,private threads:ThreadChoice[],private choose:(thread:ThreadChoice)=>Promise<void>,empty:string,private back:()=>void){super(app);this.setPlaceholder('Choose an existing thread');this.emptyStateText=empty;}
   private selected=false;
@@ -3762,8 +3751,6 @@ export class T3Settings extends PluginSettingTab {
     else if(p.cloudError)new Setting(el).setDesc(p.cloudError);
   }
 
-
-
   private advancedUI(el:HTMLElement){
     new Setting(el).setName('Troubleshooting').setHeading();
     const preferences=this.plugin.diagnosticLogging;
@@ -3791,7 +3778,6 @@ export class T3Settings extends PluginSettingTab {
       {name:'Thread and note mode',desc:'Free is the default and allows many-to-many links. 1:1 keeps one thread per note and one note per thread. The most recent links select existing 1:1 pairs. Saved replies and link history are kept when you switch.',render:setting=>{setting.addDropdown(d=>d.addOptions({free:'Free · Many-to-many','one-to-one':'1:1 · One thread per note'}).setValue(this.plugin.settings.threadNoteMode).onChange(async value=>{this.plugin.settings.threadNoteMode=threadNoteMode(value);await this.plugin.save();}));}},
     ];
   }
-
 
   private projectsUI(el:HTMLElement){
     new Setting(el).setName('Linked folders').setHeading();

@@ -2,7 +2,7 @@ import type {InlineThreadState,InlineTurn,InlineMessage} from '../conversations/
 import {turnsFor} from '../conversations/inline-delegation';
 import {createdOrder} from '../conversations/inline-steering';
 
-export interface FailedContinuation {sourceTurnId:string;turnId:string;messageId:string}
+export interface FailedContinuation {turnId:string;messageId:string}
 
 /** An unfinished failed response follows its immediately next human app run.
  * Ordinals and primary-message identity establish the chain; latest/session
@@ -24,7 +24,7 @@ export function failedContinuations(state:InlineThreadState,owned:string[],prose
       const message=messages[0];
       if(message.role!=='user'||message.turnId!==target.turnId||message.createdBy!=='user'||message.senderThreadId||message.delegatedCompletion||!['web','mobile'].includes(message.creationSource??''))return;
     }else if(!proven)return;
-    return {sourceTurnId:sourceId,turnId:target.turnId,messageId:target.messageId};
+    return {turnId:target.turnId,messageId:target.messageId};
   };
   for(let count=0;count<Object.keys(turns).length;count++){
     const link=next(turnIds.at(-1)??'');if(!link||turnIds.includes(link.turnId))break;

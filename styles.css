@@ -311,9 +311,8 @@ body .send-to-t3-stream-stop[hidden] { display: none; }
 /* Container syntax has no visible paragraph in Reading view. */
 body .send-to-t3-response-boundary { display: none; }
 .send-to-t3-response-activity { overflow-wrap: anywhere; }
-.send-to-t3-response-activity[role="status"] { display: inline-flex; align-items: center; gap: .5em; }
+.send-to-t3-response-activity[role="status"], .send-to-t3-context { display: inline-flex; align-items: center; gap: .5em; }
 .send-to-t3-response-activity > summary > strong { font-weight: inherit; }
-.send-to-t3-context { display: inline-flex; align-items: center; gap: .5em; }
 .send-to-t3-provider-error {
   margin: .65em 0;
   font-family: var(--font-interface);
@@ -330,7 +329,7 @@ body .send-to-t3-response-boundary { display: none; }
 .callout[data-callout="t3-thought"] > .callout-title, .callout[data-callout="t3-plan"] > .callout-title { font-size: var(--font-smaller); font-weight: normal; color: var(--text-muted); }
 .callout[data-callout="t3-thought"] > .callout-title > .callout-icon .svg-icon { color: var(--text-muted); }
 .callout[data-callout="t3-thought"] > .callout-title > .callout-title-inner { display: flex; align-items: baseline; flex: 1; gap: .35em; font-weight: inherit; }
-.send-to-t3-thought-time { margin-inline-start: auto; font-size: var(--font-ui-smaller); font-weight: normal; font-variant-numeric: tabular-nums; }
+.send-to-t3-thought-time { flex: 0 0 auto; margin-inline-start: auto; font-size: var(--font-ui-smaller); font-weight: normal; font-variant-numeric: tabular-nums; }
 .callout[data-callout="t3-thought"] > .callout-content { padding-inline-start: 1.7em; }
 
 .send-to-t3-approval-button {
@@ -424,7 +423,6 @@ body [data-t3-codebase-hidden="true"] { display: none; }
 .send-to-t3-thought-content { padding-inline-start: 1.7em; }
 div.send-to-t3-thought { display: flex; align-items: center; gap: .5em; padding-inline-start: 1.1em; }
 .send-to-t3-thought-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.send-to-t3-thought-time { flex: 0 0 auto; }
 .send-to-t3-answer-label { flex-shrink: 0; }
 .send-to-t3-answer-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-normal); }
 .send-to-t3-answer-time { margin-left: auto; flex-shrink: 0; font-size: var(--font-ui-smaller); }

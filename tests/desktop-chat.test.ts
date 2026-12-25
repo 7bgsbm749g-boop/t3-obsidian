@@ -36,7 +36,7 @@ async function harness(existing:boolean){
     }catch(error){res.statusCode=500;res.end(JSON.stringify({error:String(error)}));}
   });
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
-  const url=`http://127.0.0.1:${(server.address() as any).port}`,connection={executable:'',host:'direct',transport:'direct',url,connectionId:'loopback',environmentId:'test-environment'};
+  const url=`http://127.0.0.1:${(server.address() as any).port}`,connection={host:'direct',transport:'direct',url,connectionId:'loopback',environmentId:'test-environment'};
   shared.push({vaultId:'shared-desktop-vault',paired:[{id:'loopback',name:'This computer',url,environmentId:'test-environment'}],directProjects:(existing?[project]:[]).map(item=>({...item,connectionId:'loopback'}))});
   let local:any={deviceId:randomUUID(),connection,pairedSessions:{loopback:{url,environmentId:'test-environment',token:'test-only',expiresAt:Date.now()+600_000}}},activeFile:any;
   class Base{}

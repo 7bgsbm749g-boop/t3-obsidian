@@ -105,7 +105,7 @@ test('automatic thread settlement requires an explicit saved opt-in on startup a
 
 test('disabled automatic settlement does not restore device jobs or settle a new send',async()=>{
   const h=await harness({vaultId:'vault',autoSettleThreads:true});
-  h.plugin.settings.settlementJobs.push({requestId:'pending',messageId:'message',threadId:'thread',projectId:'project',connection:{executable:'',host:'',transport:'direct',environmentId:'environment'}});await h.plugin.saveDeviceState();
+  h.plugin.settings.settlementJobs.push({requestId:'pending',messageId:'message',threadId:'thread',projectId:'project',connection:{host:'',transport:'direct',environmentId:'environment'}});await h.plugin.saveDeviceState();
   const enabled=await harness(h.current(),h.deviceId);assert.equal(enabled.plugin.settings.settlementJobs.length,1);
   const restarted=await harness({vaultId:'vault'},h.deviceId);
   assert.equal(restarted.plugin.settings.settlementJobs.length,0);
@@ -115,7 +115,7 @@ test('disabled automatic settlement does not restore device jobs or settle a new
 
 for(const queued of [false,true])for(const missing of [false,true])test(`a shared save adopting disabled settlement discards persisted jobs (queued=${queued}, missing=${missing})`,async()=>{
   const h=await harness({vaultId:'vault',autoSettleThreads:true});
-  h.plugin.settings.pending.push({id:'keep-device-work',project:{id:'p',title:'P',workspaceRoot:'/'},title:'Old note',prompt:'Keep me',connection:{transport:'direct',host:'direct',executable:''}});
+  h.plugin.settings.pending.push({id:'keep-device-work',project:{id:'p',title:'P',workspaceRoot:'/'},title:'Old note',prompt:'Keep me',connection:{transport:'direct',host:'direct'}});
   h.plugin.settings.settlementJobs.push({requestId:'old',messageId:'message',threadId:'thread',projectId:'project',connection:{transport:'direct',environmentId:'environment'}});
   await h.plugin.saveDeviceState();
   const incoming={...h.current(),autoSettleThreads:false};if(missing)delete incoming.autoSettleThreads;h.setCurrent(incoming);
@@ -132,7 +132,7 @@ for(const queued of [false,true])for(const missing of [false,true])test(`a share
 test('saved job changes and reply completion drive settlement without waiting for a timer',async()=>{
   const h=await harness({vaultId:'vault',autoSettleThreads:true}),synced:unknown[][]=[],wakes:Array<string|undefined>=[];
   h.plugin.settlementEvents={sync:(jobs:unknown[])=>synced.push([...jobs]),wake:(id?:string)=>wakes.push(id)};
-  const job={requestId:'pending',messageId:'message',threadId:'thread',projectId:'project',connection:{executable:'',host:'',transport:'direct',environmentId:'environment'}};
+  const job={requestId:'pending',messageId:'message',threadId:'thread',projectId:'project',connection:{host:'',transport:'direct',environmentId:'environment'}};
   h.plugin.settings.settlementJobs.push(job);await h.plugin.save();assert.equal(synced.at(-1)?.[0],job);
   h.plugin.busy=true;h.plugin.busy=false;assert.deepEqual(wakes,[undefined]);
   h.plugin.deviceInline.io.localCompleted('binding','Note.md');assert.deepEqual(wakes,[undefined,'binding']);
@@ -349,7 +349,7 @@ test('a failed replica batch retains the durable uncertain plan and rolls back p
 test('rapid unrelated state saves skip settlement regrouping but additions, replacements and disable still synchronize',async()=>{
   const h=await harness({vaultId:'vault',autoSettleThreads:true}),p=h.plugin,synced:unknown[][]=[];
   p.settlementEvents={sync:(jobs:unknown[])=>synced.push([...jobs]),wake:()=>{}};
-  const job={requestId:'pending',messageId:'message',threadId:'thread',projectId:'project',connection:{executable:'',host:'',transport:'direct',environmentId:'environment'}};
+  const job={requestId:'pending',messageId:'message',threadId:'thread',projectId:'project',connection:{host:'',transport:'direct',environmentId:'environment'}};
   p.settings.settlementJobs.push(job);await p.save();assert.equal(synced.length,1);
   await Promise.all(Array.from({length:40},()=>p.save()));assert.equal(synced.length,1);
   p.settings.settlementJobs=[...p.settings.settlementJobs];await p.save();assert.equal(synced.length,1,'array replacement with the same targets is unchanged');

@@ -68,7 +68,7 @@ export class InlineAgentEdit {
         // the transcript ends partway through a revision or mentions its tag.
         let body=this.closedBlock?last:blocks.slice(1,-1).reverse().find(block=>block.includes(close))??last;
         const end=body.indexOf(close);
-        if(end>=0){body=body.slice(0,end);}
+        if(end>=0)body=body.slice(0,end);
         else for(let n=Math.min(body.length,close.length-1);n>0;n--)if(body.endsWith(close.slice(0,n))){body=body.slice(0,-n);break;}
         // Wait for a revised replacement to be complete before removing earlier text.
         const revising=!body.startsWith(this.written);

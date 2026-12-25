@@ -55,7 +55,7 @@ export class DeviceResponseManager {
   register(request:ResponseRequest,importedSnapshot?:ThreadSnapshot,unsentMessageId?:string,freshIdentity=false,pendingThreadCreation=false){if(this.stopped||!request.localOnly)throw Error('Legacy reply creation was retired.');return this.manager().register(request,false,importedSnapshot,unsentMessageId,{freshIdentity,explicitSend:true,pendingThreadCreation});}
   attempted(id:string){this.local?.attempted(id);}
   accepted(id:string,messageId:string){this.local?.accepted(id,messageId);}
-  delivered(id:string,delivery:InlineStartRequest){this.local?.delivered(id,delivery);return Promise.resolve();}
+  delivered(id:string,delivery:InlineStartRequest){this.local?.delivered(id,delivery);}
   stopLocally(id:string){this.stops.add(id);this.io.saveStops?.([...this.stops]);this.local?.stopLocally(id);}
   failResponse(request:ResponseRequest){
     if(this.stopped)throw Error('Failed send cleanup is waiting for Obsidian to reopen.');

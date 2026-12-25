@@ -279,7 +279,7 @@ test('only matching per-send title metadata skips the duplicate read; other path
 });
 
 for(const race of ['unchanged','approval','stopped','draft-storage'])test(`a prepared title keeps fresh dispatch authority when ${race}`,async()=>{
-  const h=await fixture(),project={id:'p',title:'P',workspaceRoot:'/'},connection={connectionId:'c',environmentId:'e',host:'direct',executable:''};
+  const h=await fixture(),project={id:'p',title:'P',workspaceRoot:'/'},connection={connectionId:'c',environmentId:'e',host:'direct'};
   const thread={id:'t',projectId:'p',title:'Selected title',session:{status:'ready'}};
   const preparation=h.plugin.titlePreparation(connection,thread);
   h.plugin.settings.pending=[];h.plugin.chatTarget=async()=>({project,link:{}});h.plugin.connection=()=>connection;

@@ -245,7 +245,7 @@ export class CodebaseBridge {
   scopeTitle(scope:CodebaseScope){return scope.threadId?scope.title:codebaseRootLabels(this.scopes()).get(scopeKey(scope))??scope.title;}
   /** Decorate native recent-file rows at render time, preserving their targets. */
   private nativeSwitcher(){
-    const prototype=(nativeHost(this.app)).internalPlugins?.getPluginById?.('switcher')?.instance?.QuickSwitcherModal?.prototype;
+    const prototype=nativeHost(this.app).internalPlugins?.getPluginById?.('switcher')?.instance?.QuickSwitcherModal?.prototype;
     if(!prototype||typeof prototype.renderSuggestion!=='function')return;
     // eslint-disable-next-line @typescript-eslint/unbound-method, @typescript-eslint/no-this-alias -- Capture the original identity for exact restoration; each invocation uses the native receiver with .call().
     const own=Object.getOwnPropertyDescriptor(prototype,'renderSuggestion'),original=prototype.renderSuggestion,bridge=this;
@@ -266,7 +266,7 @@ export class CodebaseBridge {
     const replacement=function(this:WorkspaceLeaf&{app:App},file:TFile,...args:[OpenViewState?]){
       const item=!bridge.stopped&&this.app===bridge.app&&file?.path?bridge.files.get(file.path):undefined;
       if(!item)return original.call(this,file,...args);
-      if(file.extension==='md'||MEDIA.test(item.path)||(nativeHost(bridge.app)).viewRegistry?.getTypeByExtension?.(file.extension))return bridge.prepare(item).then(()=>original.call(this,file,...args));
+      if(file.extension==='md'||MEDIA.test(item.path)||nativeHost(bridge.app).viewRegistry?.getTypeByExtension?.(file.extension))return bridge.prepare(item).then(()=>original.call(this,file,...args));
       const options=args[0]??{};return bridge.open(item,this,{...options,active:options.active??(this===bridge.app.workspace.getMostRecentLeaf())});
     };
     try{Object.defineProperty(prototype,'openFile',{configurable:true,writable:true,value:replacement});}catch{return;}
@@ -292,7 +292,6 @@ export class CodebaseBridge {
   private choose(items:RegisteredFile[],name:string,source:string){return new Promise<RegisteredFile|undefined>(resolve=>{new FileChoice(this.app,items,item=>{if(item){const key=JSON.stringify([source,projectLink(name)?.path??name]);this.automaticChoices.delete(key);this.choices[key]=item.file.path;void this.persist();}resolve(item);},scope=>this.scopeTitle(scope)).open();});}
   private persist(){this.persistence=this.persistence.catch(()=>{}).then(async()=>{const state:CodebaseState={version:1,references:Object.fromEntries(this.records),choices:this.choices,automaticChoices:Object.fromEntries([...this.automaticChoices].map(([key,paths])=>[key,[...paths]])),...(Object.keys(this.vaultAliases).length?{vaultAliases:this.vaultAliases}:{})};if(JSON.stringify(state)!==JSON.stringify(this.storage.load()))await this.storage.save(state);});return this.persistence;}
   private vaultAlias(path:string){const item=this.files.get(this.vaultAliases[path]);return item&&this.allowed(item.scope)?item:undefined;}
-
 
   async search(name:string,source:string){
     const key=JSON.stringify([name,source]);if(Date.now()-(this.searchAt.get(key)??0)<15000)return;
@@ -345,7 +344,7 @@ export class CodebaseBridge {
   async open(item:RegisteredFile,leaf=this.app.workspace.getLeaf(false),state?:OpenViewState,subpath?:string){
     this.pin(item);await this.prepare(item);
     if(subpath)state={...state,eState:{...state?.eState,subpath}};
-    if(MEDIA.test(item.path)||item.file.extension!=='md'&&(nativeHost(this.app)).viewRegistry?.getTypeByExtension?.(item.file.extension)){await leaf.openFile(item.file,state);this.nativeChrome(leaf.view);return;}
+    if(MEDIA.test(item.path)||item.file.extension!=='md'&&nativeHost(this.app).viewRegistry?.getTypeByExtension?.(item.file.extension)){await leaf.openFile(item.file,state);this.nativeChrome(leaf.view);return;}
     const text=await this.app.vault.read(item.file);if(this.stopped||!this.allowed(item.scope))throw Error('The project file is no longer available.');item.text=text;
     await leaf.setViewState({type:this.languageViews.type(item.file.extension)??'markdown',state:{...state?.state,file:item.file.path,mode:state?.state?.mode==='preview'?'preview':'source',source:item.file.extension.toLowerCase()!=='md'},active:state?.active??true,group:state?.group},state?.eState);
     if(!(leaf.view instanceof MarkdownView))throw Error('Obsidian could not open its native editor.');
@@ -550,7 +549,7 @@ export class CodebaseBridge {
     else new Setting(modal.contentEl).setName('Project name').addText(input=>input.setValue(title).onChange(value=>{title=value;confirm.setDisabled(!title.trim()||title.trim()===scope.title);}));
     const error=modal.contentEl.createEl('p',{attr:{role:'status'}});let confirm:ButtonComponent;
     new Setting(modal.contentEl).addButton(button=>button.setButtonText('Cancel').onClick(()=>modal.close())).addButton(button=>{
-      confirm=button;button.setButtonText(deleting?'Delete project':'Rename');if(deleting){button.setDestructive();}else button.setCta().setDisabled(true);
+      confirm=button;button.setButtonText(deleting?'Delete project':'Rename');if(deleting)button.setDestructive();else button.setCta().setDisabled(true);
       button.onClick(async()=>{button.setDisabled(true);error.setText('');try{
         if(!applied&&!this.allowed(scope))throw Error('This project is no longer linked to the vault.');
         if(!applied){

@@ -10,7 +10,7 @@ interface Project {id:string;workspaceRoot?:string;defaultModelSelection?:ModelS
 
 /** Match T3's project override, migration, and provider-picker precedence. */
 export function resolveNewThreadModel(config:unknown,project:Project):ModelSelection {
-  if(!isRecord(config)||!isRecord(config.settings)||!Object.hasOwn(config.settings,'defaultModelSelection')||!Array.isArray(config.providers))throw Error('T3 did not return its model defaults. Update T3 and retry the saved request.');
+  if(!isRecord(config)||!isRecord(config.settings)||!Object.hasOwn(config.settings,'defaultModelSelection')||!Array.isArray(config.providers))throw Error('T3 did not return its model defaults. Update T3.');
   const settings=config.settings,providers=readProviders(config.providers);
   const storedOverrides=isRecord(settings.projectSettingsOverrides)?settings.projectSettingsOverrides[project.id]:undefined;
   const overrides:Record<string,unknown>={
@@ -93,14 +93,14 @@ export async function readNewThreadDefaults(api:T3Api,origin:string,project:Proj
         const current=await readLegacyProject();
         if(current.workspaceRoot&&current.workspaceRoot!==project.workspaceRoot)status=await readRefs(current.workspaceRoot);
       }
-      if(!isRecord(status)||typeof status.isRepo!=='boolean')throw Error('T3 did not return the project repository status. Retry the saved request.');
+      if(!isRecord(status)||typeof status.isRepo!=='boolean')throw Error('T3 did not return the project repository status.');
       // The ref endpoint puts the checked-out local branch first. It reads
       // refs without scanning the worktree or computing changes and upstream status.
       const current=records(status.refs)[0];
       const refName=migrated?(current?.current===true?current.name:undefined):status.refName;
       // Non-repository folders and No project stay in their T3-managed folder.
       if(!status.isRepo)defaults.workspaceStrategy={type:'root'};
-      else if(migrated&&!Array.isArray(status.refs))throw Error('T3 did not return project refs. Retry the saved request.');
+      else if(migrated&&!Array.isArray(status.refs))throw Error('T3 did not return project refs.');
       else if(typeof refName==='string'&&refName)defaults.workspaceStrategy.baseRef=refName;
     }
     return defaults;

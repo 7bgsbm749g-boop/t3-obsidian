@@ -24,7 +24,7 @@ export interface InlineJob {
   remoteStopPending?:boolean;
   remoteStopOperationId?:string;remoteStopFailures?:number;remoteStopNextAt?:number;stopReceipt?:ResponseStopReceipt;stopRunTerminal?:boolean;
   keepIntermediate?:boolean;intermediateMode?:IntermediateMode;finalAnswerFormat?:FinalAnswerFormat;
-  initialInput?:InitialInlineInput;turnIds?:string[];
+  initialInput?:InitialInlineInput;
 }
 interface EditorSource {editor:Editor;info:MarkdownView|MarkdownFileInfo}
 interface Runtime {source?:EditorSource;stopWork?:Promise<void>;stopRetryTimer?:ReturnType<typeof setTimeout>}
@@ -72,7 +72,7 @@ export class InlineChatManager {
     if(!job){job={id:request.id,path:request.notePath,requestId:request.id,bodyHash:request.initialHash,phase:'running',createdAt:request.createdAt,hosted:true,localOnly:true,threadEnvironmentId:request.threadEnvironmentId};this.jobs.push(job);}
     if(job.phase==='cancelled'||job.finalized)return;
     const before=JSON.stringify([job.threadId,job.projectId,job.messageId,job.turnId,job.phase]);
-    job.threadId=request.threadId;job.projectId=request.projectId;job.messageId=update.messageId;job.turnId=update.turnId;job.turnIds=update.turnIds;job.threadEnvironmentId=request.threadEnvironmentId;
+    job.threadId=request.threadId;job.projectId=request.projectId;job.messageId=update.messageId;job.turnId=update.turnId;job.threadEnvironmentId=request.threadEnvironmentId;
     job.phase=update.completionVerified&&(update.phase==='complete'||update.phase==='interrupted')?update.phase:update.phase==='error'?'error':'running';
     if(before!==JSON.stringify([job.threadId,job.projectId,job.messageId,job.turnId,job.phase]))this.persist();
   }
@@ -127,8 +127,8 @@ export class InlineChatManager {
     this.jobs=this.jobs.filter(j=>j!==job);this.runtimes.delete(job.id);this.persist();
   }
   flushAvailable(){this.reconcileHosted();for(const job of this.jobs)if(job.phase==='cancelled')void this.finishStopped(job).catch(()=>{}).finally(()=>this.requestRemoteStop(job));}
-  renamed(oldPath:string,newPath:string){let changed=false;for(const job of this.jobs)if((job.path===oldPath||job.path.startsWith(oldPath+'/'))){job.path=newPath+job.path.slice(oldPath.length);changed=true;}if(changed){this.persist();this.flushAvailable();}}
-  deleted(path:string){let changed=false;for(const job of this.jobs)if((job.path===path||job.path.startsWith(path+'/'))){job.phase='conflict';changed=true;}if(changed)this.persist();}
+  renamed(oldPath:string,newPath:string){let changed=false;for(const job of this.jobs)if(job.path===oldPath||job.path.startsWith(oldPath+'/')){job.path=newPath+job.path.slice(oldPath.length);changed=true;}if(changed){this.persist();this.flushAvailable();}}
+  deleted(path:string){let changed=false;for(const job of this.jobs)if(job.path===path||job.path.startsWith(path+'/')){job.phase='conflict';changed=true;}if(changed)this.persist();}
   private nativeViewFor(job:InlineJob){
     const native=nativeResponses(this.app),source=this.runtimes.get(job.id)?.source?.info as MarkdownView;
     return native.view(source)??this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView).filter(view=>view.file?.path===job.path).map(view=>native.view(view)).find(Boolean);

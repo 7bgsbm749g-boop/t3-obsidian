@@ -10,7 +10,7 @@ import {obsidianFooter} from '../src/notes/obsidian-prompt';
 const eid='environment';const url='https://t3.example';const now=Date.now();
 const session={url,environmentId:eid,token:'device-token',expiresAt:now+600000};
 const descriptor={environmentId:eid,label:'Computer',orchestrationProtocolVersion:2};
-const connection={transport:'direct' as const,url,environmentId:eid,host:'direct',executable:''},project={id:'p',title:'P',workspaceRoot:'/'};
+const connection={transport:'direct' as const,url,environmentId:eid,host:'direct'},project={id:'p',title:'P',workspaceRoot:'/'};
 const response=(d:any,status=200)=>new Response(JSON.stringify(d),{status});
 test('request IDs match those of earlier saved sends',()=>{
  assert.equal(commandId('98e4d70e-cbd5-4a23-aad0-a50732a59bf2','thread'),'6732c96c-84e7-5252-8c8a-ce9bb2d9ad50');

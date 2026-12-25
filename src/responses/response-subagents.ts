@@ -1,11 +1,10 @@
 import type {InlineSubagent,InlineThreadState} from '../conversations/inline-thread';
-import {isRecord,hasControlCharacters} from '../shared/values';
+import {escapeHtml as html,isRecord,hasControlCharacters} from '../shared/values';
 import {runTimer} from './response-presentation';
 import {subagentProviderIcon} from './subagent-provider-icon';
 
 export interface SubagentSource {environmentId:string;threadId:string}
 export interface SubagentReference extends SubagentSource {version:1;runId:string;subagentId:string}
-const html=(text:string)=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\r?\n/g,'&#10;');
 const text=(value:unknown,limit:number)=>typeof value==='string'?value.slice(0,limit):undefined;
 const terminal=(status:string)=>['completed','failed','cancelled','interrupted','rolled_back','expired'].includes(status);
 const statuses:Record<string,string>={pending:'Queued',queued:'Queued',preparing:'Starting',starting:'Starting',running:'Running',in_progress:'Running',waiting:'Waiting',idle:'Idle · resumable',completed:'Completed',failed:'Failed',error:'Failed',cancelled:'Stopped',interrupted:'Stopped',rolled_back:'Stopped',expired:'Stopped'};

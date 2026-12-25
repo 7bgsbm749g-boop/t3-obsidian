@@ -1,12 +1,13 @@
 import {markdownFlowContext} from '../notes/markdown-flow';
 import {finishedStreamBlocks} from './stream-block';
+import {contentHash} from './completion';
+import {escapedAt,inRanges,markdownCodeRanges} from './reply-html';
+
 type CachedPresentation={collapsed?:ToolPresentation;expanded?:ToolPresentation;characters:number};
 const presentationCache=new Map<string,CachedPresentation>();
 const maxPresentationCharacters=8_000_000;
 let presentationCharacters=0;
 const copyPresentation=(value:ToolPresentation):ToolPresentation=>({...value,groups:value.groups.map(group=>({...group}))});
-import {contentHash} from './completion';
-import {escapedAt,inRanges,markdownCodeRanges} from './reply-html';
 
 interface PresentedToolGroup {ref:string;canonicalFrom:number;canonicalTo:number;displayFrom:number;displayTo:number;placeholder:string}
 export interface ToolPresentation {canonical:string;display:string;groups:PresentedToolGroup[]}

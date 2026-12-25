@@ -33,7 +33,7 @@ test('account connects without pairing codes and uses scoped DPoP for subsequent
   assert.equal(o.headers.Authorization,'DPoP env-secret');assert.ok(o.headers.DPoP);return response({projects:[]});
  };
  const s=await connectMachine(a,m,'connect',mock as any);assert.equal(s.dpopKeyId,'connect');assert.deepEqual(s.permissions,PLUGIN_PERMISSIONS);
- assert.deepEqual(await readDirect({transport:'direct',url:m.url,environmentId:'env',host:'direct',executable:''},['projects'],s,mock as any),{projects:[]});assert.equal(calls,6);
+ assert.deepEqual(await readDirect({transport:'direct',url:m.url,environmentId:'env',host:'direct'},['projects'],s,mock as any),{projects:[]});assert.equal(calls,6);
  let environmentCalled=false;
  await assert.rejects(connectMachine(a,m,'connect',(async(url:any,o:any)=>{if(url.startsWith(m.url))environmentCalled=true;if(url.endsWith('/connect'))return response({environmentId:'wrong',endpoint:{httpBaseUrl:m.url},credential:'secret'});return mock(url,o);}) as any),/environment_changed/);assert.equal(environmentCalled,false);
 });
