@@ -8,14 +8,13 @@ export async function nativeInboxFixture(saved?:unknown){
  proto.createEl=function(tag:string,options:any={}){const el=document.createElement(tag);el.textContent=options.text??'';el.className=options.cls??'';for(const [key,value] of Object.entries(options.attr??{}))el.setAttribute(key,String(value));this.appendChild(el);return el;};
  proto.setCssProps=function(props:Record<string,string>){for(const [key,value] of Object.entries(props))this.style.setProperty(key,value);};
  proto.createDiv=function(options:any){return this.createEl('div',options);};proto.createSpan=function(options:any){return this.createEl('span',options);};
- const frames=new Map<number,Function>();let serial=0;window.requestAnimationFrame=(fn:Function)=>{frames.set(++serial,fn);return serial;};window.cancelAnimationFrame=(id:number)=>frames.delete(id);
+ window.requestAnimationFrame=()=>1;window.cancelAnimationFrame=()=>{};
  class TFile {parent:any;constructor(public path:string){this.parent={path:'Docs'};}}
  const opened:string[]=[],dragged:string[]=[],changes:any[]=[],notices:string[]=[],handlers=new Map<string,Function>();let disconnected=0,sorts=0,foldSaves=0,foldRequests=0,foldCancels=0;
  const root=document.querySelector<HTMLElement>('.workspace-leaf-content[data-type=file-explorer]')!,treeEl=root.querySelector<HTMLElement>('.nav-files-container')!;
  class FileItem {
   el:any;selfEl:any;info={height:25,hidden:false,computed:true};parent:any;selectable=true;rendered=true;
   constructor(public file:any){this.el=document.createElement('div');this.el.className='nav-file tree-item';this.selfEl=this.el.createDiv({cls:'nav-file-title tree-item-self is-clickable',attr:{'data-path':file.path,draggable:'true'}});this.selfEl.createSpan({cls:'native-plugin-icon',text:'native icon'});this.selfEl.createSpan({cls:'nav-file-title-content',text:file.path.split('/').at(-1)!.slice(0,-3)});this.selfEl.addEventListener('click',()=>opened.push(this.file.path));this.selfEl.addEventListener('dragstart',()=>dragged.push(this.file.path));}
-  onRender(){}getTitle(){return this.file.path;}
  }
  const makeChildren=(owner:any)=>({children:[] as any[],setChildren(children:any[]){this.children=children;for(const child of children)child.parent=owner;}});
  const folder:any={file:{path:'Docs',parent:{path:'/'}},el:document.createElement('div'),selfEl:document.createElement('div'),collapsed:true,info:{height:25},selectable:true};folder.el.className='nav-folder is-collapsed';folder.selfEl.className='nav-folder-title';folder.selfEl.textContent='Docs';folder.el.appendChild(folder.selfEl);folder.childrenEl=folder.el.createDiv({cls:'nav-folder-children'});folder.vChildren=makeChildren(folder);
@@ -44,5 +43,5 @@ export async function nativeInboxFixture(saved?:unknown){
  const projected=()=>Array.from(nativeRoot.vChildren.children) as any[];
  const visibleFiles=()=>projected().filter((item:any)=>view.isItem(item)).map((item:any)=>item.file.path);
  const selectRange=(from:string,to:string)=>{const list=projected().filter((item:any)=>view.isItem(item)),a=list.findIndex((item:any)=>item.file.path===from),b=list.findIndex((item:any)=>item.file.path===to);for(const item of list.slice(Math.min(a,b),Math.max(a,b)+1))view.tree.selectedDoms.add(item);return [...view.tree.selectedDoms].map((item:any)=>item.file.path);};
- return {controller,indicators,ui,native,app,view,host,document,window,root,tabs,fileTab,codebaseTab,revealed:()=>revealed,opened,dragged,changes,notices,rows,folder,nativeRoot,menu,toggle,projected,visibleFiles,selectRange,state:()=>state,setNotes:(value:any[])=>{notes=value;},setLeaves:(value:any[])=>{leaves=value;},sorts:()=>sorts,folds:()=>({saves:foldSaves,requests:foldRequests,cancels:foldCancels}),disconnected:()=>disconnected};
+ return {controller,indicators,ui,native,view,document,window,root,tabs,fileTab,codebaseTab,revealed:()=>revealed,opened,dragged,changes,notices,rows,folder,nativeRoot,menu,toggle,projected,visibleFiles,selectRange,state:()=>state,setNotes:(value:any[])=>{notes=value;},setLeaves:(value:any[])=>{leaves=value;},sorts:()=>sorts,folds:()=>({saves:foldSaves,requests:foldRequests,cancels:foldCancels}),disconnected:()=>disconnected};
 }

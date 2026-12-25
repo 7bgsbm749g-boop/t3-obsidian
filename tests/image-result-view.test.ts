@@ -5,7 +5,7 @@ import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 
 const runtime=createRequire(import.meta.url);
-const bundled=build({entryPoints:['src/responses/image-result-view.ts'],bundle:true,write:false,format:'cjs',platform:'node',external:['obsidian']});
+const bundled=build({entryPoints:['src/responses/image-result-view.ts'],bundle:true,write:false,format:'cjs',platform:'node'});
 const reference={version:1,environmentId:'env',threadId:'thread',runId:'run',itemId:'tool',source:{kind:'file',path:'/evidence/capture.png'}};
 class Element {
  children:Element[]=[];text='';attrs:Record<string,string>={};events:Record<string,()=>void>={};

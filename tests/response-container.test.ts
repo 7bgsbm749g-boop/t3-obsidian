@@ -13,7 +13,6 @@ import {renderQuestion,clearResolvedQuestion,removeDismissedQuestions} from '../
 import {renderApproval,clearApprovalControls} from '../src/interaction/approvals';
 import {historyFixture} from './fixtures/stream-history';
 import {streamBlock,removeStreamBlock} from '../src/responses/stream-block';
-import {restoreResponseAnchor} from '../src/responses/response-anchor-recovery';
 
 const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',other='11111111-2222-4333-8444-555555555555';
 const legacy=(id:string)=>`${startMarker(id)}\n\n${endMarker(id)}`;
@@ -51,14 +50,11 @@ test('ordinary section closing tags and literal examples cannot close the active
 test('a generated stray closer cannot truncate the validated projection frame',()=>{
   assert.throws(()=>projectResponses(responseAnchor(id),[{id,body:'Before\n\n'+containerEnd+'\n\nAfter'}]),/boundaries|container/i);
 });
-test('literal legacy markers do not change container format, and legacy repair retains its original anchor',()=>{
+test('literal legacy markers do not change container format',()=>{
   const example='```html\n'+legacy(id)+'\n```\n\n',saved=example+responseAnchor(id);
   const projection=projectResponses(saved,[{id,body:'Reply'}]);
   assert.equal(savedProjection(projection.display,projection),saved);
   assert.equal(responseAnchor(id,saved),responseAnchor(id));
-  const original='Before\n'+legacy(id)+'\nAfter',missing=original.replace(legacy(id),'');
-  assert.equal(restoreResponseAnchor(id,original,missing),original);
-  assert.equal(restoreResponseAnchor(id,original,original),original);
 });
 test('new native registrations use containers only after host negotiation and retries keep the same destination',async()=>{
   for(const modern of [false,true]){

@@ -7,14 +7,14 @@ import {cancelTimeout as clearTimeout,scheduleTimeout as setTimeout} from '../sh
 import {logEvent,diagnosticEnabled} from '../app/diagnostics';
 import {contentHash} from '../responses/completion';
 import {applyThreadItem,turnForMessage,type InlineThreadState} from './inline-thread';
-import {T3_PROTOCOL_VERSION,normalizeV2StreamItem,normalizeV2Snapshot,normalizeV2TitleItem} from '../connection/orchestration-v2';
+import {T3_PROTOCOL_VERSION,normalizeV2StreamItem,normalizeV2Snapshot} from '../connection/orchestration-v2';
 import {responseTooLarge} from '../connection/t3-response-limits';
 import {readWorktreeSetup,workspacePreparation} from '../projects/worktree-setup';
 import type {T3Api} from '../connection/t3-rpc';
 import {T3HttpError} from './thread-access-cache';
 
 export type ThreadAccessCloseReason='cache-expired'|'auth-rejected'|'host-disposed'|'stop-complete'|'stop-timeout'|'stream-reconnect'|'stream-stopped'|'late-access'|'caller-closed';
-export interface ThreadAccess {origin:string;api:T3Api;expiresAt?:number;diagnosticRoute?:{routeId:string;environmentId:string;routeKind:'local'|'remote'};close?:(reason?:ThreadAccessCloseReason)=>Promise<void>|void;trace?:(event:'borrow-released'|'recovered',reason?:ThreadAccessCloseReason)=>void}
+export interface ThreadAccess {origin:string;api:T3Api;expiresAt?:number;diagnosticRoute?:{routeId:string;environmentId:string;routeKind:'local'|'remote'};close?:(reason?:ThreadAccessCloseReason)=>Promise<void>|void}
 export type ThreadAccessFactory=()=>Promise<ThreadAccess>;
 export interface ThreadStreamCallbacks {item:(item:ThreadStreamItem)=>void;reconnecting:(error:Error)=>void;failure?:(error:Error)=>void}
 export interface ThreadWatch {stop():void;refresh?(read?:boolean,acknowledgement?:string):void}
@@ -23,7 +23,7 @@ export class PendingThreadError extends Error {
   constructor(readonly threadId:string){super('Waiting for the requested T3 thread.');}
 }
 export interface InlineHistoryTargets {messageIds:string[];turnIds:string[];recoveryVersion?:string}
-export interface StreamDiagnosticContext {role?:'response'|'title'|'host'|'shared-response';bindingId?:string;environmentId?:string;projectId?:string;messageId?:string;turnId?:string}
+export interface StreamDiagnosticContext {role?:'response'|'host'|'shared-response';bindingId?:string;environmentId?:string;projectId?:string;messageId?:string;turnId?:string}
 let streamMonitors=0;
 
 export function needsInlineHistory(state:InlineThreadState,targets:InlineHistoryTargets):boolean {
@@ -89,7 +89,7 @@ export async function readInlineEvents(access:ThreadAccess,threadId:string,after
 
 /** The Effect RPC stream stays open until stopped. Every reconnect asks for a
  * fresh snapshot, so lost deltas cannot duplicate text or leave a gap. */
-export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,callbacks:ThreadStreamCallbacks,makeSocket:(url:string)=>WebSocket=url=>new WebSocket(url),historyTargets?:()=>InlineHistoryTargets,replay?:{afterSequence:()=>number|undefined;pollSnapshots?:boolean|(()=>boolean);pollImmediately?:boolean;jitter?:boolean;titleOnly?:boolean;diagnostics?:()=>StreamDiagnosticContext}):ThreadWatch {
+export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,callbacks:ThreadStreamCallbacks,makeSocket:(url:string)=>WebSocket=url=>new WebSocket(url),historyTargets?:()=>InlineHistoryTargets,replay?:{afterSequence:()=>number|undefined;pollSnapshots?:boolean|(()=>boolean);pollImmediately?:boolean;jitter?:boolean;diagnostics?:()=>StreamDiagnosticContext}):ThreadWatch {
   let stopped=false,socket:WebSocket|undefined,timer:ReturnType<typeof setTimeout>|undefined,pollTimer:ReturnType<typeof setTimeout>|undefined,attempt=0;
   let access:ThreadAccess|undefined;
   let snapshotBlocked=false,lastFrameDiagnostic=0;
@@ -97,7 +97,7 @@ export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,ca
   type Attempt={id:string;startedAt:number;openedAt?:number;lastFrameAt?:number;lastDataAt?:number;lastReceivedSequence?:number;lastEventOccurredAt?:string;recoveryAt?:number;expiresAt?:number;pollFailed?:boolean;socketData?:boolean;closeReported?:boolean;route?:ThreadAccess['diagnosticRoute'];cause?:string};
   const monitorId=`stream-${++streamMonitors}`;let generation=0,current:Attempt|undefined,recoveringAt:number|undefined;
   const report=(state:Attempt|undefined,event:string,fields:Record<string,unknown>={},level:'info'|'warning'='info')=>{
-    try{const now=Date.now();logEvent(event,{threadId,monitorId,streamId:state?.id,role:replay?.titleOnly?'title':'response',...replay?.diagnostics?.(),...state?.route,afterSequence:replay?.afterSequence(),lastReceivedSequence:state?.lastReceivedSequence,lastEventOccurredAt:state?.lastEventOccurredAt,authExpiresInMs:state?.expiresAt===undefined?undefined:state.expiresAt-now,openedMs:state?.openedAt===undefined?undefined:Math.max(0,now-state.openedAt),lastFrameAgeMs:state?.lastFrameAt===undefined?undefined:Math.max(0,now-state.lastFrameAt),lastDataAgeMs:state?.lastDataAt===undefined?undefined:Math.max(0,now-state.lastDataAt),...fields},level);}catch{/* Diagnostics cannot alter stream delivery. */}
+    try{const now=Date.now();logEvent(event,{threadId,monitorId,streamId:state?.id,role:'response',...replay?.diagnostics?.(),...state?.route,afterSequence:replay?.afterSequence(),lastReceivedSequence:state?.lastReceivedSequence,lastEventOccurredAt:state?.lastEventOccurredAt,authExpiresInMs:state?.expiresAt===undefined?undefined:state.expiresAt-now,openedMs:state?.openedAt===undefined?undefined:Math.max(0,now-state.openedAt),lastFrameAgeMs:state?.lastFrameAt===undefined?undefined:Math.max(0,now-state.lastFrameAt),lastDataAgeMs:state?.lastDataAt===undefined?undefined:Math.max(0,now-state.lastDataAt),...fields},level);}catch{/* Diagnostics cannot alter stream delivery. */}
   };
   const pollEnabled=()=>!snapshotBlocked&&(typeof replay?.pollSnapshots==='function'?replay.pollSnapshots():replay?.pollSnapshots!==false);
   const closeAccess=(reason:ThreadAccessCloseReason)=>{if(pollTimer)clearTimeout(pollTimer);pollTimer=undefined;readNow=undefined;const old=access;access=undefined;if(old?.close)void Promise.resolve(old.close(reason)).catch(()=>{});};
@@ -129,7 +129,7 @@ export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,ca
         state.lastDataAt=Date.now();
         if(source==='socket'&&!state.socketData){state.socketData=true;report(state,'stream.recovered',{cause:state.recoveryAt===undefined?'initial-data':'first-data',recoveryMs:state.recoveryAt===undefined?undefined:Math.max(0,Date.now()-state.recoveryAt),connectMs:Date.now()-state.startedAt});recoveringAt=undefined;}
         const preparation=item.kind==='snapshot'?item.snapshot?.thread?.activities?.some(a=>a.kind==='response.worktree-setup'):item.kind==='event'&&item.event?.type==='v2.turn-item.updated'&&workspacePreparation(item.event.payload);
-        if(preparation&&!replay?.titleOnly){setupWanted=true;subscribeSetup();}
+        if(preparation){setupWanted=true;subscribeSetup();}
       };
       const fail=(error:Error,cause:string,fields:Record<string,unknown>={})=>{if(ended||stopped)return;ended=true;state.cause=cause;ws?.close();retry(error,state,cause,fields);};
       const schedulePoll=(delay:number)=>{
@@ -211,7 +211,7 @@ export function watchThread(threadId:string,accessFactory:ThreadAccessFactory,ca
                 if(value.kind==='event'||value.kind==='snapshot'){
                   activityVersion++;pollDelay=1200;lastSnapshotHash=undefined;schedulePoll(1200);
                 }
-                deliver(replay?.titleOnly?normalizeV2TitleItem(value):normalizeV2StreamItem(value));
+                deliver(normalizeV2StreamItem(value));
               }
               openedSocket.send(JSON.stringify({_tag:'Ack',requestId:'1'}));
             }else if(frame._tag==='Exit'){

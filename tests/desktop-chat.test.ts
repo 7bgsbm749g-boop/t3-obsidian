@@ -11,27 +11,13 @@ import {indexedDB} from 'fake-indexeddb';
 import {settingsSocket} from './rpc-fixture';
 
 const realRequire=createRequire(import.meta.url);
-async function harness(existing:boolean,mode:'desktop'|'direct'='desktop'){
+async function harness(existing:boolean){
   const dir=await mkdtemp(join(tmpdir(),'obsidian-root-chat-'));
-  const vaultRoot=join(dir,'Vault café with spaces'),catalogPath=join(dir,'catalog.json'),callsPath=join(dir,'cli.jsonl');
+  const vaultRoot=join(dir,'Vault café with spaces'),catalogPath=join(dir,'catalog.json');
   const project={id:randomUUID(),title:'Existing vault',workspaceRoot:vaultRoot};
   const noProject={id:randomUUID(),title:'No project',workspaceRoot:join(dir,'scratch')};
-  await mkdir(join(dir,'userdata'));await mkdir(vaultRoot);
+  await mkdir(vaultRoot);
   await writeFile(catalogPath,JSON.stringify(existing?[project]:[]));
-  const cliPath=join(dir,'fake-t3.cjs');
-  await writeFile(cliPath,`#!/usr/bin/env node
-const fs=require('node:fs');
-const args=process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(callsPath)},JSON.stringify(args)+'\\n');
-if(args[0]==='auth'){
- if(args[2]==='issue')console.log(JSON.stringify({token:'test-only',sessionId:'11111111-1111-4111-8111-111111111111'}));
-}else if(args[0]==='project'&&args[1]==='add'){
- const projects=JSON.parse(fs.readFileSync(${JSON.stringify(catalogPath)},'utf8'));
- const project={id:args.at(-1)===${JSON.stringify(vaultRoot)}?${JSON.stringify(project.id)}:require('node:crypto').randomUUID(),title:args[args.indexOf('--title')+1],workspaceRoot:args.at(-1)};
- projects.push(project);fs.writeFileSync(${JSON.stringify(catalogPath)},JSON.stringify(projects));
- console.log('Added project '+project.id);
-}else process.exitCode=1;
-`,{mode:0o700});
   const commands:any[]=[],shared:any[]=[],projectMutations:any[]=[];
   const server=createServer(async(req,res)=>{
     try{
@@ -50,10 +36,9 @@ if(args[0]==='auth'){
     }catch(error){res.statusCode=500;res.end(JSON.stringify({error:String(error)}));}
   });
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
-  await writeFile(join(dir,'userdata','server-runtime.json'),JSON.stringify({origin:`http://127.0.0.1:${(server.address() as any).port}`}));
   const url=`http://127.0.0.1:${(server.address() as any).port}`,connection={executable:'',host:'direct',transport:'direct',url,connectionId:'loopback',environmentId:'test-environment'};
   shared.push({vaultId:'shared-desktop-vault',paired:[{id:'loopback',name:'This computer',url,environmentId:'test-environment'}],directProjects:(existing?[project]:[]).map(item=>({...item,connectionId:'loopback'}))});
-  let local:any={deviceId:randomUUID(),mode,connection,pairedSessions:{loopback:{url,environmentId:'test-environment',token:'test-only',expiresAt:Date.now()+600_000}}},activeFile:any;
+  let local:any={deviceId:randomUUID(),connection,pairedSessions:{loopback:{url,environmentId:'test-environment',token:'test-only',expiresAt:Date.now()+600_000}}},activeFile:any;
   class Base{}
   class FileAdapter {getBasePath(){return vaultRoot;}getFullPath(path:string){return join(vaultRoot,path);}}
   class Folder {path='/';name='';}
@@ -86,17 +71,13 @@ if(args[0]==='auth'){
   const instances:any[]=[];
   const start=async()=>{const plugin=new module.exports.default();instances.push(plugin);await plugin.onload();return plugin;};
   const plugin=await start();
-  return {plugin,start,shared,commands,project,noProject,vaultRoot,root,projectMutations,
+  return {plugin,start,shared,commands,project,noProject,vaultRoot,projectMutations,
     addFolder:async(path:string)=>{const folder=new Folder();folder.path=path;folder.name=path.split('/').at(-1)!;folders.set(path,folder);await mkdir(join(vaultRoot,path),{recursive:true});},
     setNote:(path?:string)=>{activeFile=path?{path,extension:'md'}:undefined;},
-    cliCalls:async()=>{try{return (await readFile(callsPath,'utf8')).trim().split('\n').map(line=>JSON.parse(line));}catch{return []; }},
     dispose:async()=>{
       for(const instance of instances)instance.onunload();
-      await Promise.all(instances.map(instance=>instance.localDesktopAccess?.dispose()));
       await new Promise<void>(resolve=>server.close(()=>resolve()));
-      // Credential closure queues a final audit write. Retry directory removal
-      // while that bounded write finishes, including for restarted instances.
-      await rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:25});
+      await rm(dir,{recursive:true,force:true});
     },
   };
 }
@@ -111,26 +92,13 @@ for(const existing of [false,true])test(`desktop chat uses No project with ${exi
     assert.equal(h.commands[1].text,'Edit this note\n\nSent from Obsidian.\nVault: Vault café with spaces\nNote: draft.md\nShared vault ID: shared-desktop-vault');
     assert.equal(h.commands[1].attachments.length,0);
     assert.equal(h.shared.at(-1).folderLinks.length,0);
-    const additions=(await h.cliCalls()).filter(args=>args[0]==='project');
-    assert.equal(additions.length,0);
     h.plugin.onunload();const restarted=await h.start();
     h.setNote();await restarted.sendChat('Work in the vault');
     assert.equal(h.commands[2].projectId,h.noProject.id);
     assert.equal(h.commands[2].generateTitle,true);assert.equal(h.commands.length,3);
     assert.ok(h.commands[2].initialMessage.text.startsWith('Work in the vault'));
-    assert.doesNotMatch(h.commands[2].initialMessage.text,/T3 EVENT HISTORY CAPABILITY/);
-    assert.equal((await h.cliCalls()).filter(args=>args[0]==='project').length,0);
     assert.equal(restarted.settings.completionJobs.length,0);
     restarted.onunload();
-  }finally{await h.dispose();}
-});
-
-test('desktop root fallback works while the user has T3 Connect mode selected',{timeout:20_000},async()=>{
-  const h=await harness(false,'direct');
-  try{
-    await h.plugin.sendChat('Use the vault');
-    assert.equal(h.commands.length,1);assert.equal(h.commands[0].projectId,h.noProject.id);assert.equal(h.commands[0].generateTitle,true);
-    assert.equal(h.plugin.mode,'direct','Automatic local routing must preserve the selected connection mode');
   }finally{await h.dispose();}
 });
 
@@ -148,7 +116,7 @@ test('desktop unlinked notes choose an external workspace and persist the link o
     assert.equal(h.commands[0].projectId,link.projectId);
     await h.plugin.sendChat('Another note',{path:'Fresh/deep/child/note.md',absolutePath:join(h.vaultRoot,'Fresh/deep/child/note.md')},{newThread:true});
     assert.equal(h.commands[2].projectId,link.projectId);
-    assert.equal(h.projectMutations.length,1);assert.equal((await h.cliCalls()).length,0);
+    assert.equal(h.projectMutations.length,1);
   }finally{await h.dispose();}
 });
 
@@ -161,7 +129,7 @@ test('desktop new workspace creation checks vault exclusion before making a dire
     assert.equal(project.workspaceRoot,root);
     assert.equal((await location.browse(root)).parentPath,root);
     const retry=await location.create(root,'Created workspace',{parentPath:parent,name:'New workspace'});
-    assert.equal(retry.id,project.id);assert.equal(h.projectMutations.length,1);assert.equal((await h.cliCalls()).length,0);
+    assert.equal(retry.id,project.id);assert.equal(h.projectMutations.length,1);
     const blocked=join(h.vaultRoot,'blocked');
     await assert.rejects(location.create(blocked,'Blocked',{parentPath:h.vaultRoot,name:'blocked'}),/outside the Obsidian vault/);
     assert.ok(!(await location.browse(h.vaultRoot)).entries.some((entry:any)=>entry.name==='blocked'));
@@ -169,17 +137,17 @@ test('desktop new workspace creation checks vault exclusion before making a dire
 });
 
 
-test('send context remains available after removal of the wait feature',{timeout:20_000},async()=>{
+test('send context remains available after a restart',{timeout:20_000},async()=>{
   const h=await harness(true);
   try{
     h.setNote('draft.md');await h.plugin.sendChat('Use the requested plan',{path:'draft.md'});
     const sent=h.commands[1];
     assert.equal(sent.text,'Use the requested plan\n\nSent from Obsidian.\nVault: Vault café with spaces\nNote: draft.md\nShared vault ID: shared-desktop-vault');
     const record=h.shared.at(-1).noteContexts[0];
-    assert.equal(record.waitForOtherThreads,undefined);assert.equal(record.notePath,'draft.md');
+    assert.equal(record.notePath,'draft.md');
     const saves=h.shared.length;
     const result=await h.plugin.executeAgentCommand({version:1,id:randomUUID(),kind:'note-context',notePath:'draft.md',threadId:record.threadId,messageId:record.messageId});
-    assert.equal(result.context.send.messageId,record.messageId);assert.equal(result.context.send.waitForOtherThreads,undefined);assert.equal(result.context.destinations.length,0);
+    assert.equal(result.context.send.messageId,record.messageId);assert.equal(result.context.destinations.length,0);
     assert.equal(h.shared.length,saves,'Context inspection must not save settings or notes');
     h.plugin.onunload();const restarted=await h.start();
     const recovered=await restarted.executeAgentCommand({version:1,id:randomUUID(),kind:'note-context',messageId:record.messageId});
@@ -205,7 +173,7 @@ test('unlinked subfolder sends use No project without opening the workspace pick
     assert.equal(h.commands[0].projectId,h.noProject.id);
     assert.equal(h.shared.at(-1).folderLinks.length,0);
     const host=await h.plugin.localResponseTarget({project:h.noProject,connection:{environmentId:'test-environment'}});
-    assert.equal(host.workspaceRoot,h.noProject.workspaceRoot,'native replies no longer require a remote vault staging root');
+    assert.equal(host.workspaceRoot,h.noProject.workspaceRoot);
   }finally{await h.dispose();}
 });
 

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {pendingQuestions,questionAnswers,questionTargets,questionToken,parseQuestionToken,renderQuestion,clearResolvedQuestion,removeDismissedQuestions,questionSections,type QuestionTarget} from '../src/interaction/questions';
 import {QuestionController,type QuestionRecord} from '../src/interaction/question-controller';
 import {applyThreadItem,renderInlineTurn,initialRegion,finalizeRegion} from '../src/conversations/inline-thread';
-import {contentHash} from '../src/responses/completion';
 import {markdownCodeCacheStatus} from '../src/responses/reply-html';
 const target:QuestionTarget={environmentId:'original-machine',threadId:'original-thread',requestId:'native:123'};
 const questions=[{id:' exact id ',header:'Choice',question:'Which option?',multiSelect:false,options:[{label:' Label ',description:'Description',value:' exact value '},{label:'Second',description:''}]}];

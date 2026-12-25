@@ -24,7 +24,7 @@ async function fixture(mobile=false,intercept?:(url:string,options:any)=>Promise
 for(const mobile of [false,true])test(`${mobile?'mobile':'desktop without a local T3 process'} uses authenticated remote access`,async()=>{
  const f=await fixture(mobile),access=await f.plugin.inlineThreadAccess('target'),result=await access.api('/api/orchestration/threads/thread?turnLimit=20');assert.equal(result.thread.messages[0].text,'Remote reply');assert.equal(access.origin,f.remote.url);assert.ok(f.requests.some(request=>request.url.endsWith('/shell')),'authorization must be checked before exposing the route');assert.deepEqual(f.sessions,['remote']);
 });
-test('an authenticated loopback endpoint wins without CLI access; stale credentials fall back only to the same machine',async()=>{
+test('an authenticated loopback endpoint wins; stale credentials fall back only to the same machine',async()=>{
  for(const token of ['valid','revoked']){const f=await fixture();f.plugin.settings.paired.push({...f.remote,id:'local',url:'http://127.0.0.1:3773'});f.tokens.local=token;
   const access=await f.plugin.inlineThreadAccess('target');assert.equal(access.origin,token==='valid'?'http://127.0.0.1:3773':f.remote.url);assert.deepEqual(f.sessions,token==='valid'?['local']:['local','remote']);
  }

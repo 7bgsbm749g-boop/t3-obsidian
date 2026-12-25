@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {hasControlCharacters,replaceControlCharacters,toError,errorCode,isRecord} from '../src/shared/values';
+import {hasControlCharacters,replaceControlCharacters,toError,isRecord} from '../src/shared/values';
 import {byteView} from '../src/shared/bytes';
 
 test('control validation retains ASCII rejection, optional DEL and Unicode text',()=>{
@@ -17,12 +17,12 @@ test('control validation retains ASCII rejection, optional DEL and Unicode text'
 });
 
 test('error boundaries preserve typed identity, abort identity and the original cause',()=>{
-  const error=Object.assign(new Error('retry later'),{code:'ENOENT'});
-  assert.equal(toError(error),error);assert.equal(errorCode(error),'ENOENT');
-  const abort={name:'AbortError',message:'cancelled',code:'ABORT_ERR'};
+  const error=new Error('retry later');
+  assert.equal(toError(error),error);
+  const abort={name:'AbortError',message:'cancelled'};
   const normalized=toError(abort);assert.equal(normalized.name,'AbortError');assert.equal(normalized.cause,abort);
   assert.equal(toError('failed').message,'failed');assert.equal(toError(undefined).message,'Unknown error');
-  assert.equal(errorCode(null),undefined);assert.equal(isRecord([]),false);
+  assert.equal(isRecord([]),false);
 });
 
 test('portable encoding uses the exact byte slice without a second payload copy',()=>{

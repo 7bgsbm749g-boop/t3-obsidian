@@ -48,8 +48,6 @@ export class ThreadAccessCache {
           // Acquisition sends no operation, so a renewed credential can repeat it.
           acquireUnaryRpc:signal=>this.perform(environmentId,access=>acquireT3UnaryRpc(access.api,access.origin,undefined,signal),true),
         }),
-        // Stop helpers own their borrow, never the host's underlying session.
-        close:reason=>access.trace?.('borrow-released',reason??'caller-closed'),
       }};
       Object.defineProperty(entry.borrowed.api,'importCacheIdentity',{get:()=>this.entries.get(environmentId)?.access.api.importCacheIdentity});
       this.entries.set(environmentId,entry);this.blocked.delete(environmentId);return entry;
@@ -75,7 +73,7 @@ export class ThreadAccessCache {
       if(!retry)throw error;
       const fresh=await this.acquire(environmentId,entry);
       try{
-        const result=await operation(fresh.access);fresh.access.trace?.('recovered');return result;
+        return await operation(fresh.access);
       }catch(retryError){
         if(retryError instanceof T3HttpError&&retryError.status===401&&this.entries.get(environmentId)===fresh){
           this.invalidate(environmentId,fresh);this.blocked.set(environmentId,{until:this.now()+5000,error:retryError});
@@ -86,15 +84,14 @@ export class ThreadAccessCache {
   }
 
   private async close(access:ThreadAccess,reason:ThreadAccessCloseReason){
-    try{await access.close?.(reason);}catch{/* Failed cleanup cannot prevent fresh access or release of the host lock. */}
+    try{await access.close?.(reason);}catch{/* Failed cleanup cannot prevent fresh access. */}
   }
 
   dispose():Promise<void>{
     if(this.closing)return this.closing;
     this.stopped=true;
     this.closing=(async()=>{
-      // Late factories are fenced and close their own result. They cannot hold
-      // host ownership while a CLI issuance is still waiting to finish.
+      // Late factories are fenced and close their own result.
       await Promise.allSettled([...this.entries.values()].map(entry=>this.close(entry.access,'host-disposed')));
       this.entries.clear();this.blocked.clear();
     })();

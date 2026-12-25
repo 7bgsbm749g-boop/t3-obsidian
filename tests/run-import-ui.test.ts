@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import type {RunImportResult} from '../src/conversations/run-import';
 const runInNewContext=(code:string,context:Parameters<typeof runContext>[1])=>runContext(code,{setTimeout,clearTimeout,...context});
 
-const bundle=build({stdin:{contents:"export {ImportRunModal,RunImportPicker,openRunImport} from './src/conversations/run-import-ui';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false,external:['obsidian']});
+const bundle=build({stdin:{contents:"export {ImportRunModal,RunImportPicker,openRunImport} from './src/conversations/run-import-ui';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
 const drain=()=>new Promise<void>(resolve=>setImmediate(resolve));
 function deferred<T>(){let resolve!:(value:T)=>void,reject!:(error:Error)=>void;const promise=new Promise<T>((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
 async function fixture(attach:(follow:boolean)=>Promise<RunImportResult>){

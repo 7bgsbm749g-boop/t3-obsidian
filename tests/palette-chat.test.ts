@@ -98,7 +98,7 @@ test('ordinary commands keep their identity, this, all arguments, and selection 
 });
 
 test('empty input has no chat row and duplicate activation submits only once per opening', () => {
-  const { app, modal, command } = fixture();
+  const { app, modal } = fixture();
   const sent: string[] = [];
   const hook = installPaletteChat(app, query => { sent.push(query); });
   assert.deepEqual(suggest(modal, ' \n\t').map(row=>row.item.name), ['T3 Code','Ordinary command']);

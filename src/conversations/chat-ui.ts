@@ -106,7 +106,7 @@ export class NoteSendDestination extends NoteTabPanel {
       if(destination)await this.host.sendChat(this.prompt,this.key,options,undefined,destination);
       else await this.host.sendToNew(this.prompt,this.key,options);
       this.close();
-    }catch(error){if(error instanceof RequestDeliveryError&&(error.requestSaved||error.terminal||error.deliveryUnconfirmed))this.close();throw error;}finally{this.sending=false;}
+    }catch(error){if(error instanceof RequestDeliveryError&&(error.terminal||error.deliveryUnconfirmed))this.close();throw error;}finally{this.sending=false;}
   }
   onClose(){this.controller.abort();}
 }
@@ -316,7 +316,7 @@ export class SendComposer extends NoteTabPanel {
       if(target!=='new')finishPreview=this.host.beginSend?.(resolve());
       await this.modelReady;
       if(this.modelError&&!this.overrides.modelSelection)throw Error(this.modelError);
-      const restriction=this.host.getThreadChoiceRestriction?.();if(target!=='default'&&restriction)throw new RequestDeliveryError(restriction,false);
+      const restriction=this.host.getThreadChoiceRestriction?.();if(target!=='default'&&restriction)throw new RequestDeliveryError(restriction);
       if(target!=='default'&&this.projectKey===undefined&&this.host.steering){this.projectKey=this.host.getAlternativeProjectKey?.();if(this.projectKey===undefined)throw Error('Choose a project before selecting another conversation.');}
       const destination=target==='default'?await this.ready:this.destination;
       if(!this.opened||revision!==this.revision)return;
@@ -333,7 +333,7 @@ export class SendComposer extends NoteTabPanel {
       }
     }catch(error){
       if(!(error instanceof ProjectCreationCancelled)){logFailure('ui.destination.failed',error,{notePath:this.host.getNotePath(),target});new Notice(`T3 Code: ${error instanceof Error?error.message:String(error)}`,10000);}
-      if(!this.opened&&!(error instanceof RequestDeliveryError&&(error.requestSaved||error.terminal)))this.open();
+      if(!this.opened&&!(error instanceof RequestDeliveryError&&error.terminal))this.open();
     }finally{finishPreview?.();finishPreparing?.();this.choosing=false;this.refreshAvailability?.();}
   }
 }
@@ -356,14 +356,14 @@ async function sendDefault(app:App,host:ChatHost,prompt:string):Promise<void>{
       if(host.getDefaultDestination){
         const controller=new AbortController();
         destination=await abortableRead(host.getDefaultDestination(key,controller.signal),controller.signal);
-        if(destination.unavailable)throw new RequestDeliveryError(destination.detail??'This conversation is unavailable. Hold Control and send again to choose another thread.',false);
+        if(destination.unavailable)throw new RequestDeliveryError(destination.detail??'This conversation is unavailable. Hold Control and send again to choose another thread.');
         if(host.hasNewContent&&!await host.hasNewContent(destination,prompt)){new Notice('Nothing new to send.');return;}
       }
       await host.sendChat(prompt,key,resolve,undefined,destination);
     }finally{finishPreview?.();finishPreparing?.();}
   };
   try{
-    if(host.busy)throw new RequestDeliveryError('Another send is in progress. Wait for it to finish.',false);
+    if(host.busy)throw new RequestDeliveryError('Another send is in progress. Wait for it to finish.');
     if(host.runDefaultSend)await host.runDefaultSend(send);else await send();
   }catch(error){
     if(error instanceof ProjectCreationCancelled)return;

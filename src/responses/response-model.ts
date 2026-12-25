@@ -1,6 +1,5 @@
 import {hasControlCharacters,isRecord} from '../shared/values';
 import {validateDestinationSection} from '../notes/destination-section';
-import {contentHash} from './completion';
 import {questionTargets} from '../interaction/questions';
 import {validateReplyFolders,type ReplyFolders} from './reply-locations';
 import type {InlineSteering} from '../conversations/inline-steering';
@@ -66,10 +65,6 @@ export interface ResponseState {
   stoppedBody?:string;
   prose?:InlineMessage[];turnIds?:string[];steering?:InlineSteering[];incoming?:InlineSteering[];questionFollows?:InlineQuestionFollow[];
 }
-export interface ResponseFiles {
-  read(path:string):Promise<string|undefined>;
-  write(path:string,contents:string):Promise<void>;
-}
 export const legacyQuestionReply=(state:ResponseState|undefined)=>state?.status==='complete'&&state.questionFollows===undefined&&!!state.body?.includes('> **T3 · Question pending**')&&questionTargets(state.body).length>0;
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export function safeNotePath(path:unknown):path is string {
@@ -107,5 +102,3 @@ export function validateResponseRequest(input:unknown):ResponseRequest {
     !/^[0-9a-f]{64}$/.test(value.initialHash))throw Error('Invalid hosted response job.');
   return value;
 }
-export function responseRequestHash(request:ResponseRequest){return contentHash(JSON.stringify(request));}
-

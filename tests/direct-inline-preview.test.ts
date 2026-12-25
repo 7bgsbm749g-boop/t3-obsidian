@@ -5,7 +5,6 @@ import {randomUUID} from 'node:crypto';
 import {DirectInlinePreview,type DirectInlineUpdate,type PreviewClock} from '../src/responses/direct-inline-preview';
 import type {ResponseRecord} from '../src/responses/response-record';
 import {readInlineSnapshot,type InlineHistoryTargets,type ThreadStreamCallbacks,type ThreadStreamItem,type watchThread} from '../src/conversations/thread-stream';
-import {type ResponseStorageFiles} from '../src/responses/response-record';
 import {T3ResponseTooLargeError} from '../src/connection/t3-response-limits';
 import {normalizeV2StreamItem,normalizeV2Snapshot} from '../src/connection/orchestration-v2';
 import {handoffProjection,handoffSource,handoffRun,handoffMessage,handoffItem} from './fixtures/worktree-handoff';

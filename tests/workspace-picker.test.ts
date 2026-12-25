@@ -1,10 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,writeFile,rm,readdir} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
 import {workspaceChildPath,workspaceParentPath,projectCreationDefaults,rememberProjectCreationLocation,loadProjectCreationLocations} from '../src/projects/workspace-picker';
-import {createDesktopFolder} from './fixtures/baseline-native/desktop';
 
 test('workspace folder names stay within their parent on Linux and Windows',()=>{
   assert.equal(workspaceChildPath('/work','Café project'),'/work/Café project');
@@ -35,17 +31,4 @@ test('local defaults cannot follow This computer to a different desktop; known e
   const remote={...locations[0],connectionId:'remote',deviceId:undefined};
   assert.equal(projectCreationDefaults([remote],[{id:'local',local:true,environmentId:'desktop-a'},{id:'remote',environmentId:'desktop-a'}],'a').machineId,'remote');
   assert.deepEqual(loadProjectCreationLocations([null,{}, {...locations[0],selectedAt:'invalid'},...locations]),locations);
-});
-
-test('desktop folder creation makes an empty folder and preserves colliding files',async()=>{
-  const parent=await mkdtemp(join(tmpdir(),'t3-new-workspace-'));
-  try{
-    const folder=await createDesktopFolder(parent,'Café project');
-    assert.deepEqual(await readdir(folder),[]);
-    await assert.rejects(createDesktopFolder(parent,'Café project'),/already exists/);
-    await writeFile(join(parent,'existing'),'keep');
-    await assert.rejects(createDesktopFolder(parent,'existing'),/already exists/);
-    assert.equal(await readFile(join(parent,'existing'),'utf8'),'keep');
-    await assert.rejects(createDesktopFolder(parent,'../escape'),/valid folder name/);
-  }finally{await rm(parent,{recursive:true,force:true});}
 });

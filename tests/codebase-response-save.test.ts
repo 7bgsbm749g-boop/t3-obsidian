@@ -14,7 +14,7 @@ const bundled=build({stdin:{contents:`
   export {removeStreamBlockFromEditor} from './src/responses/stream-block-edit';
   export {interruptedHistoryFixture} from './tests/fixtures/stream-history';
   export {renderResponseToolGroup} from './src/responses/response-tools';
-`,resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'browser',format:'cjs',external:['obsidian','@codemirror/state','@codemirror/view','@codemirror/language','@codemirror/commands','@codemirror/autocomplete','@lezer/common','@lezer/lr','@lezer/highlight']});
+`,resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'browser',format:'cjs'});
 const scope={environmentId:'env',projectId:'project',root:'/synthetic',title:'Synthetic'};
 const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 async function fixture(){

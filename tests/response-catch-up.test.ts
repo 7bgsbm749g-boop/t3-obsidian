@@ -43,7 +43,7 @@ test('latest exact source run wins over note order, import time, repeated stream
  assert.deepEqual(catchUpRuns(live,runs()).map(run=>run.messageId),['third']);
 });
 
-const uiBundle=build({stdin:{contents:"export {openResponseCatchUp} from './src/conversations/run-import-ui';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false,external:['obsidian']});
+const uiBundle=build({stdin:{contents:"export {openResponseCatchUp} from './src/conversations/run-import-ui';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
 async function ui(){
  const opened:any[]=[],buttons:any[]=[],toggles:any[]=[],calls:any[]=[],notices:string[]=[];
  class Element{setText(){}empty(){}createEl(){}}

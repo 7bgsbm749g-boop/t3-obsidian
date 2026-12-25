@@ -10,6 +10,10 @@ const eid='environment';const url='https://t3.example';const now=Date.now();
 const session={url,environmentId:eid,token:'device-token',expiresAt:now+600000};
 const descriptor={environmentId:eid,label:'Computer',orchestrationProtocolVersion:2};
 const response=(d:any,status=200)=>new Response(JSON.stringify(d),{status});
+test('request IDs match those of earlier saved sends',()=>{
+ assert.equal(commandId('98e4d70e-cbd5-4a23-aad0-a50732a59bf2','thread'),'6732c96c-84e7-5252-8c8a-ce9bb2d9ad50');
+ assert.throws(()=>commandId('not-a-request','thread'),/Invalid request ID/);
+});
 test('launch reservation follows successful uploads and survives a later lost acknowledgement',async t=>{
  const before=globalThis.WebSocket;t.after(()=>{globalThis.WebSocket=before;});let failUpload=true,loseLaunch=false,creates=0;const records:string[]=[];
  const Base=settingsSocket(modelConfig,undefined,(tag)=>{assert.equal(tag,'orchestration.launchThread');creates++;if(loseLaunch)throw Error('Lost acknowledgement');return {};});

@@ -12,7 +12,7 @@ import {loadSmartSend} from '../src/notes/smart-send';
 import {sendDirect} from '../src/connection/direct';
 
 const require=createRequire(import.meta.url);
-const compiled=build({stdin:{contents:"export {default} from './src/app/main'; export {RequestDeliveryError} from './src/app/bridge'; export {nativeResponses} from './src/responses/native-response-manager'; export {InlineChatManager} from './src/conversations/inline-chat';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',external:['obsidian'],write:false});
+const compiled=build({stdin:{contents:"export {default} from './src/app/main'; export {RequestDeliveryError} from './src/app/bridge'; export {nativeResponses} from './src/responses/native-response-manager'; export {InlineChatManager} from './src/conversations/inline-chat';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
 async function fixture(document='First paragraph.\n\nLater paragraph.'){
   class Base{}
   class Plugin extends Base{async loadData(){return null;}}
@@ -88,7 +88,7 @@ test('Ask leaves the reply available when T3 loses the send acknowledgement',asy
   h.plugin.inlineChat=manager;
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>{
     await options.onPrepared({id:options.requestId,title:'Synthetic'});
-    throw new h.exports.RequestDeliveryError('Delivery unconfirmed',false,true,true);
+    throw new h.exports.RequestDeliveryError('Delivery unconfirmed',true,true);
   };
   await assert.rejects(h.plugin.sendInlineChat('Ask',{path:h.file.path},{editor:h.editor,view:h.view},{newThread:true}),/Delivery unconfirmed/);
   assert.match(h.value(),/t3-inline:start:/);

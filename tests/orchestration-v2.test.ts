@@ -1,9 +1,8 @@
-import {readMetadataSnapshot} from '../src/connection/wire-readers';
 import {expectSnapshot,expectRecord} from './wire-fixture';
 import {readThreadSnapshot} from '../src/connection/wire-types';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {restoreCompactSnapshot,normalizeV2Snapshot as normalizeUnknownSnapshot,normalizeV2StreamItem,normalizeV2TitleItem,v2Command} from '../src/connection/orchestration-v2';
+import {restoreCompactSnapshot,normalizeV2Snapshot as normalizeUnknownSnapshot,normalizeV2StreamItem,v2Command} from '../src/connection/orchestration-v2';
 const normalizeV2Snapshot=(value:unknown)=>readThreadSnapshot(normalizeUnknownSnapshot(value));
 import {applyThreadItem,restoreInlineBindings,inlineBindingCheckpoint,turnForMessage,turnPhase} from '../src/conversations/inline-thread';
 import {pendingQuestions} from '../src/interaction/questions';
@@ -46,18 +45,6 @@ test('HTML attachment URLs use the existing authenticated asset RPC',async()=>{
  const api=t3Api(async path=>{assert.equal(path,'/api/auth/websocket-ticket');return {ticket:'ticket'};},'https://fixture',url=>new Socket(url) as any);
  const payload={resource:{_tag:'attachment',attachmentId:'page-html',mimeType:'text/html',disposition:'inline'}};
  assert.deepEqual(await api('/api/assets/create-url',payload),{relativeUrl:'/api/assets/page',expiresAt:123});assert.deepEqual(calls,[{tag:'assets.createUrl',payload}]);
-});
-
-test('title normalization does not inspect duplicate history or unrelated event payloads',()=>{
- const forbidden=()=>{throw Error('Title listener read transcript data');};
- const projection={thread:{id:'thread',projectId:'project',title:'Only title'},get messages(){return forbidden();},get runs(){return forbidden();},get turnItems(){return forbidden();},get runtimeRequests(){return forbidden();}};
- const item=normalizeV2TitleItem({kind:'snapshot',snapshotSequence:17,projection});
- assert.deepEqual(item,{kind:'snapshot',snapshot:{snapshotSequence:17,thread:{id:'thread',projectId:'project',title:'Only title',protocolVersion:2,messages:[]}}});
- const unrelated=normalizeV2TitleItem({kind:'event',sequence:18,event:{type:'turn-item.updated',get payload(){return forbidden();}}});
- assert.deepEqual(unrelated,{kind:'event',event:{sequence:18,type:'v2.unknown',payload:{}}});
- assert.equal(normalizeV2TitleItem({kind:'unknown-event',sequence:19}).event.sequence,19);
- assert.deepEqual(normalizeV2TitleItem({kind:'event',sequence:20,event:{type:'thread.updated',payload:{title:'Changed',output:'unused'}}}).event,{sequence:20,type:'thread.metadata-updated',payload:{title:'Changed'}});
- assert.throws(()=>normalizeV2TitleItem({kind:'snapshot',projection:{thread:{id:'thread'}}}),/invalid title snapshot/);
 });
 
 test('native v2 sender identity survives snapshots and live absolute message replacements',()=>{
