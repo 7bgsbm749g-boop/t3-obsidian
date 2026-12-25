@@ -2,8 +2,8 @@
 
 Images opened with `view_image`, and images returned by completed tools, appear
 at their tool's position in the progress stream. Click an image to open a larger
-view. The completed progress fold retains its images. In the legacy keep/remove
-presentation modes, images appear between response paragraphs and remain with
+view. The completed progress fold retains its images. In the Keep and Remove
+history modes, images appear between response paragraphs and remain with
 the final response, like HTML results.
 
 The note stores a small `t3-image` code block with the source machine, thread,
@@ -25,5 +25,4 @@ copied into vault attachment folders.
 
 Live item events and snapshots use the same image references. Small references
 survive partial reconnect snapshots and response recovery; complete canonical
-snapshots can remove obsolete references. This does not add images retroactively
-to response text that was already saved by an older plugin version.
+snapshots can remove obsolete references.
