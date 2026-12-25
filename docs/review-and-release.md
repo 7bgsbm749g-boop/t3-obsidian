@@ -5,7 +5,7 @@ TypeScript checks, SDK compatibility guards, and manifest validation. Both
 errors and warnings fail the command. The upstream rule source, immutable
 commit, build script, license and checksum are retained in `scripts/vendor/`.
 
-The same command checks the static entry graph for eager Node imports and
+The same command checks each source file for static Node imports and
 checks CSS for `:has()` selectors, partially supported layout features and
 priority overrides. The production plugin does not import filesystem, process,
 or HTTP-server modules, enumerate vault notes, or access the clipboard. Only
