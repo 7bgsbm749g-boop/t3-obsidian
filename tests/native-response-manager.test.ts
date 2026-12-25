@@ -8,7 +8,6 @@ import type {ResponseRecord} from '../src/responses/response-record';
 import type {NativeStoppedResponse,NativeStoppedStore} from '../src/responses/native-stop-store';
 import {unified} from 'unified';
 import remarkParse from 'remark-parse';
-import {RESPONSE_SIZE_FAILURE} from '../src/connection/t3-response-limits';
 import {EditorState} from '@codemirror/state';
 import {streamBlocks} from '../src/responses/stream-block';
 
@@ -71,12 +70,6 @@ test('a confirmed local steering update removes source with its quote while the 
  h.manager.stream({...update,sequence:9});assert.equal(h.visible().split(text).length-1,1);h.manager.dispose();
 });
 function neverBlank(h:ReturnType<typeof fixture>){for(const frames of h.frames)assert.ok(frames.every(frame=>frame.includes(body)),JSON.stringify(frames));}
-
-test('the size failure is visible only on its response and retained text survives until recovery',async()=>{
- const h=fixture();await start(h);const failed=record();h.manager.stream({request:failed.request,messageId:id,sequence:9,body,phase:'error',failure:{kind:'response-too-large',operation:'snapshot'}} as any);
- assert.match(h.visible(),/Reply not saved: T3 rejected the response size/);assert.ok(h.visible().includes(body));assert.ok(h.visible().includes(otherBody));assert.equal(h.visible().split(RESPONSE_SIZE_FAILURE).length-1,1);assert.ok(h.visible().startsWith('Before\n'));assert.ok(h.visible().endsWith('After\n'));
- h.manager.stream({request:failed.request,messageId:failed.request.messageId,sequence:10,body,phase:'complete',completionVerified:true});assert.equal(h.visible().includes(RESPONSE_SIZE_FAILURE),false);assert.ok(h.visible().includes(body));h.manager.dispose();
-});
 
 test('a conflicting pane keeps current typing instead of replacing it with fresh disk text',async()=>{
   const h=fixture();await start(h);h.edit(h.visible().replace('Before','Local edit'));

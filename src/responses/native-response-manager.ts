@@ -4,7 +4,6 @@ import {editorCM,nativeMarkdownView} from '../shared/native-editor';
 import {scheduleTimeout as setTimeout,cancelTimeout as clearTimeout} from '../shared/clock';
 import {containsResponseBoundary} from './response-container';
 import {stoppedResponseBody} from './response-stop';
-import {failedStreamBody} from '../connection/t3-response-limits';
 import {responseConnectionBody,type ResponseConnectionIssue} from '../connection/sign-in-state';
 import type {App,MarkdownView} from 'obsidian';
 import type {Transaction} from '@codemirror/state';
@@ -259,7 +258,7 @@ export class NativeResponseManager {
     }
     const path=record?.state?.notePath??update.request.notePath;
     this.streams.set(update.request.id,{...update,request:{...update.request,notePath:path}});
-    if(update.phase!=='running'||previous?.phase!=='running'||update.failure||JSON.stringify(update.displayedInputIds)!==JSON.stringify(previous?.displayedInputIds)||restoring){this.refresh(new Set([path,previous?.request.notePath??path]));return;}
+    if(update.phase!=='running'||previous?.phase!=='running'||JSON.stringify(update.displayedInputIds)!==JSON.stringify(previous?.displayedInputIds)||restoring){this.refresh(new Set([path,previous?.request.notePath??path]));return;}
     this.streamRefreshPaths.add(path);this.streamRefreshPaths.add(previous?.request.notePath??path);
     if(!this.streamRefreshQueued){this.streamRefreshQueued=true;const lifetime=this.lifetime;queueMicrotask(()=>{this.streamRefreshQueued=false;if(lifetime!==this.lifetime){this.streamRefreshPaths.clear();return;}const paths=this.streamRefreshPaths;this.streamRefreshPaths=new Set();this.refresh(paths);});}
   }
@@ -354,17 +353,14 @@ export class NativeResponseManager {
           const region=responseRegion(saved,id);
           if(!region||saved.slice(region.from,region.to)!==responseAnchor(id,saved))continue;
           const importing=record.request.importTurn?.messageId===previewMessageId(record);
-          const body=this.streams.get(id)?.body??record.state?.body??regionBody(initialRegion(id,record.request.initialInput,record.request.notePath.split('/').at(-1)!.replace(/\.md$/i,''),record.request.intermediateMode,{startedAt:record.request.createdAt},importing?'importing':'sending').text,id)!.body;
+          const stream=this.streams.get(id),body=stream?.body??record.state?.body??regionBody(initialRegion(id,record.request.initialInput,record.request.notePath.split('/').at(-1)!.replace(/\.md$/i,''),record.request.intermediateMode,{startedAt:record.request.createdAt},importing?'importing':'sending').text,id)!.body;
           const cached=this.cached.get(id),restoring=cached&&this.reconnecting.has(id)&&previewMatches(cached,record);
-          const stream=this.streams.get(id),failure=stream?.completionVerified?undefined:stream?.failure;
-          const failureBody=restoring?cached.body:body;
-          const displayed=failure?failedStreamBody(failureBody):body;
-          if(!restoring)this.rememberPreview(record,displayed);
+          if(!restoring)this.rememberPreview(record,body);
           const terminal=['complete','interrupted','error'].includes(record.state?.status??'')||stream?.completionVerified||['complete','interrupted','error'].includes(stream?.phase??'');
-          const connection=this.connectionIssues.get(id),visible=restoring&&!failure?cached.body:displayed;
+          const connection=this.connectionIssues.get(id),visible=restoring?cached.body:body;
           // Losing the connection pauses viewport work; it does not finish the
           // response or revoke the reader's explicit Follow choice.
-          responses.push({id,body:connection?responseConnectionBody(visible,connection,id):visible,movable:!terminal&&!failure&&!connection,stoppable:!terminal,followable:!terminal&&!failure,followPaused:!!connection});
+          responses.push({id,body:connection?responseConnectionBody(visible,connection,id):visible,movable:!terminal&&!connection,stoppable:!terminal,followable:!terminal,followPaused:!!connection});
         }
         for(const stop of this.localStops.values()){
           if(stop.path!==view.file.path||!responseRegion(saved,stop.id)||adapter?.hasMaterialized(stop.id))continue;
@@ -379,7 +375,7 @@ export class NativeResponseManager {
           adapter.registerLocalBindings([...this.records.values()].filter(record=>(record.state?.notePath??record.request.notePath)===view.file!.path).map(record=>record.request.id));
           const inputs=responses.flatMap(response=>{
             const stream=this.streams.get(response.id);
-            if(!stream||stream.failure)return [];
+            if(!stream)return [];
             return [{id:response.id,steering:(stream.request.localSteering??[]).map(input=>({...input,confirmed:!!stream.checkpoint?.bindings?.[input.messageId]&&!!stream.displayedInputIds?.includes(input.messageId)}))}];
           });
           adapter.setResponses(responses,inputs);
