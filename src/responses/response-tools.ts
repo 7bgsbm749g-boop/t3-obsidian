@@ -144,7 +144,7 @@ export function responseToolGroups(state:InlineThreadState,turns:string[]):Respo
   }
   return result;
 }
-const timelineOrder=(a:{createdAt?:string;sequence:number},b:{createdAt?:string;sequence:number})=>(Date.parse(a.createdAt??'')||0)-(Date.parse(b.createdAt??'')||0)||a.sequence-b.sequence;
+export const timelineOrder=(a:{createdAt?:string;sequence:number},b:{createdAt?:string;sequence:number})=>(Date.parse(a.createdAt??'')||0)-(Date.parse(b.createdAt??'')||0)||a.sequence-b.sequence;
 const thoughtKey=(thought:InlineMessage)=>JSON.stringify([thought.turnId,'thought',thought.id]);
 
 /** The latest successful call keeps the activity row live while the turn runs.

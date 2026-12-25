@@ -1,7 +1,6 @@
 import {hasControlCharacters,isRecord} from '../shared/values';
 import {validateDestinationSection} from '../notes/destination-section';
 import {questionTargets} from '../interaction/questions';
-import {validateReplyFolders,type ReplyFolders} from './reply-locations';
 import type {InlineSteering} from '../conversations/inline-steering';
 import type {InitialInlineInput,InlineMessage,InlineTurn,InlineBindingCheckpoint} from '../conversations/inline-thread';
 import type {InlineQuestionFollow} from '../interaction/inline-questions';
@@ -20,7 +19,6 @@ export interface ResponseRequest {
   localResume?:{prose?:InlineMessage[];bindingCheckpoint?:InlineBindingCheckpoint;turnIds?:string[];questionFollows?:InlineQuestionFollow[];incoming?:InlineSteering[];presentationTurns?:Record<string,InlineTurn>};
   /** Exact source lifecycle retained when importing an already existing run. */
   importTurn?:InlineTurn;
-  replyFolders?:ReplyFolders;
   keepIntermediate?:boolean;intermediateMode?:IntermediateMode;finalAnswerFormat?:FinalAnswerFormat;
   initialInput?:InitialInlineInput;
   independent?:boolean;
@@ -81,7 +79,6 @@ export function validateResponseRequest(input:unknown):ResponseRequest {
     if(!uuid.test(stage.editId??'')||typeof route.environmentId!=='string'||!route.environmentId||route.environmentId.length>256||typeof route.workspaceRoot!=='string'||!route.workspaceRoot||route.workspaceRoot.length>4096||typeof route.base!=='string'||!route.base.startsWith(`.t3-obsidian/clients/${value.vaultId}/`)||!uuid.test(route.base.slice(`.t3-obsidian/clients/${value.vaultId}/`.length)))throw Error('Invalid checked edit transport.');
   }
   if(value?.importTurn!==undefined){const turn=value.importTurn;if(value.version!==4||turn.messageId!==value.messageId||typeof turn.turnId!=='string'||!turn.turnId||turn.turnId.length>200||!['running','completed','interrupted','error','cancelled'].includes(turn.state)||!Number.isFinite(Date.parse(turn.requestedAt??'')))throw Error('Invalid imported run evidence.');}
-  if(value?.replyFolders!==undefined)validateReplyFolders(value.replyFolders);
   if(value?.nativeProjection!==undefined&&typeof value.nativeProjection!=='boolean')throw Error('Invalid native projection preference.');
   if(value?.responseContainer!==undefined&&(typeof value.responseContainer!=='boolean'||value.responseContainer&&!value.nativeProjection))throw Error('Invalid response container preference.');
   if(value?.deviceCompletion!==undefined&&(value.version!==4||value.nativeProjection!==true||value.deviceCompletion?.version!==1||!uuid.test(value.deviceCompletion.actor??'')||! /^[0-9a-f]{64}$/.test(value.deviceCompletion.originalHash??'')))throw Error('Invalid device completion registration.');

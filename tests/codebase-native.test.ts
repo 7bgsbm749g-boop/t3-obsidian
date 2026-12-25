@@ -30,7 +30,7 @@ test('reply files register project references without creating vault attachment 
  const access={api:async(path:string)=>{assert.equal(path,RECENT_THREAD_LIST);return {projects:[{id:'project',title:'Project',workspaceRoot:'/outside'}],threads:[{id:'thread',projectId:'project',worktreePath:'/worktree'}]};}};
  try{
   for(const version of [1,4])for(const path of ['docs/report.md','chart.png','manual.pdf','bundle.zip']){
-   const source='/worktree/'+path,reference={source,original:`[file](${source})`,label:'file',image:path.endsWith('.png'),offset:0},request={version,id:'old-job',projectId:'project',threadId:'thread',threadEnvironmentId:'env',notePath:'Linked/Note.md',replyFolders:{images:'T3 Code Attachments',files:'Old Reply Files'}};
+   const source='/worktree/'+path,reference={source,original:`[file](${source})`,label:'file',image:path.endsWith('.png'),offset:0},request={version,id:'old-job',projectId:'project',threadId:'thread',threadEnvironmentId:'env',notePath:'Linked/Note.md'};
    assert.equal(await bridge.reply(reference,request,access),undefined);
    assert.equal(reference.source,source);
    assert.equal(app.metadataCache.getFirstLinkpathDest(source,request.notePath).path,virtualPath({...scope,root:'/worktree',threadId:'thread'},path));

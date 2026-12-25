@@ -136,13 +136,10 @@ export class NativeResponseManager {
   async configureStoppedStore(store:NativeStoppedStore){
     this.stoppedStore=store;const legacy=[...this.localStops.values()].map(stop=>({...stop})),lifetime=this.lifetime;
     const work=(async()=>{
-      const restored=store.list?await store.list():await store.readAll(),ids=new Set(restored.map(stop=>stop.id));
+      const restored=await store.list(),ids=new Set(restored.map(stop=>stop.id));
       if(this.lifetime!==lifetime)return;
       for(const {id,path,hidden} of restored)this.stopReferences.set(id,{id,path,hidden});
-      if(store.list)for(const id of ids)if(!this.pendingStops.has(id))this.localStops.delete(id);
-      // Compatibility stores may still supply full records. The production
-      // store reads only its small index until an open anchor needs a body.
-      if(!store.list)for(const stop of restored as NativeStoppedResponse[])this.localStops.set(stop.id,stop);
+      for(const id of ids)if(!this.pendingStops.has(id))this.localStops.delete(id);
       // Retain the old full bodies until each missing IndexedDB body/index is
       // committed. A crash between migration and clearing is harmless.
       for(const stop of legacy)if(!ids.has(stop.id)){await store.write(stop);if(this.lifetime===lifetime)this.stopReferences.set(stop.id,{id:stop.id,path:stop.path,hidden:stop.hidden});}
@@ -268,7 +265,7 @@ export class NativeResponseManager {
     for(const receipt of this.completionIdentities.values())receipt.path=moved(receipt.path);
     if(this.stoppedStore){
       const store=this.stoppedStore;
-      this.stopMoves=this.stopMoves.catch(()=>{}).then(()=>store.relocate?.(before,after));void this.stopMoves.catch(error=>{this.stoppedRestoreFailure=error;logFailure('note.stop.rename-storage',error);});
+      this.stopMoves=this.stopMoves.catch(()=>{}).then(()=>store.relocate(before,after));void this.stopMoves.catch(error=>{this.stoppedRestoreFailure=error;logFailure('note.stop.rename-storage',error);});
       for(const stop of movedStops)void this.retainStop(stop).catch(error=>logFailure('note.stop.rename-storage',error,{bindingId:stop.id}));
     }
     else if(this.stopKey&&this.localStops.size)this.app.saveLocalStorage(this.stopKey,[...this.localStops.values()]);

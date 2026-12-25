@@ -344,7 +344,7 @@ export class InlineChatManager {
     const work=(async()=>{
       try{
         if(job.hosted&&this.hosted){const receipt=await this.hosted.stop(job);if(receipt){job.stopReceipt=receipt;job.stopRunTerminal=receipt.runTerminal;}}
-        else if(job.threadId&&job.connection)await interruptStoppedResponse(()=>this.access(job.connection!),job.requestId,job.threadId,job.turnId,10_000,job.messageId,job.projectId,job.createdAt,job.stopRunTerminal);
+        else if(job.threadId&&job.connection)await interruptStoppedResponse(()=>this.access(job.connection!),job.requestId,job.threadId,job.turnId,job.messageId,job.projectId,job.createdAt,job.stopRunTerminal);
         job.remoteStopPending=false;job.remoteStopFailures=0;delete job.remoteStopNextAt;this.persist();
       }catch(error){
         if(job.stopReceipt?.hostRecorded){job.remoteStopPending=false;this.persist();return;}

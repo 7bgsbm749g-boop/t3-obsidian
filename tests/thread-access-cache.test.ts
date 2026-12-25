@@ -51,7 +51,7 @@ for(const slow of [false,true])test(`stopping a borrowed response ${slow?'after 
     }};
   });
   try{
-    const work=interruptStoppedResponse(()=>cache.get('env'),randomUUID(),'stopped-thread','turn',5);
+    const work=interruptStoppedResponse(()=>cache.get('env'),randomUUID(),'stopped-thread','turn');
     if(slow){for(let i=0;i<30;i++)await Promise.resolve();assert.deepEqual(await (await cache.get('env')).api('/other'),{progress:'Other response still streams'});ack();}
     await work;
     assert.equal(canonicalReads,1);assert.equal(commands.length,1);assert.equal(commands[0].type,'thread.turn.interrupt');assert.equal(commands[0].turnId,'turn');
@@ -68,7 +68,7 @@ test('a borrowed Stop checks the completed original turn without interrupting a 
     return {progress:'Other response still streams'};
   }}));
   try{
-    await interruptStoppedResponse(()=>cache.get('env'),randomUUID(),'stopped-thread','completed-turn',1000);
+    await interruptStoppedResponse(()=>cache.get('env'),randomUUID(),'stopped-thread','completed-turn');
     assert.equal(canonicalReads,1);assert.equal(commands.length,0);
     assert.deepEqual(await (await cache.get('env')).api(path),{progress:'Other response still streams'});
   }finally{cache.dispose();}

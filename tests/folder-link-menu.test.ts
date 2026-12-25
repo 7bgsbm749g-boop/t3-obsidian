@@ -180,7 +180,7 @@ test('folder menu opens an inactive link dialog; cancel is inert and Link alone 
 
 test('link dialog keeps project files external and has no import folder controls',async()=>{
   const h=await folderMenuHarness();
-  try{const modal=await h.open();assert.ok(!modal.contentEl.settings.some((s:any)=>s.name==='Image folder'||s.name==='Document and other file folder'));await h.button(modal,'Link').click();assert.equal(modal.closed,true);assert.equal(h.plugin.settings.folderLinks[0].environmentId,'env');assert.equal(h.plugin.settings.folderLinks[0].replyFolders,undefined);}finally{h.plugin.onunload();}
+  try{const modal=await h.open();assert.ok(!modal.contentEl.settings.some((s:any)=>s.name==='Image folder'||s.name==='Document and other file folder'));await h.button(modal,'Link').click();assert.equal(modal.closed,true);assert.equal(h.plugin.settings.folderLinks[0].environmentId,'env');}finally{h.plugin.onunload();}
 });
 
 test('folder menu exposes project links without a workflow builder',async()=>{
@@ -902,7 +902,7 @@ async function runningSmartSendHarness(){
  const binding={version:4,localOnly:true,nativeProjection:true,responseContainer:true,id,vaultId:h.plugin.settings.vaultId,host,notePath:file.path,threadId:'smart-thread',messageId:randomUUID(),projectId:h.project.id,threadEnvironmentId:'env',initialOwner:randomUUID(),initialHash:'a'.repeat(64),createdAt:new Date().toISOString(),keepIntermediate:true,intermediateMode:'collapse',finalAnswerFormat:'raw-markdown'};
  const record={request:binding,state:{turnId:'turn',status:'running',notePath:file.path}};
  h.plugin.settings.responseBindings={[id]:{version:1,clock:1,actor:'test',request:binding}};
- h.plugin.deviceInline={cachedResponse:(target:string)=>target===id?{record,host}:undefined,dispose:()=>{}};
+ h.plugin.deviceInline={localResponse:(target:string)=>target===id?{record,host}:undefined,dispose:()=>{}};
  h.plugin.localResponseTarget=async()=>host;
  const prepare=h.plugin.prepareStreamBindings.bind(h.plugin);
  h.plugin.prepareStreamBindings=async(...args:any[])=>{await prepare(...args);newBlocks+=args[0].inlineBindings?.length??0;};
@@ -1027,7 +1027,7 @@ for(const sourceFirst of [true,false])test(`mirrored destinations retain the sou
   const mirrorFile={path:mirror.notePath};const docs=new Map([[mirror.notePath,`:::send-to-t3-response data-t3-response="${mirror.id}"\n\n\n\n:::/send-to-t3-response`],[fresh.path,'A fresh destination.']]);
   const host=h.record.request.host;
   h.plugin.settings.responseBindings[mirror.id]={version:1,clock:1,actor:'test',request:mirror};
-  h.plugin.deviceInline.cachedResponse=(id:string)=>id===h.id?{record:h.record,host}:id===mirror.id?{record:{request:mirror,state:{turnId:'turn',status:'running',notePath:mirror.notePath}},host}:undefined;
+  h.plugin.deviceInline.localResponse=(id:string)=>id===h.id?{record:h.record,host}:id===mirror.id?{record:{request:mirror,state:{turnId:'turn',status:'running',notePath:mirror.notePath}},host}:undefined;
   h.plugin.app.vault.getFileByPath=(path:string)=>path===h.file.path?h.file:path===mirror.notePath?mirrorFile:path===fresh.path?fresh:undefined;
   h.plugin.app.vault.read=async(file:any)=>file.path===h.file.path?h.document():docs.get(file.path);
   h.plugin.app.vault.process=async(file:any,change:Function)=>{const next=change(docs.get(file.path));docs.set(file.path,next);return next;};

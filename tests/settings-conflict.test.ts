@@ -199,14 +199,6 @@ test('external refresh preserves shared preferences but cannot reactivate retire
   assert.equal(h.current().inlineStreaming.enabled,false);assert.equal(h.current().inlineStreaming.finalAnswerFormat,'raw-markdown');assert.equal(h.current().completion.action,'keep');
 });
 
-test('general attachment folders default without writes and merge distinct synced edits',async()=>{
-  const h=await harness({vaultId:'vault'});assert.equal(h.plugin.settings.replyFolders.images,'T3 Code Attachments');assert.equal(h.saves(),0);
-  h.setCurrent({...h.current(),replyFolders:{images:'Remote Images',files:'T3 Code Attachments'}});
-  h.plugin.settings.replyFolders.files='Local Documents';await h.plugin.save();
-  assert.deepEqual(JSON.parse(JSON.stringify(h.current().replyFolders)),{images:'Remote Images',files:'Local Documents'});
-  h.setCurrent({...h.current(),replyFolders:{images:'Synced Images',files:'Synced Documents'}});await h.plugin.onExternalSettingsChange();
-  assert.equal(h.plugin.settings.replyFolders.images,'Synced Images');assert.equal(h.plugin.settings.replyFolders.files,'Synced Documents');
-});
 
 test('title generation defaults safely and follows synced settings without losing local edits',async()=>{
   const h=await harness({vaultId:'vault',threadTitleGeneration:'invalid'});
@@ -285,7 +277,7 @@ for(const format of [undefined,'formatted','raw-markdown','invalid'])test(`final
 
 test('Smart Send-only Sync adoption notifies pending peer-save proof without a binding or note change',async()=>{
  const h=await harness({vaultId:'vault'});let proofs=0,bindings=0;
- h.plugin.deviceInline.savedResponsesChanged=()=>proofs++;h.plugin.deviceInline.localBindingsChanged=()=>bindings++;
+ h.plugin.deviceInline.savedResponsesChanged=()=>proofs++;h.plugin.deviceInline.resume=()=>bindings++;
  const incoming=loadSmartSend(undefined);await rememberResponse(incoming,'Synthetic.md',randomUUID(),'Stored peer output','','',0);
  h.setCurrent({...h.current(),smartSend:incoming});await h.plugin.onExternalSettingsChange();assert.equal(proofs,1);assert.equal(bindings,0);
  await h.plugin.onExternalSettingsChange();assert.equal(proofs,1,'Identical settings do not restart proof checks');

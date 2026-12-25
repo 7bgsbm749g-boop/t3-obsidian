@@ -280,7 +280,7 @@ test('a closed-pane Stop uses the permanent final body rather than stale checkpo
 
 test('host Stop recovery retains the exact original partial across restart instead of refreezing a final grant',async()=>{
   const frozen='**T3 · Working**\n\n> Original frozen partial\n\n<details><summary>Frozen tool</summary><pre>exact retained bytes</pre></details>\n';
-  const retained=new Map<string,NativeStoppedResponse>(),store:NativeStoppedStore={readAll:async()=>[...retained.values()].map(stop=>({...stop})),write:async stop=>{retained.set(stop.id,{...stop});}};
+  const retained=new Map<string,NativeStoppedResponse>(),store:NativeStoppedStore={list:async()=>[...retained.values()].map(({id,path,hidden})=>({id,path,hidden})),readAll:async(ids?:readonly string[])=>[...retained.values()].filter(stop=>!ids||ids.includes(stop.id)).map(stop=>({...stop})),relocate:async()=>{},write:async stop=>{retained.set(stop.id,{...stop});}};
   const h=nativeFixture(),manager=new NativeResponseManager(h.app);manager.configurePreviewCache('vault',undefined,async()=>{});await manager.configureStoppedStore(store);await manager.receive(record());
   await manager.receive({...granted(),stopRequestedAt:100_000,stoppedBody:frozen});
   assert.equal(manager.stoppedBody(id),frozen);assert.equal(retained.get(id)!.body,frozen);assert.match(h.visible(),/Original frozen partial/);assert.doesNotMatch(h.visible(),/Final reply|Stale checkpoint reply/);assert.equal(h.view.getViewData(),before);await manager.prepareReload();manager.dispose();
@@ -290,7 +290,7 @@ test('host Stop recovery retains the exact original partial across restart inste
 
 test('async Stop freezes now, retains preview recovery until storage commits, and reload waits for its body',async()=>{
   const h=nativeFixture(),manager=new NativeResponseManager(h.app),gate=deferred(),durable=new Map<string,NativeStoppedResponse>();let checkpoint:any,calls=0;
-  const store:NativeStoppedStore={readAll:async()=>[...durable.values()].map(stop=>({...stop})),write:async stop=>{calls++;await gate.promise;durable.set(stop.id,{...stop});}};
+  const store:NativeStoppedStore={list:async()=>[...durable.values()].map(({id,path,hidden})=>({id,path,hidden})),readAll:async(ids?:readonly string[])=>[...durable.values()].filter(stop=>!ids||ids.includes(stop.id)).map(stop=>({...stop})),relocate:async()=>{},write:async stop=>{calls++;await gate.promise;durable.set(stop.id,{...stop});}};
   manager.configurePreviewCache('vault',undefined,async value=>{checkpoint=structuredClone(value);});await manager.configureStoppedStore(store);await manager.receive(record());await manager.flushPreviewCache();
   const stop=manager.stop(id,'Note.md',false,h.view);assert.equal(manager.stoppedBody(id),body);manager.stream({request:record().request,messageId:id,sequence:99,body:'> Late output'});assert.doesNotMatch(h.visible(),/Late output/);
   await manager.flushPreviewCache();assert.equal(checkpoint.entries[0].body,body);assert.equal(h.storageWrites.length,0);
@@ -301,19 +301,19 @@ test('async Stop freezes now, retains preview recovery until storage commits, an
 
 test('async Stop storage failure preserves full frozen and preview bodies and blocks reload until exact retry succeeds',async()=>{
   const h=nativeFixture(),manager=new NativeResponseManager(h.app);let fail=true,checkpoint:any,calls=0;
-  manager.configurePreviewCache('vault',undefined,async value=>{checkpoint=structuredClone(value);});await manager.configureStoppedStore({readAll:async()=>[],write:async stop=>{calls++;assert.equal(stop.body,body);if(fail)throw Error('Disk full');}});await manager.receive(record());
+  manager.configurePreviewCache('vault',undefined,async value=>{checkpoint=structuredClone(value);});await manager.configureStoppedStore({list:async()=>[],readAll:async()=>[],relocate:async()=>{},write:async stop=>{calls++;assert.equal(stop.body,body);if(fail)throw Error('Disk full');}});await manager.receive(record());
   await assert.rejects(Promise.resolve(manager.stop(id,'Note.md')),/Disk full/);assert.equal(manager.stoppedBody(id),body);assert.match(h.visible(),/Final reply/);await manager.flushPreviewCache();assert.equal(checkpoint.entries[0].body,body);await assert.rejects(manager.prepareReload(),/durable frozen/);
   fail=false;await manager.stop(id,'Note.md');await manager.prepareReload();assert.equal(calls,2);assert.deepEqual(checkpoint.entries,[]);manager.dispose();
 });
 
 test('legacy stopped bodies stay in localStorage until migration commits and failed restore prevents reload',async()=>{
   const legacy={id,path:'Note.md',body,hidden:false},local=new Map<string,unknown>([['t3-local-response-stops-v1:vault',[legacy]]]),h=nativeFixture(1,local),manager=new NativeResponseManager(h.app),gate=deferred();let retained:NativeStoppedResponse|undefined;
-  manager.configurePreviewCache('vault',undefined,async()=>{});const migrating=manager.configureStoppedStore({readAll:async()=>[],write:async stop=>{await gate.promise;retained={...stop};}});await nextTurn();assert.deepEqual(local.get('t3-local-response-stops-v1:vault'),[legacy]);gate.resolve();await migrating;assert.deepEqual(retained,legacy);assert.deepEqual(local.get('t3-local-response-stops-v1:vault'),[]);await manager.prepareReload();manager.dispose();
-  const failedLocal=new Map<string,unknown>([['t3-local-response-stops-v1:vault',[legacy]]]),failed=nativeFixture(1,failedLocal),other=new NativeResponseManager(failed.app);other.configurePreviewCache('vault',undefined,async()=>{});await assert.rejects(other.configureStoppedStore({readAll:async()=>{throw Error('Storage blocked');},write:async()=>{}}),/Storage blocked/);assert.deepEqual(failedLocal.get('t3-local-response-stops-v1:vault'),[legacy]);assert.equal(other.stoppedBody(id),body);await assert.rejects(other.prepareReload(),/durable frozen/);other.dispose();
+  manager.configurePreviewCache('vault',undefined,async()=>{});const migrating=manager.configureStoppedStore({list:async()=>[],readAll:async()=>[],relocate:async()=>{},write:async stop=>{await gate.promise;retained={...stop};}});await nextTurn();assert.deepEqual(local.get('t3-local-response-stops-v1:vault'),[legacy]);gate.resolve();await migrating;assert.deepEqual(retained,legacy);assert.deepEqual(local.get('t3-local-response-stops-v1:vault'),[]);await manager.prepareReload();manager.dispose();
+  const failedLocal=new Map<string,unknown>([['t3-local-response-stops-v1:vault',[legacy]]]),failed=nativeFixture(1,failedLocal),other=new NativeResponseManager(failed.app);other.configurePreviewCache('vault',undefined,async()=>{});await assert.rejects(other.configureStoppedStore({list:async()=>{throw Error('Storage blocked');},readAll:async()=>[],relocate:async()=>{},write:async()=>{}}),/Storage blocked/);assert.deepEqual(failedLocal.get('t3-local-response-stops-v1:vault'),[legacy]);assert.equal(other.stoppedBody(id),body);await assert.rejects(other.prepareReload(),/durable frozen/);other.dispose();
 });
 
 test('a late frozen-store commit retains the body without rewrapping an unloaded native view',async()=>{
   const h=nativeFixture(),manager=new NativeResponseManager(h.app),gate=deferred();let retained:NativeStoppedResponse|undefined;
-  manager.configurePreviewCache('vault',undefined,async()=>{});await manager.configureStoppedStore({readAll:async()=>[],write:async stop=>{await gate.promise;retained={...stop};}});await manager.receive(record());
+  manager.configurePreviewCache('vault',undefined,async()=>{});await manager.configureStoppedStore({list:async()=>[],readAll:async()=>[],relocate:async()=>{},write:async stop=>{await gate.promise;retained={...stop};}});await manager.receive(record());
   const stop=manager.stop(id,'Note.md');manager.dispose();assert.equal(manager.view(h.view),undefined);gate.resolve();await stop;assert.equal(retained!.body,body);assert.equal(manager.view(h.view),undefined);assert.equal(h.visible(),before);
 });

@@ -1,23 +1,18 @@
-import * as cmState from '@codemirror/state';
-import * as cmCommands from '@codemirror/commands';
+import {StateEffect} from '@codemirror/state';
+import {invertedEffects} from '@codemirror/commands';
 import {cursorInsertionOffset} from '../notes/cursor-insertion';
 import {responseAnchor,responseRegion} from './native-response-projection';
 import {localResponseRange} from './local-response-binding';
 import type {EditorView} from '@codemirror/view';
-import type {StateEffectType,Extension,Transaction,TransactionSpec} from '@codemirror/state';
+import type {Extension,Transaction,TransactionSpec} from '@codemirror/state';
 import {applySavedEdits,type SavedEdit} from './coordinated-merge';
 
 export interface ResponseMove {id:string;key:string;before:string;after:string;edits:SavedEdit[];inverse:SavedEdit[]}
-let effect:StateEffectType<ResponseMove>|undefined;
-export function responseMoveEffect(){
-  const {StateEffect}=cmState;
-  return effect??=StateEffect.define<ResponseMove>();
-}
+export const responseMoveEffect=StateEffect.define<ResponseMove>();
 /** History stores saved anchors, not a version of a growing response body.
  * Undo/redo are rechecked against the current response and saved note. */
 export function responseMoveHistory():Extension {
-  const {invertedEffects}=cmCommands;
-  return invertedEffects.of(transaction=>transaction.effects.flatMap(item=>item.is(responseMoveEffect())?[responseMoveEffect().of({...item.value,before:item.value.after,after:item.value.before,edits:item.value.inverse,inverse:item.value.edits})]:[]));
+  return invertedEffects.of(transaction=>transaction.effects.flatMap(item=>item.is(responseMoveEffect)?[responseMoveEffect.of({...item.value,before:item.value.after,after:item.value.before,edits:item.value.inverse,inverse:item.value.edits})]:[]));
 }
 type MoveHandler=(transaction:Transaction,move:ResponseMove)=>TransactionSpec|undefined;
 const dispatchers=new WeakMap<object,{handler?:MoveHandler}>();
@@ -31,9 +26,9 @@ export function guardResponseMoveHistory(cm:EditorView,handler:MoveHandler):()=>
     owned={};dispatchers.set(cm,owned);const state=owned,original=cm.dispatch.bind(cm);
     cm.dispatch=function(...args:([Transaction]|[readonly Transaction[]]|TransactionSpec[])){
       const transactions:readonly(Transaction|TransactionSpec)[]=args.length===1&&Array.isArray(args[0])?args[0]:args as (Transaction|TransactionSpec)[];
-      if(transactions.every((tr):tr is Transaction=>'startState' in tr)&&transactions.some((tr:Transaction)=>tr.effects.some(item=>item.is(responseMoveEffect())))){
+      if(transactions.every((tr):tr is Transaction=>'startState' in tr)&&transactions.some((tr:Transaction)=>tr.effects.some(item=>item.is(responseMoveEffect)))){
         for(const transaction of transactions){
-          const move=transaction.effects.find(item=>item.is(responseMoveEffect()));
+          const move=transaction.effects.find(item=>item.is(responseMoveEffect));
           if(move&&transaction.startState===cm.state){
             const update=state.handler?.(transaction,move.value);
             original.call(cm,transaction);

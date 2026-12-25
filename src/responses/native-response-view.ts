@@ -187,7 +187,7 @@ export class NativeResponseView {
     if(!id||!target||!cm?.dispatch)return false;
     const before=this.saved(),next=movedResponse(before,id,target.saved);if(!next||next.text===before)return false;
     this.scroll.suspend();
-    cm.dispatch(cm.state.update({effects:responseMoveEffect().of({id,key,before,after:next.text,edits:next.edits,inverse:next.inverse}),annotations:[Transaction.userEvent.of('move.response'),isolateHistory.of('full')],filter:false,scrollIntoView:false}));
+    cm.dispatch(cm.state.update({effects:responseMoveEffect.of({id,key,before,after:next.text,edits:next.edits,inverse:next.inverse}),annotations:[Transaction.userEvent.of('move.response'),isolateHistory.of('full')],filter:false,scrollIntoView:false}));
     const moved=this.saved()===next.text;if(moved)this.view.requestSave();return moved;
   }
   toolGroup(ref:string):string|undefined {

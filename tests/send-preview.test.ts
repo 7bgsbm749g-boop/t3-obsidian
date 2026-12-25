@@ -59,6 +59,11 @@ test('nested send scopes share one block and clear it only after the last scope'
   assert.equal(h.cm.state.selection.main.anchor,2);
 });
 
+test('an embedded editor without a view mode shows and clears its pending block',()=>{
+  const h=fixture(),previews=new SendPreviews();delete h.view.getMode;
+  const close=previews.begin(h.view,3);assert.equal(h.count(),1);close();assert.equal(h.count(),0);
+});
+
 test('handoff removes the pending block and old completions cannot clear a later send',()=>{
   const h=fixture(),previews=new SendPreviews(),old=previews.begin(h.view,3);
   previews.hide(h.view);assert.equal(h.count(),0);
