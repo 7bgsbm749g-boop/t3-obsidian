@@ -18,7 +18,7 @@ class TestClock implements PreviewClock {
 }
 function fixture(paced=true,verify?:(path:string,payload?:any)=>Promise<any>){
   const request={version:4 as const,nativeProjection:true,id:randomUUID(),vaultId:randomUUID(),host:{environmentId:'host',workspaceRoot:'/vault',directory:'.obsidian/inline'},initialOwner:randomUUID(),notePath:'Note.md',threadId:'thread',messageId:'prompt',projectId:'project',threadEnvironmentId:'host',initialHash:'hash',createdAt:'2026-10-06T03:00:00Z',intermediateMode:'keep' as const};
-  const record:ResponseRecord={request,coordinated:true,migrating:true,owner:'host',epoch:1,revision:0,expiresAt:Number.MAX_SAFE_INTEGER};
+  const record:ResponseRecord={request,epoch:1,revision:0};
   const streams:Array<{callbacks:ThreadStreamCallbacks;cursor:()=>number|undefined;targets:()=>InlineHistoryTargets;stopped:boolean}>=[],updates:DirectInlineUpdate[]=[];
   const watch:typeof watchThread=(_id,_access,callbacks,_socket,_targets,replay)=>{const stream={callbacks,cursor:replay!.afterSequence,targets:_targets!,stopped:false};streams.push(stream);return {stop:()=>{stream.stopped=true;}};};
   const clock=new TestClock();
@@ -148,7 +148,7 @@ test('a live primary input after the failed session keeps earlier output above t
 });
 test('displayed input identities are emitted only when their canonical steering quote renders',()=>{
  const h=fixture(),messageId=randomUUID(),input={messageId,text:'Move this steer.',before:[]};
- h.record.state={requestHash:'',accepted:true,notePath:'Note.md',status:'running',hashes:[],updatedAt:'',steering:[input]};h.preview.update(h.record);h.preview.tick(true);
+ h.record.state={notePath:'Note.md',status:'running',steering:[input]};h.preview.update(h.record);h.preview.tick(true);
  h.item(h.snapshot());assert.deepEqual(h.updates.at(-1)!.displayedInputIds,[]);
  const snapshot=h.snapshot(3) as any;snapshot.snapshot.thread.messages.splice(1,0,{id:messageId,role:'user',text:input.text,turnId:'turn',streaming:false});h.item(snapshot);
  assert.deepEqual(h.updates.at(-1)!.displayedInputIds,[messageId]);assert.match(h.updates.at(-1)!.body,/\[!t3-steering\] You[\s\S]*Move this steer/);h.preview.dispose();
@@ -271,10 +271,6 @@ test('run completion immediately retains collapsed intermediate history and adop
  h.item({kind:'event',event:{sequence:3,aggregateId:'thread',type:'thread.run-updated',payload:{id:'turn',status:'completed',userMessageId:'prompt',ordinal:1,completedAt:'2026-10-06T03:02:00.000Z'}}});await settle();
  const update=h.updates.at(-1)!;assert.equal(update.completionVerified,true);assert.equal(calls,1);assert.equal(h.clock.now(),0);assert.match(update.body,/\[!t3-progress\]-/);assert.match(update.body,/Intermediate history stays/);assert.doesNotMatch(update.body,/Final reply/);assert.ok(update.body.indexOf('Intermediate history stays')<update.body.lastIndexOf('Final'));h.preview.dispose();
 });
-test('a saved snapshot failure does not prevent completion through the small final-item read',async()=>{
- const h=fixture(false,async()=>finalItem());h.record.request.deviceCompletion={version:1,actor:randomUUID(),originalHash:'0'.repeat(64)};h.record.state={requestHash:'',accepted:true,notePath:'Note.md',status:'running',hashes:[],updatedAt:'',streamFailure:{kind:'response-too-large',operation:'snapshot'}};h.preview.update(h.record);h.preview.tick(true);h.item(h.snapshot());assert.equal(h.updates.at(-1)!.failure?.operation,'snapshot');
- h.item(completeV2(h,3));h.clock.advance(80);await settle();assert.equal(h.updates.at(-1)!.completionVerified,true);assert.equal(h.updates.at(-1)!.failure,undefined);h.preview.dispose();
-});
 test('a v2 item verification arriving after suspension cannot finish the response',async()=>{
  let release!:(value:any)=>void;const h=fixture(false,()=>new Promise(resolve=>{release=resolve;}));h.preview.tick(true);h.item(completeV2(h));await settle();const count=h.updates.length;h.preview.tick(false);release(finalItem());await settle();assert.equal(h.updates.length,count);h.preview.dispose();
 });
@@ -312,7 +308,7 @@ test('a streaming final message cannot be committed on session-ready and stale v
 });
 test('direct text appears while the host is still waiting for Sync and old or duplicate data cannot regress it',()=>{
   const h=fixture();h.preview.tick(true);assert.equal(h.streams[0].cursor(),0);h.item(h.snapshot());
-  assert.match(h.updates.at(-1)!.body,/First paragraph/);assert.match(h.updates.at(-1)!.body,/Working/);assert.equal(h.record.migrating,true);
+  assert.match(h.updates.at(-1)!.body,/First paragraph/);assert.match(h.updates.at(-1)!.body,/Working/);
   h.event(3,' continues');h.event(3,' continues');h.item(h.snapshot(1,'Old text'));h.event(4,'wrong','other-thread');
   assert.match(h.updates.at(-1)!.body,/First paragraph continues/);assert.doesNotMatch(h.updates.at(-1)!.body,/continues continues|Old text|wrong/);
   h.preview.dispose();
@@ -330,7 +326,7 @@ test('suspension and resume fence late callbacks and resume from the last applie
 });
 test('host checkpoint import preserves newer device prose and cannot advance the replay cursor',()=>{
   const h=fixture();h.preview.tick(true);h.item(h.snapshot());h.event(3,' newer');
-  h.preview.update({...h.record,state:{requestHash:'h',accepted:true,notePath:'Note.md',status:'running',hashes:[],updatedAt:'',turnIds:['turn'],prose:[{id:'answer',role:'assistant',turnId:'turn',streaming:true,text:'First paragraph'}],bindingCheckpoint:{sequence:200}}});
+  h.preview.update({...h.record,state:{notePath:'Note.md',status:'running',turnIds:['turn'],prose:[{id:'answer',role:'assistant',turnId:'turn',streaming:true,text:'First paragraph'}],bindingCheckpoint:{sequence:200}}});
   h.preview.tick(false);h.preview.tick(true);assert.equal(h.streams[1].cursor(),3);h.event(4,' newest');assert.match(h.updates.at(-1)!.body,/First paragraph newer newest/);h.preview.dispose();
 });
 test('an exact delivery receipt binds a null-turn prompt without waiting for the host receipt write',()=>{
@@ -339,7 +335,6 @@ test('an exact delivery receipt binds a null-turn prompt without waiting for the
   h.preview.delivery({messageId:'prompt',requestedAt:h.record.request.createdAt,sequence:1,turnId:'turn'});
   assert.match(h.updates.at(-1)!.body,/First paragraph/);h.preview.dispose();
 });
-
 test('dense deltas advance the replay cursor immediately but display the full accumulated text at bounded intervals',()=>{
   const h=fixture(false);h.preview.tick(true);h.item(h.snapshot());assert.equal(h.updates.length,1);
   for(let sequence=3;sequence<=102;sequence++){h.event(sequence,'x');h.clock.advance(4);}

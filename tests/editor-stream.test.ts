@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {editorStream} from '../src/responses/editor-stream';
-import {initialRegion,inlineTargetAt,regionBody,completionProof,hasCompletionProof} from '../src/conversations/inline-thread';
+import {initialRegion,inlineTargetAt,regionBody} from '../src/conversations/inline-thread';
 import {validateNoteCommand} from '../src/notes/note-command';
 import type {ResponseRequest} from '../src/responses/response-model';
 import {captureCursorInsertion} from '../src/notes/cursor-insertion';
@@ -26,9 +26,8 @@ test('native replies use the captured cursor, preserve both sides, and remain se
 });
 test('an explicit destination section takes precedence over a cursor hint',async()=>{
   const original='Introduction.\n\n## Replies\n\nExisting material.\n\n## Later\n\nTail';let document=original;
-  await editorStream({...source(),nativeProjection:true,destinationSection:'Replies'},'A.md',{updateNote:async(_path,change)=>document=change(document)},()=>true,undefined,captureCursorInsertion(original,0));
-  assert.ok(document.indexOf('t3-inline:start:')>document.indexOf('Existing material.'));
-  assert.ok(document.indexOf('t3-inline:start:')<document.indexOf('## Later'));
+  const binding=await editorStream({...source(),nativeProjection:true,responseContainer:true,destinationSection:'Replies'},'A.md',{updateNote:async(_path,change)=>document=change(document)},()=>true,undefined,captureCursorInsertion(original,0));
+  const at=document.indexOf(responseAnchor(binding.id));assert.ok(at>document.indexOf('Existing material.'));assert.ok(at<document.indexOf('## Later'));
 });
 test('native section registration preserves the watcher baseline without adding ordinary blank lines',async()=>{
   const original='# Note\n\n## CURRENT\n\n## AFTER\n\nTail\n';let document=original;
@@ -45,15 +44,13 @@ test('bindings have independent destination IDs and retain one source message; r
   const y=await editorStream(source(),'A.md',io,()=>true);assert.ok(regionBody(documents.get('A.md')!,a.id));assert.ok(regionBody(documents.get('A.md')!,y.id));
   await assert.rejects(editorStream(x,'../Outside.md',io,()=>true),/relative/);
 });
-test('cursor routing targets only its own block; completion proofs survive independent note changes',()=>{
+test('cursor routing targets only its own block',()=>{
   const a=initialRegion(randomUUID()),b=initialRegion(randomUUID());
   const aId=/start:([0-9a-f-]+)/.exec(a.text)![1],bId=/start:([0-9a-f-]+)/.exec(b.text)![1];
   const document='Outside\n'+a.text+'Middle\n'+b.text;
   assert.equal(inlineTargetAt(document,0),undefined);
   assert.equal(inlineTargetAt(document,regionBody(document,aId)!.from),aId);
   assert.equal(inlineTargetAt(document,regionBody(document,bId)!.from),bId);
-  const finished=completionProof(aId,'Answer A');assert.ok(hasCompletionProof(finished+'\nChanged elsewhere',aId,'Answer A'));
-  assert.equal(hasCompletionProof(finished.replace('Answer A','User edit'),aId,'Answer A'),false);
 });
 test('agent commands reject path traversal, hidden notes, duplicate destinations, and ambiguous attachment',()=>{
   const command={version:1,id:randomUUID(),kind:'send-note',notePath:'A.md',destinations:['A.md','B.md'],streamReply:true};

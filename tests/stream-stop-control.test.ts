@@ -32,7 +32,7 @@ test('Stop requires one explicitly active response; completion, conflicts and a 
   display=saved;
   const blocked=new NativeResponseView(view,saved,()=>{},async()=>saved);
   blocked.setResponses([{id,body:body('first:active'),stoppable:true}]);
-  blocked.preserveConflict({base:saved,local:saved,incoming:saved,reason:'conflict'});
+  blocked['block']({base:saved,local:saved,incoming:saved,reason:'conflict'});
   assert.equal(blocked.stopControl('first:active'),undefined);blocked.dispose();
 });
 

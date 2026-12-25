@@ -68,9 +68,9 @@ test('cleanup replay removes only the unchanged failed-send placeholder',async()
 });
 
 test('Ask waits for its destination then shows the indicator and hands off to one real block',async()=>{
-  const h=await fixture(),original=h.value(),events:string[]=[],manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined);
+  const h=await fixture(),original=h.value(),events:string[]=[],manager=new h.exports.InlineChatManager(h.app,'jobs');
   h.plugin.sendPreviews={begin:()=>{events.push('show');return ()=>events.push('clear');},hide:()=>events.push('handoff')};
-  manager.prepare=async()=>{};manager.start=()=>{};h.plugin.inlineChat=manager;
+  manager.prepare=async()=>{};h.plugin.inlineChat=manager;
   let ready!:()=>void;const gate=new Promise<void>(resolve=>{ready=resolve;});
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>{await gate;options.onTargetResolved();assert.deepEqual(events,['show']);await options.onPrepared({id:options.requestId,title:'Synthetic'});};
   const sending=h.plugin.sendInlineChat('Explain',{path:h.file.path},{editor:h.editor,view:h.view,insertion:captureCursorInsertion(original,3)},{newThread:true});
@@ -81,7 +81,7 @@ test('Ask waits for its destination then shows the indicator and hands off to on
 });
 
 test('Ask leaves the reply available when T3 loses the send acknowledgement',async()=>{
-  const h=await fixture(),manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined);
+  const h=await fixture(),manager=new h.exports.InlineChatManager(h.app,'jobs');
   h.plugin.sendPreviews={begin:()=>()=>{},hide:()=>{}};
   manager.prepare=async()=>{};
   manager.deliveryFailed=async()=>assert.fail('Unconfirmed delivery must preserve the reply');
@@ -95,23 +95,10 @@ test('Ask leaves the reply available when T3 loses the send acknowledgement',asy
   manager.dispose();
 });
 
-test('a reader startup failure does not discard an acknowledged Ask reply',async()=>{
-  const h=await fixture(),manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined);
-  h.plugin.sendPreviews={hide:()=>{}};
-  manager.prepare=async()=>{};
-  manager.start=()=>{throw Error('Reader failed');};
-  manager.deliveryFailed=async()=>assert.fail('The message was already delivered');
-  h.plugin.inlineChat=manager;
-  h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>options.onPrepared({id:options.requestId,title:'Synthetic'});
-  await h.plugin.sendInlineChat('Ask',{path:h.file.path},{editor:h.editor,view:h.view},{newThread:true});
-  assert.match(h.value(),/t3-inline:start:/);
-  manager.dispose();
-});
-
 for(const question of ['', 'Why this passage?'])test(`palette selection ${question?'questions':'sends'} stay below the selected occurrence after focus clears it`,async()=>{
   const passage='Repeated passage.',document=passage+'\n\nBetween paragraphs.\n\n'+passage+'\n\nLater paragraph.',h=await fixture(document),start=document.lastIndexOf(passage);
-  const manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined),errors:unknown[]=[];
-  manager.prepare=async()=>{};manager.start=()=>{};h.plugin.inlineChat=manager;
+  const manager=new h.exports.InlineChatManager(h.app,'jobs'),errors:unknown[]=[];
+  manager.prepare=async()=>{};h.plugin.inlineChat=manager;
   h.plugin.recoverSmartReplies=async()=>{};h.plugin.smartData=()=>loadSmartSend(undefined);
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>options.onPrepared({id:randomUUID(),title:'Synthetic'});
   let sending:Promise<void>|undefined;
@@ -140,11 +127,11 @@ test('a changed selection without a captured anchor cannot silently append a res
 });
 
 test('a selection used as reference keeps its position instead of falling back to the note end',async()=>{
-  const prefix='Earlier material.\n'.repeat(12),h=await fixture(prefix+'First paragraph.\n\nLater paragraph.'),manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined);
+  const prefix='Earlier material.\n'.repeat(12),h=await fixture(prefix+'First paragraph.\n\nLater paragraph.'),manager=new h.exports.InlineChatManager(h.app,'jobs');
   h.select(prefix.length,prefix.length+'First paragraph.'.length);
   h.plugin.settings.smartSendEnabled=true;
   const context=h.plugin.capturePaletteSource().context.editor;context.referenceSelection=true;
-  manager.prepare=async()=>{};manager.start=()=>{};h.plugin.inlineChat=manager;
+  manager.prepare=async()=>{};h.plugin.inlineChat=manager;
   const data=loadSmartSend(undefined),sent:any[]=[];h.plugin.settings.pending=[];
   h.plugin.chatTarget=async()=>({project:{id:'scratch'},link:{}});h.plugin.projectReadinessError=()=>undefined;
   h.plugin.connection=()=>({});h.plugin.assertNoteMode=async()=>{};h.plugin.recoverSmartReplies=async()=>{};
@@ -169,8 +156,8 @@ test('selecting a projected response places a new answer outside that response a
   const start=h.value().indexOf('Selected generated');h.select(start,start+'Selected generated passage.'.length);
   const context=h.plugin.capturePaletteSource().context.editor;
   assert.equal(context.referenceSelection,true);
-  const manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined);
-  manager.prepare=async()=>{};manager.start=()=>{};h.plugin.inlineChat=manager;
+  const manager=new h.exports.InlineChatManager(h.app,'jobs');
+  manager.prepare=async()=>{};h.plugin.inlineChat=manager;
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>options.onPrepared({id:randomUUID(),title:'Synthetic'});
   await h.plugin.sendInlineChat('Explain',{path:h.file.path},context,{newThread:true});
   const at=h.value().indexOf('<!-- t3-inline:start:');
@@ -223,8 +210,8 @@ test('whole-note cursor offsets use saved text after a projected response and st
 
 test('an Ask without selection reserves at its captured cursor, with a separate paragraph on each side',async()=>{
   const h=await fixture(),original=h.value(),insertion=captureCursorInsertion(original,3),id=randomUUID();
-  const manager=new h.exports.InlineChatManager(h.app,'jobs',async()=>undefined);
-  manager.prepare=async()=>{};manager.start=()=>{};h.plugin.inlineChat=manager;
+  const manager=new h.exports.InlineChatManager(h.app,'jobs');
+  manager.prepare=async()=>{};h.plugin.inlineChat=manager;
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>options.onPrepared({id,title:'Synthetic'});
   h.cursor(original.length);
   await h.plugin.sendInlineChat('Explain',{path:h.file.path},{editor:h.editor,view:h.view,insertion},{newThread:true});

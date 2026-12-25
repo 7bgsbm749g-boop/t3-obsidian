@@ -47,7 +47,7 @@ async function harness(existing:boolean){
   const api={FileSystemAdapter:FileAdapter,Platform:{isMobile:false},TFolder:Folder,TFile:Base,MarkdownView:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base,
     Plugin:class {
       app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},
-        workspace:{onLayoutReady:()=>{},on:()=>{},getActiveViewOfType:()=>activeFile?{file:activeFile}:undefined},
+        workspace:{getLeavesOfType:()=>[],onLayoutReady:()=>{},on:()=>{},getActiveViewOfType:()=>activeFile?{file:activeFile}:undefined},
         vault:{getAbstractFileByPath:(path:string)=>folders.get(path),getRoot:()=>root,getName:()=> 'Vault café with spaces',adapter:new FileAdapter(),
           read:()=>assert.fail('Chat must not read Markdown'),readBinary:()=>assert.fail('Chat must not read images')},
       };
@@ -97,7 +97,6 @@ for(const existing of [false,true])test(`desktop chat uses No project with ${exi
     assert.equal(h.commands[2].projectId,h.noProject.id);
     assert.equal(h.commands[2].generateTitle,true);assert.equal(h.commands.length,3);
     assert.ok(h.commands[2].initialMessage.text.startsWith('Work in the vault'));
-    assert.equal(restarted.settings.completionJobs.length,0);
     restarted.onunload();
   }finally{await h.dispose();}
 });

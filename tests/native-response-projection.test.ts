@@ -209,10 +209,10 @@ test('literal compact examples remain editable and do not confuse retained tool 
 test('verified readback resolves a transient projection conflict but retains competing ordinary edits',()=>{
   const before=`Before\n\n${responseAnchor(id)}\n\nAfter`,final=before.replace(responseAnchor(id),'\n> Finished');
   const matching=fakeView(before);matching.adapter.setResponses([{id,body:'> Working'}]);
-  matching.adapter.preserveConflict({base:before,local:before,incoming:final,reason:'The exact durable response anchor is missing.'});
+  matching.adapter['block']({base:before,local:before,incoming:final,reason:'The exact durable response anchor is missing.'});
   assert.equal(matching.adapter.resolveCommitted(final,[id]),true);assert.equal(matching.adapter.conflictRecord(),undefined);assert.equal(matching.view.getViewData(),final);
   const competing=fakeView(before);competing.adapter.setResponses([{id,body:'> Working'}]);
-  competing.adapter.preserveConflict({base:before,local:before.replace('Before','User heading'),incoming:final,reason:'Transient native update'});
+  competing.adapter['block']({base:before,local:before.replace('Before','User heading'),incoming:final,reason:'Transient native update'});
   assert.equal(competing.adapter.resolveCommitted(final.replace('Before','Generated heading'),[id]),false);assert.match(competing.adapter.conflictRecord()!.local,/User heading/);
 });
 test('unchanged native response reads retain a validated projection, while ordinary edits and changed boundaries remain fresh',()=>{

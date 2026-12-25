@@ -93,36 +93,25 @@ export function initialRegion(id:string,initialInput?:InitialInlineInput,threadT
   return {text:`\n${startMarker(id)}\n${body}\n${endMarker(id)}\n\n`,bodyHash:contentHash(body)};
 }
 
-/** Update a waiting header without rebuilding an unbound response's contents. */
-export function renameInlineHeader(body:string,title:string):string {
-  return body.replace(/^((?:> \[!t3-progress\][+-] )?\*\*)[^\n]*( · (?:Sending…?|Importing|Working(?: for)?|Reconnecting)\*\*)/m,(_match,prefix,suffix)=>`${prefix}${inlineThreadLabel(title)}${suffix}`);
-}
-
 export function regionBody(document:string,id:string):{from:number;to:number;body:string}|null {
   if(document.includes(containerStart(id))){try{const frame=responseFrame(document,id);return frame?{from:frame.bodyFrom,to:frame.bodyTo,body:frame.body}:null;}catch{return null;}}
-  return trackedRegion(document,id,'t3-inline');
+  return trackedRegion(document,id);
 }
-function markerLines(document:string,prefix:'t3-inline'|'t3-response') {
-  const matches=[...document.matchAll(new RegExp(`<!-- ${prefix}:(start|end):([a-z0-9-]+) -->`,'g'))];
+function markerLines(document:string) {
+  const matches=[...document.matchAll(/<!-- t3-inline:(start|end):([a-z0-9-]+) -->/g)];
   if(!matches.length)return [];
   const code=markdownCodeRanges(document);
   return matches
     .filter(match=>!code.some(([from,to])=>match.index>=from&&match.index<to));
 }
-function trackedRegion(document:string,id:string,prefix:'t3-inline'|'t3-response'):{from:number;to:number;body:string}|null {
+function trackedRegion(document:string,id:string):{from:number;to:number;body:string}|null {
   // An absent exact boundary cannot form a valid region. Avoid parsing an
   // unrelated historical response's whole Markdown document in this case.
-  if(!document.includes(`<!-- ${prefix}:start:${id} -->`)||!document.includes(`<!-- ${prefix}:end:${id} -->`))return null;
-  const lines=markerLines(document,prefix).filter(match=>match[2]===id);
+  if(!document.includes(startMarker(id))||!document.includes(endMarker(id)))return null;
+  const lines=markerLines(document).filter(match=>match[2]===id);
   if(lines.length!==2||lines[0][1]!=='start'||lines[1][1]!=='end')return null;
   const from=lines[0].index+lines[0][0].length+1,to=lines[1].index-1;
   return to>=from?{from,to,body:document.slice(from,to)}:null;
-}
-
-export function replaceRegion(document:string,id:string,expectedHash:string,next:string):{from:number;to:number;text:string;hash:string}|null {
-  const found=regionBody(document,id);
-  if(!found||contentHash(found.body)!==expectedHash)return null;
-  return {from:found.from,to:found.to,text:next,hash:contentHash(next)};
 }
 
 /** Remove a completed reply's tracking lines with the final body in one edit. */
@@ -131,7 +120,7 @@ export function finalizeRegion(document:string,id:string,expectedHash:string,fin
     try{const frame=responseFrame(document,id);if(!frame||contentHash(frame.body)!==expectedHash)return null;return {from:frame.from,to:frame.to,text:`\n${finalBody.replace(/\n+$/,'')}`};}catch{return null;}
   }
   const found=regionBody(document,id);
-  if(!found||contentHash(found.body)!==expectedHash||markerLines(found.body,'t3-inline').length)return null;
+  if(!found||contentHash(found.body)!==expectedHash||markerLines(found.body).length)return null;
   const start=startMarker(id),end=endMarker(id);
   const from=found.from-start.length-1,endFrom=found.to+1;
   if(document.slice(from,from+start.length)!==start||document.slice(endFrom,endFrom+end.length)!==end)return null;
@@ -613,8 +602,6 @@ export function inlineSteeringTarget(document:string,offset:number,responseId?:s
   if(cursor)return active.includes(cursor)?cursor:undefined;
   return active.length===1?active[0]:undefined;
 }
-export function completionProof(id:string,body:string){return `<!-- t3-response:start:${id} -->\n${body}\n<!-- t3-response:end:${id} -->`;}
-export function hasCompletionProof(document:string,id:string,body:string){return trackedRegion(document,id,'t3-response')?.body===body;}
 export function hasResponseMarkers(document:string,id:string){return responseBoundaries(document).some(boundary=>boundary.id===id);}
 /** Thread titles are plain display text, never executable Markdown or HTML. */
 function inlineThreadLabel(title?:string){

@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import {deviceNoteIO,deviceFinalNoteIO} from '../src/conversations/inline-note-io';
 import {nativeResponses} from '../src/responses/native-response-manager';
 import {randomUUID} from 'node:crypto';
-import {completionProof,initialRegion} from '../src/conversations/inline-thread';
+import {initialRegion} from '../src/conversations/inline-thread';
 import {responseAnchor} from '../src/responses/native-response-projection';
-import {contentHash} from '../src/responses/completion';
 
 function localFinalFixture(panes=1){
  const id=randomUUID(),file={path:'Note.md'},before='Before\n\n'+responseAnchor(id)+'\n\nAfter\n';let disk=before,writes=0,saves=0;
@@ -95,52 +94,36 @@ test('a partial native preparation is cancelled before later unverified bytes ca
   h.manager.dispose();
 });
 
-test('exact pending local materialization can recover before a delayed native file notification',async()=>{
- const h=localFinalFixture(),after=h.before.replace(responseAnchor(h.id),'> Final response');h.setDisk(after);
- await h.io.recover('Note.md',after,[h.id]);assert.equal(await h.io.read('Note.md'),after);assert.equal(h.views[0].getViewData(),after);assert.equal(h.writes(),0);h.manager.dispose();
-});
-
-test('completion recovery after a view conflict uses saved text and still rejects a changed reviewed revision',async()=>{
+test('a final save after a view conflict keeps the ordinary edits of both versions',async()=>{
  const h=localFinalFixture(),adapter=h.manager.view(h.views[0] as any)!,local=h.before.replace('Before','Local ordinary heading'),incoming=h.before.replace('After','Incoming ordinary tail');
- adapter.preserveConflict({base:h.before,local,incoming,reason:'Synthetic completion conflict'});h.setDisk(incoming);
+ adapter['block']({base:h.before,local,incoming,reason:'Synthetic completion conflict'});h.setDisk(incoming);
  for(let i=0;i<20&&adapter.conflictRecord();i++)await new Promise(resolve=>setTimeout(resolve,1));
- const candidate=(await h.io.reviewRead('Note.md'))!;assert.equal(candidate,incoming.replace('Before','Local ordinary heading'));assert.equal(adapter.conflictRecord(),undefined);assert.equal(h.saves(),0);assert.equal(h.writes(),0);assert.equal(h.disk(),incoming);
- h.setDisk(incoming+'New ordinary edit');await assert.rejects(h.io.resumeReviewed('Note.md',contentHash(candidate)),/reviewed note changed/);assert.equal(h.writes(),0);
- h.setDisk(incoming);await h.io.resumeReviewed('Note.md',contentHash(candidate));const before=(await h.io.read('Note.md'))!,after=before.replace(responseAnchor(h.id),'> Final response');
+ const candidate=(await h.io.read('Note.md'))!;assert.equal(candidate,incoming.replace('Before','Local ordinary heading'));assert.equal(adapter.conflictRecord(),undefined);assert.equal(h.saves(),0);assert.equal(h.writes(),0);assert.equal(h.disk(),incoming);
+ const before=(await h.io.read('Note.md'))!,after=before.replace(responseAnchor(h.id),'> Final response');
  assert.equal(await h.io.compareAndSet('Note.md',before,after),true);assert.equal(h.writes(),1);assert.equal(h.disk().includes('Local ordinary heading'),true);assert.ok(h.disk().includes('Incoming ordinary tail'));assert.ok(h.disk().includes('Final response'));assert.equal(h.saves(),0);h.manager.dispose();
-});
-
-test('completion checks distinguish saved proof from saved cleanup despite another stream changing the note',async()=>{
-  const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',body='> Answer\n';
-  let document=completionProof(id,body)+'\nOther stream changed';
-  const io=deviceNoteIO({vault:{getFileByPath:()=>({}),read:async()=>document}} as any);
-  assert.equal(await io.isSaved('Note.md','stale whole-note hash',{id,body}),true);
-  assert.equal(await io.isSaved('Note.md','stale whole-note hash',{id,body,cleaned:true}),false);
-  document=body+'Other stream changed again';
-  assert.equal(await io.isSaved('Note.md','stale whole-note hash',{id,body,cleaned:true}),true);
 });
 
 test('open-editor writes use the current text and preserve an outside edit',async()=>{
   let value='User edit\nOld reply\nTail',replacement:any;
   const editor={getValue:()=>value,offsetToPos:(offset:number)=>offset,replaceRange:(text:string,from:number,to:number)=>{replacement={text,from,to};value=value.slice(0,from)+text+value.slice(to);}};
-  const view={file:{path:'Note.md'},editor};
-  const io=deviceNoteIO({workspace:{getLeavesOfType:()=>[{view}]}} as any);
+  const view={file:{path:'Note.md'},editor,getMode:()=> 'source',getViewData:()=>value};
+  const io=deviceNoteIO({workspace:{getLeavesOfType:()=>[{view}]},vault:{getFileByPath:()=>view.file,read:async()=>value}} as any);
   await io.updateNote('Note.md',current=>current.replace('Old reply','New reply'),()=>true);
   assert.equal(value,'User edit\nNew reply\nTail');assert.equal(replacement.text,'New');
 });
 
 test('a delayed disk read cannot mutate after the lease expires',async()=>{
-  let allowed=true,resolve!:(value:string)=>void,writes=0;
+  let allowed=true,resolve!:(value:string)=>void,writes=0;const file={path:'Note.md'};
   const read=new Promise<string>(done=>{resolve=done;});
-  const io=deviceNoteIO({workspace:{getLeavesOfType:()=>[]},vault:{getFileByPath:()=>({}),read:()=>read,process:()=>{writes++;}}} as any);
+  const io=deviceNoteIO({workspace:{getLeavesOfType:()=>[]},vault:{getFileByPath:()=>file,read:()=>read,process:()=>{writes++;}}} as any);
   const update=io.updateNote('Note.md',current=>current+'Reply',()=>allowed);
   allowed=false;resolve('Original');await assert.rejects(update,/ownership changed/);assert.equal(writes,0);
 });
 
 test('an intervening disk edit is preserved and a stale lease is checked inside the atomic save',async()=>{
   for(const staleLease of [false,true]){
-    let allowed=true,document='Original';
-    const io=deviceNoteIO({workspace:{getLeavesOfType:()=>[]},vault:{getFileByPath:()=>({}),read:async()=>document,process:async(_file:any,change:(value:string)=>string)=>{if(staleLease)allowed=false;else document='Outside edit';document=change(document);return document;}}} as any);
+    let allowed=true,document='Original';const file={path:'Note.md'};
+    const io=deviceNoteIO({workspace:{getLeavesOfType:()=>[]},vault:{getFileByPath:()=>file,read:async()=>document,process:async(_file:any,change:(value:string)=>string)=>{if(staleLease)allowed=false;else document='Outside edit';document=change(document);return document;}}} as any);
     await assert.rejects(io.updateNote('Note.md',current=>current+' Reply',()=>allowed),/ownership changed/);
     assert.equal(document,staleLease?'Original':'Outside edit');
   }
@@ -159,12 +142,6 @@ test('moving a file during its disk read or atomic update retries without writin
   }
 });
 
-test('a move during final-save verification does not certify the previous path',async()=>{
-  const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',body='Final',file={path:'Note.md'};
-  const io=deviceNoteIO({vault:{getFileByPath:(path:string)=>path===file.path?file:undefined,read:async()=>{file.path='Moved.md';return completionProof(id,body);}}} as any);
-  assert.equal(await io.isSaved('Note.md','old hash',{id,body}),false);
-});
-
 test('stale file entries after an unobserved external move remain unavailable without scanning the vault',async()=>{
   const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',old={path:'Old/Note.md'},moved={path:'Moved/Note.md'},text=initialRegion(id).text;
   const io=deviceNoteIO({workspace:{getLeavesOfType:()=>[]},vault:{
@@ -173,14 +150,12 @@ test('stale file entries after an unobserved external move remain unavailable wi
   }} as any);
   assert.equal(await io.locateNote(id,old.path),undefined);
   assert.equal(await io.readNote(old.path),undefined);
-  assert.equal(await io.isSaved(old.path,'hash'),false);
   assert.equal(await io.updateNote(old.path,()=>{throw Error('Must not mutate');},()=>true),undefined);
 });
 
 test('note reads still surface storage errors other than a missing file',async()=>{
   const io=deviceNoteIO({workspace:{getLeavesOfType:()=>[]},vault:{getFileByPath:()=>({path:'Note.md'}),read:async()=>{throw Object.assign(Error('EACCES: permission denied'),{code:'EACCES'});}}} as any);
   await assert.rejects(io.readNote('Note.md'),/EACCES/);
-  await assert.rejects(io.isSaved('Note.md','hash'),/EACCES/);
 });
 
 test('Reading view writes the saved note rather than its hidden editor, preserving progress and cleanup',async()=>{
@@ -190,23 +165,20 @@ test('Reading view writes the saved note rather than its hidden editor, preservi
   assert.equal(io.isOpen('Note.md'),true);assert.equal(await io.readNote('Note.md'),'Prompt');
   await io.updateNote('Note.md',current=>current+initialRegion(id).text,()=>true);
   assert.equal(await io.locateNote(id,'Note.md'),'Note.md');
-  await io.updateNote('Note.md',()=>completionProof(id,'Final'),()=>true);
-  assert.equal(await io.isSaved('Note.md','unused',{id,body:'Final'}),true);
   await io.updateNote('Note.md',()=> 'Final',()=>true);
-  assert.equal(await io.isSaved('Note.md','unused',{id,body:'Final',cleaned:true}),true);
-  assert.equal(writes,3);assert.equal(hidden,'Stale hidden editor');
+  assert.equal(document,'Final');assert.equal(writes,2);assert.equal(hidden,'Stale hidden editor');
 });
 
 test('an intact disk response with a stale open buffer retries without declaring removed markers or overwriting either version',async()=>{
   const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',disk='Head'+initialRegion(id).text+'Tail';let buffer='Head\nTail',writes=0;
-  const file={path:'Ready.md'},view:any={file,editor:{getValue:()=>buffer,replaceRange:()=>{writes++;}}};
+  const file={path:'Ready.md'},view:any={file,getMode:()=> 'source',getViewData:()=>buffer,editor:{getValue:()=>buffer,replaceRange:()=>{writes++;}}};
   const io=deviceNoteIO({workspace:{getLeavesOfType:()=>[{view}]},vault:{getFileByPath:()=>file,read:async()=>disk}} as any);
   assert.equal(await io.readNote('Ready.md'),undefined);assert.equal(await io.updateNote('Ready.md',current=>current+'response',()=>true),undefined);assert.equal(writes,0);
   buffer=disk;assert.equal(await io.readNote('Ready.md'),disk);assert.equal(await io.locateNote(id,'Ready.md'),'Ready.md');
 });
 test('equal multiple editor views receive the same minimal change; disagreement preserves all buffers',async()=>{
-  const buffers=['Head old Tail','Head old Tail'],views=buffers.map((_,i)=>({file:{path:'Note.md'},editor:{getValue:()=>buffers[i],offsetToPos:(n:number)=>n,replaceRange:(text:string,from:number,to:number)=>{buffers[i]=buffers[i].slice(0,from)+text+buffers[i].slice(to);}}}));
-  const io=deviceNoteIO({workspace:{getLeavesOfType:()=>views.map(view=>({view}))}} as any);
+  const buffers=['Head old Tail','Head old Tail'],views=buffers.map((_,i)=>({file:{path:'Note.md'},getMode:()=> 'source',getViewData:()=>buffers[i],editor:{getValue:()=>buffers[i],offsetToPos:(n:number)=>n,replaceRange:(text:string,from:number,to:number)=>{buffers[i]=buffers[i].slice(0,from)+text+buffers[i].slice(to);}}}));
+  const io=deviceNoteIO({workspace:{getLeavesOfType:()=>views.map(view=>({view}))},vault:{getFileByPath:()=>views[0].file,read:async()=>buffers[0]}} as any);
   await io.updateNote('Note.md',current=>current.replace('old','new'),()=>true);assert.deepEqual(buffers,['Head new Tail','Head new Tail']);
   buffers[1]+=' competing';assert.equal(await io.readNote('Note.md'),undefined);assert.equal(await io.updateNote('Note.md',current=>current+' overwrite',()=>true),undefined);assert.deepEqual(buffers,['Head new Tail','Head new Tail competing']);
 });
@@ -214,7 +186,7 @@ test('equal multiple editor views receive the same minimal change; disagreement 
 test('an editor edit during disk boundary validation invalidates the captured read and write',async()=>{
   for(const operation of ['read','write']){
     let buffer='Original',writes=0,release!:(text:string)=>void;
-    const file={path:'Note.md'},view={file,editor:{getValue:()=>buffer,replaceRange:()=>{writes++;}}};
+    const file={path:'Note.md'},view={file,getMode:()=> 'source',getViewData:()=>buffer,editor:{getValue:()=>buffer,replaceRange:()=>{writes++;}}};
     const disk=new Promise<string>(done=>release=done);
     const io=deviceNoteIO({workspace:{getLeavesOfType:()=>[{view}]},vault:{getFileByPath:()=>file,read:()=>disk}} as any);
     const pending=operation==='read'?io.readNote('Note.md'):io.updateNote('Note.md',current=>current+' Reply',()=>true);
@@ -225,18 +197,18 @@ test('an editor edit during disk boundary validation invalidates the captured re
 
 test('pane replacement during disk boundary validation retries without changing detached or competing views',async()=>{
   let writes=0,release!:(text:string)=>void;
-  const file={path:'Note.md'},view={file,editor:{getValue:()=> 'Original',replaceRange:()=>{writes++;}}};
+  const file={path:'Note.md'},view={file,getMode:()=> 'source',getViewData:()=> 'Original',editor:{getValue:()=> 'Original',replaceRange:()=>{writes++;}}};
   let leaves=[{view}];const disk=new Promise<string>(done=>release=done);
   const io=deviceNoteIO({workspace:{getLeavesOfType:()=>leaves},vault:{getFileByPath:()=>file,read:()=>disk}} as any);
   const pending=io.updateNote('Note.md',current=>current+' Reply',()=>true);
-  leaves=[{view:{file,editor:{getValue:()=> 'Competing pane',replaceRange:()=>{writes++;}}}}];
+  leaves=[{view:{file,getMode:()=> 'source',getViewData:()=> 'Competing pane',editor:{getValue:()=> 'Competing pane',replaceRange:()=>{writes++;}}}}];
   release('Original');assert.equal(await pending,undefined);assert.equal(writes,0);
 });
 test('new Live Preview response anchors are saved before registration can attach a native projection',async()=>{
   const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',file={path:'Note.md'};let buffer='Prompt\n',disk=buffer,release!:()=>void,saves=0;
   const pendingSave=new Promise<void>(resolve=>release=resolve);
   const editor={getValue:()=>buffer,offsetToPos:(n:number)=>n,replaceRange:(text:string,from:number,to:number)=>{buffer=buffer.slice(0,from)+text+buffer.slice(to);}};
-  const view={file,editor,getMode:()=> 'source',save:async()=>{saves++;await pendingSave;disk=buffer;}};
+  const view={file,editor,getMode:()=> 'source',getViewData:()=>buffer,save:async()=>{saves++;await pendingSave;disk=buffer;}};
   const io=deviceNoteIO({workspace:{getLeavesOfType:()=>[{view}]},vault:{getFileByPath:()=>file,read:async()=>disk}} as any);
   let returned=false;const work=io.updateNote(file.path,current=>current+responseAnchor(id),()=>true).then(value=>{returned=true;return value;});
   for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));
@@ -246,7 +218,7 @@ test('new Live Preview response anchors are saved before registration can attach
 test('a save that does not persist a new response anchor cannot authorize registration',async()=>{
   const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',file={path:'Note.md'};let buffer='Prompt\n';
   const editor={getValue:()=>buffer,offsetToPos:(n:number)=>n,replaceRange:(text:string,from:number,to:number)=>{buffer=buffer.slice(0,from)+text+buffer.slice(to);}};
-  const view={file,editor,getMode:()=> 'source',save:async()=>{}};
+  const view={file,editor,getMode:()=> 'source',getViewData:()=>buffer,save:async()=>{}};
   const io=deviceNoteIO({workspace:{getLeavesOfType:()=>[{view}]},vault:{getFileByPath:()=>file,read:async()=> 'Prompt\n'}} as any);
   await assert.rejects(io.updateNote(file.path,current=>current+responseAnchor(id),()=>true),/boundaries were not saved/);
 });

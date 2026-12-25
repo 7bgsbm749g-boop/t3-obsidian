@@ -46,8 +46,8 @@ export class CompletionGlow {
     if(this.stopped)return;
     let changed=false;
     for(const response of responses){
-      if(response.deleted||!response.complete||response.active||response.input)continue;
-      const completionId=response.completionId??response.id,old=this.receipts.get(response.id);
+      if(!response.complete||response.active||response.input)continue;
+      const completionId=response.completionId,old=this.receipts.get(response.id);
       const completion=validSource(response.completion)?response.completion:undefined;
       if(old?.completionId===completionId){
         if(completion){

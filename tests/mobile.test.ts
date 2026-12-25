@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {runInNewContext} from './obsidian-context';
 import {webcrypto,createHash} from 'node:crypto';
-import {contentHash,initialMessageId} from '../src/responses/completion';
+import {contentHash} from '../src/responses/completion';
 import {settingsSocket} from './rpc-fixture';
 import type {DirectPlan} from '../src/connection/direct';
 import {SEND_ACKNOWLEDGEMENT_MS} from '../src/connection/t3-api';
@@ -19,23 +19,19 @@ test('mobile upgrade removes old credentials and ends uncertain sends without re
  const localValues=new Map<string,unknown>();
  class Base{}
  class Plugin{
-  app={loadLocalStorage:(key:string)=>key==='send-to-t3-code-device-v1'?local:localValues.get(key),saveLocalStorage:(key:string,v:any)=>{if(key==='send-to-t3-code-device-v1')local=v;else localValues.set(key,v);},workspace:{onLayoutReady:()=>{},on:()=>{}}};
+  app={loadLocalStorage:(key:string)=>key==='send-to-t3-code-device-v1'?local:localValues.get(key),saveLocalStorage:(key:string,v:any)=>{if(key==='send-to-t3-code-device-v1')local=v;else localValues.set(key,v);},workspace:{getLeavesOfType:()=>[],onLayoutReady:()=>{},on:()=>{}}};
   async loadData(){return {remote:{url:'https://old.example'},remoteProjects:[{id:'p'}],remoteSelected:['laptop:p']};}
   async saveData(d:any){shared.push(d);}addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
  }
  const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};
  const module={exports:{} as any};runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},URL,TextEncoder,TextDecoder,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout,clearTimeout,console},{timeout:5000});
- const p=new module.exports.default();await p.onload();assert.equal(p.mode,'direct');assert.equal(p.settings.pending.length,0);assert.equal(p.settings.completionJobs.length,0);assert.equal(p.settings.completion.action,'keep');
+ const p=new module.exports.default();await p.onload();assert.equal(p.mode,'direct');assert.equal(p.settings.pending.length,0);assert.equal(p.settings.completion.action,'keep');
  assert.equal(typeof p.retry,'undefined');assert.equal((await deviceState<{pending:unknown[]}>(local.deviceId))!.pending.length,0);assert.ok(!(localValues.get(`t3-send-failures-v1:${p.settings.vaultId}`) as any[])?.some(e=>e.stage==='failure-save'));
  assert.ok(!('tokens' in local));for(const d of shared){assert.ok(!('remote' in d));assert.ok(!('remoteProjects' in d));assert.ok(!JSON.stringify(d).includes('old-secret'));}
 });
 
 test('portable fingerprints stay compatible with existing desktop jobs',()=>{
  assert.equal(contentHash('café 🧪\r\n'),createHash('sha256').update('café 🧪\r\n').digest('hex'));
- const id='50b38c2e-24bf-47fc-a934-461977de14d1';
- const hash=createHash('sha1').update(Buffer.from(id.replace(/-/g,''),'hex')).update('message').digest().subarray(0,16);
- hash[6]=(hash[6]&15)|80;hash[8]=(hash[8]&63)|128;
- assert.equal(initialMessageId(id).replace(/-/g,''),hash.toString('hex'));
 });
 
 test('direct pairing works in mobile bundle, keeps sessions local, and never replays a failed send',async()=>{
@@ -172,7 +168,7 @@ test('a saved mobile account discovers machines, persists credentials locally an
  const expired=()=>({accessToken:'oauth-expired',refreshToken:'refresh-old',expiresAt:0,identity:'T3 account'});
  let local:any={cloudAccount:expired()};const shared:any[]=[];let next=1;let tokenReply:((r:Response)=>void)|undefined;let delayToken=false;
  class Base{};class Plugin{
-  app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,v:any)=>{local=v;},workspace:{onLayoutReady:()=>{},on:()=>{}}};
+  app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,v:any)=>{local=v;},workspace:{getLeavesOfType:()=>[],onLayoutReady:()=>{},on:()=>{}}};
   async loadData(){return {}; }async saveData(d:any){shared.push(d);}addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
  }
  const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};

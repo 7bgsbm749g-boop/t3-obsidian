@@ -20,7 +20,7 @@ export function containerNeedsParse(body:string):boolean {
   return !!open;
 }
 export interface ResponseBoundary {id:string;kind:'start'|'end';format:'inline'|'response'|'container';from:number;to:number;text:string}
-interface ResponseFrame {from:number;to:number;bodyFrom:number;bodyTo:number;body:string;format:ResponseBoundary['format']}
+interface ResponseFrame {from:number;to:number;bodyFrom:number;bodyTo:number;body:string}
 
 const htmlCodeTags=/<(?:(?:pre|code)\b[^<>]*|\/(?:pre|code)\s*)>/gi;
 /** Extents of HTML code, from its tags in document order. Its text can hold
@@ -89,5 +89,5 @@ export function responseFrame(document:string,id:string):ResponseFrame|undefined
   // still requires the exact empty anchor.
   const bodyFrom=start.to+(document.slice(start.to,start.to+padding.length)===padding?padding.length:0),bodyTo=end.from-(document.slice(end.from-padding.length,end.from)===padding?padding.length:0);
   if(bodyTo<bodyFrom)throw Error('Malformed response container spacing.');
-  return {from:start.from,to:end.to,bodyFrom,bodyTo,body:document.slice(bodyFrom,bodyTo),format:start.format};
+  return {from:start.from,to:end.to,bodyFrom,bodyTo,body:document.slice(bodyFrom,bodyTo)};
 }

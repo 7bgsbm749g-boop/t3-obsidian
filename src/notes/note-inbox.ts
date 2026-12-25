@@ -56,7 +56,7 @@ export function inboxNotes(bindings:readonly ResponseRequest[],responses:readonl
   for(const binding of bindings)if(binding.vaultId===vaultId){
     known.add(binding.id);add(binding.notePath,binding.id,JSON.stringify([binding.messageId,binding.localMessageId,...binding.localSteering?.map(input=>input.messageId)??[]]),Date.parse(binding.createdAt));
   }
-  for(const response of responses)if(!known.has(response.id)&&!response.deleted)add(response.notePath,response.id,response.completionId??response.id);
+  for(const response of responses)if(!known.has(response.id))add(response.notePath,response.id,response.completionId);
   const result:InboxNote[]=[];
   for(const [path,group] of groups){
     const ids=[...group.ids].sort(),activity=contentHash(JSON.stringify([...group.activity].sort(([a],[b])=>a.localeCompare(b)))),state=choices(data,ids),indicator=indicators.get(path)??{active:0,input:0,complete:0,total:ids.length};

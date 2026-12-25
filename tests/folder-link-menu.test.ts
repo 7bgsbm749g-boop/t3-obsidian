@@ -907,7 +907,7 @@ async function runningSmartSendHarness(){
  const prepare=h.plugin.prepareStreamBindings.bind(h.plugin);
  h.plugin.prepareStreamBindings=async(...args:any[])=>{await prepare(...args);newBlocks+=args[0].inlineBindings?.length??0;};
  const originalInline=h.plugin.inlineChat;
- h.plugin.inlineChat={activeFor:()=>[],find:()=>undefined,reserve:()=>{throw Error('Steering must not reserve a block');},reserveAtEnd:()=>{throw Error('Steering must not reserve a block');},start:()=>{},dispose:()=>originalInline?.dispose()};
+ h.plugin.inlineChat={activeFor:()=>[],find:()=>undefined,reserve:()=>{throw Error('Steering must not reserve a block');},reserveAtEnd:()=>{throw Error('Steering must not reserve a block');},dispose:()=>originalInline?.dispose()};
  const anchor=`:::send-to-t3-response data-t3-response="${id}"\n\n\n\n:::/send-to-t3-response`;
  document+='\n'+anchor+'\nSecond instruction.';
  return {...h,file,editor,view,id,record,sent,newBlocks:()=>newBlocks,setActive:(value:boolean)=>{active=value;},setDocument:(value:string)=>{document=value;},document:()=>document};

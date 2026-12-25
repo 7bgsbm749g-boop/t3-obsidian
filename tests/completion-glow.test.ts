@@ -9,7 +9,7 @@ import type {ExplorerResponse} from '../src/responses/explorer-responses';
 
 const before='2026-10-20T10:00:00.000Z',completed='2026-10-20T10:01:00.000Z',later='2026-10-20T10:02:00.000Z';
 const source={environmentId:'machine',projectId:'project',threadId:'thread',runId:'run',completedAt:completed};
-const response=(changes:Partial<ExplorerResponse>={}):ExplorerResponse=>({id:'binding',notePath:'App/Nested/Note.md',epoch:1,revision:1,active:false,input:false,complete:true,completionId:JSON.stringify(['message','run']),completion:{...source},...changes});
+const response=(changes:Partial<ExplorerResponse>={}):ExplorerResponse=>({id:'binding',notePath:'App/Nested/Note.md',active:false,input:false,complete:true,completionId:JSON.stringify(['message','run']),completion:{...source},...changes});
 const unread=(glow:CompletionGlow)=>[...glow.project(new Map(),()=>true).keys()];
 const drain=async()=>{for(let n=0;n<12;n++)await new Promise(resolve=>setImmediate(resolve));};
 function fixture(saved?:unknown){
@@ -95,7 +95,7 @@ test('several runs and destinations share server state and coalesce visits per t
 });
 
 test('only successful exact results with supported matching server identity can glow or send a visit',async()=>{
-  const h=fixture();h.glow.observe([response({complete:false}),response({active:true}),response({input:true}),response({deleted:true})]);await h.glow.refresh();
+  const h=fixture();h.glow.observe([response({complete:false}),response({active:true}),response({input:true})]);await h.glow.refresh();
   assert.equal(h.reads(),0);assert.deepEqual(unread(h.glow),[]);
   h.glow.observe([response()]);delete h.thread.lastVisitedAt;await h.glow.refresh(true);h.view();await drain();
   assert.deepEqual(unread(h.glow),[]);assert.equal(h.visits.length,0,'Older servers never fall back to independent read flags');
@@ -131,7 +131,7 @@ test('offline reads keep confirmed state, failed visits retry identical commands
 
 test('one refresh is shared per machine and a post-visit read follows any old in-flight read',async()=>{
   const h=fixture();h.glow.observe([response()]);await h.glow.refresh();assert.equal(h.reads(),1);
-  for(let n=0;n<20;n++)h.glow.observe([response({revision:n})]);await drain();assert.equal(h.reads(),1);
+  for(let n=0;n<20;n++)h.glow.observe([response()]);await drain();assert.equal(h.reads(),1);
   let release!:(value:any)=>void;h.advance();h.read(()=>new Promise(resolve=>{release=resolve;}));
   const old=h.glow.refresh();await drain();h.view();await drain();assert.equal(h.visits.length,1);
   h.read(async()=>({threads:[structuredClone(h.thread)]}));release({threads:[{...h.thread,lastVisitedAt:before}]});await old;await drain();
