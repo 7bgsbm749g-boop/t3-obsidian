@@ -24,7 +24,7 @@ import {connectAgentFiles,connectCommandFiles,connectDiagnosticFiles} from '../n
 import {CheckedNoteEdits,isNoteEditCommand,checkedStageDraft,checkMoveSource,type EditSnapshot} from '../notes/checked-note-edits';
 import {acquireT3UnaryRpc,connectT3Rpc,T3RpcError,T3UnaryRpcOwner,type T3Api} from '../connection/t3-rpc';
 import {ThreadDisplays,isThreadCommand,type ThreadDisplayResult} from '../conversations/thread-displays';
-import type {ThreadTarget} from '../conversations/thread-display';
+import {threadTargetKey,type ThreadTarget} from '../conversations/thread-target';
 import {readPrivateStorageRoute} from '../storage/private-storage';
 import * as cmState from '@codemirror/state';
 import {loadQuestionRecords} from '../interaction/question-controller';
@@ -87,7 +87,7 @@ import {attachAllImportRuns,importRuns,importBindingId,importFollowId,runImportR
 import {renderRunImportPreview} from '../conversations/run-import-preview';
 import {findRunImport,runImportReceipt} from '../conversations/run-import-receipt';
 import {openRunImport,ImportStreamsModal,openResponseCatchUp} from '../conversations/run-import-ui';
-import {noteCatchUpThreads,catchUpRuns,catchUpThreadKey,requestMessageIds,type CatchUpThread} from '../conversations/response-catch-up';
+import {noteCatchUpThreads,catchUpRuns,requestMessageIds,type CatchUpThread} from '../conversations/response-catch-up';
 import {type InlineThreadState} from '../conversations/inline-thread';
 import {nativeResponses} from '../responses/native-response-manager';
 import {editorStream} from '../responses/editor-stream';
@@ -584,7 +584,7 @@ export default class SendToT3 extends Plugin {
     await this.codebase.install();
     this.sidebarThreads=new SidebarThreads(this.app,this,{
       access:environmentId=>this.inlineThreadAccess(environmentId),uuid:randomId,
-      watch:(target,callbacks)=>{const key=JSON.stringify([target.environmentId,target.projectId,target.threadId]);return this.conversationSources.forSource(key,false,()=>3)(target.threadId,()=>this.conversationSources.access(()=>this.inlineThreadAccess(target.environmentId),key),callbacks);},
+      watch:(target,callbacks)=>{const key=threadTargetKey(target);return this.conversationSources.forSource(key,false,()=>3)(target.threadId,()=>this.conversationSources.access(()=>this.inlineThreadAccess(target.environmentId),key),callbacks);},
       ready:()=>!this.stopped&&!this.chatReadinessError(),
       projects:()=>this.projects().flatMap(project=>{const environmentId=this.connection(project).environmentId;return environmentId?[{key:projectKey(project),label:this.projectChoiceLabel(project),projectId:project.id,environmentId,workspaceRoot:project.workspaceRoot}]:[];}),
       threads:async choice=>{const project=this.projects().find(project=>projectKey(project)===choice.key);if(!project)throw Error('This project is no longer available.');return projectThreads(await runBridge(this.connection(project),['threads','--project',project.id]),project.id);},
@@ -1699,7 +1699,7 @@ export default class SendToT3 extends Plugin {
         try{
           const path=file.path,document=await deviceNoteIO(this.app).readNote(path);
           if(document===undefined)throw Error('Destination note not found.');
-          const thread=this.noteCatchUpThreads(path,document).find(thread=>catchUpThreadKey(thread)===catchUpThreadKey(chosen));
+          const thread=this.noteCatchUpThreads(path,document).find(thread=>threadTargetKey(thread)===threadTargetKey(chosen));
           if(!thread)throw Error('This note no longer has a stream from this thread.');
           const project=await this.recoveryProject(thread.projectId,thread.environmentId),access=await this.inlineThreadAccess(thread.environmentId);
           const catalog=await readImportRuns(access,thread.threadId,thread.projectId);
@@ -1709,7 +1709,7 @@ export default class SendToT3 extends Plugin {
             // history loaded. Recheck its exact binding before importing it.
             const current=await deviceNoteIO(this.app).readNote(path);
             if(current===undefined)throw Error('Destination note not found.');
-            const latest=this.noteCatchUpThreads(path,current).find(thread=>catchUpThreadKey(thread)===catchUpThreadKey(chosen));
+            const latest=this.noteCatchUpThreads(path,current).find(thread=>threadTargetKey(thread)===threadTargetKey(chosen));
             if(!latest)throw Error('This note no longer has a stream from this thread.');
             if(!catchUpRuns(latest,catalog).some(candidate=>candidate.messageId===run.messageId))continue;
             const result=await this.attachImportRun(path,project,thread.threadId,run.messageId,false,undefined,catalog);

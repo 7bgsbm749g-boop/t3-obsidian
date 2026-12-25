@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {changeInboxThreads,inboxThreadTargets} from '../src/notes/note-inbox-threads';
-import type {ThreadTarget} from '../src/conversations/thread-display';
+import type {ThreadTarget} from '../src/conversations/thread-target';
 import type {InboxNote} from '../src/notes/note-inbox';
 import type {ResponseRequest} from '../src/responses/response-model';
 import type {NormalizedThread} from '../src/connection/wire-types';

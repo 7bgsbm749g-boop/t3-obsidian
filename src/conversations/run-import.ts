@@ -4,6 +4,7 @@ import {responseHtmlResults,type HtmlResultReference} from '../responses/html-re
 import {visibleInlineInput} from '../responses/input-presentation';
 import {localSavePendingMessage,type LocalSavePendingReason} from '../responses/local-response-save';
 import {isRunInput} from './run-input';
+import type {ThreadTarget} from './thread-target';
 import {errorText} from '../shared/values';
 
 export interface RunImportResult {duplicate:boolean;following:boolean;saveState:'saved'|'pending'|'streaming';pendingReason?:LocalSavePendingReason}
@@ -58,10 +59,10 @@ export function importRuns(state:InlineThreadState):ImportRun[]{
   }).reverse();
 }
 const IMPORT_NAMESPACE='80c8acde-423d-5c56-86b2-0111455e1959';
-export function importBindingId(source:{environmentId:string;projectId:string;threadId:string},messageId:string,notePath:string){
+export function importBindingId(source:ThreadTarget,messageId:string,notePath:string){
   return commandId(IMPORT_NAMESPACE,JSON.stringify([source.environmentId,source.projectId,source.threadId,messageId,notePath]));
 }
-export function importFollowId(source:{environmentId:string;projectId:string;threadId:string},notePath:string){
+export function importFollowId(source:ThreadTarget,notePath:string){
   return commandId(IMPORT_NAMESPACE,JSON.stringify(['follow',source.environmentId,source.projectId,source.threadId,notePath]));
 }
 

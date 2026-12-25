@@ -4,6 +4,7 @@ import type {CompletionSource,ExplorerResponse,NoteIndicator} from './explorer-r
 import type {ResponseRequest} from './response-model';
 import type {ThreadAccess} from '../conversations/thread-stream';
 import {ThreadAccessCache} from '../conversations/thread-access-cache';
+import {threadTargetKey} from '../conversations/thread-target';
 
 interface CompletionReceipt {id:string;completionId:string;notePath:string;completion?:CompletionSource;deleted?:boolean}
 interface ThreadReadState {id:string;projectId:string;lastVisitedAt?:string;latestRunId?:string;latestRunCompletedAt?:string;status?:string}
@@ -21,7 +22,6 @@ const UNREAD_CHECKS=16;
 const timestamp=(value:unknown)=>typeof value==='string'?Date.parse(value):NaN;
 const validSource=(value:unknown):value is CompletionSource=>isRecord(value)&&['environmentId','projectId','threadId','runId'].every(key=>typeof value[key]==='string'&&value[key].length>0)&&
   (value.completedAt===undefined||Number.isFinite(timestamp(value.completedAt)));
-const threadKey=(source:CompletionSource)=>JSON.stringify([source.environmentId,source.projectId,source.threadId]);
 const completionKey=(receipt:CompletionReceipt)=>JSON.stringify([receipt.id,receipt.completionId]);
 
 /** Receipts retain note/run identity only. T3 owns every read watermark. */
@@ -52,7 +52,7 @@ export class CompletionGlow {
       if(old?.completionId===completionId){
         if(completion){
           const next={...completion};
-          if(!next.completedAt&&old.completion?.completedAt&&threadKey(next)===threadKey(old.completion)&&next.runId===old.completion.runId)next.completedAt=old.completion.completedAt;
+          if(!next.completedAt&&old.completion?.completedAt&&threadTargetKey(next)===threadTargetKey(old.completion)&&next.runId===old.completion.runId)next.completedAt=old.completion.completedAt;
           if(JSON.stringify(next)!==JSON.stringify(old.completion)){old.completion=next;changed=true;}
         }
         continue;
@@ -163,7 +163,7 @@ export class CompletionGlow {
       // bound completion actually displayed here, once for each thread.
       const selected=new Map<string,CompletionReceipt>();
       for(const receipt of this.receipts.values())if(receipt.notePath===view.path&&this.unread(receipt)&&!view.acknowledged.has(completionKey(receipt))){
-        const key=threadKey(receipt.completion!),old=selected.get(key);
+        const key=threadTargetKey(receipt.completion!),old=selected.get(key);
         if(!old||timestamp(receipt.completion!.completedAt)>timestamp(old.completion!.completedAt))selected.set(key,receipt);
       }
       for(const receipt of selected.values()){
@@ -171,14 +171,14 @@ export class CompletionGlow {
         const source=receipt.completion!,visitedAt=source.completedAt!;
         const access=await this.access.get(source.environmentId);
         if(this.stopped||this.viewing!==view||this.receipts.get(receipt.id)!==receipt||receipt.deleted||!this.unread(receipt))continue;
-        const key=JSON.stringify([threadKey(source),visitedAt]);
+        const key=JSON.stringify([threadTargetKey(source),visitedAt]);
         let command=view.commands.get(key);
         if(!command){command={type:'thread.visit',commandId:crypto.randomUUID(),threadId:source.threadId,visitedAt};view.commands.set(key,command);}
         await access.api('/api/orchestration/dispatch',command);
         if(this.stopped)return;
         // Do not re-visit an explicit mark-unread while this same note remains
         // focused. A new completion, note switch or focus starts another visit.
-        for(const other of this.receipts.values())if(other.notePath===view.path&&other.completion&&threadKey(other.completion)===threadKey(source)&&timestamp(other.completion.completedAt)<=timestamp(visitedAt))view.acknowledged.add(completionKey(other));
+        for(const other of this.receipts.values())if(other.notePath===view.path&&other.completion&&threadTargetKey(other.completion)===threadTargetKey(source)&&timestamp(other.completion.completedAt)<=timestamp(visitedAt))view.acknowledged.add(completionKey(other));
         // Dispatch acknowledgement is not read-state evidence. Re-read after
         // any older in-flight read; only confirmed server state clears a glow.
         await this.read(source.environmentId,true);
