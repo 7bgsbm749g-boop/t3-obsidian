@@ -64,7 +64,6 @@ def main():
                 if not args.note:
                     raise ValueError('prepare-note-edit needs the exact vault-relative note path.')
                 command['notePath']=args.note
-                if args.binding_id: command['bindingId']=args.binding_id
             else:
                 if not args.edit_id: raise ValueError('Use the prepared edit ID.')
                 command['editId']=args.edit_id
