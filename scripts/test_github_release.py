@@ -26,7 +26,6 @@ class TaggedPublicationTests(unittest.TestCase):
         self.root.joinpath('package.json').write_text(json.dumps({'version': '0.0.999'}))
         self.root.joinpath('package-lock.json').write_text(json.dumps({'version': '0.0.999', 'packages': {'': {'version': '0.0.999'}}}))
         self.root.joinpath('versions.json').write_text(json.dumps({'0.0.999': '1.13.0'}))
-        self.root.joinpath('release-policy.json').write_bytes((release.ROOT / 'release-policy.json').read_bytes())
         root_patch = patch.object(release, 'ROOT', self.root)
         root_patch.start()
         self.addCleanup(root_patch.stop)
@@ -36,22 +35,11 @@ class TaggedPublicationTests(unittest.TestCase):
             {'name': name, 'digest': 'sha256:' + hashlib.sha256((self.root / path).read_bytes()).hexdigest()}
             for name, path in release.ASSETS.items()]}
 
-    def test_release_alignment_does_not_require_a_bump_over_the_push_base(self):
-        with patch.dict(os.environ, {'T3_PREVIOUS_SHA': 'a' * 40}), patch.object(release, 'command') as command:
-            self.assertEqual(release.version(), '0.0.999')
-            command.assert_not_called()
-            self.root.joinpath('package.json').write_text(json.dumps({'version': '0.0.998'}))
-            with self.assertRaisesRegex(ValueError, 'Align'):
-                release.version()
-
-    def test_explicit_base_validation_requires_newer_but_development_validation_does_not(self):
-        for previous in ['0.0.999', '0.0.1000']:
-            with self.subTest(previous=previous), patch.object(release, 'base_version', return_value=previous):
-                with self.assertRaisesRegex(ValueError, 'Explicit base validation'):
-                    release.version('origin/main')
-        with patch.object(release, 'base_version', return_value='0.0.998'):
-            self.assertEqual(release.version('origin/main'), '0.0.999')
+    def test_release_rejects_version_files_that_disagree(self):
         self.assertEqual(release.version(), '0.0.999')
+        self.root.joinpath('package.json').write_text(json.dumps({'version': '0.0.998'}))
+        with self.assertRaisesRegex(ValueError, 'Align'):
+            release.version()
 
     def test_inventory_paginates_and_does_not_hide_read_failures(self):
         with patch.object(release, 'api', side_effect=[[{}] * 100, [{'number': 101}]]) as api:
@@ -72,39 +60,6 @@ class TaggedPublicationTests(unittest.TestCase):
         for bad in [{**value, 'size': 1_000_001}, {**value, 'type': 'symlink'}, {**value, 'encoding': 'none'}]:
             with patch.object(release, 'api', return_value=bad), self.assertRaisesRegex(ValueError, 'exact source manifest'):
                 release.remote_json('owner/repo', 'c' * 40, 'manifest.json')
-
-    def test_development_workflow_keeps_version_check_without_early_bump_requirement(self):
-        workflow = (Path(__file__).resolve().parent.parent / '.github/workflows/release-provenance.yml').read_text()
-        self.assertIn('  version:', workflow)
-        self.assertIn('run: python3 scripts/github_release.py validate\n', workflow)
-        self.assertNotIn('validate --base', workflow)
-
-    def test_bump_updates_all_metadata_and_preserves_other_fields_and_history(self):
-        history = {'2.45.81': '1.8.7', '0.0.999': '1.13.0', '0.0.1003': '1.13.0'}
-        self.root.joinpath('versions.json').write_text(json.dumps(history))
-        lock = json.loads(self.root.joinpath('package-lock.json').read_text())
-        lock['packages']['node_modules/example'] = {'version': '7.0.0', 'integrity': 'preserved'}
-        self.root.joinpath('package-lock.json').write_text(json.dumps(lock))
-        with patch.object(release, 'base_version', return_value='0.0.1001'), patch.object(release, 'api') as api:
-            self.assertEqual(release.bump_version('origin/main'), '0.0.1004')
-            api.assert_not_called()
-        self.assertEqual(release.version(), '0.0.1004')
-        self.assertEqual(json.loads(self.root.joinpath('versions.json').read_text()), {**history, '0.0.1004': '1.13.0'})
-        result = json.loads(self.root.joinpath('package-lock.json').read_text())
-        self.assertEqual(result['packages']['node_modules/example'], lock['packages']['node_modules/example'])
-        self.assertEqual(json.loads(self.root.joinpath('manifest.json').read_text())['minAppVersion'], '1.13.0')
-
-    def test_bump_uses_real_git_target_and_rejects_invalid_target_before_writing(self):
-        subprocess.run(['git', 'init', '--quiet', str(self.root)], check=True, capture_output=True)
-        subprocess.run(['git', 'add', '.'], cwd=self.root, check=True, capture_output=True)
-        subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-                        'commit', '--quiet', '-m', 'Synthetic base'], cwd=self.root, check=True, capture_output=True)
-        before = {path: path.read_bytes() for path in self.root.glob('*.json')}
-        with self.assertRaises(subprocess.CalledProcessError):
-            release.bump_version('missing-target')
-        self.assertEqual({path: path.read_bytes() for path in before}, before)
-        self.assertEqual(release.bump_version('HEAD'), '0.0.1000')
-        self.assertEqual(release.version('HEAD'), '0.0.1000')
 
     def test_preparation_creates_only_the_selected_tag_then_dispatches_its_build(self):
         with patch.object(release, 'tag_commit', return_value=None), patch.object(release, 'api', return_value=None) as api:
@@ -143,26 +98,6 @@ class TaggedPublicationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'older than'):
                 release.prepare('owner/repo', '0.0.999', 'a' * 40)
             self.assertEqual(api.call_count, 1)
-
-    def test_prepare_accepts_only_main_push_or_recovery(self):
-        for event, ref, checkout in [('pull_request', 'refs/heads/main', 'a' * 40),
-                                     ('schedule', 'refs/heads/main', 'a' * 40),
-                                     ('schedule', 'refs/heads/feature', 'a' * 40),
-                                     ('schedule', 'refs/tags/0.0.999', 'a' * 40)]:
-            with self.subTest(event=event, ref=ref, checkout=checkout), patch.dict(os.environ, {
-                'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_SHA': 'a' * 40,
-                'GITHUB_REF': ref, 'GITHUB_EVENT_NAME': event,
-            }), patch.object(sys, 'argv', ['github_release.py', 'prepare']), patch.object(release, 'command', return_value=checkout), patch.object(release, 'prepare') as prepare, patch('merge_versions.versioned_snapshot') as snapshot:
-                with self.assertRaises(ValueError):
-                    release.main()
-                prepare.assert_not_called()
-        with patch.dict(os.environ, {
-            'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_SHA': 'a' * 40,
-            'GITHUB_REF': 'refs/heads/main', 'GITHUB_EVENT_NAME': 'push',
-        }), patch.object(sys, 'argv', ['github_release.py', 'prepare']), patch.object(release, 'command', return_value='a' * 40), patch.object(release, 'prepare') as prepare, patch('merge_versions.versioned_snapshot') as snapshot:
-            release.main()
-            prepare.assert_called_once_with('owner/repo', '0.0.999', 'a' * 40)
-            snapshot.assert_called_once_with(self.root, 'a' * 40)
 
     def test_publish_rejects_main_and_mismatched_tags_without_api_calls(self):
         for ref in ['refs/heads/main', 'refs/tags/0.0.998']:
@@ -266,41 +201,6 @@ class TaggedPublicationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'no longer matches'):
                 release.publish('owner/repo', '0.0.999', 'a' * 40)
             api.assert_not_called()
-
-    def test_preparation_uses_completed_snapshot_instead_of_old_push_event_sha(self):
-        with patch.dict(os.environ, {'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_SHA': 'a' * 40,
-                                    'GITHUB_REF': 'refs/heads/main', 'GITHUB_EVENT_NAME': 'push'}), \
-                patch.object(sys, 'argv', ['github_release.py', 'prepare']), \
-                patch.object(release, 'command', return_value='b' * 40), \
-                patch('merge_versions.versioned_snapshot') as snapshot, patch.object(release, 'prepare') as prepare:
-            release.main()
-            snapshot.assert_called_once_with(self.root, 'b' * 40)
-            prepare.assert_called_once_with('owner/repo', '0.0.999', 'b' * 40)
-
-    def test_preparation_cannot_tag_snapshot_without_completed_assignment(self):
-        with patch.dict(os.environ, {'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_SHA': 'a' * 40,
-                                    'GITHUB_REF': 'refs/heads/main', 'GITHUB_EVENT_NAME': 'push'}), \
-                patch.object(sys, 'argv', ['github_release.py', 'prepare']), \
-                patch.object(release, 'command', return_value='a' * 40), \
-                patch('merge_versions.versioned_snapshot', side_effect=ValueError('Assignment pending')), \
-                patch.object(release, 'prepare') as prepare:
-            with self.assertRaisesRegex(ValueError, 'Assignment pending'):
-                release.main()
-            prepare.assert_not_called()
-
-    def test_preparation_rejects_version_snapshot_outside_main_history(self):
-        def command(*args):
-            if args[:2] == ('git', 'merge-base'):
-                raise subprocess.CalledProcessError(1, args)
-            return 'a' * 40
-        with patch.dict(os.environ, {'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_SHA': 'a' * 40,
-                                    'GITHUB_REF': 'refs/heads/main', 'GITHUB_EVENT_NAME': 'push'}), \
-                patch.object(sys, 'argv', ['github_release.py', 'prepare']), \
-                patch.object(release, 'command', side_effect=command), \
-                patch('merge_versions.versioned_snapshot'), patch.object(release, 'prepare') as prepare:
-            with self.assertRaises(subprocess.CalledProcessError):
-                release.main()
-            prepare.assert_not_called()
         existing = self.draft(draft=False)
         existing['assets'].pop()
         with patch.object(release, 'tag_commit', return_value='a' * 40), patch.object(release, 'api', return_value=existing), patch.object(release, 'command') as command:

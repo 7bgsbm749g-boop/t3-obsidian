@@ -10,8 +10,7 @@ Only an explicit user instruction can end alpha. A breaking change, large
 feature, or high build number does not authorize graduation. Keep all version
 files aligned for a release and preserve every published version. Do not renumber
 published versions or let older `2.x` numbering replace the alpha sequence.
-[release-policy.json](../release-policy.json) and `scripts/release_policy.py` hold
-these rules for the release workflow.
+`scripts/release_policy.py` checks the number for the release workflow.
 
 Do not change the version on a development branch. A test build can add a feature
 label to the current number, but keep the label out of tracked metadata. GitHub

@@ -4,9 +4,6 @@
       "esbuild.config.mjs",
       "src/shared/obsidian-window.d.ts",
       "src/agents/asset-modules.d.ts"
-    ],
-    "scripts/release_policy.py": [
-      "release-policy.json"
     ]
   }
 }
