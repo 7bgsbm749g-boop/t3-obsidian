@@ -560,7 +560,7 @@ export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:
   const timer=timing?' '+runTimer(timing):'';
   const spinner=['running','sending','importing'].includes(phase)?' <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>':'';
   const displayedTurns=[...new Set([turnId,...all.map(message=>message.turnId).filter((id):id is string=>!!id)])];
-  const {imageRows,workRows,historyRows,currentTool,currentEmission,activityGroup}=responseWork(state,displayedTurns,turnId,phase,mode,waiting,text=>quoteResponse(closeOpenFence(text.trim())),environmentId?{environmentId,threadId}:undefined);
+  const {toolGroups,imageRows,workRows,historyRows,currentTool,currentEmission,activityGroup}=responseWork(state,displayedTurns,turnId,phase,mode,waiting,text=>quoteResponse(closeOpenFence(text.trim())),environmentId?{environmentId,threadId}:undefined);
   const htmlResults=responseHtmlResults(state.activities,displayedTurns,environmentId,threadId);
   const htmlBodies:Array<{body:string;at:number;sequence?:number}>=htmlResults.map(reference=>({body:renderHtmlResult(reference),at:Date.parse(state.activities.find(activity=>activity.kind==='response.html'&&activity.payload?.itemId===reference.itemId)?.createdAt??'')||0}));
   if(mode!=='collapse')htmlBodies.push(...imageRows.map(row=>({body:row.body,at:Date.parse(row.createdAt??'')||0,sequence:row.sequence})));
@@ -576,7 +576,10 @@ export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:
   const errorStatus=lastError&&!errorShown?renderProviderError(`session-error:${turnId}`,lastError,state.latestTurn?.completedAt??state.turns?.[turnId]?.completedAt??undefined):'';
   // Each task item stays at its recorded timeline position. Updates to the
   // same item replace it; distinct items keep their own disclosure identity.
-  const renderBottom=(groupId?:string)=>spinner?`\n\n${waiting?responseActivityRow(delegated.label):currentEmission?.body??responseActivityRow(phase==='running'?responseActivityLabel(state,turnId):pendingLabel,currentTool?.tool.icon,groupId)}`:'';
+  // Entries of another turn can split a group, so the label can only reuse
+  // these groups when this is the only displayed turn.
+  const activityLabel=!spinner||waiting||currentEmission?'':phase==='running'?responseActivityLabel(state,turnId,displayedTurns.length===1?toolGroups:undefined):pendingLabel;
+  const renderBottom=(groupId?:string)=>spinner?`\n\n${waiting?responseActivityRow(delegated.label):currentEmission?.body??responseActivityRow(activityLabel,currentTool?.tool.icon,groupId)}`:'';
   const bottom=renderBottom(activityGroup?.id);
   // A late answer resumes below the completed transcript. Keep its indicator
   // beside the most recent input, including before any follow-up prose arrives.

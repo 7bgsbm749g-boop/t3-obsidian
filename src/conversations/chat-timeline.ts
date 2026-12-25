@@ -60,7 +60,7 @@ export function chatTimeline(state:InlineThreadState,source?:SubagentSource):Cha
     // Generated pages are results, not hidden work. Match the editor stream.
     segment.results=work.htmlRows.filter(inSegment).map(row=>({id:row.id,text:row.body}));
     segment.history=[...segment.progress.map(message=>({id:message.id,text:message.text,kind:'prose' as const,createdAt:message.createdAt,sequence:message.sequence??0})),...rows.map((row,index)=>({id:'work:'+('groupId' in row?row.groupId:row.id??index),text:row.body,kind:'work' as const,createdAt:row.createdAt,sequence:row.sequence}))].sort((a,b)=>(Date.parse(a.createdAt??'')||0)-(Date.parse(b.createdAt??'')||0)||a.sequence-b.sequence);
-    segment.activity=segment.active?(work.currentEmission?.body??responseActivityRow(delegated.paused?delegated.label:responseActivityLabel(state,segment.turnId),work.currentTool?.tool.icon,work.activityGroup?.id)):'';
+    segment.activity=segment.active?(work.currentEmission?.body??responseActivityRow(delegated.paused?delegated.label:responseActivityLabel(state,segment.turnId,work.toolGroups),work.currentTool?.tool.icon,work.activityGroup?.id)):'';
     segment.work=rows.map(row=>row.body).join('\n\n')+(segment.activity?(rows.length?'\n\n':'')+segment.activity:'');
   }
   return result;
