@@ -10,14 +10,13 @@ import type {ThreadStreamItem} from '../connection/thread-events';
 import {logEvent,logFailure,diagnosticEnabled} from '../app/diagnostics';
 import {streamMemory} from '../app/stream-memory-diagnostics';
 import {checkFinalResponse,finalResponseKey} from './final-response';
-import type {StreamReadFailure} from '../connection/t3-response-limits';
 import {signInRequired,type ResponseConnectionIssue} from '../connection/sign-in-state';
 import {delegatedWork} from '../conversations/inline-delegation';
 import {failedContinuations} from './failed-continuation';
 import {readImportRun} from '../conversations/import-source';
 import type {ThreadSnapshot} from '../connection/wire-types';
 
-export interface DirectInlineUpdate {request:ResponseRequest;messageId:string;sequence:number;body:string;displayedInputIds?:string[];turnId?:string;turnIds?:string[];phase?:'running'|'complete'|'interrupted'|'error';completionVerified?:boolean;questionsPending?:boolean;resume?:NonNullable<ResponseRequest['localResume']>&{prose:InlineThreadState['messages']};failure?:StreamReadFailure;checkpoint?:ReturnType<typeof inlineBindingCheckpoint>;questionActivities?:InlineActivity[]}
+export interface DirectInlineUpdate {request:ResponseRequest;messageId:string;sequence:number;body:string;displayedInputIds?:string[];turnId?:string;turnIds?:string[];phase?:'running'|'complete'|'interrupted'|'error';completionVerified?:boolean;questionsPending?:boolean;resume?:NonNullable<ResponseRequest['localResume']>&{prose:InlineThreadState['messages']};checkpoint?:ReturnType<typeof inlineBindingCheckpoint>;questionActivities?:InlineActivity[]}
 type Watch=typeof watchThread;
 export interface PreviewClock {now():number;later(callback:()=>void,ms:number):unknown;cancel(handle:unknown):void}
 const displayClock:PreviewClock={now:()=>performance.now(),later:(callback,ms)=>setTimeout(callback,ms),cancel:handle=>clearTimeout(handle as ReturnType<typeof setTimeout>)};
@@ -45,7 +44,6 @@ export class DirectInlinePreview {
   private verifiedKey?:string;
   private completionTurnId?:string;
   private completionOptions(){return {historicalImport:this.record.request.importTurn?.state==='completed'};}
-  private failure?:StreamReadFailure;
   private verification?:Promise<void>;
   private nextVerification=0;
   private terminal=false;
@@ -111,7 +109,7 @@ export class DirectInlinePreview {
     if(!open){this.suspend();return;}
     if(this.monitor){if(this.interruptedTurnId)this.verifyInterruption();if(this.terminal)this.verifyCompletion();return;}
     if(record.request.importTurn?.state==='completed'&&!this.importedRead){
-      if(this.failure?.operation==='snapshot'||this.clock.now()<this.nextImportedRead)return;
+      if(this.clock.now()<this.nextImportedRead)return;
       const generation=++this.generation,abort=new AbortController(),request=record.request;
       this.monitor={stop:()=>abort.abort()};
       void this.access().then(async access=>{
@@ -146,7 +144,7 @@ export class DirectInlinePreview {
     this.monitor=this.watch(record.request.threadId,this.access,{
       item:item=>{if(!this.stopped&&this.generation===generation)this.item(item);},
       reconnecting:error=>{if(!this.stopped&&this.generation===generation)this.connectionFailed(error,'stream-or-snapshot');},
-    },undefined,()=>({messageIds:[...(this.messageId()===this.unsentMessageId?[]:[this.messageId()]),...this.record.state?.steering?.map(input=>input.messageId)??[],...this.follows?.filter(item=>!item.dismissed).map(item=>`async-answer:${item.requestId}`)??[]],turnIds:this.turnIds,recoveryVersion:String(this.recoveryVersion)}),{afterSequence:()=>this.state.sequence??0,pollImmediately:true,pollSnapshots:()=>this.state.protocolVersion!==2&&this.failure?.operation!=='snapshot',diagnostics:()=>this.diagnosticContext()});
+    },undefined,()=>({messageIds:[...(this.messageId()===this.unsentMessageId?[]:[this.messageId()]),...this.record.state?.steering?.map(input=>input.messageId)??[],...this.follows?.filter(item=>!item.dismissed).map(item=>`async-answer:${item.requestId}`)??[]],turnIds:this.turnIds,recoveryVersion:String(this.recoveryVersion)}),{afterSequence:()=>this.state.sequence??0,pollImmediately:true,pollSnapshots:()=>this.state.protocolVersion!==2,diagnostics:()=>this.diagnosticContext()});
   }
   private messageId(){return this.record.state?.messageId??this.record.request.messageId;}
   private item(item:ThreadStreamItem,urgent=false){
@@ -216,7 +214,7 @@ export class DirectInlinePreview {
     this.terminal=terminal;
     const questionActivities=current.activities.filter(activity=>activity.kind.startsWith('user-input.'));
     const checkpoint=inlineBindingCheckpoint(this.state);
-    this.receive({request:{...request,notePath:this.record.state?.notePath??request.notePath},messageId,sequence:this.state.sequence??0,body,displayedInputIds:inputs.map(input=>input.messageId),turnId,turnIds:this.turnIds.slice(),phase:this.failure&&!completionVerified?'error':phase,completionVerified,questionsPending:questions.waiting,resume:{bindingCheckpoint:checkpoint,turnIds:this.turnIds.slice(),questionFollows:this.follows,prose:this.prose,incoming:this.incoming,presentationTurns:current.turns},failure:completionVerified?undefined:this.failure,checkpoint,...(questionActivities.length?{questionActivities}:{})});
+    this.receive({request:{...request,notePath:this.record.state?.notePath??request.notePath},messageId,sequence:this.state.sequence??0,body,displayedInputIds:inputs.map(input=>input.messageId),turnId,turnIds:this.turnIds.slice(),phase,completionVerified,questionsPending:questions.waiting,resume:{bindingCheckpoint:checkpoint,turnIds:this.turnIds.slice(),questionFollows:this.follows,prose:this.prose,incoming:this.incoming,presentationTurns:current.turns},checkpoint,...(questionActivities.length?{questionActivities}:{})});
     if(terminal&&!completionVerified)this.verifyCompletion();
     if(this.interruptedTurnId)this.verifyInterruption();
     if(diagnosticEnabled('response.render.batch')&&this.clock.now()-this.lastRenderDiagnostic>=1000){this.lastRenderDiagnostic=this.clock.now();logEvent('response.render.batch',{bindingId:request.id,threadId:request.threadId,turnId,sequence:this.state.sequence,phase,bodyLength:body.length,messageCount:this.state.messages.length,activityCount:this.state.activities.length,receivedToRenderMs:this.lastRenderDiagnostic-this.receivedAt,renderMs:this.lastRenderDiagnostic-renderStarted});}
@@ -224,7 +222,7 @@ export class DirectInlinePreview {
     return true;
   }
   private verifyInterruption(){
-    if(this.interruptionVerification||this.clock.now()<this.nextInterruptionVerification||this.stopped||this.failure?.operation==='snapshot')return;
+    if(this.interruptionVerification||this.clock.now()<this.nextInterruptionVerification||this.stopped)return;
     const turnId=this.interruptedTurnId;if(!turnId)return;
     if(this.verifiedInterruptions.has(turnId)&&!delegatedWork(this.state,this.turnIds).moving)return;
     const generation=this.generation,request=this.record.request;
@@ -247,8 +245,7 @@ export class DirectInlinePreview {
     if(this.record.request.importTurn?.state==='completed'&&this.state.historyComplete===false)return;
     const generation=this.generation,request=this.record.request,sequence=this.state.sequence??0;
     const turnId=this.completionTurnId!,key=finalResponseKey(this.state,turnId,this.completionOptions()),state=this.state;
-    if(state.protocolVersion===2&&(!key||key===this.verifiedKey||this.failure?.operation==='final-reply'&&this.failure.key===key))return;
-    if(state.protocolVersion!==2&&this.failure)return;
+    if(state.protocolVersion===2&&(!key||key===this.verifiedKey))return;
     const work=this.access().then(async ready=>{
       if(this.stopped||generation!==this.generation)throw Error('T3 completion verification cancelled.');
       return state.protocolVersion===2?checkFinalResponse(ready,request.threadId,state,turnId,this.completionOptions()):readInlineSnapshot(ready,request.threadId,request.projectId,{messageIds:[this.messageId()],turnIds:this.turnIds});
@@ -260,7 +257,6 @@ export class DirectInlinePreview {
         const final=inlineTurnMessages(checked.state,turnId).at(-1)!;
         this.state={...this.state,messages:this.state.messages.map(m=>m.id===final.id?final:m)};
         this.verifiedKey=checked.verified?finalResponseKey(this.state,turnId,this.completionOptions()):undefined;
-        if(checked.verified)this.failure=undefined;
       }else{
         if(!('thread' in result)||typeof result.snapshotSequence!=='number'||result.snapshotSequence<sequence)return;
         this.state=applyThreadItem(this.state,{kind:'snapshot',snapshot:result}).state;
