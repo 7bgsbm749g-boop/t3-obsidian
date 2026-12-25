@@ -31,7 +31,7 @@ The plugin shares one credential and one shell metadata read per machine every
 read. T3 servers that support it leave idle subagents and older settled threads
 out of this read. The plugin reads the state of those threads by exact ID: when
 they leave the list, every 15 seconds while they are unread (16 threads at a
-time), and every five minutes otherwise. One of these threads that was read and
+time, so more of them take turns), and every five minutes otherwise. One of these threads that was read and
 is then marked unread in T3 can take up to five minutes to show here. No
 transcript or unrelated thread metadata is retained by this component.
 Connection failures keep the last confirmed server state and never create a

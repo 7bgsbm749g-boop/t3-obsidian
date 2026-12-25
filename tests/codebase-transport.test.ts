@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {FULL_THREAD_LIST,RECENT_THREAD_LIST} from '../src/connection/thread-list';
 import {codebaseTransport} from '../src/projects/codebase-transport';
+import {CodebaseBrowseCache} from '../src/projects/codebase-cache';
 import {CodebaseDocument} from '../src/projects/codebase-core';
 import {filesystemReference} from '../src/projects/codebase-links';
 const scope={environmentId:'env',projectId:'project',root:'/outside',title:'Project'};
@@ -72,17 +73,17 @@ test('catalog access needs no folder link, preserves the thread cwd, and rejects
 });
 
 function settledFixture(){
- let time=0,archived=false,moved=false,offline=false,dispatched=()=>{},finished:unknown[]=[];const paths:string[]=[],families:string[]=[],files:string[]=[];
+ let time=0,archived=false,moved=false,offline=false,dispatched=()=>{},finished:unknown[]=[],duration=(_path:string)=>0;const paths:string[]=[],families:string[]=[],files:string[]=[];
  const recent={projects:[{id:'project',title:'Project',workspaceRoot:'/project'}],threads:[{id:'live',projectId:'project',title:'Live',worktreePath:'/trees/live'}],olderSettled:{counts:[{projectId:'project',count:3}]}};
  const child={id:'child',projectId:'project',title:'Child',worktreePath:'/trees/child'};
  const settled=()=>({id:'settled',projectId:'project',title:'Settled',worktreePath:moved?'/trees/other':'/trees/settled',preview:'Do not retain'});
  const io=codebaseTransport(async()=>({origin:'https://synthetic',api:Object.assign(async(path:string)=>{
   if(offline)throw Error('offline');if(path==='/api/orchestration/dispatch'){dispatched();return {sequence:1};}
-  paths.push(path);if(path===RECENT_THREAD_LIST)return structuredClone(recent);
+  paths.push(path);time+=duration(path);if(path===RECENT_THREAD_LIST)return structuredClone(recent);
   assert.equal(path,FULL_THREAD_LIST);return {...recent,threads:[...recent.threads.map(thread=>({...thread,title:'Earlier title'})),settled(),...finished,{id:'plain',projectId:'project',title:'No worktree'}]};
  },{acquireUnaryRpc:async()=>({closed:false,close(){},call:async(tag:string,payload:any)=>{assert.equal(tag,'orchestration.getThreadFamily');families.push(payload.threadId);return {threads:payload.threadId==='settled'&&!archived?[settled()]:[]};}})})}),
  {now:()=>time,connect:async()=>({closed:false,close(){},call:async(tag,payload:any)=>{files.push(tag+' '+payload.cwd);return tag==='projects.listEntries'?{entries:[],truncated:false}:{};}})});
- return {io,recent,child,paths,families,files,advance:(ms:number)=>{time+=ms;},finish:(...threads:unknown[])=>{finished=threads;},offline:(value:boolean)=>{offline=value;},dispatched:(run:()=>void)=>{dispatched=run;},archive:()=>{archived=true;},move:()=>{moved=true;}};
+ return {io,recent,child,paths,families,files,now:()=>time,advance:(ms:number)=>{time+=ms;},duration:(read:(path:string)=>number)=>{duration=read;},finish:(...threads:unknown[])=>{finished=threads;},offline:(value:boolean)=>{offline=value;},dispatched:(run:()=>void)=>{dispatched=run;},archive:()=>{archived=true;},move:()=>{moved=true;}};
 }
 test('the project catalog keeps settled worktrees while repeated reads fetch only recent threads',async()=>{
  const h=settledFixture();
@@ -110,8 +111,18 @@ test('a worktree of a thread that ran unseen is found after a pause and by an ex
  try{
   assert.equal(await has(),false);h.finish(h.child);h.advance(15_000);assert.equal(await has(),false);assert.equal(full(),1);
   h.advance(1);assert.deepEqual(await Promise.all(Array.from({length:4},()=>has(true))),[true,true,true,true]);assert.equal(full(),2,'One refresh of many projects reads one full list');
-  h.finish();h.advance(31_000);assert.deepEqual(await Promise.all([has(),has()]),[false,false],'A pause reads the full list again');assert.equal(full(),3);
+  h.finish();h.advance(76_000);assert.deepEqual(await Promise.all([has(),has()]),[false,false],'A pause reads the full list again');assert.equal(full(),3);
  }finally{h.io.dispose!();}
+});
+for(const [name,tick] of [['an open',15_000],['a throttled background',60_000]] as const)test(`${name} Codebase view reads the full list only when it is five minutes old`,async()=>{
+ const h=settledFixture(),project={environmentId:'env',projectId:'project',root:'/project',title:'Project'};let reads=0;
+ h.duration(path=>path===FULL_THREAD_LIST?6_000:400+reads++%3*250);
+ const browse=new CodebaseBrowseCache(h.io,()=>{},()=>{},h.now);
+ try{
+  for(let at=0;at<20*60_000;at+=tick){h.advance(Math.max(0,at-h.now()));await browse.loadWorkspaces(project);}
+  assert.equal(browse.workspaces(project).length,2);
+  const full=h.paths.filter(path=>path===FULL_THREAD_LIST).length;assert.ok(full>=3&&full<=4,`${full} full lists in 20 minutes`);
+ }finally{browse.dispose();h.io.dispose!();}
 });
 test('a failed confirmation of a project change does not leave the earlier catalog in use',async()=>{
  const h=settledFixture(),project={environmentId:'env',projectId:'project',root:'/project',title:'Project'};

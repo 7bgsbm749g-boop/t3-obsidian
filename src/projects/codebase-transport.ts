@@ -58,7 +58,8 @@ export function codebaseTransport(createAccess:(environmentId:string,reason?:Thr
     const shell=await reads.recent.get(environmentId);if(!omitsThreads(shell))return shell;
     // Regular reads see each thread while it runs. After a pause, a thread can
     // have started and stopped unseen, so only a new full list is complete.
-    const paused=now()-(lastCatalog.get(environmentId)??-Infinity)>30_000;
+    // A view reads every 30 seconds, or every minute in a background window.
+    const paused=now()-(lastCatalog.get(environmentId)??-Infinity)>75_000;
     const threads=await reads.worktrees.get(environmentId,refresh||paused?15_000:undefined);
     for(const thread of records(shell.threads)){const found=worktree(thread);if(found)threads.set(found.id,found);else threads.delete(thread.id);}
     lastCatalog.set(environmentId,now());
