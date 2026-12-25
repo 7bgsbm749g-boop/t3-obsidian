@@ -168,7 +168,6 @@ test('a thread picker shows recent choices first, then every older thread in one
 
 test('a unique typed thread match prepares one cancellable run read that selection joins',async()=>{
  const opened:any[]=[],notices:string[]=[],reads:Array<{thread:string;signal:AbortSignal}>=[],pending=new Map<string,ReturnType<typeof deferred<any[]>>>();
-
  const ui=await load({...pickers(opened),Notice:class{constructor(text:string){notices.push(text);}}});
  const app={},project={id:'project'},first={id:'first-thread',projectId:'project'},second={id:'second-thread',projectId:'project'};
  const host={projects:()=>[project],projectLabel:()=>'',threads:async()=>[first,second],runs:async(_project:unknown,thread:typeof first,signal:AbortSignal)=>{reads.push({thread:thread.id,signal});const work=deferred<any[]>();pending.set(thread.id,work);return work.promise;},attach:async()=>{throw Error('No import requested');}};
