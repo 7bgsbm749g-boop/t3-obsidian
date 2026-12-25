@@ -1506,8 +1506,7 @@ export default class SendToT3 extends Plugin {
       this.agentEdits.set(file,entry);this.activeAgentEdits.add(edit);changed();
       try{
         await this.sendChat(prompt,{path:file.path},{...route,barePrompt:true,inlineAgent:true,requestId:id,onAccepted:(request,threadId)=>{
-          const environmentId=request.directPlan?.environmentId??request.connection.environmentId;
-          if(!environmentId){edit.finish('T3 accepted the message, but its machine is unavailable for inline typing.');return;}
+          const environmentId=request.connection.environmentId!;
           entry.target={environmentId,projectId:request.project.id,threadId,title:request.title,kind:'thread'};
           edit.subscribe(watchThread(threadId,()=>this.inlineThreadAccess(environmentId),{item:item=>edit.receive(item,messageId),reconnecting:()=>edit.reconnect()}));
         }});
@@ -1543,8 +1542,8 @@ export default class SendToT3 extends Plugin {
     this.settings.noteThreads=mergeNoteThreads(this.settings.noteThreads,[{...remembered,threadId,selectedAt,updatedAt}]);
   }
   private async editorForNoteSend(file:TFile):Promise<MarkdownView> {
-    const existing=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view).find(view=>view instanceof MarkdownView && view.file?.path===file.path);
-    if(existing instanceof MarkdownView)return existing;
+    const existing=this.noteView(file.path);
+    if(existing)return existing;
     const leaf=this.app.workspace.getLeaf('tab');
     await leaf.openFile(file);
     if(!(leaf.view instanceof MarkdownView)||leaf.view.file?.path!==file.path)throw Error('The note could not be opened in a Markdown editor for inline streaming.');
@@ -1770,7 +1769,7 @@ export default class SendToT3 extends Plugin {
     let bindingId=binding?.id;
     if(binding)await this.deviceInline.register({...binding,notePath});
     if(pending&&!binding){
-      const id=previous?.bindingId??importBindingId(history.source,messageId,notePath),host=await this.localResponseTarget({project,connection:this.connection(project)} as Request);
+      const id=previous?.bindingId??importBindingId(history.source,messageId,notePath),host=await this.localResponseTarget({project,connection:this.connection(project)});
       const policy=resolveJobOptions(this.settings.inlineStreaming).inline;
       const prompt=history.state.messages.find(message=>message.id===messageId)!;
       const request:ResponseRequest={version:4,id,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath,threadId,messageId,projectId:project.id,threadEnvironmentId:history.source.environmentId,createdAt:run.createdAt,threadTitle:history.title,independent:true,importTurn:run.turn,initialInput:isT3MessageId(messageId)?{messageId,text:prompt.text,label:incomingLabel(prompt)}:undefined,initialHash:initialRegion(id).bodyHash,keepIntermediate:true,intermediateMode:policy.intermediateMode,finalAnswerFormat:policy.finalAnswerFormat};
@@ -2087,18 +2086,17 @@ export default class SendToT3 extends Plugin {
     }
     return this.sendChat(prompt,note,{...options,jobOptions:{...jobOptions,inline:{...jobOptions.inline,enabled:false}},sourceContext:context});
   }
-  private async sendInlineChat(prompt:string,note:{path:string},context:EditorChatContext,options:Omit<ChatRoute,'responseId'>){
+  private async sendInlineChat(prompt:string,note:{path:string},context:EditorChatContext,options:Omit<ChatRoute,'responseId'>&{jobOptions:ResolvedJobOptions}){
     const manager=this.inlineChat;if(!manager)throw Error('Inline T3 response is unavailable. Reload the plugin.');
     if(context.view.file?.path!==note.path)throw Error('The original note is no longer open. Reopen it before asking T3.');
     const activeId=inlineSteeringTarget(context.editor.getValue(),context.editor.posToOffset(context.editor.getCursor()),context.responseId);
     if(activeId&&!options.newThread&&!options.threadId)return this.sendInlineSteering(activeId,prompt,note,context,options);
-    const jobOptions=options.jobOptions??resolveJobOptions(this.settings.inlineStreaming);
-    const requestId=randomId(),initialInput=context.initialQuestion?{messageId:commandId(requestId,'message'),text:context.initialQuestion}:undefined;
+    const {jobOptions}=options,requestId=randomId(),initialInput=context.initialQuestion?{messageId:commandId(requestId,'message'),text:context.initialQuestion}:undefined;
     let job:InlineJob|undefined;
     let finishPreview:(()=>void)|undefined;
     try{
-      await this.sendChat(prompt,note,{...options,jobOptions,requestId,sourceContext:context,onTargetResolved:()=>{
-        finishPreview=this.previewSend(note.path,context,undefined,jobOptions.inline.enabled,true);
+      await this.sendChat(prompt,note,{...options,requestId,sourceContext:context,onTargetResolved:()=>{
+        finishPreview=this.previewSend(note.path,context,undefined,true,true);
       },onPrepared:async request=>{
         // The pending indicator never enters image or prompt snapshots.
         if(request.inlineSteering)return;
@@ -2468,9 +2466,8 @@ export default class SendToT3 extends Plugin {
     const project=await this.commandProject(paired.environmentId);
     return {environmentId:paired.environmentId,workspaceRoot:project.workspaceRoot,directory:`${this.app.vault.configDir}/t3-code/inline/v1`,connectionId:paired.id};
   }
-  private async localResponseTarget(request:Request):Promise<ResponseStorageTarget>{
-    const connection=this.connection(request.project);
-    return {environmentId:request.connection.environmentId??connection.environmentId,workspaceRoot:request.project.workspaceRoot,directory:`${this.app.vault.configDir}/t3-code/inline/v1`,connectionId:connection.connectionId};
+  private async localResponseTarget(request:Pick<Request,'project'|'connection'>):Promise<ResponseStorageTarget>{
+    return {environmentId:request.connection.environmentId!,workspaceRoot:request.project.workspaceRoot,directory:`${this.app.vault.configDir}/t3-code/inline/v1`,connectionId:this.connection(request.project).connectionId};
   }
   private async prepareHostedInline(job:InlineJob,request:Request){
     const host=await this.localResponseTarget(request);
