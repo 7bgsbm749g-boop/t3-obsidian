@@ -107,13 +107,3 @@ def bump(root: Path, version: str, part: str) -> str:
     if part == 'minor':
         return f'{major}.{minor + 1}.0'
     return f'{major}.{minor}.{patch + 1}'
-
-
-def reload_request_version(root: Path, target: str, loaded: str) -> str:
-    # The pre-transition client accepts only numeric command versions. It can
-    # still invoke app:reload after exact installed runtime hashes are checked.
-    # Loaded-version proof must always verify the real alpha target afterwards.
-    value = policy(root)
-    legacy_client = bool(NUMERIC.fullmatch(loaded))
-    alpha_target = bool(ALPHA.fullmatch(target))
-    return loaded if value and value['stage'] == 'alpha' and legacy_client and alpha_target else target
