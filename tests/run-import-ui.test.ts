@@ -42,7 +42,8 @@ for(const follow of [false,true])test(`confirmation closes before delayed save/f
   result.resolve({duplicate:false,following:follow,saveState:'saved'});await drain();
   assert.equal(h.modal.closed,1);assert.match(h.notices.at(-1)!.text,/Response imported and saved/);
 });
-const nextUpdate=()=>new Promise(resolve=>setTimeout(resolve,5));
+// The picker sets its update timer first. Timers of equal length end in order.
+const nextUpdate=async()=>{await drain();await new Promise(resolve=>setTimeout(resolve,0));};
 test('a pending final save remains pending after the dialog closes',async()=>{
   const result=deferred<RunImportResult>(),h=await fixture(()=>result.promise);h.confirm.handler();
   result.resolve({duplicate:false,following:false,saveState:'pending',pendingReason:'note-unavailable'});await drain();
@@ -196,7 +197,7 @@ test('loading panes open immediately, keep typed searches, publish real rows, an
  const host={projects:()=>[project],projectLabel:()=>'',threads:async()=>threadRead.promise,runs:async(_project:unknown,_thread:unknown,abort:AbortSignal,update:(runs:any[])=>void)=>{signal=abort;progress=update;return runRead.promise;},prepareSelection:async()=>{prepared++;throw Error('Optional preparation failed');},attach:async()=>{throw Error('No import requested');}};
  module.exports.openRunImport(app,'Synthetic.md',host);
  const threads=opened.at(-1);assert.equal(threads.placeholder,'Search recent threads, projects or machines…');assert.equal(threads.inputEl.disabled,false);assert.match(threads.emptyStateText,/Loading/);assert.equal(threads.getItems().length,0);
- threads.inputEl.value='thread filter';threadRead.resolve([thread]);await drain();assert.equal(threads.inputEl.value,'thread filter');assert.equal(threads.getItems()[0].id,thread.id);
+ threads.inputEl.value='thread filter';threadRead.resolve([thread]);await nextUpdate();assert.equal(threads.inputEl.value,'thread filter');assert.equal(threads.getItems()[0].id,thread.id);
  threads.select({...thread,project,projectLabel:''});const runs=opened.at(-1);assert.equal(runs.placeholder,'Choose a T3 response');assert.equal(runs.inputEl.disabled,false);assert.match(runs.emptyStateText,/Loading/);await drain();
  runs.inputEl.value='run filter';progress([run]);assert.equal(runs.inputEl.value,'run filter');assert.equal(runs.getItems()[0],run);
  runs.select(run);await drain();const confirmation=opened.at(-1);assert.equal(confirmation.constructor.name,'ImportRunModal');assert.equal(signal?.aborted,true);assert.equal(prepared,1);
@@ -225,7 +226,7 @@ test('recent threads load across projects with bounded reads, preserve machine i
  module.exports.openRunImport({},'Synthetic.md',{projects:()=>projects,projectLabel:(p:any)=>p.title+' '+p.connectionName,threads:async(p:any)=>{active++;peak=Math.max(peak,active);const task=deferred<any[]>();pending.push(task);try{return await task.promise;}finally{active--; }},runs:async()=>[],attach:async()=>{throw Error('Do not import');}});
  assert.equal(pending.length,4);const picker=opened[0];
  pending[0].resolve([{id:'shared-thread-id',title:'Old',updatedAt:'2026-10-01',status:'Idle'}]);pending[1].resolve([{id:'shared-thread-id',title:'New',updatedAt:'2026-11-01',status:'Active'}]);pending[2].reject(Error('Offline'));pending[3].resolve([]);await drain();await drain();
- for(const task of pending.slice(4))task.resolve([]);await drain();await drain();
+ for(const task of pending.slice(4))task.resolve([]);await nextUpdate();
  assert.equal(peak,4);assert.equal(pending.length,6);assert.equal(picker.getItems().length,2);assert.equal(picker.getItems()[0].title,'New');assert.equal(picker.getItems()[0].project,projects[1]);assert.equal(picker.inputEl.value,'keep search');assert.equal(picker.getSuggestions('Machine 0').length,1);assert.equal(opened.length,1,'discovery does not open a project picker');
 });
 
