@@ -51,10 +51,3 @@ The plugin writes `CONFIG_DIR/t3-code/vault-identity.json`, with a version and t
 vault ID, at startup and when synced settings bring another ID. Remote checks read
 this file instead of the growing `data.json`. Without it, they read the complete
 settings; a wrong, malformed or truncated file fails the check.
-
-## Uncertain sends from protocol 1
-
-T3 kept message IDs but not the command receipts of protocol 1. A saved send of
-that time with an uncertain result is searched in the thread, including its history
-pages, before it can be sent again. A match is confirmed locally. An ID with
-different text fails.
