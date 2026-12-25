@@ -86,7 +86,7 @@ test('invalid attachment data fails before any note callback or placeholder inse
   const valid=nativeRequest(),badRequests=[{...valid,id:nativeLaunchId},{...valid,initialOwner:nativeLaunchId},{...valid,messageId:'bad\nmessage',initialInput:undefined},{...valid,initialInput:{...valid.initialInput!,messageId:nativeFollowUpId}}];
   for(const request of badRequests){
     let calls=0,document='# Keep this note unchanged\n';
-    await assert.rejects(editorStream(request,valid.notePath,{completed:async()=>{calls++;return false;},beforeInsert:async()=>{calls++;},updateNote:async(_path,change)=>{calls++;return document=change(document);}},()=>true,request.id));
+    await assert.rejects(editorStream(request,valid.notePath,{updateNote:async(_path,change)=>{calls++;return document=change(document);}},()=>true,request.id));
     assert.equal(calls,0);assert.equal(document,'# Keep this note unchanged\n');
   }
   assert.equal(compactResponseBinding(valid).messageId,nativeLaunchId);

@@ -8,8 +8,6 @@ import {resolveCursorInsertion,type CursorInsertion} from '../notes/cursor-inser
 
 export interface StreamNoteIO {
   updateNote(path:string,change:(document:string)=>string,allowed:()=>boolean):Promise<string|undefined>;
-  completed?(id:string):Promise<boolean>;
-  beforeInsert?(request:ResponseRequest):Promise<void>;
 }
 /** Attach a single response to a note without dispatching another prompt.
  * Stable IDs make registration/recovery retries reuse the same block. */
@@ -20,8 +18,6 @@ export async function editorStream(source:ResponseRequest,notePath:string,io:Str
   // Registration persists this contract after insertion. Reject invalid data
   // before invoking note IO, so a failed request cannot leave an empty slot.
   validateResponseRequest(request);
-  if(await io.completed?.(id))return request;
-  await io.beforeInsert?.(request);
   const document=await io.updateNote(notePath,current=>{
     if(regionBody(current,id)||current.includes(`<!-- t3-response:start:${id} -->`))return current;
     const offset=insertion&&!source.destinationSection?resolveCursorInsertion(current,insertion):destinationOffset(current,source.destinationSection);
