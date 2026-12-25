@@ -1,3 +1,4 @@
+import {RECENT_THREAD_LIST} from './thread-list';
 import {isRecord,records,parseJson} from '../shared/values';
 import {scheduleTimeout as setTimeout} from '../shared/clock';
 import {connectT3Rpc,T3RpcError as VaultRpcError,type SocketFactory} from './t3-rpc';
@@ -37,7 +38,7 @@ export async function connectVaultRemote(c:Connection,s:PairedSession|undefined,
   const api=await environmentApi(c,s,fetcher);
   const transport=await connectT3Rpc(api,endpoint(c.url||''),makeSocket);
   const rpc=async(tag:string,payload:unknown)=>{const result=await transport.call(tag,payload);if(!isRecord(result))throw Error('T3 returned an invalid file response.');return result;};
-  const projects=async()=>parseProjects(await api('/api/orchestration/shell'));
+  const projects=async()=>parseProjects(await api(RECENT_THREAD_LIST));
   return {
     get closed(){return transport.closed;},
     projects,

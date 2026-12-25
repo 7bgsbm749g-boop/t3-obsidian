@@ -1,7 +1,7 @@
 import {Component,FuzzySuggestModal,Modal,Notice,Setting,setIcon,type App,type FuzzyMatch} from 'obsidian';
 import {projectKey,type Project} from '../app/bridge';
 import {abortableRead,requestAborted} from '../connection/t3-api';
-import {clockForDocument} from '../shared/clock';
+import {clockForDocument,type TimerHandle} from '../shared/clock';
 import type {ThreadChoice} from './thread-target';
 import {availableImportRun,runImportResultMessage,type ImportRun,type RunImportResult} from './run-import';
 import type {ThreadDisplay} from './thread-display';
@@ -11,6 +11,8 @@ export interface RunImportHost {
   projects():Project[];projectLabel(project:Project):string;machineKey?(project:Project):string;
   threads(project:Project,signal?:AbortSignal):Promise<ThreadChoice[]>;
   watchThreads?(project:Project,changed:(threads:ThreadChoice[])=>void):()=>void;
+  /** Reads threads that the first choices leave out. Undefined when they are complete. */
+  olderThreads?(project:Project):Promise<void>|undefined;
   runs(project:Project,thread:ThreadChoice,signal?:AbortSignal,progress?:(runs:ImportRun[])=>void):Promise<ImportRun[]>;
   prepareSelection?(project:Project,thread:ThreadChoice,run:ImportRun):Promise<void>;
   attach(project:Project,thread:ThreadChoice,run:ImportRun,follow:boolean):Promise<RunImportResult>;
@@ -160,16 +162,20 @@ export class ImportThreadPicker extends FuzzySuggestModal<ImportThread>{
   private stopWatching=()=>{for(const stop of this.stops)stop();this.stops=[];};
   private stopLoading=()=>{this.reads.abort(this.flow.signal.reason);this.stopWatching();};
   private async load(){
-    const projects=this.host.projects(),groups:Array<{project:Project;label:string;threads:ThreadChoice[]}>=[];let pending=projects.length;const failed:string[]=[];
+    const projects=this.host.projects(),groups:Array<{project:Project;label:string;threads:ThreadChoice[]}>=[];let pending=projects.length,older=0,incomplete=false,updating:TimerHandle|undefined;const failed:string[]=[];
     const machines=new Map<string,Project[]>(),clock=clockForDocument(this.modalEl.ownerDocument);
     for(const project of projects){const key=this.host.machineKey?.(project)??project.connectionId??'local',queue=machines.get(key)??[];queue.push(project);machines.set(key,queue);}
     const publish=()=>{
       if(this.closed||this.flow.signal.aborted)return;
       const selected=this.modalEl.querySelector<HTMLElement>('.suggestion-item.is-selected')?.dataset.t3ImportThread;this.restoreSelection=selected?{key:selected,query:this.inputEl.value}:undefined;
-      this.items=recentImportThreads(groups);this.emptyStateText=pending?'Loading T3 threads…':failed.length?'Threads could not be loaded. Check the T3 connection and reopen import.':'No recent threads in your connected projects.';
-      this.status?.setText(pending?`Recent threads · loading ${pending} projects…`:failed.length?`Could not load ${failed.join(', ')}. Other projects are shown. Reopen import to retry.`:`Recent threads · all ${projects.length} projects`);
+      this.items=recentImportThreads(groups);this.emptyStateText=pending||older?'Loading T3 threads…':failed.length||incomplete?'Threads could not be loaded. Check the T3 connection and reopen import.':'No recent threads in your connected projects.';
+      this.status?.setText(pending?`Recent threads · loading ${pending} projects…`:failed.length?`Could not load ${failed.join(', ')}. Other projects are shown. Reopen import to retry.`:older?'Recent threads · loading older threads…':incomplete?'Older threads could not be loaded. Reopen import to retry.':`Recent threads · all ${projects.length} projects`);
       this.inputEl.dispatchEvent(new Event('input'));
     };
+    // One list answers for many projects at once. Show them together, because
+    // each publication sorts, filters and draws every thread again.
+    const update=()=>{if(updating===undefined&&!this.closed&&!this.flow.signal.aborted)updating=clock.setTimeout(()=>{updating=undefined;publish();},0);};
+    this.stops.push(()=>{if(updating!==undefined)clock.clearTimeout(updating);});
     // Only one read per machine can hold a slot. Requeue that machine after
     // each project so healthy machines can continue without a round barrier.
     const queued=[...machines.values()];
@@ -184,9 +190,10 @@ export class ImportThreadPicker extends FuzzySuggestModal<ImportThread>{
         requestAborted(this.reads.signal);
         const threads=await abortableRead(this.host.threads(project,controller.signal),controller.signal);if(this.closed||this.flow.signal.aborted)return;
         const group={project,label:this.host.projectLabel(project),threads};groups.push(group);
-        const stop=this.host.watchThreads?.(project,threads=>{group.threads=threads;publish();});if(stop)this.stops.push(stop);
+        const stop=this.host.watchThreads?.(project,threads=>{group.threads=threads;update();});if(stop)this.stops.push(stop);
+        const rest=this.host.olderThreads?.(project);if(rest){older++;void rest.catch(()=>{incomplete=true;}).finally(()=>{older--;update();});}
       }catch{if(!this.flow.signal.aborted)failed.push(this.host.projectLabel(project));}
-      finally{clock.clearTimeout(timer);this.reads.signal.removeEventListener('abort',cancel);pending--;publish();}
+      finally{clock.clearTimeout(timer);this.reads.signal.removeEventListener('abort',cancel);pending--;update();}
       if(queue.length)queued.push(queue);
     }}));if(!projects.length)publish();
   }

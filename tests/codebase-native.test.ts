@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {RECENT_THREAD_LIST} from '../src/connection/thread-list';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {virtualPath,type CodebaseIO} from '../src/projects/codebase-core';
@@ -26,7 +27,7 @@ test('reply files register project references without creating vault attachment 
  const app:any={loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},vault:{configDir:'.obsidian',adapter:{read:async()=>{throw Error('missing');},mkdir:forbidden('adapter.mkdir'),write:forbidden('adapter.write'),writeBinary:forbidden('adapter.writeBinary')},createFolder:forbidden('vault.createFolder'),create:forbidden('vault.create'),createBinary:forbidden('vault.createBinary'),trigger:()=>mutations.push('vault event')},metadataCache:{getFirstLinkpathDest:()=>null},workspace:{openLinkText:async()=>{},on:()=>({}),onLayoutReady:()=>{},getLeavesOfType:()=>[]}};
  const plugin={registerView:()=>{},registerInterval:()=>{},registerEditorSuggest:()=>{},registerEvent:()=>{},addCommand:()=>{}};
  const bridge=new module.exports.CodebaseBridge(app,plugin,{},()=>[{folderPath:'Linked',...scope,workspaceRoot:scope.root,projectTitle:scope.title}],'reply-files',{load:()=>undefined,save:async()=>{}});await bridge.install();
- const access={api:async(path:string)=>{assert.equal(path,'/api/orchestration/shell');return {projects:[{id:'project',title:'Project',workspaceRoot:'/outside'}],threads:[{id:'thread',projectId:'project',worktreePath:'/worktree'}]};}};
+ const access={api:async(path:string)=>{assert.equal(path,RECENT_THREAD_LIST);return {projects:[{id:'project',title:'Project',workspaceRoot:'/outside'}],threads:[{id:'thread',projectId:'project',worktreePath:'/worktree'}]};}};
  try{
   for(const version of [1,4])for(const path of ['docs/report.md','chart.png','manual.pdf','bundle.zip']){
    const source='/worktree/'+path,reference={source,original:`[file](${source})`,label:'file',image:path.endsWith('.png'),offset:0},request={version,id:'old-job',projectId:'project',threadId:'thread',threadEnvironmentId:'env',notePath:'Linked/Note.md',replyFolders:{images:'T3 Code Attachments',files:'Old Reply Files'}};

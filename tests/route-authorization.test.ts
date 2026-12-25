@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {RECENT_THREAD_LIST} from '../src/connection/thread-list';
 import {RouteAuthorizationCache,verifyOrchestrationRead} from '../src/connection/route-authorization';
 import {abortableRead} from '../src/connection/t3-api';
 import {CONNECTION_SETUP_MS} from '../src/connection/connection-setup';
@@ -69,15 +70,15 @@ for(const state of [undefined,{authenticated:false},{authenticated:true,permissi
  const paths:string[]=[],denied=Object.assign(Error('Scope denied'),{status:403});
  await assert.rejects(verifyOrchestrationRead(async path=>{
   paths.push(path);if(path==='/api/auth/session')return state;
-  assert.equal(path,'/api/orchestration/shell');throw denied;
+  assert.equal(path,RECENT_THREAD_LIST);throw denied;
  }),error=>error===denied);
- assert.deepEqual(paths,['/api/auth/session','/api/orchestration/shell']);
+ assert.deepEqual(paths,['/api/auth/session',RECENT_THREAD_LIST]);
 });
 
 test('a server without session metadata keeps its authenticated legacy probe',async()=>{
  const paths:string[]=[];
  await verifyOrchestrationRead(async path=>{paths.push(path);if(path==='/api/auth/session')throw Object.assign(Error('Missing'),{status:404});return {};});
- assert.deepEqual(paths,['/api/auth/session','/api/orchestration/shell']);
+ assert.deepEqual(paths,['/api/auth/session',RECENT_THREAD_LIST]);
 });
 
 for(const status of [401,403,500])test('session transport and authorization errors remain failures without a bulk read: '+status,async()=>{
