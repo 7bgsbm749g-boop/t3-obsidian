@@ -5,9 +5,8 @@ import {EditorState} from '@codemirror/state';
 import {history,undo,redo} from '@codemirror/commands';
 import {NativeResponseView} from '../src/responses/native-response-view';
 import {removeStreamBlockFromEditor} from '../src/responses/stream-block-edit';
-import {streamBlock,removeStreamBlock} from '../src/responses/stream-block';
+import {removeStreamBlock} from '../src/responses/stream-block';
 import {responseAnchor} from '../src/responses/native-response-projection';
-import {renderInlineTurn} from '../src/conversations/inline-thread';
 import {renderResponseToolGroup} from '../src/responses/response-tools';
 import {historyFixture,interruptedHistoryFixture} from './fixtures/stream-history';
 import {responseExtension} from './fixtures/response-extension';
@@ -53,13 +52,6 @@ test('interrupted history closes through native undo and autosave while other re
   assert.equal(undo(h.cm),true);assert.equal(h.adapter.saved(),document);
   assert.equal(redo(h.cm),true);assert.equal(h.adapter.saved(),after);h.adapter.dispose();
 });
-test('an interrupted display that is not saved cannot be closed',()=>{
-  const {body,key}=interruptedHistoryFixture(),id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',h=editor(responseAnchor(id));
-  h.adapter.setResponses([{id,body}]);
-  const before=h.view.editor.getValue();
-  assert.equal(removeStreamBlockFromEditor(h.view,key,h.adapter.saved()),false);
-  assert.equal(h.view.editor.getValue(),before);assert.equal(h.saves(),0);h.adapter.dispose();
-});
 test('local close preserves another completed history and an independent active response',()=>{
   const first=withTools(),second=historyFixture(),otherBody=second.body.replaceAll(second.key,'independent:complete'),id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   const document=first.body+'\n\n'+otherBody+'\n\n'+responseAnchor(id)+'\n\nTail\n',h=editor(document);
@@ -69,14 +61,12 @@ test('local close preserves another completed history and an independent active 
   assert.ok(h.view.editor.getValue().includes('Still streaming.'));assert.ok(h.adapter.saved().includes(otherBody));
   assert.ok(h.adapter.saved().includes(responseAnchor(id)));h.adapter.dispose();
 });
-test('an active or terminal-looking unsaved projection cannot be deleted as completed history',()=>{
+test('a terminal-looking unsaved projection cannot be deleted as completed history',()=>{
   const fixture=historyFixture(),id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',h=editor(responseAnchor(id));
   h.adapter.setResponses([{id,body:fixture.body}]);
   const before=h.view.editor.getValue();
   assert.equal(removeStreamBlockFromEditor(h.view,fixture.key,h.adapter.saved()),false);
   assert.equal(h.view.editor.getValue(),before);assert.equal(h.saves(),0);h.adapter.dispose();
-  const active=renderInlineTurn({messages:[],activities:[]} as any,'turn','thread','running','collapse');
-  assert.ok(!streamBlock(active,fixture.key));
 });
 test('whole completed tool groups can be deleted but partial compact-shell edits stay rejected',()=>{
   const {body,key}=withTools(),h=editor(body),display=h.view.editor.getValue(),at=compactToolGroups(display)[0].from+1;

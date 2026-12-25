@@ -11,24 +11,16 @@ function fixture(){
   return {open,requests,emit,setReadyState:(state:number)=>{ws.readyState=state;},reply:(id:string,value:any)=>emit({_tag:'Exit',requestId:id,exit:{_tag:'Success',value}}),closes:()=>closes};
 }
 
-test('elapsed time does not fail a silent open socket or its pending requests',async({mock})=>{
- mock.timers.enable({apis:['Date','setTimeout','setInterval']});
- const h=fixture(),seen:Array<{readonly closed:boolean}>=[],rpc=await h.open(connection=>seen.push(connection));
- const pending=rpc.call('projects.readFile',{});await flush();mock.timers.tick(150_000);await flush();
- assert.equal(rpc.closed,false);assert.equal(seen[0].closed,false);assert.equal(h.closes(),0);
- h.reply('1','late result');assert.equal(await pending,'late result');rpc.close();
-});
-
-test('unary final replies above the former 4 MB and 8 MB limits remain readable',async()=>{
- const h=fixture(),rpc=await h.open();const accepted=rpc.call('orchestration.getTurnItem',{threadId:'thread',itemId:'item'});h.reply('1',{text:'x'.repeat(4_100_000)});const value=await accepted;assert.ok(value&&typeof value==='object'&&'text' in value&&typeof value.text==='string');assert.equal(value.text.length,4_100_000);
- const large=rpc.call('orchestration.getTurnItem',{threadId:'thread',itemId:'large'});h.reply('2',{text:'x'.repeat(8_000_001)});assert.equal((await large as {text:string}).text.length,8_000_001);assert.equal(rpc.closed,false);rpc.close();
+test('large unary replies remain readable',async()=>{
+ const h=fixture(),rpc=await h.open(),large=rpc.call('orchestration.getTurnItem',{threadId:'thread',itemId:'large'});
+ h.reply('1',{text:'x'.repeat(8_000_001)});assert.equal((await large as {text:string}).text.length,8_000_001);assert.equal(rpc.closed,false);rpc.close();
 });
 
 test('a slow request survives while independent requests finish and a real close fails pending work',async({mock})=>{
  mock.timers.enable({apis:['Date','setTimeout','setInterval']});
- const h=fixture(),rpc=await h.open(),slow=rpc.call('projects.readFile',{});await flush();
+ const h=fixture(),seen:Array<{readonly closed:boolean}>=[],rpc=await h.open(connection=>seen.push(connection)),slow=rpc.call('projects.readFile',{});await flush();
  const fast=rpc.call('projects.writeFile',{});await flush();h.reply('2',{saved:true});assert.deepEqual(await fast,{saved:true});
- mock.timers.tick(150_000);await flush();assert.equal(rpc.closed,false);h.reply('1','late');assert.equal(await slow,'late');
+ mock.timers.tick(150_000);await flush();assert.equal(rpc.closed,false);assert.equal(seen[0].closed,false);h.reply('1','late');assert.equal(await slow,'late');
  const stopped=rpc.call('projects.readFile',{});await flush();const rejected=assert.rejects(stopped,/closed/);rpc.close();await rejected;
  assert.equal(rpc.closed,true);assert.equal(h.closes(),1);
 });

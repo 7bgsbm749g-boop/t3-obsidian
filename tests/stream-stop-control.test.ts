@@ -36,8 +36,7 @@ test('Stop requires one explicitly active response; completion, conflicts and a 
   assert.equal(blocked.stopControl('first:active'),undefined);blocked.dispose();
 });
 
-// A small event/DOM port exercises the production controller. Native editor
-// selection, rendering, keyboard activation and touch layout have a real-app lab.
+// A small event/DOM port exercises the production controller.
 class Element {
   parentElement:Element|null=null;children:Element[]=[];hidden=false;disabled=false;type='';className='';attrs=new Map<string,string>();
   classes=new Set<string>();classList={add:(...names:string[])=>names.forEach(name=>this.classes.add(name)),remove:(...names:string[])=>names.forEach(name=>this.classes.delete(name)),toggle:(name:string,on:boolean)=>{if(on)this.classes.add(name);else this.classes.delete(name);},contains:(name:string)=>this.classes.has(name)};
@@ -196,7 +195,6 @@ test('Stop updates when response eligibility changes without a DOM mutation',asy
     h.fire('click',h.folds[0]);
     assert.equal(h.button().hidden,false);
     h.targets.delete(h.folds[0]);
-    const {responseControlsChanged}=await import('../src/responses/response-controls-event');
     h.root.dispatchEvent(new Event(responseControlsChanged));
     await Promise.resolve();
     assert.equal(h.button(),undefined);
