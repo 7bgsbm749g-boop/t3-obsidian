@@ -304,10 +304,11 @@ test('authenticated unlinked projects and per-thread folders open without changi
 
 test('cold mobile images load through signed URLs with no folder links, while native vault images stay native',async()=>{
   const f=await fixture();try{
+    const physical=f.image('capacitor://localhost/_capacitor_file_/private/vault/Assets/chart.png');await f.render(physical);assert.equal(f.catalogs,0,'Normal vault images must not discover projects');
     const image=f.image('capacitor://localhost/_capacitor_file_/private/vault/machine/thread-folder/chart.png');await f.render(image);
     assert.equal(image.attrs.src,'https://signed.example/api/assets/chart');assert.equal(f.resources,1);
     await f.render(image);assert.equal(f.resources,1,'Own signed src changes cannot cause a fetch loop');
-    const physical=f.image('capacitor://localhost/_capacitor_file_/private/vault/Assets/chart.png');await f.render(physical);
+    await f.render(physical);
     assert.equal(physical.attrs.src,'capacitor://localhost/_capacitor_file_/private/vault/Assets/chart.png');assert.equal(f.resources,1);
   }finally{f.bridge.dispose();}
 });
@@ -320,15 +321,17 @@ test('Live Preview hydrates an image with no src from its original Markdown targ
   }finally{f.bridge.dispose();}
 });
 
-test('an in-flight mobile image cannot update a recycled node or a disconnected environment',async()=>{
+test('an in-flight mobile image cannot update a recycled node, a disconnected environment or a stopped bridge',async()=>{
   const f=await fixture();try{
     let finish!:(value:any)=>void;f.io.resource=async()=>new Promise(resolve=>{finish=resolve;});
     const image=f.image('capacitor://localhost/_capacitor_file_/machine/scratch/chart.png'),work=f.render(image);
     for(let i=0;i<100&&!finish;i++)await new Promise(resolve=>setTimeout(resolve,1));assert.ok(finish);image.attrs.src='https://ordinary.example/other.png';
     finish({url:'https://signed.example/late',expiresAt:Date.now()+300000});await work;assert.equal(image.attrs.src,'https://ordinary.example/other.png');
-    const before=finish,other=f.image('capacitor://localhost/_capacitor_file_/machine/scratch/other.png'),next=f.render(other);
-    for(let i=0;i<100&&finish===before;i++)await new Promise(resolve=>setTimeout(resolve,1));assert.notEqual(finish,before);f.disconnect();
-    finish({url:'https://signed.example/late',expiresAt:Date.now()+300000});await next;assert.match(other.attrs.src,/capacitor:/);
+    for(const loseAccess of [()=>f.disconnect(),()=>f.bridge.dispose()]){
+      f.setEnvironments(['env']);const before=finish,other=f.image('capacitor://localhost/_capacitor_file_/machine/scratch/other.png'),next=f.render(other);
+      for(let i=0;i<100&&finish===before;i++)await new Promise(resolve=>setTimeout(resolve,1));assert.notEqual(finish,before);loseAccess();
+      finish({url:'https://signed.example/late',expiresAt:Date.now()+300000});await next;assert.match(other.attrs.src,/capacitor:/);
+    }
   }finally{f.bridge.dispose();}
 });
 
