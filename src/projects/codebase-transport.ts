@@ -3,8 +3,7 @@ import {hasControlCharacters,isRecord,parseJson,records,toError} from '../shared
 import {connectT3Rpc} from '../connection/t3-rpc';
 import {ThreadAccessCache} from '../conversations/thread-access-cache';
 import type {ThreadAccess} from '../conversations/thread-stream';
-import type {CodebaseIO,CodebaseScope,CodebaseEntry} from './codebase-core';
-import {relativeCodebasePath,catalogCodebases} from './codebase-core';
+import {relativeCodebasePath,catalogCodebases,type CodebaseIO,type CodebaseScope,type CodebaseEntry} from './codebase-core';
 import {validFilesystemScope} from './codebase-links';
 
 interface Options {connect?:typeof connectT3Rpc;now?:()=>number}

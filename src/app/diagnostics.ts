@@ -40,7 +40,7 @@ export class EventJournal {
   async load(){
     try{const value=await this.io.load() as DiagnosticState|undefined;
       if(value?.schema===1&&Array.isArray(value.events)&&value.events.every(validEvent)){
-        // Stored events can predate the current retention and redaction rules.
+        // Stored state can predate the current fields, retention and redaction rules.
         this.state={schema:1,events:value.events.slice(-this.policy.maxEvents).filter(event=>this.policy.retain?.(event.event)??true).map(event=>({...event,fields:redact(event.fields) as Record<string,unknown>,deviceId:event.deviceId??String(this.io.context.deviceId)}))};
         for(const event of this.state.events)this.io.retain?.(event);
         this.bytes=this.state.events.reduce((sum,event)=>sum+this.size(event),0);this.trim();this.dirty=true;
@@ -71,7 +71,7 @@ export class EventJournal {
       catch(error){this.dirty=true;this.storageError=JSON.stringify(redact(error));throw error;}
     });this.work=run;return run;
   }
-  snapshot(since?:string):DiagnosticExport {this.trim();return {exportedAt:new Date(this.now()).toISOString(),context:redact(this.io.context),schema:1,events:this.state.events.filter(event=>!since||Date.parse(event.at)>=Date.parse(since)),storageError:this.storageError};}
+  snapshot(since?:string):DiagnosticExport {this.trim();return {exportedAt:new Date(this.now()).toISOString(),context:redact(this.io.context),schema:1,events:this.state.events.filter(event=>!since||Date.parse(event.at)>=Date.parse(since)).map(event=>({...event,fields:redact(event.fields) as Record<string,unknown>})),storageError:this.storageError};}
   async close(){this.closed=true;await this.flush();}
 }
 export function validEvent(event:unknown):event is DiagnosticEvent{return Boolean(isRecord(event)&&typeof event.at==='string'&&Number.isFinite(Date.parse(event.at))&&typeof event.sessionId==='string'&&Number.isInteger(event.sequence)&&typeof event.event==='string'&&typeof event.level==='string'&&['info','warning','error'].includes(event.level)&&event.fields&&typeof event.fields==='object');}

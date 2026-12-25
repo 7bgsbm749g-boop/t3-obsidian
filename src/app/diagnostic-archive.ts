@@ -28,7 +28,7 @@ export class DiagnosticArchive {
   private error(error:unknown){return JSON.stringify(redact(error));}
   record(event:DiagnosticEvent){
     if(this.stopped||!validEvent(event)||event.sequence<1)return;
-    const work=this.append(event);this.writes.add(work);
+    const work=this.append({...event,fields:redact(event.fields) as Record<string,unknown>});this.writes.add(work);
     void work.then(()=>{this.localError='';},error=>{this.localError=this.error(error);}).finally(()=>this.writes.delete(work));
   }
   private async append(event:DiagnosticEvent){
@@ -115,6 +115,6 @@ export class DiagnosticArchive {
     if(this.manifestDirty){await files.write(target.directory+'/log.json',JSON.stringify({...this.status(),fileError:'',updatedAt:new Date(this.now()).toISOString()},null,2)+'\n');this.manifestDirty=false;}
     this.remoteError='';
   }
-  status(){return {format:'jsonl',...this.target,storedEvents:this.counts.events,localError:this.localError,fileError:this.remoteError};}
+  status(){return {format:'jsonl',...this.target,storedEvents:this.counts.events,storedPages:this.counts.pages,localError:this.localError,fileError:this.remoteError,pendingWrites:this.writes.size};}
   async close(){this.stopped=true;await this.settle();await this.uploading?.catch(()=>{});if(this.opening)(await this.opening).close();}
 }

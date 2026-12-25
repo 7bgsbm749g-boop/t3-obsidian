@@ -2,7 +2,8 @@ import {errorText,isRecord,jsonClone} from '../shared/values';
 import type {ThreadStreamItem} from '../connection/thread-events';
 import {applyThreadItem,type InlineThreadState} from './inline-thread';
 import {turnsFor} from './inline-delegation';
-import {STREAM_COMMANDS,validateDisplayCommand,validateResponseReservation,displayCommand,tickDisplay,reserveThreadResponse,reservedResponseBindings,renameDisplays,renameResponseReservations,type ThreadTarget,type ThreadDisplay,type ThreadDisplayCommand,type ThreadResponseReservation,type ThreadResponseReservationCommand,type DisplayHost} from './thread-display';
+import {STREAM_COMMANDS,validateDisplayCommand,validateResponseReservation,displayCommand,tickDisplay,reserveThreadResponse,reservedResponseBindings,renameDisplays,renameResponseReservations,type ThreadDisplay,type ThreadDisplayCommand,type ThreadResponseReservation,type ThreadResponseReservationCommand,type DisplayHost} from './thread-display';
+import {threadTargetKey,type ThreadTarget} from './thread-target';
 
 export type ThreadCommand=ThreadDisplayCommand|ThreadResponseReservationCommand;
 export interface ThreadDisplayResult {id:string;ok:boolean;display?:ThreadDisplay;displays?:ThreadDisplay[];subscriptionId?:string;monitoring?:boolean}
@@ -33,7 +34,6 @@ export class ThreadDisplays {
   private monitors=new Map<string,{stop():void}>();
   constructor(private host:Host){}
   get active(){return this.state.displays.some(display=>display.enabled&&!display.cancelled);}
-  private key(target:ThreadTarget){return JSON.stringify([target.environmentId,target.projectId,target.threadId]);}
   private run<T>(action:()=>Promise<T>):Promise<T>{const work=this.serial.catch(()=>{}).then(async()=>{if(this.stopped)throw Error('Reply following is stopped.');try{return await action();}finally{this.syncMonitors();}});this.serial=work.then(()=>{},()=>{});return work;}
   private save(){return this.host.save(this.state);}
   async initialize(){
@@ -45,8 +45,8 @@ export class ThreadDisplays {
     // Old event notification/subscription fields are deliberately discarded.
     this.state={version:1,displays:jsonClone(displays) as ThreadDisplay[],responseReservations:jsonClone(reservations) as ThreadResponseReservation[],commands:{}};await this.save();this.syncMonitors();
   }
-  async command(input:ThreadCommand):Promise<ThreadDisplayResult>{return this.run(async()=>{
-    const command=validateThreadCommand(input),key=JSON.stringify(command),prior=this.state.commands[command.id];if(prior){if(prior.input!==key)throw Error('This request ID belongs to different input.');return jsonClone(prior.result);}
+  async command(command:ThreadCommand):Promise<ThreadDisplayResult>{return this.run(async()=>{
+    const key=JSON.stringify(command),prior=this.state.commands[command.id];if(prior){if(prior.input!==key)throw Error('This request ID belongs to different input.');return jsonClone(prior.result);}
     const before=jsonClone(this.state);
     try{
       if(command.kind==='stream-thread'&&this.state.displays.some(display=>display.id===command.id))throw Error('This reply-following registration already exists. Inspect it before creating another.');
@@ -57,7 +57,7 @@ export class ThreadDisplays {
     }catch(error){this.state=before;throw error;}
   });}
   private async read(target:ThreadTarget,fresh=false){
-    const key=this.key(target),cached=this.threads.get(key);if(!fresh&&cached&&cached.canonicalUntil>this.host.now()&&cached.state.historyComplete)return cached.state;
+    const key=threadTargetKey(target),cached=this.threads.get(key);if(!fresh&&cached&&cached.canonicalUntil>this.host.now()&&cached.state.historyComplete)return cached.state;
     const state=compactObservedThread(await this.host.displayHost.readThread(target));
     if(state.sequence!==undefined&&cached?.state.sequence!==undefined&&state.sequence<cached.state.sequence)return cached.state;
     const merged={...state,...(state.sequence===undefined&&cached?.state.sequence!==undefined?{sequence:cached.state.sequence}:{}),turns:{...cached?.state.turns,...turnsFor(state)}};
@@ -68,7 +68,7 @@ export class ThreadDisplays {
   rename(before:string,after:string){return this.run(async()=>{renameDisplays(this.state.displays,before,after);renameResponseReservations(this.state.responseReservations,before,after);await this.save();});}
   private syncMonitors(){
     if(this.stopped)return;
-    const targets=new Map(this.state.displays.filter(value=>value.enabled&&!value.cancelled).map(value=>[this.key(value),value]));
+    const targets=new Map(this.state.displays.filter(value=>value.enabled&&!value.cancelled).map(value=>[threadTargetKey(value),value]));
     for(const [key,monitor] of this.monitors)if(!targets.has(key)){monitor.stop();this.monitors.delete(key);this.threads.delete(key);}
     for(const [key,target] of targets)if(!this.monitors.has(key))this.monitors.set(key,this.host.watchThread(target,item=>{
       void this.run(async()=>{const previous:{state:InlineThreadState;canonicalUntil:number;sequence?:number}=this.threads.get(key)??{state:{messages:[],activities:[]},canonicalUntil:0};if(item.kind==='event'&&typeof item.event.sequence==='number'&&item.event.sequence<=(previous.sequence??-1))return;

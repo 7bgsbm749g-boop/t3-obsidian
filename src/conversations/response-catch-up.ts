@@ -1,15 +1,14 @@
 import type {ResponseBindingData} from '../responses/response-binding-data';
-import type {ImportSource} from '../responses/response-command';
 import type {ResponseRequest} from '../responses/response-model';
 import {runImportReceipts} from './run-import-receipt';
 import type {ImportRun} from './run-import';
+import {threadTargetKey,type ThreadTarget} from './thread-target';
 
-export interface CatchUpThread extends ImportSource {
+export interface CatchUpThread extends ThreadTarget {
   title:string;
   messageIds:string[];
   turnIds:string[];
 }
-export const catchUpThreadKey=(source:ImportSource)=>JSON.stringify([source.environmentId,source.projectId,source.threadId]);
 
 export const requestMessageIds=(request:ResponseRequest)=>[request.messageId,...(request.localMessageId?[request.localMessageId]:[]),...request.localSteering?.map(input=>input.messageId)??[]];
 
@@ -17,8 +16,8 @@ export const requestMessageIds=(request:ResponseRequest)=>[request.messageId,...
  * Finished bindings remain in synced settings after their note markers go. */
 export function noteCatchUpThreads(notePath:string,vaultId:string,bindings:ResponseBindingData,document='',liveTurns?:(bindingId:string)=>readonly string[]):CatchUpThread[]{
   const threads=new Map<string,CatchUpThread>();
-  const add=(source:ImportSource,messageIds:string[],turnIds:string[],title?:string)=>{
-    const key=catchUpThreadKey(source);
+  const add=(source:ThreadTarget,messageIds:string[],turnIds:string[],title?:string)=>{
+    const key=threadTargetKey(source);
     let thread=threads.get(key);
     if(!thread){thread={...source,title:title??`T3 thread · ${source.threadId.slice(0,8)}`,messageIds:[],turnIds:[]};threads.set(key,thread);}
     if(title)thread.title=title;

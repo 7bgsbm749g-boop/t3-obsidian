@@ -2,7 +2,7 @@ import {readListWithThread} from '../connection/thread-list';
 import {browserFetch} from '../connection/browser-fetch';
 import {SharedRefresh} from '../shared/shared-refresh';
 import {nativeHost,type NativeSwitcher} from '../shared/native-host';
-import {isRecord,parseJson,toError} from '../shared/values';
+import {errorText,isRecord,parseJson,toError} from '../shared/values';
 import {watchWorkspaceDocuments} from '../ui/workspace-documents';
 import {WikiGesture} from './wiki-gesture';
 import {scheduleTimeout as setTimeout,cancelTimeout as clearTimeout} from '../shared/clock';
@@ -32,7 +32,7 @@ class FileChoice extends FuzzySuggestModal<RegisteredFile>{
   getItems(){return this.items;}
   getItemText(item:RegisteredFile){const machine=item.scope.filesystem&&this.items.some(other=>other.scope.environmentId!==item.scope.environmentId)?` (${item.scope.environmentId})`:'';return `${this.title(item.scope)} / ${item.path}${item.scope.threadId?' (thread workspace)':''}${machine}`;}
   onChooseItem(item:RegisteredFile){if(!this.settled){this.settled=true;this.finish(item);}}
-  onClose(){super.onClose?.();setTimeout(()=>{if(!this.settled){this.settled=true;this.finish(undefined);}},0);}
+  onClose(){super.onClose();setTimeout(()=>{if(!this.settled){this.settled=true;this.finish(undefined);}},0);}
 }
 export class CodebaseBridge {
   private wikiGesture=new WikiGesture();
@@ -118,14 +118,15 @@ export class CodebaseBridge {
         }
         await item.document.save(text);
         for(const {view,basis} of origins)if(view.file?.path===file.path&&this.viewBase(view,item)===basis)this.setViewBase(view,item,text);
-      }catch(error){new Notice(`${error instanceof Error?error.message:String(error)} Use Review unsaved project edit to compare versions.`,10000);throw error;}
+      }catch(error){new Notice(`${errorText(error)} Use Review unsaved project edit to compare versions.`,10000);throw error;}
       item.text=text;this.synchronizePeers(item,text);file.stat.mtime=Date.now();file.stat.size=new TextEncoder().encode(text).length;
     });
     this.patch(vault,'process',original=>async(file:TFile,change:(text:string)=>string,options?:DataWriteOptions)=>{const item=this.files.get(file.path);if(!item)return original(file,change,options);const text=change(await vault.read(file));await vault.modify(file,text);return text;});
     this.patch(vault,'append',original=>async(file:TFile,text:string,options?:DataWriteOptions)=>{const item=this.files.get(file.path);if(!item)return original(file,text,options);await vault.process(file,old=>old+text);});
     this.patch(vault,'readBinary',original=>async(file:TFile)=>{const item=this.files.get(file.path);if(!item)return original(file);await this.prepare(item,true);const response=await browserFetch(item.resource!.url,{credentials:'omit'});if(!response.ok)throw Error('The project file is unavailable.');return response.arrayBuffer();});
     this.patch(vault,'getResourcePath',original=>(file:TFile)=>{const item=this.files.get(file.path);return item?this.resource(item):original(file);});
-    // Native viewers sometimes read the adapter directly.
+    // Native viewers sometimes read the adapter directly. No list, getRoot,
+    // getFiles, getAllLoadedFiles, fileMap, or global vault event is changed.
     this.undo.push(installCodebaseAdapter(vault.adapter,(method,path,args)=>{
       if(this.stopped)throw Error('The T3 project file bridge is stopped. Project bytes cannot be written to the vault.');
       const item=this.files.get(path);
@@ -154,7 +155,7 @@ export class CodebaseBridge {
       const tracked=route.owned||!physicalLink(link.split('#')[0],source)&&(this.absoluteReference(link)||this.files.has(source)||!!this.resolve(link,source)||this.candidates(link,source).length>0);
       const open=async()=>{
         if(route.discover||!route.owned&&this.absoluteReference(link)){const discovered=await this.discoverWorkspaces();route=this.pathRoute(link,source,true);if(!route.owned&&!discovered){new Notice('File locations are unavailable. No vault note was created.');return;}}
-        if(route.owned){const item=route.items.length===1?route.items[0]:route.items.length?await this.choose(route.items,link,source):undefined;if(!item){new Notice('The project file is unavailable or its location is ambiguous.');return;}try{this.choices[JSON.stringify([source,link.split('#')[0]])]=item.file.path;this.pin(item,source);const parsed=projectLink(link)!;return await this.open(item,workspace.getLeaf(newLeaf),{...state,eState:{...state?.eState,...(parsed.line===undefined?{}:linePosition(parsed.line,parsed.column))}},parsed.subpath);}catch(error){new Notice(`The project file is unavailable: ${error instanceof Error?error.message:String(error)}`,10000);return;}}
+        if(route.owned){const item=route.items.length===1?route.items[0]:route.items.length?await this.choose(route.items,link,source):undefined;if(!item){new Notice('The project file is unavailable or its location is ambiguous.');return;}try{this.choices[JSON.stringify([source,link.split('#')[0]])]=item.file.path;this.pin(item,source);const parsed=projectLink(link)!;return await this.open(item,workspace.getLeaf(newLeaf),{...state,eState:{...state?.eState,...(parsed.line===undefined?{}:linePosition(parsed.line,parsed.column))}},parsed.subpath);}catch(error){new Notice(`The project file is unavailable: ${errorText(error)}`,10000);return;}}
         if(physicalLink(link.split('#')[0],source))return original(link,source,newLeaf,state);
         if(this.absoluteReference(link)&&(this.environmentIds().length||this.sourceOrigins.has(source))){new Notice('This file is unavailable on its connected machine.');return;}
         const sourceItem=this.files.get(source);if(sourceItem&&link.split('#')[0].includes('/')&&!this.resolve(link,source)){const path=relativeTarget(sourceItem.path,link);if(path===undefined)throw Error('The link leaves the project workspace.');this.register(sourceItem.scope,path);}
@@ -410,8 +411,8 @@ export class CodebaseBridge {
     }
     for(const image of Array.from(el.querySelectorAll('img'))){
       if(this.stopped||!current())return;
-      const rendered=image.getAttribute('src')??'',native=nativeMediaSource(rendered,this.app.vault.adapter.getResourcePath?.(''));
-      const parent=image.closest?.('.internal-embed[src], .internal-embed[data-src]'),parentLink=parent?.getAttribute('src')??parent?.getAttribute('data-src');
+      const rendered=image.getAttribute('src')??'',native=nativeMediaSource(rendered,this.app.vault.adapter.getResourcePath(''));
+      const parent=image.closest('.internal-embed[src], .internal-embed[data-src]'),parentLink=parent?.getAttribute('src')??parent?.getAttribute('data-src');
       if(!native&&!parentLink)continue; // Signed resources and ordinary web images need no work.
       const originalLink=parentLink?undefined:original?.(image),link=parentLink??originalLink??native?.link;if(!link)continue;
       if(native?.vaultRelative&&this.physicalFileLookup?.(native.vaultRelative)){
@@ -558,7 +559,7 @@ export class CodebaseBridge {
           const pending=this.local<PendingProjectChange[]>('project-changes')??[];pending.push({id:crypto.randomUUID(),scope,change});this.local('project-changes',pending);applied=true;
         }
         await this.reconcileProjectChanges();modal.close();this.renderViews();this.app.workspace.iterateAllLeaves?.(leaf=>this.nativeChrome(leaf.view));
-      }catch(failure){error.setText(failure instanceof Error?failure.message:String(failure));if(applied)button.setButtonText('Retry folder link update');button.setDisabled(false);}});
+      }catch(failure){error.setText(errorText(failure));if(applied)button.setButtonText('Retry folder link update');button.setDisabled(false);}});
     });modal.open();return modal;
   }
   private async reconcileProjectChanges(){

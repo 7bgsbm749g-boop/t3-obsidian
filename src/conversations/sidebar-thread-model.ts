@@ -6,8 +6,7 @@ import {readComposerModels,searchWorkspaceFiles,type ComposerSettings} from './c
 import type {OutgoingAttachment,OutgoingContext} from '../connection/send-contracts';
 import {isRecord,optionalString,records} from '../shared/values';
 import {readInlineSnapshot,type ThreadAccess} from './thread-stream';
-import {existingThreadTurn,threadIsActive} from './thread-target';
-import type {ThreadTarget} from './thread-display';
+import {existingThreadTurn,threadIsActive,type ThreadTarget} from './thread-target';
 import type {InlineSubagent,InlineThreadState} from './inline-thread';
 
 export interface SidebarProject {key:string;label:string;projectId:string;environmentId:string;workspaceRoot?:string}

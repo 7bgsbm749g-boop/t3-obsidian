@@ -1,7 +1,7 @@
 import {readListWithThread,FULL_THREAD_LIST,RECENT_THREAD_LIST,supportsRecentThreads} from './thread-list';
 import {browserFetch} from './browser-fetch';
 import type {CreateThreadCommand,TurnStartCommand} from './send-contracts';
-import {isRecord,parseJson} from '../shared/values';
+import {isRecord,isUuid,parseJson} from '../shared/values';
 import {readWireProjects,readThreadList,readMetadataSnapshot} from './wire-readers';
 import {StreamingJson,omitImportField} from './streaming-json';
 import {Buffer} from 'buffer/';
@@ -157,7 +157,7 @@ export async function readDirect(c:Connection,args:string[],s?:PairedSession,fet
  }catch(error){if(error instanceof T3HttpError&&(error.status===401||error.status===403))access.invalidate();throw error;}
 }
 export function commandId(id:string,name:string){
- if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))throw Error('Invalid request ID.');
+ if(!isUuid(id))throw Error('Invalid request ID.');
  const b=Buffer.from(sha1(Buffer.concat([Buffer.from(id.replace(/-/g,''),'hex'),Buffer.from(name)]))).slice(0,16);b[6]=(b[6]&15)|80;b[8]=(b[8]&63)|128;const h=b.toString('hex');return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
 }
 export function prepareNewThreadSend(project:Project,api:ThreadAccess['api'],origin:string,parallelHead=false){

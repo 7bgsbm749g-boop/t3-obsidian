@@ -1,9 +1,9 @@
-import {errorText,hasControlCharacters,isRecord} from '../shared/values';
+import {errorText,hasControlCharacters,isRecord,isUuid} from '../shared/values';
 import {validateDestinationSection} from '../notes/destination-section';
 import {commandId} from '../connection/direct';
 import {safeNotePath,type ResponseRequest} from '../responses/response-model';
 import {turnForMessage,type InlineMessage,type InlineThreadState} from './inline-thread';
-export interface ThreadTarget {threadId:string;projectId:string;environmentId:string}
+import type {ThreadTarget} from './thread-target';
 import {isRunInput} from './run-input';
 import {isT3MessageId} from '../connection/t3-message-id';
 
@@ -12,9 +12,8 @@ export interface ThreadResponseReservationCommand {version:1;id:string;kind:'res
 export function validateResponseReservation(input:unknown):ThreadResponseReservationCommand {
   if(!isRecord(input))throw Error('Invalid command object.');
   const value=input as unknown as ThreadResponseReservationCommand;
-  const uuid=(id:unknown)=>typeof id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
-  if(value.version!==1||!uuid(value.id)||value.kind!=='reserve-thread-response'||!value.source||![value.source.threadId,value.source.projectId,value.source.environmentId].every(id=>typeof id==='string'&&id.length>0&&id.length<=200&&!hasControlCharacters(id))||!isT3MessageId(value.messageId))throw Error('Invalid response stream reservation.');
-  if(!Array.isArray(value.responses)||!value.responses.length||value.responses.length>32||value.responses.some(response=>!response||!safeNotePath(response.path)||!uuid(response.bindingId))||new Set(value.responses.map(response=>response.path)).size!==value.responses.length)throw Error('Reserve 1–32 unique response destinations and binding IDs.');
+  if(value.version!==1||!isUuid(value.id)||value.kind!=='reserve-thread-response'||!value.source||![value.source.threadId,value.source.projectId,value.source.environmentId].every(id=>typeof id==='string'&&id.length>0&&id.length<=200&&!hasControlCharacters(id))||!isT3MessageId(value.messageId))throw Error('Invalid response stream reservation.');
+  if(!Array.isArray(value.responses)||!value.responses.length||value.responses.length>32||value.responses.some(response=>!response||!safeNotePath(response.path)||!isUuid(response.bindingId))||new Set(value.responses.map(response=>response.path)).size!==value.responses.length)throw Error('Reserve 1–32 unique response destinations and binding IDs.');
   return value;
 }
 export function reserveThreadResponse(reservations:ThreadResponseReservation[],command:ThreadResponseReservationCommand){
@@ -50,7 +49,7 @@ export interface DisplayHost {
 export function validateDisplayCommand(input:unknown):ThreadDisplayCommand {
   if(!isRecord(input))throw Error('Invalid command object.');
   const value=input as unknown as ThreadDisplayCommand;
-  if(!STREAM_COMMANDS.includes(value.kind)||value.version!==1||!/^[0-9a-f-]{36}$/i.test(value.id??''))throw Error('Invalid thread streaming command.');
+  if(!STREAM_COMMANDS.includes(value.kind)||value.version!==1||!/^[0-9a-f-]{36}$/i.test(value.id))throw Error('Invalid thread streaming command.');
   validateDestinationSection(value.destinationSection);
   if(value.kind==='stream-thread'){
     if(value.scope!=='thread'||!value.source||![value.source.threadId,value.source.projectId,value.source.environmentId].every(v=>typeof v==='string'&&v.length>0&&v.length<=200))throw Error('Thread streaming requires an explicit thread scope and source thread, project, and environment.');

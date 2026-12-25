@@ -1,4 +1,4 @@
-import {isRecord} from '../shared/values';
+import {errorText,isRecord} from '../shared/values';
 import {cancelTimeout as clearTimeout,scheduleTimeout as setTimeout} from '../shared/clock';
 import type {DirectInlineUpdate} from '../responses/direct-inline-preview';
 import {nativeResponses} from '../responses/native-response-manager';
@@ -6,8 +6,7 @@ import {responseAnchor} from '../responses/native-response-projection';
 import type {ExplorerResponse} from '../responses/explorer-responses';
 import type {ResolvedJobOptions} from './job-options';
 import type {IntermediateMode,FinalAnswerFormat} from '../responses/response-presentation';
-import type {App,Editor,MarkdownFileInfo,MarkdownView} from 'obsidian';
-import {Notice} from 'obsidian';
+import {Notice,type App,type Editor,type MarkdownFileInfo,type MarkdownView} from 'obsidian';
 import type {Connection,Request} from '../app/bridge';
 import {commandId} from '../connection/direct';
 import {contentHash} from '../responses/completion';
@@ -38,6 +37,8 @@ export class InlineChatManager {
     const saved:unknown=this.app.loadLocalStorage(key);
     if(Array.isArray(saved))this.jobs=saved.filter(validJob).filter(job=>!job.hosted||job.localOnly===true||job.phase==='cancelled').map(job=>{
       if(job.hosted&&!job.localOnly)job.remoteStopPending=false;
+      // 2.12.6 mistook the client command ID for T3's provider-assigned turn ID.
+      if(job.turnId===commandId(job.requestId,'turn'))delete job.turnId;
       job.messageId??=commandId(job.requestId,'message');
       return job;
     });
@@ -153,7 +154,7 @@ export class InlineChatManager {
     const ids=[...new Set([...this.activeFor(path).map(job=>job.id),...activeInlineIds(document),...failedInlineIds(document),...hosted])].filter(id=>!this.hosted.status({id})?.runTerminal);
     const results=await Promise.allSettled(ids.map(id=>this.stopAt(id,editor,info)));
     const failures=results.filter((result):result is PromiseRejectedResult=>result.status==='rejected');
-    if(failures.length)throw Error(`Could not finish ${failures.length} of ${ids.length} T3 responses: ${failures.map(result=>result.reason instanceof Error?result.reason.message:String(result.reason)).join('; ')}`);
+    if(failures.length)throw Error(`Could not finish ${failures.length} of ${ids.length} T3 responses: ${failures.map(result=>errorText(result.reason)).join('; ')}`);
     return ids.length;
   }
   private async finishStopped(job:InlineJob){
@@ -188,7 +189,7 @@ export class InlineChatManager {
         if(job.remoteStopFailures===1)new Notice('The response is frozen in this note. Host Stop confirmation is pending; it will retry automatically.',10000);
       }
     })();
-    // One stop at a time: a UI wait deadline must not start a second one.
+    // One remote stop at a time: the retry timer or a repeated Stop must not start a second one.
     runtime.stopWork=work;void work.finally(()=>{runtime.stopWork=undefined;if(!this.stopped&&job.remoteStopPending)this.requestRemoteStop(job);});
   }
   async stop(job:InlineJob){

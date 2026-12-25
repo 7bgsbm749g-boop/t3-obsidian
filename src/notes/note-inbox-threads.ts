@@ -1,7 +1,7 @@
 import type {ResponseRequest} from '../responses/response-model';
 import type {ExplorerResponse} from '../responses/explorer-responses';
 import {readInlineSnapshot,type ThreadAccess} from '../conversations/thread-stream';
-import type {ThreadTarget} from '../conversations/thread-display';
+import type {ThreadTarget} from '../conversations/thread-target';
 import type {InboxNote} from './note-inbox';
 
 /** Historical bindings retain the original machine and thread, even after Stop. */

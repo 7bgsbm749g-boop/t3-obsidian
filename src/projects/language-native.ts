@@ -1,4 +1,4 @@
-import {isRecord} from '../shared/values';
+import {errorText,isRecord} from '../shared/values';
 import {MarkdownView,TextFileView,Keymap,Notice,type App,type MarkdownPreviewView,type ViewState,type ViewStateResult,type Menu,type TFile,type WorkspaceLeaf} from 'obsidian';
 import {EditorState,Compartment,Prec,type Extension,type Transaction} from '@codemirror/state';
 import {EditorView,keymap,lineNumbers} from '@codemirror/view';
@@ -25,6 +25,7 @@ const clipboardHooks=EditorView as typeof EditorView&{clipboardCopyHook?:unknown
 function nativeEdit(view:MarkdownView):NativeEditMode{
   const value:unknown=Reflect.get(view,'editMode');if(!isRecord(value))throw Error('Native editor mode is unavailable.');return value as unknown as NativeEditMode;
 }
+/** Only loaded by a named code factory. No global Markdown method is changed. */
 class NativeCodeView extends MarkdownView {
   declare scroll:number|null|undefined;
   private compartment=new Compartment();
@@ -101,7 +102,7 @@ class NativeCodeView extends MarkdownView {
     const grammar=codeLanguage(file.extension)?.grammar;
     if(!grammar)return;
     try{const support=await this.registry.grammars.get(grammar);if(!current())return;this.support=support;this.configure();}
-    catch(error){if(current())new Notice(`Syntax highlighting is unavailable. The native editor remains plain text: ${error instanceof Error?error.message:String(error)}`,10000);}
+    catch(error){if(current())new Notice(`Syntax highlighting is unavailable. The native editor remains plain text: ${errorText(error)}`,10000);}
   }
   async onUnloadFile(file:TFile){this.generation++;await super.onUnloadFile(file);}
   async setState(state:unknown,result:ViewStateResult){return super.setState({...isRecord(state)?state:{},source:true},result);}

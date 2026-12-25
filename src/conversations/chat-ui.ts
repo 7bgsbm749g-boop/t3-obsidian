@@ -62,8 +62,8 @@ export interface ChatHost {
 class ChatProjectModal extends FuzzySuggestModal<{key:string;label:string}> {
   constructor(app:App,private choices:()=>{key:string;label:string}[],private choose:(key:string)=>void|Promise<void>,private watch?:(listener:()=>void)=>()=>void){super(app);this.setPlaceholder('Choose a T3 Code project');this.emptyStateText='Discovering projects… Connect T3 if no projects appear.';}
   private unwatch?:()=>void;
-  onOpen(){void super.onOpen?.();this.unwatch=this.watch?.(()=>this.inputEl?.dispatchEvent(new Event('input')));}
-  onClose(){this.unwatch?.();super.onClose?.();}
+  onOpen(){void super.onOpen();this.unwatch=this.watch?.(()=>this.inputEl.dispatchEvent(new Event('input')));}
+  onClose(){this.unwatch?.();super.onClose();}
   getItems(){return this.choices();}
   getItemText(item:{key:string;label:string}){return item.label;}
   onChooseItem(item:{key:string;label:string}){void this.choose(item.key);}
@@ -139,7 +139,7 @@ export class SendComposer extends NoteTabPanel {
   constructor(app:App,private host:ChatHost,private prompt=''){
     super(app,host.getNotePath());
     this.projectKey=host.getDefaultProjectKey?.();
-    if(host.steering||host.getThreadChoiceRestriction?.()||(host.composerActivity&&host.getDefaultThread(this.projectKey)))this.target='default';
+    if(host.steering||host.getThreadChoiceRestriction?.()||host.getDefaultThread(this.projectKey))this.target='default';
   }
   private cancelCheck(){this.check?.controller.abort(cancelledRequest('Conversation check cancelled.'));this.check=undefined;}
   private checkDestination(){
@@ -189,16 +189,16 @@ export class SendComposer extends NoteTabPanel {
     this.suggestions=new ComposerSuggestions(this.field,composer,{action:name=>{if(name==='model')void this.chooseModel(model);else{this.overrides.interactionMode=name==='plan'?'plan':'default';this.refreshAvailability?.();new Notice(name==='plan'?'Plan mode enabled':'Normal mode enabled');}},model:async()=>{await this.modelReady;return this.selectedModel();},files:query=>this.host.searchFiles?.(query,this.projectKey,this.target==='new'?undefined:this.destination)??Promise.resolve([]),changed:()=>{this.overrides.context=this.suggestions?.context();this.capture();this.refreshAvailability?.();}},this.overrides.context);
     this.field.addEventListener('input',()=>{this.capture();this.refreshAvailability?.();});
     this.field.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();void this.choose();}});
-    const activity=this.host.composerActivity?composer.createDiv({cls:'t3-composer-activity'}):undefined;
-    const runStatus=activity?.createDiv({cls:'t3-composer-status',attr:{role:'status'}});
+    const activity=composer.createDiv({cls:'t3-composer-activity'});
+    const runStatus=activity.createDiv({cls:'t3-composer-status',attr:{role:'status'}});
     this.disposeRequests?.();this.disposeRequests=undefined;
-    const requests=activity?.createDiv();let requestKey='';
-    const events=activity?.createDiv({cls:'t3-composer-events'});
+    const requests=activity.createDiv();let requestKey='';
+    const events=activity.createDiv({cls:'t3-composer-events'});
     const controls=composer.createDiv({cls:'t3-send-controls'});
     const options=controls.createDiv({cls:'t3-send-options'});
     const resolved=()=>resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},this.overrides);
-    const streaming=this.button(options,'Stream replies into the editor','text-cursor-input',()=>{this.overrides.inline={...this.overrides.inline,enabled:!resolved().inline.enabled};this.refreshAvailability?.();},'t3-send-streaming');streaming.setAttribute('role','switch');const streamingLabel=streaming.createSpan();
-    const streamingName=options.createSpan({text:this.host.composerActivity?'Composer mode':'Stream replies into the editor',attr:{id:`t3-send-streaming-${crypto.randomUUID()}`,hidden:''}});streaming.setAttribute('aria-labelledby',streamingName.id);streaming.removeAttribute('aria-label');streaming.removeAttribute('title');
+    const streaming=this.button(options,'Composer mode','text-cursor-input',()=>{this.overrides.inline={...this.overrides.inline,enabled:!resolved().inline.enabled};this.refreshAvailability?.();},'t3-send-streaming');streaming.setAttribute('role','switch');const streamingLabel=streaming.createSpan();
+    const streamingName=options.createSpan({text:'Composer mode',attr:{id:`t3-send-streaming-${crypto.randomUUID()}`,hidden:''}});streaming.setAttribute('aria-labelledby',streamingName.id);streaming.removeAttribute('aria-label');streaming.removeAttribute('title');
     const format=this.button(options,'Final answer format','quote',()=>{this.overrides.inline={...this.overrides.inline,finalAnswerFormat:resolved().inline.finalAnswerFormat==='formatted'?'raw-markdown':'formatted'};this.refreshAvailability?.();},'t3-send-format');format.createSpan();
     // Obsidian turns aria-label into a hover tooltip. A referenced name keeps
     // this control accessible without covering its expanding visible label.
@@ -213,7 +213,7 @@ export class SendComposer extends NoteTabPanel {
       menu.addItem(item=>item.setTitle('Existing thread…').setIcon('messages-square').onClick(()=>{void this.pickExisting();}));const rect=thread.getBoundingClientRect();menu.showAtPosition({x:rect.left,y:rect.bottom});
     },'t3-send-thread');
     thread.empty();const threadIcon=thread.createSpan({cls:'t3-send-thread-icon'});setIcon(threadIcon,'message-circle');const threadLabel=thread.createSpan();setIcon(thread.createSpan(),'chevron-down');
-    const send=this.button(actions,'Send context','arrow-up',()=>{void this.choose();},'t3-send-submit');
+    const send=this.button(actions,'Send message','arrow-up',()=>{void this.choose();},'t3-send-submit');
     const detail=this.contentEl.createDiv({cls:'t3-send-detail',attr:{role:'status','aria-live':'polite'}});
     const busyDetail=this.contentEl.createDiv({cls:'t3-send-detail',text:'Another send is in progress. This composer will become available when it finishes.',attr:{role:'status'}});
     const restriction=this.host.getThreadChoiceRestriction?.();
@@ -230,23 +230,23 @@ export class SendComposer extends NoteTabPanel {
     this.refreshAvailability=()=>{
       const disabled=Boolean(this.host.busy||this.choosing),inline=resolved().inline,continuing=Boolean(this.target==='default'&&this.destination?.responseId);
       const run=this.host.composerActivity?.();
-      if(activity&&runStatus&&events){activity.hidden=!run;runStatus.setText(run?.status??'');const log=run?.lines.join('\n')??'';if(events.textContent!==log){events.setText(log);events.scrollTop=events.scrollHeight;}}
-      if(requests&&requestKey!==(run?.requestKey??'')){this.disposeRequests?.();requests.empty();this.disposeRequests=this.host.renderInlineRequests?.(requests);requestKey=run?.requestKey??'';}
+      activity.hidden=!run;runStatus.setText(run?.status??'');const log=run?.lines.join('\n')??'';if(events.textContent!==log){events.setText(log);events.scrollTop=events.scrollHeight;}
+      if(requestKey!==(run?.requestKey??'')){this.disposeRequests?.();requests.empty();this.disposeRequests=this.host.renderInlineRequests?.(requests);requestKey=run?.requestKey??'';}
       const selection=this.overrides.modelSelection??this.defaultSelection;
       modelLabel.setText(selection?composerModelLabel(selection,this.models):this.modelError?'Model unavailable':'Loading model…');
       setComposerProviderIcon(providerIcon,this.selectedModel()?.driver);
       model.title=this.modelError??[modelLabel.textContent,this.overrides.interactionMode==='plan'?'Plan mode':undefined].filter(Boolean).join(' · ');model.setAttribute('aria-description',model.title);
       if(disabled)this.modelPicker?.close(false);
       project.disabled=thread.disabled=disabled||Boolean(run?.running)||Boolean(this.host.getThreadChoiceRestriction?.());model.disabled=disabled||Boolean(run?.running)||!this.host.getModels;
-      streaming.disabled=disabled||continuing||Boolean(run?.running);streaming.setAttribute('aria-checked',String(inline.enabled));streamingLabel.setText(this.host.composerActivity?(run?.running||!inline.enabled?'Inline agent':'Editor stream'):`Stream replies into note: ${inline.enabled?'On':'Off'}`);streaming.setAttribute('aria-description',continuing?'This running response keeps its streaming choices':streamingLabel.textContent??'');
+      streaming.disabled=disabled||continuing||Boolean(run?.running);streaming.setAttribute('aria-checked',String(inline.enabled));streamingLabel.setText(run?.running||!inline.enabled?'Inline agent':'Editor stream');streaming.setAttribute('aria-description',continuing?'This running response keeps its streaming choices':streamingLabel.textContent??'');
       format.disabled=disabled||continuing||!inline.enabled;const formatLabel=inline.finalAnswerFormat==='formatted'?'Quoted Markdown':'Raw Markdown';
       if(format.dataset.format!==inline.finalAnswerFormat){format.dataset.format=inline.finalAnswerFormat;format.empty();setIcon(format,inline.finalAnswerFormat==='formatted'?'quote':'code');format.createSpan();}
       format.querySelector('span')!.setText(formatLabel);formatName.setText(`Final answer format: ${formatLabel}`);
       threadLabel.setText(this.target==='new'?'New thread':this.destination?.label??'Previous thread');
       const status=this.destination?.status;thread.dataset.state=this.target==='new'?'new':this.destination?.unavailable?'unavailable':status?.toLowerCase()??'idle';setIcon(threadIcon,status&&['Active','Running'].includes(status)?'loader-circle':'message-circle');
       thread.title=this.target==='new'?'Send to a new thread':this.destination?.unavailable?this.destination.detail??'Thread unavailable':[threadLabel.textContent,status].filter(Boolean).join(' · ');thread.setAttribute('aria-description',status??'');
-      send.disabled=disabled||Boolean(this.host.composerActivity&&!this.prompt.trim())||!run?.running&&this.target!=='new'&&Boolean(this.destination?.unavailable);
-      const label=run?.running?'Steer run':this.host.composerActivity?'Send message':this.prompt.trim()?'Send ask':'Send context';send.setAttribute('aria-label',label);send.title=label;
+      send.disabled=disabled||!this.prompt.trim()||!run?.running&&this.target!=='new'&&Boolean(this.destination?.unavailable);
+      const label=run?.running?'Steer run':'Send message';send.setAttribute('aria-label',label);send.title=label;
       this.field!.readOnly=disabled;busyDetail.hidden=!this.host.busy;
       detail.setText(restriction??(this.destination?.unavailable?this.destination.detail??'Thread unavailable':''));detail.hidden=!detail.textContent;
     };
@@ -302,7 +302,7 @@ export class SendComposer extends NoteTabPanel {
   private clearMessage(){this.prompt='';if(this.field)this.field.value='';this.host.draftChanged?.('');}
   private async choose(){
     if(this.choosing||this.host.busy||!this.opened)return;
-    this.capture();if(this.host.composerActivity&&!this.prompt.trim())return;
+    this.capture();if(!this.prompt.trim())return;
     const steer=this.host.composerActivity?.()?.running;
     const target=this.target,revision=this.revision;this.choosing=true;this.refreshAvailability?.();
     const resolve=()=>this.resolvedOptions();
@@ -318,9 +318,7 @@ export class SendComposer extends NoteTabPanel {
       const destination=target==='default'?await this.ready:this.destination;
       if(!this.opened||revision!==this.revision)return;
       if(target!=='new'&&(!destination||destination.unavailable))throw Error(destination?.detail??'Choose an available thread.');
-      if(!this.prompt.trim()&&target!=='new'&&this.host.hasNewContent&&!await this.host.hasNewContent(destination!,this.prompt)){new Notice('Nothing new to send.');return;}
-      if(!this.opened||revision!==this.revision)return;
-      const keepOpen=Boolean(this.host.composerActivity&&!resolve().inline.enabled);
+      const keepOpen=!resolve().inline.enabled;
       if(!keepOpen)this.close();
       if(target==='new')await this.host.sendToNew(this.prompt,this.projectKey,resolve);
       else await this.host.sendChat(this.prompt,this.projectKey,resolve,{...destination!,preparation:undefined});

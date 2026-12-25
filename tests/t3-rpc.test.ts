@@ -33,11 +33,14 @@ test('a slow request survives while independent requests finish and a real close
  assert.equal(rpc.closed,true);assert.equal(h.closes(),1);
 });
 
-test('MCP provider permission failures remain actionable without closing the connection',async()=>{
- const h=fixture(),rpc=await h.open(),pending=rpc.call('server.updateSettings',{});
- const rejected=assert.rejects(pending,(error:any)=>error.requiredPermission==='providers:manage'&&error.message.includes('MCP setup'));
- h.emit({_tag:'Exit',requestId:'1',exit:{_tag:'Failure',cause:[{_tag:'Fail',error:{_tag:'EnvironmentAuthorizationError',requiredPermission:'providers:manage'}}]}});
- await rejected;assert.equal(rpc.closed,false);rpc.close();
+test('permission failures remain actionable without closing the connection',async()=>{
+ const h=fixture(),rpc=await h.open();
+ for(const [index,[method,permission,message]] of ([['server.updateSettings','providers:manage','MCP setup'],['projects.writeFile','filesystem:write','write access']] as const).entries()){
+  const rejected=assert.rejects(rpc.call(method,{}),(error:any)=>error.requiredPermission===permission&&error.rpcMethod===method&&error.message.includes(message));
+  h.emit({_tag:'Exit',requestId:String(index+1),exit:{_tag:'Failure',cause:[{_tag:'Fail',error:{_tag:'EnvironmentAuthorizationError',requiredPermission:permission}}]}});
+  await rejected;
+ }
+ assert.equal(rpc.closed,false);rpc.close();
 });
 
 test('only the matching disabled-provider launch response proves pre-creation rejection',async()=>{

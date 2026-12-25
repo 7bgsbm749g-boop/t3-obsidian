@@ -1,5 +1,6 @@
 import {contentHash} from '../responses/completion';
 import type {Project} from '../app/bridge';
+import {errorText} from '../shared/values';
 
 export interface ProjectSource {
   /** Includes the exact connection, environment and endpoint (or local config). */
@@ -69,7 +70,7 @@ export class ProjectDiscovery {
         if(changed)await this.save();else if(previous!=='available')this.changed();
       }catch(error){if(!valid(state))continue;
         if(received){state.error='Cannot save the local project cache.';this.changed();continue;}
-        state.failures++;state.nextAttempt=this.now()+Math.min(300_000,15_000*2**Math.min(state.failures-1,5));state.availability='offline';state.error=error instanceof Error?error.message:String(error);if(previous!=='offline')this.changed();
+        state.failures++;state.nextAttempt=this.now()+Math.min(300_000,15_000*2**Math.min(state.failures-1,5));state.availability='offline';state.error=errorText(error);if(previous!=='offline')this.changed();
       }
     }};
     const work=Promise.all(Array.from({length:Math.min(3,queue.length)},worker)).then(()=>{});

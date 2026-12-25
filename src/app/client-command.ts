@@ -13,5 +13,6 @@ export function validateClientCommand(input:unknown):ClientCommand {
   if(value.diagnosticPreferences!==undefined){
     if(value.kind!=='diagnostic-settings'||!isRecord(value.diagnosticPreferences)||Object.entries(value.diagnosticPreferences).some(([key,value])=>!['connection','response','follow','memory'].includes(key)||typeof value!=='boolean'))throw Error('Diagnostic settings require named boolean categories.');
   }
+  if(input.releaseVersion!==undefined||input.runtimeSha256!==undefined)throw Error('Client diagnostics do not accept release metadata.');
   return value;
 }
