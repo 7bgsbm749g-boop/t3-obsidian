@@ -1271,7 +1271,7 @@ export default class SendToT3 extends Plugin {
   openSettings(){
     const settings=(this.app as App & {setting?:{open():void;openTabById(id:string):void}}).setting;
     if(settings){
-      this.settingsTab?.showConnection();settings.open();settings.openTabById(this.manifest.id);
+      settings.open();settings.openTabById(this.manifest.id);
     }
     else new Notice('Open Settings → T3 Code to sign in.');
   }
@@ -3728,23 +3728,20 @@ class FolderLinkModal extends Modal{
   }
 }
 
-// Plain metadata for native indexed settings.
-interface SettingsRow {name:string;desc?:string;aliases?:string[];render:(setting:Setting)=>void}
 export class T3Settings extends PluginSettingTab {
   private agentTools?:AgentToolsSettings;
   private threadVisibilityStatuses=new Set<HTMLElement>();
   constructor(app:App,private plugin:SendToT3){super(app,plugin);}
-  /** Native indexed settings on supported Obsidian clients. */
   getSettingDefinitions():SettingDefinitionItem[]{
-    const block=(name:string,aliases:string[],render:(el:HTMLElement)=>void):SettingDefinition=>({name,aliases,render:setting=>{setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');render(setting.settingEl);}});
     this.plugin.cloudChanged=()=>this.refresh();
     return [
       {type:'page',name:'Connection',items:this.connectionDefinitions()},
       {type:'page',name:'Replies',items:this.replyPageDefinitions()},
-      {type:'page',name:'Projects',items:[block('Linked folders and project files',['Vault connection','Connect vault','Change machine','Unlink','Codebase view','Open project files'],el=>this.projectsUI(el))]},
-      {type:'page',name:'Advanced',items:[block('Troubleshooting',['Diagnostic log files','Connection logging','Follow logging','Response logging','Streaming memory logging'],el=>this.advancedUI(el))]},
+      {type:'page',name:'Projects',items:[this.block('Linked folders and project files',['Vault connection','Connect vault','Change location','Unlink','Codebase view','Open project files'],el=>this.projectsUI(el))]},
+      {type:'page',name:'Advanced',items:[this.block('Troubleshooting',['Diagnostic log files','Connection logging','Follow logging','Response logging','Streaming memory logging'],el=>this.advancedUI(el))]},
     ];
   }
+  private block(name:string,aliases:string[],render:(el:HTMLElement)=>void):SettingDefinition{return {name,aliases,render:setting=>{setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');render(setting.settingEl);}};}
   // Obsidian's update() rebuilds the focused row and then focuses its first
   // control. In Connections that is the route dropdown, which opens its picker
   // on mobile. Redraw a visible Connections section in place instead.
@@ -3770,10 +3767,7 @@ export class T3Settings extends PluginSettingTab {
     if(!this.plugin.agentToolMachines().length)return;
     await this.agentToolsSettings().connect();
   }
-  private agentRow():SettingsRow{return {name:'Agent note editing',aliases:['Agent tools','Vault folders','MCP','Connect MCP','Skill','Set up agent','Safe note editing'],render:setting=>{
-    setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');
-    this.agentToolsSettings().render(setting.settingEl);
-  }};}
+  private agentRow(){return this.block('Agent note editing',['Agent tools','Vault folders','MCP','Connect MCP','Skill','Set up agent','Safe note editing'],el=>this.agentToolsSettings().render(el));}
   hide(){this.agentTools?.dispose();this.threadVisibilityStatuses.clear();this.clearEmailCode();}
   private clearEmailCode(){this.emailCode={login:null,value:''};this.emailCodeInput=undefined;}
   refreshThreadVisibilityStatus(){
@@ -3784,7 +3778,7 @@ export class T3Settings extends PluginSettingTab {
       else if(status.textContent!==text)status.textContent=text;
     }
   }
-  private connectionDefinitions():Array<SettingsRow>{return [{name:'Connections',aliases:['Sign in','T3 account email','Email verification code','Refresh connections','Sign out'],render:setting=>{setting.settingEl.empty();setting.settingEl.removeClass('setting-item');setting.settingEl.addClass('t3-settings-section');this.connectionSection=setting.settingEl;this.connectionUI(setting.settingEl);}},this.agentRow()];}
+  private connectionDefinitions():SettingDefinition[]{return [this.block('Connections',['Sign in','T3 account email','Email verification code','Refresh connections','Sign out'],el=>{this.connectionSection=el;this.connectionUI(el);}),this.agentRow()];}
   private connectionSection:HTMLElement|undefined;
   // A redraw keeps the typed code until a new code request replaces the login.
   private emailCode:{login:unknown;value:string}={login:null,value:''};
@@ -3792,7 +3786,6 @@ export class T3Settings extends PluginSettingTab {
   private routeSelect:HTMLSelectElement|undefined;
   private selectedMachine:CloudMachine|null=null;
   private readonly expanded=new Set<string>();
-  showConnection(){}
   private details(el:HTMLElement,title:string){
     const details=el.createEl('details',{cls:'t3-settings-details'});
     details.open=this.expanded.has(title);
@@ -3810,7 +3803,6 @@ export class T3Settings extends PluginSettingTab {
   private pairingDraft={name:'',address:'',code:''};
   private connectionUI(el:HTMLElement){
     const p=this.plugin,method=p.connectionMethod;this.routeRows.clear();
-    el.addClass('t3-settings-section');
     new Setting(el).setName('Add a connection').setDesc('Choose a route to a running T3 environment. Existing connections stay available.').addDropdown(dropdown=>{this.routeSelect=dropdown.selectEl;return dropdown.addOptions({connect:'T3 Connect (recommended)',local:'This computer only',https:'HTTPS / Tailscale',ssh:'Existing SSH tunnel'}).setValue(method).onChange(async value=>{
       this.selectedMachine=null;this.pairingDraft={name:'',address:value==='local'?'http://127.0.0.1:3773':'',code:''};await p.connectionChoice(value as ConnectionMethod);this.refresh();
     });});
@@ -3837,7 +3829,7 @@ export class T3Settings extends PluginSettingTab {
     }
   }
   cloudUI(el:HTMLElement){
-    const p=this.plugin;p.cloudChanged=()=>this.refresh();
+    const p=this.plugin;
     if(p.nativeAccount||!p.emailLogin)this.clearEmailCode();
     new Setting(el).setName(p.nativeAccount?'T3 account':p.signInExpired?'Refresh authentication':'Sign in to T3').setDesc(p.nativeAccount?'Credentials stay on this device. Directly paired routes do not require this sign-in.':p.signInExpired?REAUTHENTICATE_MESSAGE:'Enable T3 Connect in T3 Code, then sign in here to discover computers.');
     if(p.nativeAccount){
@@ -3867,20 +3859,19 @@ export class T3Settings extends PluginSettingTab {
 
   private advancedUI(el:HTMLElement){
     new Setting(el).setName('Troubleshooting').setHeading();
-    const preferences=diagnosticPreferences(this.plugin.diagnosticLogging);
-    new Setting(el).setName('Connection logging').setDesc('Record connection, reconnect and recovery events on this device only. Off by default.').addToggle(toggle=>toggle.setValue(preferences.connection).onChange(enabled=>this.plugin.setDiagnosticLogging('connection',enabled)));
-    new Setting(el).setName('Follow logging').setDesc('Record when auto-scroll starts, pauses, resumes or turns off on this device only. Off by default.').addToggle(toggle=>toggle.setValue(preferences.follow).onChange(enabled=>this.plugin.setDiagnosticLogging('follow',enabled)));
-    new Setting(el).setName('Response logging').setDesc('Record response recovery, rendering and final-save decisions on this device only. Off by default.').addToggle(toggle=>toggle.setValue(preferences.response).onChange(enabled=>this.plugin.setDiagnosticLogging('response',enabled)));
-    new Setting(el).setName('Streaming memory logging').setDesc('Sample browser JS heap and streaming counters on this device. Off by default; at most one activity sample per 5 seconds plus bounded lifecycle checkpoints. No message text, RSS or cgroup measurement.').addToggle(toggle=>toggle.setValue(preferences.memory).onChange(enabled=>this.plugin.setDiagnosticLogging('memory',enabled)));
-    new Setting(el).setName('Diagnostic log files').setDesc('Save diagnostic history automatically as agent-readable JSONL files on the connected T3 machine. No retention limit or export step.').addButton(button=>button.setButtonText('Show location').onClick(()=>this.plugin.exportDiagnostics()));
+    const preferences=this.plugin.diagnosticLogging;
+    new Setting(el).setName('Connection logging').setDesc('Record connection, reconnect and recovery events on this device. Off by default.').addToggle(toggle=>toggle.setValue(preferences.connection).onChange(enabled=>this.plugin.setDiagnosticLogging('connection',enabled)));
+    new Setting(el).setName('Follow logging').setDesc('Record when auto-scroll starts, pauses, resumes or turns off on this device. Off by default.').addToggle(toggle=>toggle.setValue(preferences.follow).onChange(enabled=>this.plugin.setDiagnosticLogging('follow',enabled)));
+    new Setting(el).setName('Response logging').setDesc('Record response recovery, rendering and final-save decisions on this device. Off by default.').addToggle(toggle=>toggle.setValue(preferences.response).onChange(enabled=>this.plugin.setDiagnosticLogging('response',enabled)));
+    new Setting(el).setName('Streaming memory logging').setDesc('Sample browser JS heap and streaming counters on this device. Off by default. No message text.').addToggle(toggle=>toggle.setValue(preferences.memory).onChange(enabled=>this.plugin.setDiagnosticLogging('memory',enabled)));
+    new Setting(el).setName('Diagnostic log files').setDesc('Save diagnostic history automatically as agent-readable JSONL files on the connected T3 machine. No retention limit.').addButton(button=>button.setButtonText('Show location').onClick(()=>this.plugin.exportDiagnostics()));
   }
 
   private replyPageDefinitions():SettingDefinitionItem[]{const fields=this.replyDefinitions();return [...fields.slice(0,-1),{type:'page',name:'Beta',desc:'Optional thread and note behavior.',items:[fields.at(-1)!,
-      {name:'Smart Send',desc:'Send only new note content to the selected thread. Turn off to send the full note each time.',render:setting=>{setting.addToggle(toggle=>toggle.setValue(this.plugin.settings.smartSendEnabled===true).onChange(async enabled=>{this.plugin.settings.smartSendEnabled=enabled;await this.plugin.save();}));}},
+      {name:'Smart Send',desc:'Send only new note content to the selected thread. Turn off to send the full note each time.',render:setting=>{setting.addToggle(toggle=>toggle.setValue(this.plugin.settings.smartSendEnabled).onChange(async enabled=>{this.plugin.settings.smartSendEnabled=enabled;await this.plugin.save();}));}},
     ]}];}
-  private replyDefinitions():Array<SettingsRow>{
+  private replyDefinitions():SettingDefinition[]{
     return [
-
       {name:'Stream replies into the editor',desc:'Insert replies from note sends into the note. The composer has its own mode. Selection replies appear below the selection; other replies use the captured cursor position or follow its paragraph.',render:setting=>{setting.addToggle(t=>t.setValue(this.plugin.settings.inlineStreaming.enabled).onChange(async enabled=>{this.plugin.settings.inlineStreaming.enabled=enabled;await this.plugin.save();}));}},
       {name:'Final answer format',desc:'Applies to new responses. Both formats support images and files.',render:setting=>{setting.addDropdown(dropdown=>dropdown.addOptions({formatted:'Quoted Markdown','raw-markdown':'Raw Markdown'}).setValue(finalAnswerFormat(this.plugin.settings.inlineStreaming.finalAnswerFormat)).onChange(async value=>{this.plugin.settings.inlineStreaming.finalAnswerFormat=finalAnswerFormat(value);await this.plugin.save();}));}},
       {name:'Thread title generation',desc:'Use note titles by default, or let T3 name every new thread. Existing titles stay the same.',render:setting=>{setting.addDropdown(d=>d.addOption('untitled-only','Only for untitled notes').addOption('always','Always use T3').setValue(this.plugin.settings.threadTitleGeneration).onChange(async value=>{this.plugin.settings.threadTitleGeneration=threadTitleGeneration(value);await this.plugin.save();}));}},
@@ -3890,7 +3881,7 @@ export class T3Settings extends PluginSettingTab {
         setting.addToggle(t=>t.setValue(this.plugin.settings.hideObsidianThreads===true).onChange(async enabled=>{await this.plugin.setThreadHiding(enabled);}));
       }},
       {name:'Settle completed threads',desc:'Off by default. Move threads to Settled after a successful turn and saved reply. Sending again wakes the thread. Checks follow thread events and saved replies while Obsidian is open.',render:setting=>{setting.addToggle(t=>t.setValue(this.plugin.settings.autoSettleThreads).onChange(async enabled=>{this.plugin.settings.autoSettleThreads=enabled;if(!enabled)this.plugin.settings.settlementJobs=[];await this.plugin.save();}));}},
-      {name:'Thread and note mode',desc:'Free is the default and allows many-to-many links. 1:1 keeps one thread per note and one note per thread. The most recent links select existing 1:1 pairs. Saved replies and link history are kept when you switch.',render:setting=>{setting.addDropdown(d=>d.addOptions({free:'Free · Many-to-many','one-to-one':'1:1 · One thread per note'}).setValue(threadNoteMode(this.plugin.settings.threadNoteMode)).onChange(async value=>{this.plugin.settings.threadNoteMode=threadNoteMode(value);await this.plugin.save();}));}},
+      {name:'Thread and note mode',desc:'Free is the default and allows many-to-many links. 1:1 keeps one thread per note and one note per thread. The most recent links select existing 1:1 pairs. Saved replies and link history are kept when you switch.',render:setting=>{setting.addDropdown(d=>d.addOptions({free:'Free · Many-to-many','one-to-one':'1:1 · One thread per note'}).setValue(this.plugin.settings.threadNoteMode).onChange(async value=>{this.plugin.settings.threadNoteMode=threadNoteMode(value);await this.plugin.save();}));}},
     ];
   }
 
@@ -3904,7 +3895,7 @@ export class T3Settings extends PluginSettingTab {
     const links=this.plugin.settings.folderLinks.filter(link=>link.folderPath!=='/');
     if(!links.length)new Setting(el).setName('No linked folders').setDesc('You can send notes without linking a folder. New conversations use No project.');
     for(const link of links){
-      const setting=new Setting(el).setName(link.folderPath==='/'?'Vault root':link.folderPath).setDesc(`${link.self?'Self · ':''}${link.projectTitle} · ${link.workspaceRoot}`);
+      const setting=new Setting(el).setName(link.folderPath).setDesc(`${link.self?'Self · ':''}${link.projectTitle} · ${link.workspaceRoot}`);
 
       setting.addButton(b=>b.setButtonText('Unlink').onClick(async()=>{await this.plugin.unlinkFolder(link.folderPath);this.refresh();}));
     }

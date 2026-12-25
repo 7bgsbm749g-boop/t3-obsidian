@@ -46,7 +46,7 @@ async function harness(mobile=false){
    // Scheduled background scans are recorded but never run, so tests decide when work happens.
    setTimeout:(callback:()=>void)=>timers.push(callback),clearTimeout:()=>{}},{timeout:5000});
   let saves=0,refreshes=0;
-  const plugin:any={mode:'direct',manifest:{id:'t-three-code'},settings:{connection:{executable:'',baseDir:''},paired:[],folderLinks:[],completion:{action:'keep',archiveFolder:'Archive/T3 Code'},inlineStreaming:{enabled:true,finalAnswerFormat:'formatted'},threadTitleGeneration:'untitled-only',autoSettleThreads:true,settlementJobs:[{id:'pending'}]},save:async()=>{saves++;},refreshMachines:async()=>{refreshes++;},vaultConnection:()=>undefined};
+  const plugin:any={manifest:{id:'t-three-code'},settings:{paired:[],folderLinks:[],inlineStreaming:{enabled:true,finalAnswerFormat:'formatted'},threadNoteMode:'free',smartSendEnabled:false,threadTitleGeneration:'untitled-only',autoSettleThreads:true,settlementJobs:[{id:'pending'}]},save:async()=>{saves++;},refreshMachines:async()=>{refreshes++;},vaultConnection:()=>undefined};
   const tab=new module.exports.T3Settings({},plugin);
   plugin.threadVisibilityStatus=()=> '';
   return {tab,plugin,Setting,Plugin:module.exports.default,runTimers:async()=>{for(const callback of timers.splice(0))callback();await new Promise(resolve=>setImmediate(resolve));},modalOpens:()=>modalOpens,updates:()=>updates,saves:()=>saves,refreshes:()=>refreshes};
