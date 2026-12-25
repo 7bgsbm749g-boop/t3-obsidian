@@ -83,6 +83,5 @@ export function worktreeWork(state:InlineThreadState,tracked:string[]){
   }
   const handoffs=[...latest.values()];
   const pending=handoffs.filter(item=>item.status==='pending'||item.status==='scheduled'&&(!item.turnId||!state.turns?.[item.turnId]||state.turns[item.turnId].state==='queued'));
-  return {waiting:pending.length>0,failed:handoffs.some(item=>['failed','interrupted'].includes(item.status)&&state.turns?.[item.sourceTurnId]?.state==='interrupted'),
-    messageIds:pending.flatMap(item=>item.messageId?[item.messageId]:[])};
+  return {waiting:pending.length>0,failed:handoffs.some(item=>['failed','interrupted'].includes(item.status)&&state.turns?.[item.sourceTurnId]?.state==='interrupted')};
 }

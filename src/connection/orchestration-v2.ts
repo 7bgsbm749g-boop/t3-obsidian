@@ -52,7 +52,7 @@ export function restoreCompactSnapshot(snapshot:WireSnapshot):WireSnapshot {
   return {...snapshot,turnItemsOmitLocalVisible:undefined,projection:{...p,turnItems:items}};
 }
 const active=(status:string)=>['preparing','starting','running','waiting'].includes(status);
-const terminal=(status:string)=>['completed','failed','interrupted','cancelled','rolled_back','expired'].includes(status);
+export const terminal=(status:string)=>['completed','failed','interrupted','cancelled','rolled_back','expired'].includes(status);
 const runState=(status:string)=>status==='failed'?'error':['cancelled','rolled_back'].includes(status)?'interrupted':active(status)?'running':status;
 
 /** The response model's historical `turnId` field now contains a T3 app run ID.

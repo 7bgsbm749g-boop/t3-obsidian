@@ -26,9 +26,8 @@ export function completedSelectionDraft(document:string,id:string,steering:Inlin
 }
 
 /** Stored with the response checkpoint, never inferred from editable Markdown. */
-export interface InlineSteering {
-  messageId:string;text:string;before:InlineMessage[];
-  selection?:SelectionAnchor;selections?:SelectionAnchor[];sourceResponseId?:string;selectionApplied?:boolean;confirmed?:boolean;
+export interface InlineSteering extends SteeringInput {
+  before:InlineMessage[];confirmed?:boolean;
   label?:string;createdAt?:string;position?:'live'|'recovered';
   answer?:SubmittedAnswer;
 }
@@ -38,24 +37,25 @@ export function validSteeringInput(input:unknown):input is SteeringInput {
   if(!isRecord(input))return false;
   const value=input as unknown as SteeringInput;
   const validAnchor=(a:unknown):a is SelectionAnchor=>isRecord(a)&&typeof a.start==='number'&&typeof a.end==='number'&&typeof a.text==='string'&&!!a.text&&Number.isSafeInteger(a.start)&&a.start>=0&&Number.isSafeInteger(a.end)&&a.end===a.start+a.text.length&&typeof a.before==='string'&&typeof a.after==='string';
-  return !!value&&isT3MessageId(value.messageId)&&typeof value.text==='string'&&!!value.text.trim()&&value.text.length<=120_000&&
-    (!value.selection||validAnchor(value.selection))&&(!value.selections||Array.isArray(value.selections)&&value.selections.length<=120_000&&value.selections.every(validAnchor)&&value.selections.reduce((size:number,a:SelectionAnchor)=>size+a.text.length,0)<=120_000)&&
+  return isT3MessageId(value.messageId)&&typeof value.text==='string'&&!!value.text.trim()&&value.text.length<=120_000&&
+    (!value.selection||validAnchor(value.selection))&&(!value.selections||Array.isArray(value.selections)&&value.selections.length<=120_000&&value.selections.every(validAnchor)&&value.selections.reduce((size,a)=>size+a.text.length,0)<=120_000)&&
     (!value.sourceResponseId||/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.sourceResponseId));
 }
 
+/** End of the last blank line outside a code fence. */
+export function completeBlocksEnd(text:string):number {
+  let fence:string|undefined,end=0,offset=0;
+  for(const line of text.split('\n')){
+    const match=/^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if(match){if(!fence)fence=match[1];else if(match[1][0]===fence[0]&&match[1].length>=fence.length&&!line.slice(match[0].length).trim())fence=undefined;}
+    if(!fence&&!line.trim()&&offset<text.length)end=offset+line.length+1;
+    offset+=line.length+1;
+  }
+  return end;
+}
 /** Place input after complete paragraphs; never split a live code fence. */
 export function steeringBoundary(messages:InlineMessage[]):InlineMessage[] {
-  return messages.map(message=>{
-    if(!message.streaming)return {...message};
-    let fence:{char:string;size:number}|undefined,last=0,offset=0;
-    for(const line of message.text.split('\n')){
-      const match=/^ {0,3}(`{3,}|~{3,})/.exec(line);
-      if(match){if(!fence)fence={char:match[1][0],size:match[1].length};else if(match[1][0]===fence.char&&match[1].length>=fence.size&&!line.slice(match[0].length).trim())fence=undefined;}
-      if(!fence&&!line.trim()&&offset<message.text.length)last=offset+line.length+1;
-      offset+=line.length+1;
-    }
-    return {...message,text:message.text.slice(0,last)};
-  });
+  return messages.map(message=>message.streaming?{...message,text:message.text.slice(0,completeBlocksEnd(message.text))}:{...message});
 }
 
 /** Merge snapshots without losing earlier explicitly tracked turns. */
@@ -70,7 +70,7 @@ export function mergeProse(saved:InlineMessage[],incoming:InlineMessage[],turns:
   return result.sort((a,b)=>a.createdAt&&b.createdAt?a.createdAt.localeCompare(b.createdAt):0);
 }
 
-export function steeringSegments(messages:InlineMessage[],steering:InlineSteering[]):Array<{role:'assistant'|'user';text:string;messageId?:string;label?:string;position?:'live'|'recovered';answer?:SubmittedAnswer;createdAt?:string}> {
+export function steeringSegments(messages:InlineMessage[],steering:InlineSteering[]):Array<{role:'assistant'|'user';text:string;messageId?:string;label?:string;answer?:SubmittedAnswer;createdAt?:string}> {
   const result:ReturnType<typeof steeringSegments>=[],consumed=new Map<string,string>();
   const append=(items:InlineMessage[])=>{
     for(const message of items){
@@ -80,7 +80,7 @@ export function steeringSegments(messages:InlineMessage[],steering:InlineSteerin
       consumed.set(message.id,message.text);
     }
   };
-  for(const input of steering){append(input.before);result.push({role:'user',text:input.text,messageId:input.messageId,label:input.label,position:input.position,answer:input.answer,createdAt:input.createdAt});}
+  for(const input of steering){append(input.before);result.push({role:'user',text:input.text,messageId:input.messageId,label:input.label,answer:input.answer,createdAt:input.createdAt});}
   append(messages);return result;
 }
 

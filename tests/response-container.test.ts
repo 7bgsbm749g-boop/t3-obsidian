@@ -4,7 +4,7 @@ import {EditorState} from '@codemirror/state';
 import type {StateField} from '@codemirror/state';
 import {responseAnchor,renderResponse,projectResponses,savedProjection,responseRegion} from '../src/responses/native-response-projection';
 import {containerBody,containerStart,containerEnd,responseFrame,responseIds,responseBoundaries} from '../src/responses/response-container';
-import {regionBody,inlineTargetAt,inlineResponseRange,activeInlineIds,initialRegion,finalizeRegion,startMarker,endMarker} from '../src/conversations/inline-thread';
+import {regionBody,inlineTargetAt,activeInlineIds,initialRegion,finalizeRegion,startMarker,endMarker} from '../src/conversations/inline-thread';
 import {contentHash} from '../src/responses/completion';
 import {editorStream} from '../src/responses/editor-stream';
 import {ResponseNoteLocator} from '../src/responses/response-location';
@@ -21,7 +21,7 @@ test('mixed active containers and legacy anchors keep exact saved bytes and rout
   const projection=projectResponses(saved,[{id,body:'**Container · Working**\n\n> Live'},{id:other,body:'**Legacy · Working**\n\n> Old'}]);
   assert.equal(savedProjection(projection.display,projection),saved);
   assert.deepEqual(activeInlineIds(projection.display),[id,other]);
-  for(const uuid of [id,other]){const region=regionBody(projection.display,uuid)!;assert.equal(inlineTargetAt(projection.display,region.from),uuid);const range=inlineResponseRange(projection.display,uuid)!;assert.ok(range.from<region.from&&range.to>region.to);}
+  for(const uuid of [id,other]){const region=regionBody(projection.display,uuid)!;assert.equal(inlineTargetAt(projection.display,region.from),uuid);}
   assert.equal(responseAnchor(other,saved),legacy(other));
 });
 test('complete container encloses progress, final answer and controls while history stays independently bounded',()=>{

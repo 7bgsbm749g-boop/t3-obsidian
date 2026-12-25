@@ -3,15 +3,13 @@ import {isRecord,toError} from '../shared/values';
  * The core command palette has no public extension point. Keep its instance-only
  * integration here; a normal plugin command remains available if it changes.
  */
-export type PaletteChatStatus = 'active' | 'unavailable' | 'incompatible' | 'disposed';
+type PaletteChatStatus = 'active' | 'unavailable' | 'incompatible' | 'disposed';
 
-export interface PaletteChatOptions<Context = unknown> {
+interface PaletteChatOptions<Context = unknown> {
   pluginId?: string;
-  onStatus?: (status: PaletteChatStatus) => void;
   onError?: (error: unknown) => void;
   getDraft?: () => string;
   saveDraft?: (draft: string) => void;
-  getSelection?: () => string;
   /** Capture the source before the core modal takes focus or clears selection. */
   captureSource?: () => {selection:string;context:Context} | undefined;
 }
@@ -60,8 +58,8 @@ export function installPaletteChat<Context = unknown>(
   let disposed = false;
   let attached: { modal: PaletteModal; restore: () => void } | undefined;
   const setStatus = (next: PaletteChatStatus) => {
-    if (status !== next) { status = next; options.onStatus?.(next); }
-    return status;
+    status = next;
+    return next;
   };
 
   function attach(modal: PaletteModal): () => void {
@@ -84,7 +82,7 @@ export function installPaletteChat<Context = unknown>(
         // Current core versions return an array. Leave a changed contract alone.
         if (!Array.isArray(suggestions)) { setStatus('incompatible'); return suggestions; }
         if (typeof args[0] !== 'string') return suggestions as unknown[];
-        const selection=options.captureSource?source?.selection??'':options.getSelection?.()??'';
+        const selection=source?.selection??'';
         const name=query.trim()
           ? `${selection.trim()?'Ask T3 Code':'T3 Code'}: “${query}”`
           : selection.trim()?'Ask T3 Code':'T3 Code';

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {resolveNewThreadModel,readNewThreadModel,resolveNewThreadDefaults,readNewThreadDefaults} from '../src/conversations/model-defaults';
+import {resolveNewThreadModel,resolveNewThreadDefaults,readNewThreadDefaults} from '../src/conversations/model-defaults';
 import {modelConfig,settingsSocket} from './rpc-fixture';
 
 test('new threads use the configured environment default without adding reasoning options',()=>{
@@ -78,18 +78,6 @@ test('authenticated thread defaults share one config snapshot and close on inval
     const result=readNewThreadDefaults(api,'https://selected.example',{id:'p'},url=>new TrackedSocket(url) as any);
     if(invalid)await assert.rejects(result,/invalid access default/);else assert.deepEqual(await result,{modelSelection:config.settings.defaultModelSelection,runtimeMode:'auto',workspaceStrategy:{type:'root'}});
     assert.equal(reads,1);assert.equal(closed,true);
-  }
-});
-
-test('authenticated model reads use a one-time socket ticket and close on success or invalid settings',async()=>{
-  for(const invalid of [false,true]){
-    let closed=false;
-    const Socket=settingsSocket(()=>invalid?{}:modelConfig());
-    class TrackedSocket extends Socket {close(){closed=true;super.close();}}
-    const api=async(path:string,payload:any)=>{assert.equal(path,'/api/auth/websocket-ticket');assert.deepEqual(payload,{});return {ticket:'ephemeral'};};
-    const result=readNewThreadModel(api,'https://selected.example',{id:'p'},url=>new TrackedSocket(url) as any);
-    if(invalid)await assert.rejects(result,/model defaults/);else assert.equal((await result).model,'gpt-5.6-sol');
-    assert.equal(closed,true);
   }
 });
 

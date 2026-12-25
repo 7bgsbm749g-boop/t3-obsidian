@@ -1,4 +1,5 @@
 import type {InlineThreadState,InlineTurn,InlineMessage} from '../conversations/inline-thread';
+import {turnsFor} from '../conversations/inline-delegation';
 
 export interface FailedContinuation {sourceTurnId:string;turnId:string;messageId:string}
 
@@ -6,7 +7,7 @@ export interface FailedContinuation {sourceTurnId:string;turnId:string;messageId
  * Ordinals and primary-message identity establish the chain; latest/session
  * status and nearby timestamps alone never establish response ownership. */
 export function failedContinuations(state:InlineThreadState,owned:string[],prose:InlineMessage[]=[]){
-  const turns={...state.turns,...(state.latestTurn?{[state.latestTurn.turnId]:state.latestTurn}:{})};
+  const turns=turnsFor(state);
   const ordinals=new Map<number,InlineTurn[]>();
   for(const turn of Object.values(turns))if(Number.isSafeInteger(turn.ordinal))ordinals.set(turn.ordinal!,[...ordinals.get(turn.ordinal!)??[],turn]);
   const links={...state.failedContinuations},turnIds=owned.slice();
