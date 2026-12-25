@@ -1,4 +1,3 @@
-import {commandId} from '../connection/direct';
 import type {StreamNoteIO} from '../responses/editor-stream';
 import {applyThreadItem,inlineBindingCheckpoint,turnForMessage} from '../conversations/inline-thread';
 import {responseAnchor} from '../responses/native-response-projection';
@@ -7,18 +6,14 @@ import {lateQuestionAnswer} from './inline-questions';
 import {questionKey,questionSections,type QuestionTarget} from './questions';
 import type {QuestionAnswerFollow} from './question-controller';
 import {localResponseRange} from '../responses/local-response-binding';
-import {safeNotePath,type ResponseRequest,type ResponseStorageTarget} from '../responses/response-model';
+import {safeNotePath,type ResponseRequest} from '../responses/response-model';
 import {readInlineSnapshot,type ThreadAccess} from '../conversations/thread-stream';
-import type {FinalAnswerFormat,IntermediateMode} from '../responses/response-presentation';
 
 export interface QuestionContinuationIO extends StreamNoteIO {
-  vaultId:string;owner:string;
   access(environmentId:string):Promise<ThreadAccess>;
   bindings():readonly ResponseRequest[];
   notePaths():string[];
   readNote(path:string):Promise<string|undefined>;
-  host():Promise<ResponseStorageTarget>;
-  policy():{intermediateMode:IntermediateMode;finalAnswerFormat:FinalAnswerFormat};
   register(request:ResponseRequest):Promise<void>;
   savedBodies?(request:ResponseRequest):Promise<string[]>;
   followed?(request:ResponseRequest,requestId:string):boolean;
@@ -26,7 +21,6 @@ export interface QuestionContinuationIO extends StreamNoteIO {
   blocked?(target:QuestionTarget,detail:string):void;
   allowed():boolean;
 }
-export const questionAnswerBindingId=(target:QuestionTarget,path:string)=>commandId(target.threadId,JSON.stringify(['question-answer',target.environmentId,target.requestId,path]));
 
 /** Attach only the exact canonical async-answer message. No prompt is sent.
  * The saved intent and deterministic binding survive reloads and lost acks. */
@@ -43,6 +37,7 @@ export async function continueQuestionAnswer(target:QuestionTarget,follow:Questi
   if(!reply)return false; // Acceptance can precede projection of the answer/run.
   const late=lateQuestionAnswer(state,request.turnId,reply);
   if(late===false)return true;
+  if(late===undefined||!request.turnId)return false;
   const candidates=[...new Set([...(follow.notePath?[follow.notePath]:[]),...io.notePaths(),...related.map(binding=>binding.notePath)])].filter(safeNotePath);
   const destinations:Array<{path:string;document:string}>=[];
   for(const path of candidates){
@@ -53,7 +48,6 @@ export async function continueQuestionAnswer(target:QuestionTarget,follow:Questi
   // A renamed origin may be found through the surviving generated question.
   if(!destinations.length&&follow.notePath)for(const path of candidates){const document=await io.readNote(path);if(document!==undefined&&questionSections(document).some(section=>questionKey(section.target)===questionKey(target)))destinations.push({path,document});}
   if(!destinations.length)return false;
-  if(late===undefined)return false;
   const projectId=snapshot.thread.projectId;if(typeof projectId!=='string'||!projectId)throw Error('The answered question has no T3 project.');
   for(const {path,document} of destinations){
     if(!io.allowed())return false;
@@ -63,20 +57,19 @@ export async function continueQuestionAnswer(target:QuestionTarget,follow:Questi
     if(known){if(localResponseRange(document,known.id,[known]))await io.register({...known,notePath:path});continue;}
     const sources:ResponseRequest[]=[];
     for(const binding of related.filter(binding=>(binding.notePath===path||binding.notePath===follow.notePath)&&binding.projectId===projectId)){
-      if(!request.turnId)continue;
       const bound=turnForMessage(state,binding.localMessageId??binding.messageId)===request.turnId||state.turns?.[request.turnId]?.messageId===(binding.localMessageId??binding.messageId)||binding.importTurn?.turnId===request.turnId||io.ownsQuestion?.(binding,target.requestId,request.turnId);
       const retained=bound?false:(await io.savedBodies?.(binding)??[]).some(body=>questionSections(body).some(section=>questionKey(section.target)===questionKey(target)));
       if(bound||retained)sources.push(binding);
     }
     if(sources.length!==1)return false;
-    const source=sources[0],next:ResponseRequest={...source,notePath:path,localResume:{bindingCheckpoint:inlineBindingCheckpoint(state),turnIds:[request.turnId!],questionFollows:[{requestId:request.requestId,turnId:request.turnId,responseMode:'message',questions:request.questions,completed:true,answered:true}],prose:state.messages.filter(message=>message.role==='assistant'&&message.turnId===request.turnId)}};
+    const source=sources[0],next:ResponseRequest={...source,notePath:path,localResume:{bindingCheckpoint:inlineBindingCheckpoint(state),turnIds:[request.turnId],questionFollows:[{requestId:request.requestId,turnId:request.turnId,responseMode:'message',questions:request.questions,completed:true,answered:true}],prose:state.messages.filter(message=>message.role==='assistant'&&message.turnId===request.turnId)}};
     if(!localResponseRange(document,source.id,[source])){
       const matches:Array<{from:number;to:number}>=[],code=markdownCodeRanges(document);
       for(const body of new Set(await io.savedBodies?.(source)??[])){
         if(!body.trim())continue;
         const at=document.indexOf(body),end=at+body.length;
         if(at<0||document.indexOf(body,at+1)>=0||at>0&&document[at-1]!=='\n'||end<document.length&&document[end]!=='\n'||code.some(([from,to])=>at>=from&&at<to))continue;
-        if(!matches.some(match=>match.from===at&&match.to===end))matches.push({from:at,to:end});
+        matches.push({from:at,to:end});
       }
       // Never guess at edited, copied or missing saved prose. The durable
       // accepted intent remains available; no second stream is spawned.

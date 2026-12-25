@@ -5,7 +5,7 @@ import {UpdateBanner} from './update-banner';
 import {installedVersion,requestRelease,updatePlugin} from './update-install';
 import {nativeMarkdownView} from '../shared/native-editor';
 import {pendingQuestions} from '../interaction/questions';
-import {pendingApprovals,approvalOptions} from '../interaction/approvals';
+import {pendingApprovals} from '../interaction/approvals';
 import {SidebarThreads,type SidebarHost} from '../conversations/sidebar-thread-view';
 import {InlineAgentEdit} from '../conversations/inline-agent-edit';
 import {SidebarThreadTransport,type SidebarTarget} from '../conversations/sidebar-thread-model';
@@ -157,7 +157,7 @@ import {activeInlineIds,inlineTargetAt,inlineSteeringTarget,selectionOverlapsInl
 import {QuestionController} from '../interaction/question-controller';
 import {closeNoteTabPanel} from '../notes/note-tab-panel';
 import {QuestionModal,questionButton,questionEditorExtension,installQuestionLinks} from '../interaction/question-ui';
-import {questionTargets,parseQuestionToken,clearResolvedQuestion,removeDismissedQuestions,type QuestionTarget} from '../interaction/questions';
+import {questionTargets,parseQuestionToken,questionKey,removeQuestions,type QuestionTarget} from '../interaction/questions';
 import {ApprovalController} from '../interaction/approval-controller';
 import {approvalButton,approvalEditorExtension} from '../interaction/approval-ui';
 import {approvalTargets,parseApprovalUrl,clearApprovalControls,type ApprovalTarget} from '../interaction/approvals';
@@ -701,10 +701,9 @@ export default class SendToT3 extends Plugin {
     const questionStorage=`${this.localKey}-questions-${this.settings.vaultId}`;
     const questionResumeWarnings=new Set<string>();
     this.questions=new QuestionController(environmentId=>this.inlineThreadAccess(environmentId),{load:()=>{const saved:unknown=this.app.loadLocalStorage(questionStorage);return loadQuestionRecords(saved);},save:records=>this.app.saveLocalStorage(questionStorage,records)},randomId,()=>new Date().toISOString(),(target,follow)=>continueQuestionAnswer(target,follow,{
-      ...deviceNoteIO(this.app),vaultId:this.settings.vaultId,owner:this.inlineActor,
+      ...deviceNoteIO(this.app),
       access:environmentId=>this.inlineThreadAccess(environmentId),bindings:()=>responseBindingRequests(this.settings.responseBindings??{}),
       notePaths:()=>[...this.questionPaths,...this.app.workspace.getLeavesOfType('markdown').map(leaf=>(leaf.view as MarkdownView).file?.path).filter((path):path is string=>!!path)],
-      host:()=>this.inlineHostTarget(),policy:()=>resolveJobOptions(this.settings.inlineStreaming).inline,
       savedBodies:async request=>{const data=this.smartData(),bodies:string[]=[];for(const [id,record] of Object.entries(data.responses))if(id.startsWith(request.id+':')&&data.notes[record.noteId]?.path===request.notePath&&data.bodies[record.body])bodies.push(await unpackText(data.bodies[record.body]));return bodies;},
       followed:(request,requestId)=>!!this.deviceInline?.localResponse(request.id)?.record.state?.questionFollows?.some(item=>item.requestId===requestId&&item.replyTurnId),
       ownsQuestion:(request,requestId,turnId)=>!!this.deviceInline?.localResponse(request.id)?.record.state?.questionFollows?.some(item=>item.requestId===requestId&&item.turnId===turnId),
@@ -1011,7 +1010,7 @@ export default class SendToT3 extends Plugin {
       for(const path of paths)try{await io.updateNote(path,current=>{
         const previous=this.dismissedCleanup.get(path),revision=this.questions!.dismissalRevision;
         if(previous?.revision===revision&&previous.hash===contentHash(current))return current;
-        const next=removeDismissedQuestions(current,target=>this.questions!.isDismissed(target));
+        const next=removeQuestions(current,target=>this.questions!.isDismissed(target));
         this.dismissedCleanup.set(path,{hash:contentHash(next),revision});
         if(this.dismissedCleanup.size>32)this.dismissedCleanup.delete(this.dismissedCleanup.keys().next().value!);
         return next;
@@ -1061,8 +1060,8 @@ export default class SendToT3 extends Plugin {
       this.questions.retryDismissals();
       await this.questions.recoverAnswerStreams();
       for(const [path,{questions:targets}] of notes){
-        const resolved=targets.filter(target=>this.questions!.view(target).status==='resolved'&&!this.questions!.isDismissed(target)&&!this.questions!.record(target).answerFollow);
-        if(resolved.length)await io.updateNote(path,current=>resolved.reduce((text,target)=>clearResolvedQuestion(text,target),current),()=>!this.stopped);
+        const resolved=new Set(targets.filter(target=>this.questions!.view(target).status==='resolved'&&!this.questions!.isDismissed(target)&&!this.questions!.record(target).answerFollow).map(questionKey));
+        if(resolved.size)await io.updateNote(path,current=>removeQuestions(current,target=>resolved.has(questionKey(target))),()=>!this.stopped);
       }
       for(const [path,{approvals:targets}] of notes){
         const resolved=targets.filter(target=>this.approvals!.view(target).status==='resolved');
@@ -1503,7 +1502,7 @@ export default class SendToT3 extends Plugin {
         const disposers:Array<()=>void>=[];
         this.questions?.observe(target.environmentId,target.threadId,state.activities,state.sequence);
         for(const request of pendingQuestions(state.activities))if(this.questions){const identity={environmentId:target.environmentId,threadId:target.threadId,requestId:request.requestId},row=element.createDiv({cls:'t3-chat-request'});row.createDiv({text:request.questions.map(question=>question.question).join(' ')});const control=questionButton(this.questions,identity,value=>this.openQuestion(value),element.ownerDocument);row.appendChild(control.button);disposers.push(control.unsubscribe);}
-        for(const request of pendingApprovals(state.activities))if(this.approvals){const identity={environmentId:target.environmentId,threadId:target.threadId,requestId:request.requestId},row=element.createDiv({cls:'t3-chat-request'});row.createDiv({text:request.summary});for(const option of approvalOptions(request.options)){const control=approvalButton(this.approvals,identity,option.decision,element.ownerDocument);row.appendChild(control.button);disposers.push(control.unsubscribe);}}
+        for(const request of pendingApprovals(state.activities))if(this.approvals){const identity={environmentId:target.environmentId,threadId:target.threadId,requestId:request.requestId},row=element.createDiv({cls:'t3-chat-request'});row.createDiv({text:request.summary});for(const option of request.options){const control=approvalButton(this.approvals,identity,option.decision,element.ownerDocument);row.appendChild(control.button);disposers.push(control.unsubscribe);}}
         return ()=>{for(const dispose of disposers)dispose();};
   }
   private composerPanel?:SendComposer;
@@ -2450,7 +2449,7 @@ export default class SendToT3 extends Plugin {
         execute:async(command,target)=>{if(this.stopped||!this.settings.paired.some(connection=>connection.environmentId===target.environmentId))throw Error('This T3 machine was disconnected.');const result=await this.executeAgentCommand(command,target);if(!isRecord(result))throw Error('Invalid command result.');return result;},
       });
       if(this.stopped||!this.settings.paired.some(connection=>connection.environmentId===environmentId)){await host.dispose();rpc.close();return;}
-      this.commandHosts.set(environmentId,{host,rpc,files});await host.tick();this.commandRetries.succeeded(environmentId);
+      this.commandHosts.set(environmentId,{host,rpc,files});await host.tick();this.commandRetries.retry(environmentId);
     }catch(error){this.commandRetries.failed(environmentId);if(this.commandHosts.get(environmentId)?.rpc===rpc)this.commandHosts.delete(environmentId);await host?.dispose();rpc?.close();logFailure('commands.connect',error,{environmentId});}
   }
   private async commandProject(environmentId:string){

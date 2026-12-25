@@ -10,7 +10,7 @@ for(const [duration,expected] of [[0,[0,5000,15_000,35_000,65_000,95_000]],[24_0
 });
 test('success or new connectivity ends the pause',()=>{
  let now=0;const delay=new RetryDelay(4000,29_000,()=>now);
- delay.failed('machine');delay.failed('machine');now=4000;assert.equal(delay.ready('machine'),false);delay.succeeded('machine');assert.equal(delay.ready('machine'),true);
+ delay.failed('machine');delay.failed('machine');now=4000;assert.equal(delay.ready('machine'),false);delay.retry('machine');assert.equal(delay.ready('machine'),true);
  delay.failed('machine');now+=4000;assert.equal(delay.ready('machine'),true,'Success starts again from the first delay');
  delay.failed('machine');delay.failed('other');delay.retry('machine');assert.equal(delay.ready('machine'),true);assert.equal(delay.ready('other'),false,'A change on one machine keeps the pause of the others');
  delay.failed('machine');delay.clear();assert.equal(delay.ready('machine')&&delay.ready('other'),true);
