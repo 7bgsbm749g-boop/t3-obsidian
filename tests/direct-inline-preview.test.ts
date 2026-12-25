@@ -292,7 +292,7 @@ test('final verification waits for slow work and starts no read after suspension
   const access={origin:'https://fixture',api:async()=>{reads++;if(outcome==='failure')throw Error('Synthetic verification failure');if(['slow','suspend'].includes(outcome))return new Promise(resolve=>{finish=resolve;});return finalItem();}};
   (h.preview as any).access=()=>outcome==='late'?new Promise(resolve=>{resolveAccess=resolve;}):Promise.resolve(access);
   h.preview.tick(true);h.item(completeV2(h));await settle();
-  if(outcome==='slow'){h.clock.advance(80_000);await settle();finish(finalItem());await settle();}
+  if(outcome==='slow'){h.clock.advance(80_000);await settle();assert.equal(reads,1);assert.equal(h.updates.at(-1)!.completionVerified,false);finish(finalItem());await settle();assert.equal(h.updates.at(-1)!.completionVerified,true);}
   if(outcome==='suspend'||outcome==='late')h.preview.tick(false);
   if(outcome==='late'){resolveAccess(access);await settle();assert.equal(reads,0,'suspended verification must not start another read');}
   h.preview.dispose();

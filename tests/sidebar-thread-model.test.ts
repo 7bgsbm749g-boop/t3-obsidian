@@ -8,7 +8,7 @@ function fixture(){
  const calls:any[]=[],threads=new Map<string,NormalizedThread>();let id=0;
  threads.set('parent',{id:'parent',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}});
  const access=async(environmentId:string):Promise<ThreadAccess>=>({origin:'http://synthetic',api:async(path,body)=>{
-  calls.push({path,body});if(path==='/api/orchestration/dispatch'){
+  calls.push({environmentId,path,body});if(path==='/api/orchestration/dispatch'){
    if((body as any).type==='thread.fork')threads.set((body as any).targetThreadId,{...threads.get('parent')!,id:(body as any).targetThreadId});return {};
   }
   const id=decodeURIComponent(path.split('/').at(-1)!.split('?')[0]);const thread=threads.get(id);if(!thread)throw Error('404');return {thread};
@@ -26,6 +26,7 @@ test('target restoration and subagents require exact identities and a local chil
 });
 test('sidebar send checks fresh identity and sends only typed text with stable IDs and no note destinations',async()=>{
  const f=fixture();await f.transport.send(target,'Exact follow-up','command','message');
+ assert.ok(f.calls.every(call=>call.environmentId==='env'));
  const command=f.dispatch()[0].body;assert.equal(command.threadId,'parent');assert.equal(command.text,'Exact follow-up');assert.equal(command.commandId,'command');assert.equal(command.messageId,'message');assert.deepEqual(command.attachments,[]);
  f.threads.get('parent')!.projectId='wrong';await assert.rejects(f.transport.send(target,'Do not send','command2','message2'),/requested T3 thread/);assert.equal(f.dispatch().length,1);
 });

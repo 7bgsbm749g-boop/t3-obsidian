@@ -18,7 +18,7 @@ test('all stream destinations retain their original machine; duplicate threads s
  assert.throws(()=>inboxThreadTargets(note,bindings,[]),/unavailable/);
 });
 test('settle preflights every exact thread and dispatches stock commands; reopening sends the user reason',async()=>{
- const f=fixture();await f.run([target(),target('two')]);assert.deepEqual(f.calls.map(call=>call.body?.type??'read'),['read','read','thread.settle','thread.settle']);
+ const f=fixture();await f.run([target(),target('two')]);assert.deepEqual(f.calls.map(call=>call.body?.type??'read'),['read','read','thread.settle','thread.settle']);assert.deepEqual(f.calls.map(call=>call.env),['one','two','one','two']);
  assert.deepEqual(f.commands().map(call=>call.body.threadId),['thread','thread']);await f.run([target()],false);assert.equal(f.commands().at(-1).body.type,'thread.unsettle');assert.equal(f.commands().at(-1).body.reason,'user');
 });
 test('unreachable, mismatched or busy targets block all commands',async()=>{

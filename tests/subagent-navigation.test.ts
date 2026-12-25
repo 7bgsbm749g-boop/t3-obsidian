@@ -23,7 +23,7 @@ for(const remote of [false,true])test(`a ${remote?'remote':'local'} row opens on
  const f=await fixture(remote);await f.owner.openSubagent(reference);
  assert.equal(f.opened.length,1);const target=f.opened[0];
  assert.equal(target.kind,'subagent');assert.equal(target.threadId,'child');assert.equal(target.projectId,'child-project');assert.equal(target.environmentId,remote?'remote':'local');assert.equal(target.parent.threadId,'parent');assert.equal(target.parent.projectId,'parent-project');assert.equal(target.parent.environmentId,'local');
- assert.equal(f.reads.length,2);assert.ok(f.reads.every(([,path])=>!path.includes('dispatch')));
+ assert.deepEqual(f.reads.map(([environment])=>environment),remote?['local','remote']:['local','local']);assert.ok(f.reads.every(([,path])=>!path.includes('dispatch')));
 });
 for(const failure of ['remove','wrongRun','wrongIdentity','deleteChild'] as const)test(`unavailable or mismatched subagents fail closed (${failure})`,async()=>{
  const f=await fixture();f[failure]();await assert.rejects(f.owner.openSubagent(reference));assert.equal(f.opened.length,0);
