@@ -522,7 +522,7 @@ export default class SendToT3 extends Plugin {
     this.settings.responseBindings=this.responseBindingReplica;
     const completionKey=`t3-completion-glow:${this.settings.vaultId}`;
     this.completionGlow=new CompletionGlow(this.app.loadLocalStorage(completionKey),receipts=>this.app.saveLocalStorage(completionKey,receipts),{
-      access:(environmentId,reason)=>this.inlineThreadAccess(environmentId,reason==='auth-rejected'),
+      access:environmentId=>this.inlineThreadAccess(environmentId),
       changed:()=>this.folderIndicators?.refresh(),
     });
     this.smartReplica=mergeSmartSend(data?.smartSend,await deviceState(`smart-send:${this.deviceId}:${this.settings.vaultId}`));this.settings.smartSend=this.smartReplica;
@@ -657,7 +657,7 @@ export default class SendToT3 extends Plugin {
       receiveDirect:update=>{this.inlineChat?.observeLocal(update);this.codebase?.observeSource(update.request);if(update.questionActivities)this.questions?.observe(update.request.threadEnvironmentId,update.request.threadId,update.questionActivities,update.sequence);return nativeResponses(this.app).stream(update);},
       receiveThreadTitle:(id,title)=>nativeResponses(this.app).title(id,title),
       readSaved:async path=>{const file=this.app.vault.getFileByPath(path);return file?this.app.vault.read(file):undefined;},
-      access:(environmentId,reason)=>this.inlineThreadAccess(environmentId,reason==='auth-rejected'),
+      access:environmentId=>this.inlineThreadAccess(environmentId),
       resolveReplyReference:(reference,request,access)=>resolveReplyReference(this.app,reference,request,access)
     });
     this.addCommand({id:'stop-all-responses',name:'Stop all T3 responses in current note',editorCheckCallback:(checking,editor,view)=>{

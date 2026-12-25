@@ -2,15 +2,15 @@ import {RECENT_THREAD_LIST,omitsThreads,readThreadRows} from '../connection/thre
 import {isRecord,records,parseJson,optionalString} from '../shared/values';
 import type {CompletionSource,ExplorerResponse,NoteIndicator} from './explorer-responses';
 import type {ResponseRequest} from './response-model';
-import type {ThreadAccess,ThreadAccessCloseReason} from '../conversations/thread-stream';
+import type {ThreadAccess} from '../conversations/thread-stream';
 import {ThreadAccessCache} from '../conversations/thread-access-cache';
 
-export interface CompletionReceipt {id:string;completionId:string;notePath:string;completion?:CompletionSource;deleted?:boolean}
+interface CompletionReceipt {id:string;completionId:string;notePath:string;completion?:CompletionSource;deleted?:boolean}
 interface ThreadReadState {id:string;projectId:string;lastVisitedAt?:string;latestRunId?:string;latestRunCompletedAt?:string;status?:string}
 interface EnvironmentRead {threads:Map<string,ThreadReadState>;nextRead:number;checked:Map<string,number>;work?:Promise<void>}
 interface Viewing {path:string;since:number;acknowledged:Set<string>;commands:Map<string,{type:'thread.visit';commandId:string;threadId:string;visitedAt:string}>}
-export interface CompletionGlowIO {
-  access(environmentId:string,reason?:ThreadAccessCloseReason):Promise<ThreadAccess>;
+interface CompletionGlowIO {
+  access(environmentId:string):Promise<ThreadAccess>;
   changed():void;
 }
 export const COMPLETION_READ_INTERVAL_MS=15_000;
@@ -36,7 +36,7 @@ export class CompletionGlow {
   constructor(saved:unknown,private save:(receipts:CompletionReceipt[])=>void,private io:CompletionGlowIO,private now=Date.now){
     this.access=new ThreadAccessCache(environmentId=>io.access(environmentId),now);
     for(const value of records(saved))if(typeof value.id==='string'&&typeof value.completionId==='string'&&typeof value.notePath==='string'&&(value.deleted===undefined||typeof value.deleted==='boolean')){
-      // Discard the retired device-local viewed bit, including on migration.
+      // Older receipts also hold a device-local viewed bit; leave it out.
       this.receipts.set(value.id,{id:value.id,completionId:value.completionId,notePath:value.notePath,
         ...(validSource(value.completion)?{completion:{...value.completion}}:{}),...(value.deleted?{deleted:true}:{})});
     }
@@ -204,13 +204,4 @@ export class CompletionGlow {
     if(changed)this.persist();
   }
   dispose(){this.stopped=true;this.viewing=undefined;this.environments.clear();void this.access.dispose();}
-}
-
-export function unreadCompletionFolders(notes:Map<string,NoteIndicator>):Set<string> {
-  const folders=new Set<string>();
-  for(const [path,note] of notes)if(note.unread){
-    let at=path.lastIndexOf('/');
-    while(at>0){folders.add(path.slice(0,at));at=path.lastIndexOf('/',at-1);}
-  }
-  return folders;
 }
