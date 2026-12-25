@@ -1,4 +1,4 @@
-import {markdownCodeRanges} from '../responses/reply-html';
+import {inRanges,markdownCodeRanges} from '../responses/reply-html';
 import {insideResponse} from '../responses/response-container';
 
 /** Read-only compatibility for retiring old in-note identities. */
@@ -6,7 +6,7 @@ export function noteIdentityRanges(document:string){
   const candidates=[...document.matchAll(/^<!-- t3-note-id:([a-f0-9]{64}) -->\r?$/gm)];
   if(!candidates.length)return [];
   const code=markdownCodeRanges(document);
-  return candidates.filter(match=>!code.some(([from,to])=>match.index>=from&&match.index<to)&&!insideResponse(document,match.index))
+  return candidates.filter(match=>!inRanges(code,match.index)&&!insideResponse(document,match.index))
     .map(match=>({id:match[1],from:match.index,to:match.index+match[0].length}));
 }
 /** Compatibility cleanup only. New identities live in the synced registry. */

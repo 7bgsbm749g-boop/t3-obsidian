@@ -1,7 +1,7 @@
 import {readThreadStreamItem} from '../connection/thread-events';
 import {isRecord} from '../shared/values';
 import type {ThreadSnapshot,WireRuntimeRequest,WireTurnItem} from '../connection/wire-types';
-import {escapeReplyHtml,markdownCodeRanges} from '../responses/reply-html';
+import {escapeReplyHtml,inRanges,markdownCodeRanges} from '../responses/reply-html';
 import {contentHash} from '../responses/completion';
 import {pendingQuestions,renderQuestion} from '../interaction/questions';
 import {interactiveApproval,pendingApprovals,renderApproval} from '../interaction/approvals';
@@ -16,7 +16,7 @@ import {renderSubmittedAnswer,type SubmittedAnswer} from '../responses/response-
 import {resultActivitySuperseded} from '../responses/image-results';
 import {responseHtmlResults,renderHtmlResult} from '../responses/html-results';
 import {containerStart,responseFrame,responseIds,responseBoundaries} from '../responses/response-container';
-import {delegatedWork,turnsFor} from './inline-delegation';
+import {currentTurn,delegatedWork,turnsFor} from './inline-delegation';
 import {mergeWorktreeHandoffs,resolveWorktreeHandoffs,type InlineWorktreeHandoff} from './inline-worktree';
 import {readWorktreeSetup,type WorktreeSetup} from '../projects/worktree-setup';
 import type {FailedContinuation} from '../responses/failed-continuation';
@@ -102,7 +102,7 @@ function markerLines(document:string) {
   if(!matches.length)return [];
   const code=markdownCodeRanges(document);
   return matches
-    .filter(match=>!code.some(([from,to])=>match.index>=from&&match.index<to));
+    .filter(match=>!inRanges(code,match.index));
 }
 function trackedRegion(document:string,id:string):{from:number;to:number;body:string}|null {
   // An absent exact boundary cannot form a valid region. Avoid parsing an
@@ -405,7 +405,7 @@ export function inlineTurnMessages(state:InlineThreadState,turnId:string,keepInt
   // Some providers seal a checkpoint against the last commentary paragraph
   // just before delivering final prose. Arrival order cannot repair that ID:
   // use only finalized messages created strictly later and before completion.
-  const turn=state.latestTurn?.turnId===turnId?state.latestTurn:state.turns?.[turnId];
+  const turn=currentTurn(state,turnId);
   const completed=Date.parse(turn?.completedAt??'');
   let latest=Date.parse(final?.createdAt??'');
   if(Number.isFinite(completed)&&Number.isFinite(latest))for(const message of messages){
@@ -420,7 +420,7 @@ export function inlineTurnMessages(state:InlineThreadState,turnId:string,keepInt
 export function rememberInlineTurns(state:InlineThreadState,turnIds:string[],saved:Record<string,InlineTurn>={}):Record<string,InlineTurn> {
   const result={...saved};
   for(const turnId of turnIds){
-    const phase=turnPhase(state,turnId),turn=state.latestTurn?.turnId===turnId?state.latestTurn:state.turns?.[turnId];
+    const phase=turnPhase(state,turnId),turn=currentTurn(state,turnId);
     if(phase==='error'||phase==='interrupted')result[turnId]={...turn,turnId,state:phase};
     else if(phase==='complete'){
       const final=inlineTurnMessages(state,turnId).at(-1);

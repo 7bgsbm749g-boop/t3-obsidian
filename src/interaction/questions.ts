@@ -1,7 +1,7 @@
 import {escapeHtml as html,isRecord,parseJson,records} from '../shared/values';
 import {insideResponse} from '../responses/response-container';
 import type {InlineActivity} from '../conversations/inline-thread';
-import {markdownCodeRanges} from '../responses/reply-html';
+import {inRanges,markdownCodeRanges} from '../responses/reply-html';
 
 interface QuestionOption {label:string;description:string;value?:string}
 export interface Question {id:string;header:string;question:string;options:QuestionOption[];multiSelect:boolean;allowCustomAnswer?:boolean}
@@ -62,7 +62,7 @@ export function questionSections(document:string):{from:number;to:number;target:
   const candidates=[...document.matchAll(/^<!-- t3-question:(start|end):([^\s]+) -->$/gm)];
   if(!candidates.some(match=>match[1]==='start'))return [];
   const code=markdownCodeRanges(document),sections=[];
-  const markers=candidates.filter(match=>!code.some(([from,to])=>match.index>=from&&match.index<to));
+  const markers=candidates.filter(match=>!inRanges(code,match.index));
   for(const match of markers){
     if(match[1]!=='start')continue;
     const from=match.index,target=parseQuestionToken(match[2]),own=markers.filter(marker=>marker[2]===match[2]);

@@ -1,5 +1,6 @@
 import type {InlineThreadState,InlineTurn,InlineMessage} from '../conversations/inline-thread';
 import {turnsFor} from '../conversations/inline-delegation';
+import {createdOrder} from '../conversations/inline-steering';
 
 export interface FailedContinuation {sourceTurnId:string;turnId:string;messageId:string}
 
@@ -37,7 +38,7 @@ export function failedContinuations(state:InlineThreadState,owned:string[],prose
     // new run. The proven failed-run chain puts all earlier output before it.
     const prior=turnIds.slice(0,turnIds.indexOf(link.turnId));
     const history=[...new Map([...prose,...state.messages].filter(message=>message.role==='assistant'&&prior.includes(message.turnId??'')).map(message=>[message.id,{...message,streaming:false}])).values()];
-    inputBoundaries[link.messageId]=history.sort((a,b)=>a.createdAt&&b.createdAt?a.createdAt.localeCompare(b.createdAt):0);
+    inputBoundaries[link.messageId]=history.sort(createdOrder);
   }}
   return {state:{...state,failedContinuations:links,inputBoundaries},turnIds,messageIds:messages,continued:messages.size>0};
 }

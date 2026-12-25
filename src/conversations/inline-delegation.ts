@@ -3,6 +3,9 @@ import {worktreeWork} from './inline-worktree';
 import {terminal} from '../connection/orchestration-v2';
 
 export const turnsFor=(state:InlineThreadState):Record<string,InlineTurn>=>({...state.turns,...(state.latestTurn?{[state.latestTurn.turnId]:state.latestTurn}:{})});
+type Turns=Pick<InlineThreadState,'turns'|'latestTurn'>;
+export const turnById=(state:Turns,id:string):InlineTurn|undefined=>state.turns?.[id]??(state.latestTurn?.turnId===id?state.latestTurn:undefined);
+export const currentTurn=(state:Turns,id:string):InlineTurn|undefined=>state.latestTurn?.turnId===id?state.latestTurn:state.turns?.[id];
 
 /** T3 supplies exact parent/delivery identities. A newer ordinary thread run
  * or a child's own run is never a continuation of this response. */

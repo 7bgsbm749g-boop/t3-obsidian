@@ -1,5 +1,5 @@
 import type {InlineThreadState} from '../conversations/inline-thread';
-import {responseToolGroups,currentResponseToolGroup,renderResponseToolGroup} from './response-tools';
+import {responseToolGroups,currentResponseToolGroup,renderResponseToolGroup,timelineOrder} from './response-tools';
 import {responseImageResults,renderImageResult} from './image-results';
 import {responseHtmlResults,renderHtmlResult} from './html-results';
 import {responseEmissions} from './response-emissions';
@@ -23,6 +23,6 @@ export function responseWork(state:InlineThreadState,turns:string[],turnId:strin
     (!currentTool||Date.parse(currentTool.tool.createdAt??'')<=Date.parse(latest.createdAt??''))?latest:undefined;
   if(currentEmission)currentTool=undefined;
   const workRows=toolGroups.map(group=>({groupId:group.id,createdAt:group.createdAt,sequence:group.sequence??0,body:renderResponseToolGroup(group)}));
-  const historyRows=[...workRows,...(mode==='collapse'?imageRows:[]),...emissions.filter(item=>item!==currentEmission&&(mode==='collapse'||!['response.plan','response.proposed-plan'].includes(item.kind)))].sort((a,b)=>(Date.parse(a.createdAt??'')||0)-(Date.parse(b.createdAt??'')||0)||a.sequence-b.sequence);
+  const historyRows=[...workRows,...(mode==='collapse'?imageRows:[]),...emissions.filter(item=>item!==currentEmission&&(mode==='collapse'||!['response.plan','response.proposed-plan'].includes(item.kind)))].sort(timelineOrder);
   return {htmlRows,imageRows,toolGroups,workRows,historyRows,currentTool,currentEmission,activityGroup:toolGroups.filter(group=>group.turnId===turnId).at(-1)};
 }

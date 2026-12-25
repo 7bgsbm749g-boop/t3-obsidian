@@ -2,7 +2,7 @@ import {optionalString,records} from '../shared/values';
 import {insideResponse} from '../responses/response-container';
 import type {InlineActivity} from '../conversations/inline-thread';
 import {parseQuestionToken,questionKey,questionToken,type QuestionTarget} from './questions';
-import {markdownCodeRanges} from '../responses/reply-html';
+import {inRanges,markdownCodeRanges} from '../responses/reply-html';
 
 export type ApprovalTarget=QuestionTarget;
 const approvalDecisions=['accept','acceptForSession','acceptAlways','decline','cancel'] as const;
@@ -45,7 +45,7 @@ export function approvalLinks(document:string):{from:number;to:number;target:App
   if(!document.includes('t3-approval:'))return [];
   const code=markdownCodeRanges(document),links=[];
   for(const match of document.matchAll(/\[[^\]\n]+\]\((t3-approval:[^\s)]+)\)/g)){
-    if(code.some(([from,to])=>match.index>=from&&match.index<to))continue;
+    if(inRanges(code,match.index))continue;
     const parsed=parseApprovalUrl(match[1]);if(parsed)links.push({from:match.index,to:match.index+match[0].length,...parsed});
   }
   return links;
@@ -66,7 +66,7 @@ export function renderApproval(request:PendingApproval,target:ApprovalTarget):st
 export function clearApprovalControls(document:string,target?:ApprovalTarget):string {
   const code=markdownCodeRanges(document);
   for(const match of [...document.matchAll(/^<!-- t3-approval:start:([^\n]+) -->\n([\s\S]*?)\n<!-- t3-approval:end:\1 -->$/gm)].reverse()){
-    const parsed=parseQuestionToken(match[1]);if(!parsed||target&&questionKey(parsed)!==questionKey(target)||code.some(([from,to])=>match.index>=from&&match.index<to))continue;
+    const parsed=parseQuestionToken(match[1]);if(!parsed||target&&questionKey(parsed)!==questionKey(target)||inRanges(code,match.index))continue;
     if(target&&insideResponse(document,match.index))continue;
     const body=match[2].replace(/^Action needed: (.+?) approval requested.*$/m,'$1 approval request').replace(/\[[^\]\n]+\]\(t3-approval:[^\s)]+\)/g,'');
     document=document.slice(0,match.index)+body+document.slice(match.index+match[0].length);

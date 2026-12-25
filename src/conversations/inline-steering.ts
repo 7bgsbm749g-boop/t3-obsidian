@@ -1,5 +1,6 @@
 import {isRecord,records as recordValues} from '../shared/values';
 import {turnForMessage,type InlineMessage,type InlineThreadState,type SelectionAnchor} from './inline-thread';
+import {turnById} from './inline-delegation';
 import {responseRegion} from '../responses/native-response-projection';
 import {responseIds} from '../responses/response-container';
 import type {SubmittedAnswer} from '../responses/response-answers';
@@ -58,6 +59,7 @@ export function steeringBoundary(messages:InlineMessage[]):InlineMessage[] {
   return messages.map(message=>message.streaming?{...message,text:message.text.slice(0,completeBlocksEnd(message.text))}:{...message});
 }
 
+export const createdOrder=(a:{createdAt?:string},b:{createdAt?:string})=>a.createdAt&&b.createdAt?a.createdAt.localeCompare(b.createdAt):0;
 /** Merge snapshots without losing earlier explicitly tracked turns. */
 export function mergeProse(saved:InlineMessage[],incoming:InlineMessage[],turns:string[]):InlineMessage[] {
   const result=saved.filter(m=>m.role==='assistant'&&turns.includes(m.turnId??''));
@@ -67,7 +69,7 @@ export function mergeProse(saved:InlineMessage[],incoming:InlineMessage[],turns:
   }
   // A later stream event may arrive before an earlier paragraph recovered by
   // a snapshot. Keep T3's creation order rather than arrival order.
-  return result.sort((a,b)=>a.createdAt&&b.createdAt?a.createdAt.localeCompare(b.createdAt):0);
+  return result.sort(createdOrder);
 }
 
 export function steeringSegments(messages:InlineMessage[],steering:InlineSteering[]):Array<{role:'assistant'|'user';text:string;messageId?:string;label?:string;answer?:SubmittedAnswer;createdAt?:string}> {
@@ -112,7 +114,7 @@ export function incomingDisplayTurn(state:InlineThreadState,message:InlineMessag
   const observed=state.inputTurns?.[message.id];if(observed)return observed;
   const created=Date.parse(message.createdAt??'');if(!Number.isFinite(created))return;
   const candidates=turns.filter(id=>{
-    const turn=state.turns?.[id]??(state.latestTurn?.turnId===id?state.latestTurn:undefined);
+    const turn=turnById(state,id);
     const requested=Date.parse(turn?.requestedAt??'');
     if(!turn||!turn.messageId||!Number.isFinite(requested)||requested>=created)return false;
     const completed=Date.parse(turn.completedAt??'');

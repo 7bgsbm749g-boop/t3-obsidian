@@ -1,5 +1,6 @@
 import {commandId} from '../connection/direct';
 import {inlineTurnMessages,turnForMessage,turnPhase,type InlineThreadState,type InlineTurn} from './inline-thread';
+import {turnById} from './inline-delegation';
 import {responseHtmlResults,type HtmlResultReference} from '../responses/html-results';
 import {visibleInlineInput} from '../responses/input-presentation';
 import {localSavePendingMessage,type LocalSavePendingReason} from '../responses/local-response-save';
@@ -49,7 +50,7 @@ export function importRuns(state:InlineThreadState):ImportRun[]{
       if(phase==='running'&&!active)run.unavailable='T3 has no completion record for this older response. Its current state cannot be verified.';
       else {
         run.status=phase==='complete'?'Completed':phase==='error'?'Failed':phase==='interrupted'?'Interrupted':'Running';
-        const known=state.turns?.[turnId]??(state.latestTurn?.turnId===turnId?state.latestTurn:undefined);
+        const known=turnById(state,turnId);
         run.turn={...known,turnId,messageId:message.id,requestedAt:createdAt,state:known?.state??(phase==='complete'?'completed':phase==='error'?'error':phase==='interrupted'?'interrupted':'running')};
       }
     }

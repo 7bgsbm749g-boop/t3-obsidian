@@ -6,7 +6,7 @@ import {responseBoundaries,responseFrame} from '../responses/response-container'
 import {ContainerMarkerIndex} from '../responses/container-marker-index';
 import {validateResponseRequest} from '../responses/response-model';
 import {noteIdentityRanges} from '../notes/note-identity';
-import {markdownCodeRanges} from '../responses/reply-html';
+import {inRanges,markdownCodeRanges} from '../responses/reply-html';
 
 export interface ContainerMarkerDecorations {index:ContainerMarkerIndex;decorations:DecorationSet}
 
@@ -20,7 +20,7 @@ export function hiddenInlineMarkerExtension():Extension {
     if(match[0].startsWith('<!-- t3-note-id:')&&!noteIdentityRanges(view.state.doc.toString()).some(range=>range.from===pos))return null;
     if(match[0].startsWith('<!-- t3-response-binding:')||match[0].startsWith('<!-- t3-run-import:')){
       const document=view.state.doc.toString();
-      if(markdownCodeRanges(document).some(([from,to])=>pos>=from&&pos<to))return null;
+      if(inRanges(markdownCodeRanges(document),pos))return null;
       try{
         if(match[0].startsWith('<!-- t3-response-binding:')){
           const encoded=/^<!-- t3-response-binding:([0-9a-f-]{36}):(.*) -->$/i.exec(match[0])!,request=validateResponseRequest(parseJsonRecord(decodeURIComponent(encoded[2])));

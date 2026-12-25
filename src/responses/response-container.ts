@@ -1,4 +1,4 @@
-import {escapedAt,markdownCodeRanges} from './reply-html';
+import {escapedAt,inRanges,markdownCodeRanges} from './reply-html';
 
 export const containerStart=(id:string)=>`:::send-to-t3-response data-t3-response="${id}"`;
 export const containerEnd=':::/send-to-t3-response';
@@ -52,11 +52,10 @@ export function responseBoundaries(document:string):ResponseBoundary[]{
   const code=markdownCodeRanges(document),boundaries:ResponseBoundary[]=[],sections:ResponseBoundary[]=[];
   // Native tool groups store escaped commands/output in HTML code elements.
   // Their literal directive text must not close the enclosing live response.
-  const inCode=(at:number)=>code.some(([start,end])=>at>=start&&at<end);
-  for(const range of htmlCodeRanges([...document.matchAll(htmlCodeTags)].map(({index,0:text})=>({from:index,to:index+text.length,text})),(from,to)=>!document.slice(from,to).includes('\n'),from=>escapedAt(document,from)||inCode(from)))code.push(range);
+  for(const range of htmlCodeRanges([...document.matchAll(htmlCodeTags)].map(({index,0:text})=>({from:index,to:index+text.length,text})),(from,to)=>!document.slice(from,to).includes('\n'),from=>escapedAt(document,from)||inRanges(code,from)))code.push(range);
   for(const match of candidates){
     const from=match.index,to=from+match[0].length;
-    if(inCode(from)||escapedAt(document,from))continue;
+    if(inRanges(code,from)||escapedAt(document,from))continue;
     if(match[1]){boundaries.push({id:match[3],kind:match[2] as 'start'|'end',format:match[1] as 'inline'|'response',from,to,text:match[0]});continue;}
     if(match[0]===containerEnd){
       const opening=sections.pop();if(opening)boundaries.push({...opening,kind:'end',from,to,text:match[0]});

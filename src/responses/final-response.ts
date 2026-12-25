@@ -3,14 +3,14 @@ import {contentHash} from './completion';
 import {inlineTurnMessages,turnPhase,type InlineThreadState} from '../conversations/inline-thread';
 import type {ThreadAccess} from '../conversations/thread-stream';
 import {logEvent} from '../app/diagnostics';
-import {delegatedWork} from '../conversations/inline-delegation';
+import {delegatedWork,turnById} from '../conversations/inline-delegation';
 
 /** Completion is an exact persisted run, not a ready connection or replay end. */
 interface CompletionOptions {historicalImport?:boolean}
 export function finalResponseKey(state:InlineThreadState,turnId:string,options:CompletionOptions={}):string|undefined {
   const delegated=delegatedWork(state,[turnId]);
   if(delegated.waiting||delegated.running||delegated.handoffFailed||delegated.turnId!==turnId)return;
-  const turn=state.turns?.[turnId]??(state.latestTurn?.turnId===turnId?state.latestTurn:undefined);
+  const turn=turnById(state,turnId);
   if(turn?.state!=='completed')return;
   const message=inlineTurnMessages(state,turnId).at(-1);
   if(!message||message.streaming||!message.itemId)return;

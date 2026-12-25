@@ -3,7 +3,7 @@ import {incomingDisplayTurn,observeIncoming,steeringSegments} from './inline-ste
 import {visibleInlineInput} from '../responses/input-presentation';
 import {responseWork} from '../responses/response-work';
 import {responseActivityLabel,responseActivityRow} from '../responses/response-activity';
-import {delegatedWork} from './inline-delegation';
+import {delegatedWork,turnById} from './inline-delegation';
 import type {SubagentSource} from '../responses/response-subagents';
 
 export interface ChatSegment {id:string;turnId:string;input?:InlineMessage;progress:InlineMessage[];final?:InlineMessage;results:Array<{id:string;text:string}>;history:Array<{id:string;text:string;kind:'prose'|'work';createdAt?:string;sequence:number}>;activity?:string;label:string;active:boolean;steer:boolean;timing?:{startedAt:string;finishedAt?:string}}
@@ -39,7 +39,7 @@ export function chatTimeline(state:InlineThreadState,source?:SubagentSource):Cha
     }
   }
   for(const [index,segment] of result.entries()){
-    const turn=state.turns?.[segment.turnId]??(state.latestTurn?.turnId===segment.turnId?state.latestTurn:undefined);
+    const turn=turnById(state,segment.turnId);
     const next=result.slice(index+1).find(item=>item.turnId===segment.turnId),last=!next;
     const delegated=delegatedWork(state,[segment.turnId]);
     segment.active=last&&(delegated.waiting||delegated.running||state.session?.activeTurnId===segment.turnId||['running','starting','preparing','waiting'].includes(turn?.state??'')||!turn&&segment.progress.some(message=>message.streaming));

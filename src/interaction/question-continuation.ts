@@ -1,7 +1,7 @@
 import type {StreamNoteIO} from '../responses/editor-stream';
 import {snapshotState,inlineBindingCheckpoint,turnForMessage} from '../conversations/inline-thread';
 import {responseAnchor} from '../responses/native-response-projection';
-import {markdownCodeRanges} from '../responses/reply-html';
+import {inRanges,markdownCodeRanges} from '../responses/reply-html';
 import {lateQuestionAnswer} from './inline-questions';
 import {questionKey,questionSections,type QuestionTarget} from './questions';
 import type {QuestionAnswerFollow} from './question-controller';
@@ -68,7 +68,7 @@ export async function continueQuestionAnswer(target:QuestionTarget,follow:Questi
       for(const body of new Set(await io.savedBodies?.(source)??[])){
         if(!body.trim())continue;
         const at=document.indexOf(body),end=at+body.length;
-        if(at<0||document.indexOf(body,at+1)>=0||at>0&&document[at-1]!=='\n'||end<document.length&&document[end]!=='\n'||code.some(([from,to])=>at>=from&&at<to))continue;
+        if(at<0||document.indexOf(body,at+1)>=0||at>0&&document[at-1]!=='\n'||end<document.length&&document[end]!=='\n'||inRanges(code,at))continue;
         matches.push({from:at,to:end});
       }
       // Never guess at edited, copied or missing saved prose. The durable

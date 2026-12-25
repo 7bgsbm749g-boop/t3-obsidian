@@ -4,6 +4,7 @@ import type {Editor} from 'obsidian';
 import {errorText} from '../shared/values';
 import {responseIds} from '../responses/response-container';
 import {applyThreadItem,turnForMessage,turnPhase,type InlineThreadState} from './inline-thread';
+import {currentTurn} from './inline-delegation';
 import type {ThreadStreamItem} from '../connection/thread-events';
 import type {ThreadWatch} from './thread-stream';
 
@@ -97,7 +98,7 @@ export class InlineAgentEdit {
         // Inspect the canonical turn before releasing the writer, including
         // completed tool-only runs for which there is no assistant message.
         const thread=item.kind==='snapshot'?item.snapshot.thread:undefined;
-        const canonical=thread?.latestTurn?.turnId===turn?thread.latestTurn:thread?.turns?.[turn];
+        const canonical=thread&&currentTurn(thread,turn);
         const confirmed=canonical?.state==='completed'&&!thread?.messages.some(m=>m.turnId===turn&&m.role==='assistant'&&m.streaming);
         if(!confirmed||!this.closedBlock&&!this.confirmingCompletion){
           if(!this.confirmingCompletion){this.confirmingCompletion=true;this.watch?.refresh?.();}

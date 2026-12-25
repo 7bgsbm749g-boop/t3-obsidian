@@ -6,7 +6,7 @@ const maxPresentationCharacters=8_000_000;
 let presentationCharacters=0;
 const copyPresentation=(value:ToolPresentation):ToolPresentation=>({...value,groups:value.groups.map(group=>({...group}))});
 import {contentHash} from './completion';
-import {markdownCodeRanges} from './reply-html';
+import {escapedAt,inRanges,markdownCodeRanges} from './reply-html';
 
 interface PresentedToolGroup {ref:string;canonicalFrom:number;canonicalTo:number;displayFrom:number;displayTo:number;placeholder:string}
 export interface ToolPresentation {canonical:string;display:string;groups:PresentedToolGroup[]}
@@ -64,7 +64,7 @@ function recognizedGroups(text:string,placeholder:boolean){
  let search=0,analysis='',cursor=0;
  while(search<text.length){
   const from=text.indexOf('<details',search);if(from<0)break;search=from+8;
-  let slashes=0;for(let i=from-1;i>=0&&text[i]==='\\';i--)slashes++;if(slashes%2)continue;
+  if(escapedAt(text,from))continue;
   let found=groupAt(text,from,placeholder)??groupAt(text,from,!placeholder);
   // A malformed reserved shell is still unsafe to save. Its end is unknown,
   // so it can be detected but cannot recover output by guessing a range.
@@ -78,9 +78,9 @@ function recognizedGroups(text:string,placeholder:boolean){
  // Generated groups usually start their own paragraph, including inside a
  // quote. Flow context proves these cannot be inside inline code. Unusual
  // inline examples retain the full code-span grammar.
- const flow=markdownFlowContext(analysis.replace(/</g,' ')),code=candidates.every(candidate=>flow.paragraphStarts.has(candidate.analysisFrom)||flow.code.some(([from,to])=>candidate.analysisFrom>=from&&candidate.analysisFrom<to))?flow.code:markdownCodeRanges(analysis);
+ const flow=markdownFlowContext(analysis.replace(/</g,' ')),code=candidates.every(candidate=>flow.paragraphStarts.has(candidate.analysisFrom)||inRanges(flow.code,candidate.analysisFrom))?flow.code:markdownCodeRanges(analysis);
  const excluded=[...code,...literalHtmlRanges(analysis)];
- return candidates.filter(({analysisFrom})=>!excluded.some(([start,end])=>start<=analysisFrom&&analysisFrom<end));
+ return candidates.filter(({analysisFrom})=>!inRanges(excluded,analysisFrom));
 }
 /** Only reserved generated containers outside literal Markdown/HTML count as
  * compact references. Ordinary attributes and quoted examples stay intact. */

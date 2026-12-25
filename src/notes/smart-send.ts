@@ -4,7 +4,7 @@ import {contentHash} from '../responses/completion';
 import {responseIds,responseFrame} from '../responses/response-container';
 import {streamBlocks} from '../responses/stream-block';
 import {runImportReceipts} from '../conversations/run-import-receipt';
-import {markdownCodeRanges} from '../responses/reply-html';
+import {inRanges,markdownCodeRanges} from '../responses/reply-html';
 import {markdownText,mergeSpans as union,subtractSpans} from './smart-markdown';
 import {changedEdits} from '../responses/coordinated-merge';
 import {noteIdentityRanges} from './note-identity';
@@ -262,7 +262,7 @@ async function computeSourceProjection(data:SmartSendData,document:string,record
  * tracking comments remain excluded; examples inside code stay literal text. */
 export function explicitSelectionText(document:string,[start,end]:Span):string {
   const code=markdownCodeRanges(document);
-  const hidden=union([...noteIdentityRanges(document),...[...runImportReceipts(document)].filter(receipt=>!code.some(([from,to])=>receipt.from>=from&&receipt.from<to))].map(({from,to})=>[from,to] as Span));
+  const hidden=union([...noteIdentityRanges(document),...[...runImportReceipts(document)].filter(receipt=>!inRanges(code,receipt.from))].map(({from,to})=>[from,to] as Span));
   let text='',cursor=start;
   for(const [from,to] of hidden){
     if(to<=cursor||from>=end)continue;

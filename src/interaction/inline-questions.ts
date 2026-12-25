@@ -2,7 +2,7 @@ import {turnForMessage,turnPhase,type InlineThreadState,type InlineMessage} from
 import {incomingLabel,mergeProse,steeringBoundary,type InlineSteering} from '../conversations/inline-steering';
 import {pendingQuestions,type Question} from './questions';
 import {submittedAnswers} from '../responses/response-answers';
-import {delegatedTurnIds,delegatedWork} from '../conversations/inline-delegation';
+import {currentTurn,delegatedTurnIds,delegatedWork} from '../conversations/inline-delegation';
 
 export interface InlineQuestionFollow {requestId:string;turnId:string|null;createdAt?:string;answered?:boolean;dismissed?:boolean;replyTurnId?:string;completed?:boolean;responseMode?:'message'|'native';input?:InlineSteering;questions?:Question[]}
 /** Exact run ownership wins; timestamps only distinguish answers inside a
@@ -10,7 +10,7 @@ export interface InlineQuestionFollow {requestId:string;turnId:string|null;creat
 export function lateQuestionAnswer(state:InlineThreadState,sourceTurnId:string|null,reply:InlineMessage):boolean|undefined {
   if(!sourceTurnId)return;
   const bound=turnForMessage(state,reply.id);if(bound)return bound!==sourceTurnId;
-  const turn=state.latestTurn?.turnId===sourceTurnId?state.latestTurn:state.turns?.[sourceTurnId];
+  const turn=currentTurn(state,sourceTurnId);
   const end=Date.parse(turn?.completedAt??''),at=Date.parse(reply.createdAt??'');
   if(Number.isFinite(end)&&Number.isFinite(at))return at>=end;
   if(turnPhase(state,sourceTurnId)==='running'&&state.session?.activeTurnId===sourceTurnId)return false;
@@ -65,7 +65,7 @@ export function followInlineQuestions(state:InlineThreadState,turnIds:string[],s
  * the exact async-answer turn to be projected. Persist the proven binding. */
 function completedQuestionSteeringTurn(state:InlineThreadState,item:InlineQuestionFollow,reply:InlineMessage):string|undefined {
   if(!item.turnId||item.responseMode!=='message'||turnPhase(state,item.turnId)!=='complete')return;
-  const turn=state.latestTurn?.turnId===item.turnId?state.latestTurn:state.turns?.[item.turnId];
+  const turn=currentTurn(state,item.turnId);
   const answeredAt=Date.parse(reply.createdAt??''),completedAt=Date.parse(turn?.completedAt??'');
   if(!Number.isFinite(answeredAt)||!Number.isFinite(completedAt)||completedAt<=answeredAt)return;
   const requestedAt=Date.parse(turn?.requestedAt??'');

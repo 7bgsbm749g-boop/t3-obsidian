@@ -14,6 +14,8 @@ const maxCachedCharacters=8_000_000;
 const maxCachedEntries=128,maxCachedRanges=65_536;
 export function markdownCodeCacheStatus(){return {entries:codeCache.size,characters:cachedCharacters,ranges:cachedRanges,maxCharacters:maxCachedCharacters,maxEntries:maxCachedEntries,maxRanges:maxCachedRanges,sourceParses:codeSourceParses,skippedTextGroups:codeSkippedTextGroups};}
 
+export const inRanges=(ranges:ReadonlyArray<readonly [number,number]>,offset:number)=>ranges.some(([from,to])=>offset>=from&&offset<to);
+
 /** Source ranges remain stable even when HTML would swallow Markdown code. */
 export function markdownCodeRanges(markdown:string):Array<[number,number]> {
   const cached=codeCache.get(markdown);
@@ -84,7 +86,7 @@ export function escapeReplyHtml(markdown:string):string {
   const offsets:number[]=[];
   for(const match of markdown.matchAll(/<(?:\/?[a-z][a-z0-9-]*(?=[\s/>]|$)|!--|[!?])/gi)){
     const offset=match.index;
-    if(protectedRanges.some(([from,to])=>offset>=from&&offset<to))continue;
+    if(inRanges(protectedRanges,offset))continue;
     if(!escapedAt(markdown,offset))offsets.push(offset);
   }
   for(const offset of offsets.reverse())markdown=markdown.slice(0,offset)+'\\'+markdown.slice(offset);

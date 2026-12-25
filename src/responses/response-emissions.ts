@@ -1,4 +1,5 @@
 import type {InlineSubagent,InlineThreadState} from '../conversations/inline-thread';
+import {turnById} from '../conversations/inline-delegation';
 import {renderWorktreeSetup,worktreeSetupPhase} from '../projects/worktree-setup';
 import {runTimer} from './response-presentation';
 import {renderResponseTasks} from './response-tasks';
@@ -37,7 +38,7 @@ export function responseEmissions(state:InlineThreadState,turns:string[],markdow
       body=renderSubagent(child,source);
     }else if(activity.kind==='response.worktree-setup'){
       const phase=worktreeSetupPhase(activity,state.worktreeSetup);
-      const turn=state.turns?.[activity.turnId??'']??(state.latestTurn?.turnId===activity.turnId?state.latestTurn:undefined);
+      const turn=turnById(state,activity.turnId??'');
       const agentStarted=Number.isFinite(Date.parse(turn?.startedAt??''))&&Date.parse(turn!.startedAt!)>=Date.parse(activity.createdAt??'');
       // Preparation is transient. Keep failures visible, but remove a ready
       // panel from both the live row and saved history when the agent starts.

@@ -1,5 +1,6 @@
 import {clockForDocument} from '../shared/clock';
 import type {InlineThreadState} from '../conversations/inline-thread';
+import {currentTurn} from '../conversations/inline-delegation';
 import {reconcileResponseDOM} from './response-dom';
 import {setupDuration} from '../projects/worktree-setup';
 import {observeDocumentChanges,pluginMarkupIn,PROGRESS_FOLD,isProgressFold,isThoughtFold,type DomBatch,type ElementTest} from '../ui/dom-changes';
@@ -40,7 +41,7 @@ export function runTimer(timing:RunTiming):string {
   return `<span class="send-to-t3-run-timer" data-t3-start="${start}"${Number.isFinite(end)?` data-t3-end="${end}"`:''} aria-label="Elapsed run time">${elapsedRun(timing, start)}</span>`;
 }
 export function completionTime(state:InlineThreadState,turnId:string):string {
-  const turn=state.latestTurn?.turnId===turnId?state.latestTurn:state.turns?.[turnId];
+  const turn=currentTurn(state,turnId);
   const completedAt=turn?.completedAt;
   return completedAt&&Number.isFinite(Date.parse(completedAt))?completedAt:new Date().toISOString();
 }
