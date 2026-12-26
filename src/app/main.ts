@@ -160,7 +160,7 @@ const directConnection=(paired:PairedConnection):Connection&{connectionId:string
 const scopedSend=(context?:EditorChatContext,prompt?:string)=>!!(context?.anchor||context?.canonicalAnchor||context?.smartScope||context?.referenceSelection)||!!prompt?.startsWith('Selected text:\n');
 type SteeringSource={document:string;ranges:Span[]};
 type ChatRoute={preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions};
-type PaletteActionContext={file:TFile;editor?:EditorChatContext;insertion:CursorInsertion|null};
+type PaletteActionContext={file:TFile;editor?:EditorChatContext};
 interface InlineStreamingSettings {enabled:boolean;keepIntermediate:boolean;intermediateMode?:IntermediateMode;finalAnswerFormat?:FinalAnswerFormat}
 interface Settings {noteInbox?:NoteInboxData;threadNoteMode:ThreadNoteMode;projectCreationLocations:ProjectCreationLocation[];noteContexts?:NoteContextRecord[];smartSend?:SmartSendData;responseBindings?:ResponseBindingData;codebase?:CodebaseState;threadTitleGeneration:ThreadTitleGeneration; paired:PairedConnection[];directProjects:Project[]; pending: Request[]; vaultHost?:VaultHost; inlineStreaming:InlineStreamingSettings; settlementJobs:ThreadSettlementJob[];autoSettleThreads:boolean;smartSendEnabled:boolean;hideObsidianThreads?:boolean; folderLinks:FolderLink[];folderLinkChanges:FolderLinkChange[];noteThreads:NoteThread[];vaultId:string;vaultLocations:VaultLocation[] }
 type SharedSettings=Omit<Settings,'pending'|'settlementJobs'|'directProjects'>;
@@ -1515,24 +1515,13 @@ export default class SendToT3 extends Plugin {
     if(!project.connectionId)return Platform.isMobile?'This folder is linked to a local desktop project. Link it to a connected computer first.':undefined;
     return this.chatReadinessError();
   }
-  private noteSendInsertion(file:TFile):CursorInsertion|null {
-    const view=this.app.workspace.getActiveViewOfType(MarkdownView);
-    if(view?.file?.path!==file.path||view.getMode()==='preview')return null;
-    const cursor=view.editor.posToOffset(view.editor.getCursor()),adapter=nativeResponses(this.app).view(view);
-    if(!adapter)return captureCursorInsertion(view.editor.getValue(),cursor);
-    const position=adapter.mapSelection(cursor,cursor).from;
-    const offset=position.kind==='saved'?position.offset:adapter.currentProjection().ranges.find(range=>range.id===position.id)?.savedTo;
-    if(offset===undefined)throw Error('The response at the send cursor changed. Send again from the desired position.');
-    return captureCursorInsertion(adapter.saved(),offset);
-  }
   private captureChatContext(file:TFile,selection:string,captured?:EditorChatContext){
     const active=this.app.workspace.getActiveViewOfType(MarkdownView);
     if(!captured&&active?.file?.path===file.path)captured={view:active,editor:active.editor};
     if(captured&&selection.trim()&&!captured.anchor)captured={...captured,anchor:captureEditorSelection(captured.editor)};
-    if(captured&&!captured.anchor)captured={...captured,insertion:captured.insertion??captureCursorInsertion(captured.editor.getValue(),captured.editor.posToOffset(captured.editor.getCursor()))};
     return captured&&this.canonicalChatContext(captured);
   }
-  private noteComposerHost(file:TFile,selection='',captured?:EditorChatContext,insertion=this.noteSendInsertion(file)):ChatHost {
+  private noteComposerHost(file:TFile,selection='',captured?:EditorChatContext,insertion?:CursorInsertion|null):ChatHost {
     captured=this.captureChatContext(file,selection,captured);
     // A note composer is about to send this note: start its upload now. A
     // selection composer sends only the selection.
@@ -1562,7 +1551,7 @@ export default class SendToT3 extends Plugin {
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
     });
   }
-  async openNoteSend(file:TFile,showSelector=false,insertion=this.noteSendInsertion(file)){
+  async openNoteSend(file:TFile,showSelector=false,insertion?:CursorInsertion|null){
     try{
     showSelector ||= await this.noteNeedsRelink(file.path);
     const host=this.noteComposerHost(file,'',undefined,insertion);
@@ -1578,7 +1567,6 @@ export default class SendToT3 extends Plugin {
   }
   openRunImport(file:TFile){
     if(this.stopped||this.busy)return;
-    const insertion=this.noteSendInsertion(file);
     const catalogs=new WeakMap<ImportRun,ImportRun[]>();
     const threadSources=new Map<string,ThreadAccess['api']>();
     const read=async<T>(project:Project,operation:(access:ThreadAccess,environmentId:string)=>Promise<T>,signal?:AbortSignal)=>{
@@ -1602,7 +1590,7 @@ export default class SendToT3 extends Plugin {
         if(!run.preview&&run.turnId)run.preview=await read(project,(access,environmentId)=>readImportPreview(access,thread.id,project.id,run,environmentId,signal),signal);
         await renderRunImportPreview(this.app,run,el,child,signal,this.htmlResults);
       },
-      attach:(project,thread,run,follow)=>this.importRun(file.path,project,thread.id,run.messageId,follow,insertion,catalogs.get(run)),
+      attach:(project,thread,run,follow)=>this.importRun(file.path,project,thread.id,run.messageId,follow,undefined,catalogs.get(run)),
       attachAll:async(project,thread,runs,follow)=>{
         if(this.stopped||this.busy||!this.deviceInline)throw Error('Obsidian is unavailable or sending another request.');
         this.busy=true;
@@ -1738,7 +1726,7 @@ export default class SendToT3 extends Plugin {
     if(follow)await this.followImportedThread(history.source,notePath,messageId,history.state);
     return {duplicate,following:follow,...save};
   }
-  async sendNote(file:TFile,threadId?:string,expectedProjectKey?:string,newThread=false,overrideKey?:string,jobOptions?:ResolvedJobOptions,insertion=this.noteSendInsertion(file),preparation?:SendPreparation){
+  async sendNote(file:TFile,threadId?:string,expectedProjectKey?:string,newThread=false,overrideKey?:string,jobOptions?:ResolvedJobOptions,insertion?:CursorInsertion|null,preparation?:SendPreparation){
     if(this.busy)return;
     jobOptions??=resolveJobOptions(this.settings.inlineStreaming);
     let finishPreview:(()=>void)|undefined;
@@ -1763,14 +1751,14 @@ export default class SendToT3 extends Plugin {
     let selection='',editor:EditorChatContext|undefined;
     if(view?.file?.path===file.path&&view.getMode()!=='preview'){
       selection=view.editor.getSelection();
-      editor=this.canonicalChatContext({view,editor:view.editor,...(selection.trim()?{anchor:captureEditorSelection(view.editor)}:{insertion:captureCursorInsertion(view.editor.getValue(),view.editor.posToOffset(view.editor.getCursor()))})});
+      editor=this.canonicalChatContext({view,editor:view.editor,...(selection.trim()?{anchor:captureEditorSelection(view.editor)}:{})});
     }
-    return {selection,context:{file,editor,insertion:this.noteSendInsertion(file)} satisfies PaletteActionContext};
+    return {selection,context:{file,editor} satisfies PaletteActionContext};
   }
   private async openPaletteAction(prompt:string,selection:string,showSelector=false,source?:PaletteActionContext){
     const file=source?.file??this.app.workspace.getActiveFile();
     if(!file||file.extension.toLowerCase()!=='md')throw Error('Open a Markdown note before using T3 Code from the command palette.');
-    if(source&&!prompt.trim()&&!selection.trim())return this.openNoteSend(file,showSelector,source.insertion);
+    if(source&&!prompt.trim()&&!selection.trim())return this.openNoteSend(file,showSelector);
     return this.openManualAction(file,prompt,selection,source?.editor,showSelector);
   }
   private async openManualAction(file:TFile,prompt:string,selection:string,captured?:EditorChatContext,showSelector=false,route?:{key?:string;options?:ResolvedJobOptions;destination?:ChatDestination;newThread:boolean}){
@@ -1786,7 +1774,6 @@ export default class SendToT3 extends Plugin {
     let context:EditorChatContext|undefined;
     if(view?.file?.path===file.path&&editor){
       context={...captured,editor,view,...(prompt.trim()?{initialQuestion:prompt}:{})};
-      if(!selected)context.insertion??=captureCursorInsertion(editor.getValue(),editor.posToOffset(editor.getCursor()));
       if(selected&&!context.anchor){
         if(editor.getSelection()!==selection)throw Error('The selected text changed. Select it again before sending.');
         context.anchor=captureEditorSelection(editor);
@@ -1821,7 +1808,7 @@ export default class SendToT3 extends Plugin {
     const document=view.editor.getValue();
     if(context&&inlineSteeringTarget(document,context.editor.posToOffset(context.editor.getCursor()),context.responseId))return ()=>{};
     let offset=endInsertionOffset(document);
-    if(context?.anchor)offset=insertionOffset(document,context.anchor);
+    if(context?.anchor&&!context.referenceSelection)offset=insertionOffset(document,context.anchor);
     else if(context?.insertion)offset=resolveCursorInsertion(document,context.insertion);
     else if(insertion){
       const adapter=nativeResponses(this.app).view(view as MarkdownView);
