@@ -3,12 +3,12 @@ import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {installElementHelpers} from './dom-factories';
 const compiled=build({entryPoints:['src/notes/note-inbox-view.ts','src/notes/native-inbox-tree.ts','src/projects/folder-indicator.ts'],bundle:true,platform:'browser',format:'cjs',outdir:'fixture',write:false});
-export async function nativeInboxFixture(saved?:unknown){
+export async function nativeInboxFixture(saved?:unknown,options?:{observeInbox?:boolean}){
  const {document,window}=parseHTML('<html><body><div class="workspace-tab-header-container"><div class="workspace-tab-header is-active" data-type="file-explorer"></div><div class="workspace-tab-header" data-type="t3-codebase"></div></div><div data-type="file-explorer" class="workspace-leaf-content"><div class="nav-header"><div class="nav-buttons-container"><button>Native button</button></div></div><div class="nav-files-container"></div></div></body></html>');
  installElementHelpers(window);
  window.requestAnimationFrame=()=>1;window.cancelAnimationFrame=()=>{};
  class TFile {parent:any;constructor(public path:string){this.parent={path:'Docs'};}}
- const opened:string[]=[],dragged:string[]=[],changes:any[]=[],notices:string[]=[],handlers=new Map<string,Function>();let disconnected=0,sorts=0,foldSaves=0,foldRequests=0,foldCancels=0;
+ const opened:string[]=[],dragged:string[]=[],changes:any[]=[],notices:string[]=[],openedMenus:any[]=[],handlers=new Map<string,Function>();let disconnected=0,sorts=0,foldSaves=0,foldRequests=0,foldCancels=0;
  const root=document.querySelector<HTMLElement>('.workspace-leaf-content[data-type=file-explorer]')!,treeEl=root.querySelector<HTMLElement>('.nav-files-container')!;
  class FileItem {
   el:any;selfEl:any;info={height:25,hidden:false,computed:true};parent:any;selectable=true;rendered=true;
@@ -29,7 +29,13 @@ export async function nativeInboxFixture(saved?:unknown){
  let leaves:any[]=[leaf];let revealed=0;
  const activate=(tab:HTMLElement)=>{fileTab.classList.toggle('is-active',tab===fileTab);codebaseTab.classList.toggle('is-active',tab===codebaseTab);};fileTab.addEventListener('click',()=>activate(fileTab));codebaseTab.addEventListener('click',()=>activate(codebaseTab));
  const app:any={workspace:{getLeavesOfType:(type:string)=>type==='file-explorer'?leaves:type==='t3-codebase'?[{tabHeaderEl:codebaseTab}]:[],revealLeaf:async()=>{revealed++;activate(fileTab);},on:(name:string,fn:Function)=>{handlers.set(name,fn);return {name};},offref:(ref:any)=>{handlers.delete(ref.name);disconnected++;}},vault:{}};
- const files=await compiled,load=(name:string)=>{const module={exports:{} as any};runInNewContext(files.outputFiles.find(file=>file.path.endsWith(name+'.js'))!.text,{module,exports:module.exports,require:()=>({TFile,setIcon:(element:any,icon:string)=>element.setAttribute('data-icon',icon),Notice:class {constructor(text:string){notices.push(text);}}}),console,setTimeout,clearTimeout,Date,document,window,MutationObserver:name==='folder-indicator'?window.MutationObserver:class {observe(){}disconnect(){}}});return module.exports;};
+ class Menu {
+  items:any[]=[];position:any;
+  addSeparator(){}
+  addItem(fn:Function){const item:any={};for(const name of ['setTitle','setIcon','setDisabled','onClick'])item[name]=(value:any)=>{item[name==='onClick'?'click':name.slice(3).toLowerCase()]=value;return item;};fn(item);this.items.push(item);return this;}
+  showAtPosition(position:any){this.position=position;openedMenus.push(this);return this;}
+ }
+ const files=await compiled,load=(name:string)=>{const module={exports:{} as any};runInNewContext(files.outputFiles.find(file=>file.path.endsWith(name+'.js'))!.text,{module,exports:module.exports,require:()=>({Menu,TFile,setIcon:(element:any,icon:string)=>element.setAttribute('data-icon',icon),Notice:class {constructor(text:string){notices.push(text);}}}),console,setTimeout,clearTimeout,Date,document,window,MutationObserver:name==='folder-indicator'||options?.observeInbox?window.MutationObserver:class {observe(){}disconnect(){}}});return module.exports;};
  const ui=load('note-inbox-view'),native=load('native-inbox-tree');
  const make=(path:string,section='regular',extra:any={})=>({path,ids:[path],activity:'a',updatedAt:1,section,pinned:section==='pinned',indicator:{active:0,input:0,total:1,complete:section==='regular'?1:0},...extra});
  let notes:any[]=[make('Docs/Pinned.md','pinned'),make('Docs/Working.md','working',{indicator:{active:1,input:0,total:1,complete:0}}),make('Docs/Regular.md'),make('Docs/Snoozed.md','snoozed',{until:Date.now()+60_000}),make('Docs/Settled.md','settled')],state=ui.loadInboxViewState(saved);
@@ -41,5 +47,5 @@ export async function nativeInboxFixture(saved?:unknown){
  const projected=()=>Array.from(nativeRoot.vChildren.children) as any[];
  const visibleFiles=()=>projected().filter((item:any)=>view.isItem(item)).map((item:any)=>item.file.path);
  const selectRange=(from:string,to:string)=>{const list=projected().filter((item:any)=>view.isItem(item)),a=list.findIndex((item:any)=>item.file.path===from),b=list.findIndex((item:any)=>item.file.path===to);for(const item of list.slice(Math.min(a,b),Math.max(a,b)+1))view.tree.selectedDoms.add(item);return [...view.tree.selectedDoms].map((item:any)=>item.file.path);};
- return {controller,indicators,ui,native,view,document,window,root,tabs,fileTab,codebaseTab,revealed:()=>revealed,opened,dragged,changes,notices,rows,folder,nativeRoot,menu,toggle,projected,visibleFiles,selectRange,state:()=>state,setNotes:(value:any[])=>{notes=value;},setLeaves:(value:any[])=>{leaves=value;},sorts:()=>sorts,folds:()=>({saves:foldSaves,requests:foldRequests,cancels:foldCancels}),disconnected:()=>disconnected};
+ return {controller,indicators,ui,native,view,document,window,root,tabs,fileTab,codebaseTab,revealed:()=>revealed,opened,dragged,changes,notices,openedMenus,rows,folder,nativeRoot,menu,toggle,projected,visibleFiles,selectRange,state:()=>state,setNotes:(value:any[])=>{notes=value;},setLeaves:(value:any[])=>{leaves=value;},sorts:()=>sorts,folds:()=>({saves:foldSaves,requests:foldRequests,cancels:foldCancels}),disconnected:()=>disconnected};
 }

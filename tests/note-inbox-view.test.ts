@@ -15,12 +15,12 @@ test('idle drag cleanup lets native folder observers finish and connection timer
 test('the filter reuses native note rows and handlers and restores their native folder tree on exit',async(t)=>{
  const f=await fixture();t.after(()=>f.controller.dispose());const row=f.rows.get('Docs/Regular.md'),icon=row.title.querySelector('.native-plugin-icon'),before=row.row.outerHTML;
  f.toggle();assert.equal(f.state().enabled,true);assert.deepEqual(f.visibleFiles(),['Docs/Pinned.md','Docs/Regular.md']);
- assert.equal(f.view.fileItems['Docs/Regular.md'].el,row.row);assert.equal(row.row.outerHTML,before,'every note is a plain, unchanged native row');assert.equal(row.title.querySelector('.native-plugin-icon'),icon);
+ assert.equal(f.view.fileItems['Docs/Regular.md'].el,row.row);assert.equal(row.title.querySelectorAll('.t3-note-inbox-row-actions').length,1);assert.equal(row.title.querySelector('.native-plugin-icon'),icon);
  row.title.click();row.title.dispatchEvent(new f.window.Event('dragstart',{bubbles:true}));assert.deepEqual(f.opened,['Docs/Regular.md']);assert.deepEqual(f.dragged,['Docs/Regular.md']);
  assert.equal(f.document.querySelector('.t3-note-inbox-open,.t3-note-inbox-actions,.t3-note-inbox-detail,input'),null);
  assert.equal(row.item.file.parent.path,'Docs','the vault location is unchanged');assert.equal(row.item.parent,f.nativeRoot,'native navigation uses the filtered root');
- f.toggle();assert.equal(row.row.parentElement,f.folder.childrenEl);assert.equal(row.item.parent,f.folder);assert.equal(f.folder.collapsed,true);assert.equal(row.row.outerHTML,before);
- f.toggle();f.controller.dispose();assert.equal(f.document.querySelector('.t3-note-inbox-heading'),null);assert.equal(row.item.parent,f.folder);
+ f.toggle();assert.equal(row.row.parentElement,f.folder.childrenEl);assert.equal(row.item.parent,f.folder);assert.equal(f.folder.collapsed,true);assert.equal(f.document.querySelector('.t3-note-inbox-row-actions'),null);assert.equal(row.row.outerHTML,before);
+ f.toggle();f.controller.dispose();assert.equal(f.document.querySelector('.t3-note-inbox-heading'),null);assert.equal(f.document.querySelector('.t3-note-inbox-row-actions'),null);assert.equal(row.row.outerHTML,before);assert.equal(row.item.parent,f.folder);
 });
 test('T3 shelf geometry uses trailing chevrons with no regular or pinned state labels',async(t)=>{
  const f=await fixture();t.after(()=>f.controller.dispose());f.toggle();
@@ -103,4 +103,120 @@ test('busy and stale drags cannot settle notes; Escape and mode changes remove t
  const fire=(name:string,target:any)=>target.dispatchEvent(new f.window.Event(name,{bubbles:true,cancelable:true}));
  fire('dragstart',f.rows.get('Docs/Working.md').title);fire('drop',f.document.querySelector('[data-t3-inbox-drop="settled"]'));await Promise.resolve();assert.equal(f.changes.length,0);
  fire('dragstart',f.rows.get('Docs/Regular.md').title);f.setNotes([]);f.controller.refresh();assert.equal(f.document.querySelector('[data-t3-inbox-drop]'),null);assert.equal(f.changes.length,0);
+});
+
+test('hover row actions mount for each inbox section, enforce busy state, and isolate clicks and drags',async(t)=>{
+ const f=await fixture();t.after(()=>f.controller.dispose());f.toggle();
+ for(const header of Array.from(f.document.querySelectorAll<HTMLButtonElement>('.t3-note-inbox-heading')))header.click();
+ const buttons=(path:string)=>Array.from(f.rows.get(path).title.querySelectorAll('.t3-note-inbox-row-actions button')) as HTMLButtonElement[];
+
+ const regular=buttons('Docs/Regular.md');
+ assert.deepEqual(regular.map(b=>[b.getAttribute('data-icon'),b.getAttribute('aria-label'),b.title,b.disabled]),[
+  ['check','Settle note','Settle note',false],
+  ['alarm-clock','Snooze note','Snooze note',false],
+ ]);
+ assert.deepEqual(buttons('Docs/Pinned.md').map(b=>[b.getAttribute('data-icon'),b.disabled]),[['check',false],['alarm-clock',false]]);
+ assert.deepEqual(buttons('Docs/Working.md').map(b=>[b.getAttribute('data-icon'),b.disabled]),[['check',true],['alarm-clock',true]]);
+ assert.deepEqual(buttons('Docs/Snoozed.md').map(b=>[b.getAttribute('data-icon'),b.getAttribute('aria-label'),b.disabled]),[['undo-2','Wake note',false]]);
+ assert.deepEqual(buttons('Docs/Settled.md').map(b=>[b.getAttribute('data-icon'),b.getAttribute('aria-label'),b.disabled]),[['undo-2','Reopen note',false]]);
+
+ const rowEvents:string[]=[];
+ for(const type of ['pointerdown','mousedown','click','dragstart'])f.rows.get('Docs/Regular.md').title.addEventListener(type,()=>rowEvents.push(type));
+ for(const type of ['pointerdown','mousedown'])regular[0].dispatchEvent(new f.window.Event(type,{bubbles:true,cancelable:true}));
+ regular[0].click();await Promise.resolve();
+ assert.deepEqual(rowEvents,[]);assert.deepEqual(f.opened,[]);
+ assert.equal(f.changes.length,1);assert.equal(f.changes[0].note.path,'Docs/Regular.md');assert.equal(f.changes[0].action.kind,'settled');
+
+ regular[1].getBoundingClientRect=()=>({left:120,bottom:64,top:42,right:142,width:22,height:22,x:120,y:42,toJSON(){return {};}});
+ regular[1].click();
+ assert.deepEqual(f.opened,[]);assert.equal(f.openedMenus.length,1);
+ assert.deepEqual({...f.openedMenus[0].position},{x:120,y:64});
+ assert.deepEqual(f.openedMenus[0].items.map((item:any)=>[item.title,item.icon,item.disabled]),[
+  ['Snooze for 1 hour','alarm-clock',false],
+  ['Snooze until tomorrow','alarm-clock',false],
+  ['Snooze for 1 week','alarm-clock',false],
+ ]);
+ const beforeSnooze=Date.now();
+ f.openedMenus[0].items[1].click();await Promise.resolve();
+ assert.equal(f.changes.length,2);assert.equal(f.changes[1].note.path,'Docs/Regular.md');assert.equal(f.changes[1].action.kind,'snoozed');
+ assert.ok(f.changes[1].action.until>=beforeSnooze+24*60*60_000-5000);
+
+ const working=buttons('Docs/Working.md');
+ working[0].click();working[1].click();await Promise.resolve();
+ assert.equal(f.changes.length,2,'busy notes do not settle or snooze via hover buttons');
+ assert.equal(f.openedMenus.length,1);assert.deepEqual(f.opened,[]);
+
+ buttons('Docs/Snoozed.md')[0].click();buttons('Docs/Settled.md')[0].click();await Promise.resolve();
+ assert.deepEqual(f.changes.slice(2).map(c=>[c.note.path,c.action.kind]),[['Docs/Snoozed.md','regular'],['Docs/Settled.md','regular']]);
+ assert.deepEqual(f.opened,[]);
+
+ const dragEvent=new f.window.Event('dragstart',{bubbles:true,cancelable:true});
+ regular[0].dispatchEvent(dragEvent);
+ assert.equal(dragEvent.defaultPrevented,true);
+ assert.equal(f.document.querySelector('[data-t3-inbox-drop]'),null,'dragging an action button must not start an inbox drag');
+ assert.deepEqual(f.dragged,[]);assert.deepEqual(rowEvents,[]);
+ const iconChild=regular[0].createSpan({cls:'svg-icon'});
+ const childDrag=new f.window.Event('dragstart',{bubbles:true,cancelable:true});
+ iconChild.dispatchEvent(childDrag);
+ assert.equal(childDrag.defaultPrevented,true);
+ assert.equal(f.document.querySelector('[data-t3-inbox-drop]'),null);
+ const containerDrag=new f.window.Event('dragstart',{bubbles:true,cancelable:true});
+ f.rows.get('Docs/Regular.md').title.querySelector('.t3-note-inbox-row-actions')!.dispatchEvent(containerDrag);
+ assert.equal(containerDrag.defaultPrevented,true);
+ assert.equal(f.document.querySelector('[data-t3-inbox-drop]'),null);
+ assert.deepEqual(f.dragged,[]);
+});
+
+test('hover row actions diff idempotently, clean up when unprojected, and converge with MutationObservers',async(t)=>{
+ const f=await fixture(undefined,{observeInbox:true});t.after(()=>f.controller.dispose());
+ let refreshes=0,indicators:{dispose():void}|undefined;
+ indicators=f.indicators(()=>{
+  refreshes++;if(refreshes===20)indicators?.dispose();
+  f.controller.refresh();
+ });t.after(()=>indicators?.dispose());
+
+ f.toggle();
+ await new Promise(resolve=>setTimeout(resolve,0));
+ assert.ok(refreshes<20,`Inbox and folder indicators must converge while enabled; got ${refreshes} refreshes.`);
+
+ const row=f.rows.get('Docs/Regular.md');
+ const container=row.title.querySelector('.t3-note-inbox-row-actions')!;
+ const [settle,snooze]=Array.from(container.querySelectorAll('button')) as HTMLButtonElement[];
+ f.controller.refresh();f.controller.refresh();
+ assert.equal(row.title.querySelector('.t3-note-inbox-row-actions'),container);
+ assert.equal(container.querySelectorAll('button')[0],settle);
+ assert.equal(container.querySelectorAll('button')[1],snooze);
+
+ f.setNotes([
+  {path:'Docs/Regular.md',ids:['Docs/Regular.md'],activity:'updated-activity',updatedAt:2,section:'regular',pinned:false,indicator:{active:0,input:1,total:1,complete:0}},
+  {path:'Docs/Settled.md',ids:['Docs/Settled.md'],activity:'a',updatedAt:1,section:'settled',pinned:false,indicator:{active:0,input:0,total:1,complete:0}},
+ ]);
+ f.controller.refresh();
+ assert.equal(row.title.querySelector('.t3-note-inbox-row-actions'),container,'busy transition keeps exact DOM nodes');
+ assert.equal(settle.disabled,true);assert.equal(snooze.disabled,true);
+
+ f.setNotes([
+  {path:'Docs/Regular.md',ids:['Docs/Regular.md'],activity:'updated-activity',updatedAt:3,section:'regular',pinned:false,indicator:{active:0,input:0,total:1,complete:1}},
+  {path:'Docs/Settled.md',ids:['Docs/Settled.md'],activity:'a',updatedAt:1,section:'settled',pinned:false,indicator:{active:0,input:0,total:1,complete:0}},
+ ]);
+ f.controller.refresh();
+ assert.equal(row.title.querySelector('.t3-note-inbox-row-actions'),container);
+ assert.equal(settle.disabled,false);assert.equal(snooze.disabled,false);
+ settle.click();await Promise.resolve();
+ assert.equal(f.changes[0].note.activity,'updated-activity','reused buttons invoke change with latest note metadata');
+
+ f.document.querySelector<HTMLButtonElement>('[data-t3-inbox-shelf="settled"]')!.click();
+ assert.equal(f.rows.get('Docs/Settled.md').title.querySelectorAll('.t3-note-inbox-row-actions').length,1);
+ f.setNotes([
+  {path:'Docs/Regular.md',ids:['Docs/Regular.md'],activity:'updated-activity',updatedAt:3,section:'settled',pinned:false,indicator:{active:0,input:0,total:1,complete:1}},
+  {path:'Docs/Settled.md',ids:['Docs/Settled.md'],activity:'a',updatedAt:1,section:'settled',pinned:false,indicator:{active:0,input:0,total:1,complete:0}},
+ ]);
+ f.controller.refresh();
+ assert.deepEqual(Array.from(row.title.querySelectorAll('.t3-note-inbox-row-actions button')).map((b:any)=>[b.getAttribute('data-icon'),b.getAttribute('aria-label')]),[['undo-2','Reopen note']]);
+ f.document.querySelector<HTMLButtonElement>('[data-t3-inbox-shelf="settled"]')!.click();
+ assert.equal(f.rows.get('Docs/Settled.md').title.querySelector('.t3-note-inbox-row-actions'),null,'collapsing a shelf removes its row actions');
+ assert.equal(row.title.querySelector('.t3-note-inbox-row-actions'),null);
+
+ f.setNotes([]);f.controller.refresh();
+ assert.equal(row.title.querySelector('.t3-note-inbox-row-actions'),null,'emptying the inbox removes all row actions');
 });

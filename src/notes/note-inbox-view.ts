@@ -1,4 +1,4 @@
-import {Notice,TFile,setIcon,type App,type EventRef,type Menu,type WorkspaceLeaf} from 'obsidian';
+import {Menu,Notice,TFile,setIcon,type App,type EventRef,type WorkspaceLeaf} from 'obsidian';
 import {NativeInboxTree,nativeExplorerTree,type NativeExplorerTree,type NativeTreeItem} from './native-inbox-tree';
 import {NoteInboxDrag} from './note-inbox-drag';
 import {errorText} from '../shared/values';
@@ -7,6 +7,9 @@ import {INBOX_SECTIONS,type InboxAction,type InboxNote,type InboxSection} from '
 const SHELVES=['working','snoozed','settled'] as const;
 type Shelf=typeof SHELVES[number];
 const labels:Record<Shelf,string>={working:'Working',snoozed:'Snoozed',settled:'Settled'};
+const SNOOZE_PRESETS=[['Snooze for 1 hour',60*60_000],['Snooze until tomorrow',24*60*60_000],['Snooze for 1 week',7*24*60*60_000]] as const;
+type RowActionMode='active'|'settled'|'snoozed';
+interface RowActions {el:HTMLElement;path:string;mode:RowActionMode;busy:boolean;note:InboxNote;buttons:HTMLButtonElement[]}
 // T3 Code's wordmark, MIT © 2026 T3 Tools Inc. See THIRD_PARTY_NOTICES.md.
 const T3_PATH='M33.4509 93V47.56H15.5309V37H64.3309V47.56H46.4109V93H33.4509ZM86.7253 93.96C82.832 93.96 78.9653 93.4533 75.1253 92.44C71.2853 91.3733 68.032 89.88 65.3653 87.96L70.4053 78.04C72.5386 79.5867 75.0186 80.8133 77.8453 81.72C80.672 82.6267 83.5253 83.08 86.4053 83.08C89.6586 83.08 92.2186 82.44 94.0853 81.16C95.952 79.88 96.8853 78.12 96.8853 75.88C96.8853 73.7467 96.0586 72.0667 94.4053 70.84C92.752 69.6133 90.0853 69 86.4053 69H80.4853V60.44L96.0853 42.76L97.5253 47.4H68.1653V37H107.365V45.4L91.8453 63.08L85.2853 59.32H89.0453C95.9253 59.32 101.125 60.8667 104.645 63.96C108.165 67.0533 109.925 71.0267 109.925 75.88C109.925 79.0267 109.099 81.9867 107.445 84.76C105.792 87.48 103.259 89.6933 99.8453 91.4C96.432 93.1067 92.0586 93.96 86.7253 93.96Z';
 export interface InboxViewState {enabled:boolean;collapsed:InboxSection[]}
@@ -15,7 +18,7 @@ export function loadInboxViewState(value:unknown):InboxViewState {
   return {enabled:raw?.enabled===true,collapsed:Array.isArray(raw?.collapsed)?SHELVES.filter(section=>raw.collapsed?.includes(section)):[...SHELVES]};
 }
 interface InboxHost {notes():InboxNote[];change(note:InboxNote,action:InboxAction):Promise<void>;state():InboxViewState;saveState(state:InboxViewState):void}
-interface Explorer {drag:NoteInboxDrag;root:HTMLElement;tree:HTMLElement;toolbar:HTMLElement;tab:HTMLElement;restoreFiles:()=>void;view:NativeExplorerTree;button:HTMLButtonElement;projection?:NativeInboxTree;headers:Map<Shelf,HTMLElement>;spacer?:HTMLElement;frame?:number;observer:MutationObserver}
+interface Explorer {drag:NoteInboxDrag;root:HTMLElement;tree:HTMLElement;toolbar:HTMLElement;tab:HTMLElement;restoreFiles:()=>void;view:NativeExplorerTree;button:HTMLButtonElement;projection?:NativeInboxTree;headers:Map<Shelf,HTMLElement>;rowActions:Map<HTMLElement,RowActions>;spacer?:HTMLElement;frame?:number;observer:MutationObserver}
 /** The existing file explorer renders the notes and handles their interactions.
  * Only its native virtual children are filtered and grouped for this mode. */
 export class NoteInboxView {
@@ -60,7 +63,7 @@ export class NoteInboxView {
     const observer=new MutationObserver(()=>this.schedule()),restoreFiles=()=>{const state=this.host.state();if(state.enabled){this.host.saveState({...state,enabled:false});this.refresh();}},drag=new NoteInboxDrag(root,tree,{enabled:()=>this.host.state().enabled,notes:()=>this.host.notes(),selected:path=>{
       const item=view.fileItems[path],selected=[...view.tree.selectedDoms];
       return selected.includes(item)?selected.flatMap(item=>item.file&&this.host.notes().some(note=>note.path===item.file?.path)?[item.file.path]:[]):[path];
-    },change:async(note,action)=>{await this.host.change(note,action);this.refresh();},error:error=>this.report(error)}),explorer:Explorer={drag,root,tree,toolbar,tab,restoreFiles,view,button,headers:new Map(),observer};
+    },change:async(note,action)=>{await this.host.change(note,action);this.refresh();},error:error=>this.report(error)}),explorer:Explorer={drag,root,tree,toolbar,tab,restoreFiles,view,button,headers:new Map(),rowActions:new Map(),observer};
     tab.addEventListener('click',restoreFiles);
     button.addEventListener('click',()=>{const state=this.host.state();this.host.saveState({...state,enabled:!tab.classList.contains('is-active')||!state.enabled});this.refresh();void this.app.workspace.revealLeaf(leaf).then(()=>this.refresh()).catch(error=>this.report(error));});
     observer.observe(tree,{childList:true,subtree:true,attributes:true,attributeFilter:['data-path']});
@@ -72,12 +75,64 @@ export class NoteInboxView {
     if(codebase&&codebase.nextSibling!==explorer.button)explorer.toolbar.insertBefore(explorer.button,codebase.nextSibling);
   }
   private attribute(element:HTMLElement,name:string,value:string){if(element.getAttribute(name)!==value)element.setAttribute(name,value);}
-  private unproject(explorer:Explorer){try{explorer.projection?.dispose();}finally{explorer.projection=undefined;explorer.headers.clear();explorer.spacer=undefined;if(explorer.frame!==undefined)window.cancelAnimationFrame(explorer.frame);explorer.frame=undefined;}}
+  private unproject(explorer:Explorer){try{explorer.projection?.dispose();}finally{this.clearRowActions(explorer);explorer.projection=undefined;explorer.headers.clear();explorer.spacer=undefined;if(explorer.frame!==undefined)window.cancelAnimationFrame(explorer.frame);explorer.frame=undefined;}}
+  private clearRowActions(explorer:Explorer){
+    for(const entry of explorer.rowActions.values())entry.el.remove();
+    explorer.rowActions.clear();
+    for(const stale of Array.from(explorer.tree.querySelectorAll('.t3-note-inbox-row-actions')))stale.remove();
+  }
+  private syncRowActions(explorer:Explorer,projected:Array<{note:InboxNote;item:NativeTreeItem}>){
+    const seen=new Set<HTMLElement>();
+    for(const {note,item} of projected){
+      const row=item.selfEl;seen.add(row);
+      const mode:RowActionMode=note.section==='settled'?'settled':note.section==='snoozed'?'snoozed':'active';
+      const busy=mode==='active'&&(!!note.indicator?.active||!!note.indicator?.input);
+      const existing=explorer.rowActions.get(row);
+      if(existing&&existing.el.parentElement===row&&existing.mode===mode){
+        existing.note=note;existing.path=note.path;
+        if(existing.busy!==busy){
+          existing.busy=busy;
+          for(const button of existing.buttons)if(button.disabled!==busy)button.disabled=busy;
+        }
+        continue;
+      }
+      if(existing){existing.el.remove();explorer.rowActions.delete(row);}
+      for(const stale of Array.from(row.querySelectorAll('.t3-note-inbox-row-actions')))stale.remove();
+      const el=row.ownerDocument.win.createDiv({cls:'t3-note-inbox-row-actions'});
+      const stop=(event:Event)=>{event.stopPropagation();if(event.type==='dragstart')event.preventDefault();};
+      for(const name of ['pointerdown','mousedown','click','dragstart'] as const)el.addEventListener(name,stop);
+      const entry:RowActions={el,path:note.path,mode,busy,note,buttons:[]};
+      const addButton=(icon:string,label:string,disabled:boolean,action:(button:HTMLButtonElement)=>void)=>{
+        const button=el.createEl('button',{cls:'clickable-icon t3-note-inbox-row-action',attr:{type:'button','aria-label':label,title:label,draggable:'false'}});
+        button.disabled=disabled;
+        setIcon(button,icon);
+        for(const name of ['pointerdown','mousedown','dragstart'] as const)button.addEventListener(name,stop);
+        button.addEventListener('click',event=>{event.stopPropagation();if(button.disabled)return;action(button);});
+        entry.buttons.push(button);
+      };
+      if(mode==='active'){
+        addButton('check','Settle note',busy,()=>this.change(entry.note,{kind:'settled'}));
+        addButton('alarm-clock','Snooze note',busy,button=>this.snoozeMenu(entry.note,button));
+      }else addButton('undo-2',mode==='snoozed'?'Wake note':'Reopen note',false,()=>this.change(entry.note,{kind:'regular'}));
+      row.appendChild(el);
+      explorer.rowActions.set(row,entry);
+    }
+    for(const [row,entry] of explorer.rowActions){
+      if(seen.has(row))continue;
+      entry.el.remove();explorer.rowActions.delete(row);
+    }
+  }
+  private snoozeMenu(note:InboxNote,button:HTMLElement){
+    const busy=!!note.indicator?.active||!!note.indicator?.input,menu=new Menu();
+    for(const [label,delay] of SNOOZE_PRESETS)menu.addItem(item=>item.setTitle(label).setIcon('alarm-clock').setDisabled(busy).onClick(()=>this.change(note,{kind:'snoozed',until:Date.now()+delay})));
+    const rect=button.getBoundingClientRect();
+    menu.showAtPosition({x:rect.left,y:rect.bottom});
+  }
   private project(explorer:Explorer,notes:InboxNote[]){
     const projection=explorer.projection??=new NativeInboxTree(explorer.view);
     const sample=notes.map(note=>explorer.view.fileItems[note.path]).find(Boolean);
-    if(!sample){projection.update([]);return;}
-    const state=this.host.state(),items:NativeTreeItem[]=[],firstShelf=SHELVES.find(shelf=>notes.some(note=>note.section===shelf)||shelf==='settled');
+    if(!sample){this.clearRowActions(explorer);projection.update([]);return;}
+    const state=this.host.state(),items:NativeTreeItem[]=[],projected:Array<{note:InboxNote;item:NativeTreeItem}>=[],firstShelf=SHELVES.find(shelf=>notes.some(note=>note.section===shelf)||shelf==='settled');
     for(const section of INBOX_SECTIONS){
       const members=notes.filter(note=>note.section===section),shelf=SHELVES.find(shelf=>shelf===section);
       if(shelf&&(members.length||shelf==='settled')){
@@ -96,9 +151,11 @@ export class NoteInboxView {
         const count=header.querySelector<HTMLElement>('.t3-note-inbox-count')!;if(count.textContent!==String(members.length))count.textContent=String(members.length);
         items.push(projection.control(header,'t3-inbox-'+shelf,sample));
       }
-      if(!shelf||!state.collapsed.includes(shelf))for(const note of members){const item=explorer.view.fileItems[note.path];if(item)items.push(item);}
+      if(!shelf||!state.collapsed.includes(shelf))for(const note of members){const item=explorer.view.fileItems[note.path];if(item){items.push(item);projected.push({note,item});}}
     }
     projection.update(items);
+    const visible=new Set(projection.items);
+    this.syncRowActions(explorer,projected.filter(({item})=>visible.has(item)));
     if(explorer.frame===undefined)explorer.frame=window.requestAnimationFrame(()=>{
       explorer.frame=undefined;if(this.stopped||!this.host.state().enabled||!explorer.spacer)return;
       const padding=window.getComputedStyle(explorer.tree),space=parseFloat(padding.paddingTop||'0')+parseFloat(padding.paddingBottom||'0');
@@ -115,11 +172,11 @@ export class NoteInboxView {
     menu.addItem(item=>item.setTitle(note.pinned?'Unpin note':'Pin note').setIcon(note.pinned?'pin-off':'pin').onClick(()=>this.change(note,{kind:'pin',value:!note.pinned})));
     if(note.section==='settled'||note.section==='snoozed')menu.addItem(item=>item.setTitle(note.section==='settled'?'Reopen note':'Wake note').setIcon('undo-2').onClick(()=>this.change(note,{kind:'regular'})));
     else {
-      const busy=!!note.indicator.active||!!note.indicator.input;
+      const busy=!!note.indicator?.active||!!note.indicator?.input;
       menu.addItem(item=>item.setTitle('Settle note').setIcon('check').setDisabled(busy).onClick(()=>this.change(note,{kind:'settled'})));
-      for(const [label,delay] of [['Snooze for 1 hour',60*60_000],['Snooze until tomorrow',24*60*60_000],['Snooze for 1 week',7*24*60*60_000]] as const)menu.addItem(item=>item.setTitle(label).setIcon('alarm-clock').setDisabled(busy).onClick(()=>this.change(note,{kind:'snoozed',until:Date.now()+delay})));
+      for(const [label,delay] of SNOOZE_PRESETS)menu.addItem(item=>item.setTitle(label).setIcon('alarm-clock').setDisabled(busy).onClick(()=>this.change(note,{kind:'snoozed',until:Date.now()+delay})));
     }
   }
-  private remove(explorer:Explorer){explorer.drag.dispose();explorer.observer.disconnect();explorer.tab.removeEventListener('click',explorer.restoreFiles);if(explorer.frame!==undefined)window.cancelAnimationFrame(explorer.frame);try{explorer.projection?.dispose();}finally{explorer.root.classList.remove('t3-note-inbox-mode');explorer.button.remove();}}
+  private remove(explorer:Explorer){explorer.drag.dispose();explorer.observer.disconnect();explorer.tab.removeEventListener('click',explorer.restoreFiles);if(explorer.frame!==undefined)window.cancelAnimationFrame(explorer.frame);try{explorer.projection?.dispose();}finally{this.clearRowActions(explorer);explorer.root.classList.remove('t3-note-inbox-mode');explorer.button.remove();}}
   dispose(){if(this.stopped)return;this.stopped=true;if(this.wake)window.clearTimeout(this.wake);this.app.workspace.offref(this.menuEvent);for(const explorer of this.explorers.values())this.remove(explorer);this.explorers.clear();}
 }
