@@ -1,6 +1,26 @@
+const NON_IMAGE_EMBED=['markdown-embed','canvas-embed','pdf-embed'];
 function renderedImage(el:Element):Element|null {
   const image=el.querySelector('img');
   return image&&image.getAttribute('src')?image:null;
+}
+function isNonImageEmbed(el:Element):boolean {
+  return NON_IMAGE_EMBED.some(name=>el.classList?.contains(name));
+}
+function embedImage(el:Element):Element|null {
+  if(isNonImageEmbed(el))return null;
+  const direct=Array.from(el.children).find(child=>child.tagName.toUpperCase()==='IMG'&&child.getAttribute('src'));
+  if(direct)return direct;
+  return el.classList?.contains('image-embed')?renderedImage(el):null;
+}
+function isBrokenImage(image:Element):boolean {
+  const img=image as HTMLImageElement;
+  return img.complete===true&&img.naturalWidth===0;
+}
+function hasBrokenEmbedImage(el:Element):boolean {
+  if(el.classList?.contains('internal-embed')){const image=embedImage(el);if(image&&isBrokenImage(image))return true;}
+  if(!el.firstElementChild)return false;
+  for(const embed of Array.from(el.querySelectorAll('.internal-embed'))){const image=embedImage(embed);if(image&&isBrokenImage(image))return true;}
+  return false;
 }
 
 function preserveRenderedImage(current:Element,incoming:Element):boolean {
@@ -27,11 +47,15 @@ function preserveRenderedImage(current:Element,incoming:Element):boolean {
     return true;
   }
   if(current.classList?.contains('internal-embed')&&incoming.classList?.contains('internal-embed')){
+    if(isNonImageEmbed(current)||isNonImageEmbed(incoming))return false;
     const src=current.getAttribute('src')??current.getAttribute('data-src');
     const incomingSrc=incoming.getAttribute('src')??incoming.getAttribute('data-src');
     if(!src||src!==incomingSrc)return false;
     if((current.getAttribute('alt')??'')!==(incoming.getAttribute('alt')??''))return false;
-    return renderedImage(current)!==null;
+    const currentImage=embedImage(current);
+    if(!currentImage||isBrokenImage(currentImage))return false;
+    const incomingImage=embedImage(incoming);
+    return !incomingImage||incomingImage.getAttribute('src')===currentImage.getAttribute('src');
   }
   return false;
 }
@@ -40,7 +64,7 @@ function preserveRenderedImage(current:Element,incoming:Element):boolean {
  * processors keep their new render children except already-rendered images;
  * plain text, folds and tool details retain nodes between token updates. */
 export function reconcileResponseDOM(current:Element,incoming:Element){
-  if(current.isEqualNode(incoming))return;
+  if(current.isEqualNode(incoming)&&!hasBrokenEmbedImage(current))return;
   if(preserveRenderedImage(current,incoming))return;
   // A matching content hash identifies the same canonical batch. Its incoming
   // shell is intentionally empty; keep details already expanded by the client.
@@ -56,7 +80,7 @@ export function reconcileResponseDOM(current:Element,incoming:Element){
   const identity=(el:Element)=>{
     const imageKey=el.getAttribute('data-t3-image-key');
     if(imageKey)return `image:${imageKey}`;
-    if(el.classList?.contains('internal-embed')){
+    if(el.classList?.contains('internal-embed')&&!isNonImageEmbed(el)){
       const src=el.getAttribute('src')??el.getAttribute('data-src');
       if(src)return `embed:${src}\0${el.getAttribute('alt')??''}`;
     }

@@ -25,6 +25,7 @@ const DEFAULT_MAX_BYTES=32*1024*1024;
  * revoking their live URLs, while unused entries revoke on eviction or unload. */
 export class ImageUrlCache {
   private owners=new Map<ObjectUrlOwner,Map<string,CachedImageUrl>>();
+  private failures=new Map<string,string>();
   private lru=new Set<CachedImageUrl>();
   private totalBytes=0;
   private disposed=false;
@@ -49,6 +50,7 @@ export class ImageUrlCache {
     return entry;
   }
   acquireOrCreate(owner:ObjectUrlOwner,key:string,bytes:ArrayBuffer,mimeType:string,blobCtor:typeof Blob=Blob):CachedImageUrl{
+    this.failures.delete(key);
     const existing=this.acquire(owner,key);
     if(existing)return existing;
     const url=owner.createObjectURL(new blobCtor([bytes],{type:mimeType}));
@@ -72,6 +74,24 @@ export class ImageUrlCache {
     if(this.disposed){this.revoke(entry);return;}
     this.scheduleSweep(doc);
   }
+  getFailure(key:string):string|undefined{
+    return this.disposed?undefined:this.failures.get(key);
+  }
+  recordFailure(key:string,message:string){
+    if(this.disposed)return;
+    this.failures.delete(key);
+    this.failures.set(key,message);
+    while(this.failures.size>this.maxEntries)this.failures.delete(this.failures.keys().next().value!);
+  }
+  clearFailure(key:string){
+    this.failures.delete(key);
+  }
+  evictOwner(owner:ObjectUrlOwner){
+    const map=this.owners.get(owner);
+    if(!map)return;
+    for(const entry of Array.from(map.values()))this.revoke(entry);
+    this.owners.delete(owner);
+  }
   invalidate(owner:ObjectUrlOwner,key:string,expectedUrl?:string){
     const entry=this.owners.get(owner)?.get(key);
     if(!entry)return;
@@ -91,7 +111,7 @@ export class ImageUrlCache {
     this.disposed=true;
     this.cancelSweep?.();this.cancelSweep=undefined;this.sweepScheduled=false;
     for(const entry of Array.from(this.lru))this.revoke(entry);
-    this.owners.clear();this.lru.clear();this.totalBytes=0;
+    this.owners.clear();this.failures.clear();this.lru.clear();this.totalBytes=0;
   }
   private touch(entry:CachedImageUrl){
     this.lru.delete(entry);this.lru.add(entry);
@@ -137,6 +157,8 @@ export class ImageUrlCache {
   }
 }
 
+const failureMessage=(error:unknown)=>error instanceof ImageResultError?error.message:'Cannot load the image. Check your T3 connection, then retry.';
+
 /** The native code-block processor also handles callouts and Live Preview.
  * Cached object URLs are scoped per document URL owner so stream updates retain
  * live images without revoking URLs or re-verifying bytes on remount. */
@@ -144,8 +166,13 @@ export function installImageResults(app:App,plugin:Plugin,store:ImageResultStore
   const cache=new ImageUrlCache(cacheOptions);
   const openModals=new Set<Modal>();
   let pluginDisposed=false;
+  const windowCloseRef=typeof app.workspace?.on==='function'?app.workspace.on('window-close',(_workspace,win)=>{
+    const owner=(win as Window&{URL?:ObjectUrlOwner})?.URL??win?.document?.defaultView?.URL;
+    if(owner)cache.evictOwner(owner);
+  }):undefined;
   plugin.register(()=>{
     pluginDisposed=true;
+    if(windowCloseRef)app.workspace?.offref?.(windowCloseRef);
     for(const modal of Array.from(openModals))modal.close();
     openModals.clear();
     cache.dispose();
@@ -158,7 +185,7 @@ export function installImageResults(app:App,plugin:Plugin,store:ImageResultStore
     el.addClass('send-to-t3-image-result');
     el.setAttribute('data-t3-image-key',key);
     const child=new MarkdownRenderChild(el);ctx.addChild(child);
-    let disposed=false,loading=false,currentEntry:CachedImageUrl|undefined;
+    let disposed=false,loading=false,currentEntry:CachedImageUrl|undefined,activeImage:HTMLImageElement|undefined;
     let eviction=Promise.resolve();
     const doc=el.ownerDocument;
     const urls:ObjectUrlOwner=doc?.defaultView?.URL??URL;
@@ -173,11 +200,13 @@ export function installImageResults(app:App,plugin:Plugin,store:ImageResultStore
       disposed=true;releaseEntry();
       if(el.isConnected!==true)for(const modal of Array.from(childModals)){childModals.delete(modal);openModals.delete(modal);modal.close();}
     });
-    const renderFailure=(error:unknown,allowDetachedRetry:boolean)=>{
+    const renderFailure=(message:string,allowDetachedRetry:boolean)=>{
       if(pluginDisposed||disposed&&!allowDetachedRetry)return;
+      activeImage=undefined;
       el.setAttribute('data-t3-image-state','error');
-      el.empty();el.createEl('p',{text:error instanceof ImageResultError?error.message:'Cannot load the image. Check your T3 connection, then retry.'});
-      const retry=el.createEl('button',{text:'Retry image'});retry.addEventListener('click',()=>{void load(allowDetachedRetry);});
+      el.empty();el.createEl('p',{text:message});
+      const retry=el.createEl('button',{text:'Retry image'});
+      retry.addEventListener('click',()=>{cache.clearFailure(key);void load(true);});
     };
     const mountEntry=(entry:CachedImageUrl,holdRef:boolean)=>{
       currentEntry=holdRef?entry:undefined;
@@ -188,6 +217,7 @@ export function installImageResults(app:App,plugin:Plugin,store:ImageResultStore
       const attr:Record<string,string>={src:displayedUrl,alt:label};
       if(entry.dimensions){attr.width=String(entry.dimensions.width);attr.height=String(entry.dimensions.height);}
       const image=button.createEl('img',{attr});
+      activeImage=image;
       cache.attachImage(entry,image);
       if(!holdRef)cache.release(entry,doc);
       const recordDimensions=()=>{
@@ -203,15 +233,17 @@ export function installImageResults(app:App,plugin:Plugin,store:ImageResultStore
       recordDimensions();
       image.addEventListener('load',recordDimensions);
       image.addEventListener('error',()=>{
-        if(pluginDisposed||entry.revoked)return;
+        if(pluginDisposed||activeImage!==image)return;
         const preserved=disposed&&el.isConnected===true;
         if(disposed&&!preserved)return;
-        if(currentEntry&&currentEntry!==entry)return;
-        if(!currentEntry&&!preserved)return;
-        currentEntry=undefined;
-        cache.invalidate(urls,key,displayedUrl);
-        eviction=store.invalidate(reference).catch(()=>{/* The store also rejects these cached bytes in memory. */});
-        renderFailure(new ImageResultError('decode'),preserved);
+        activeImage=undefined;currentEntry=undefined;
+        const message=failureMessage(new ImageResultError('decode'));
+        if(!entry.revoked){
+          cache.invalidate(urls,key,displayedUrl);
+          eviction=store.invalidate(reference).catch(()=>{/* The store also rejects these cached bytes in memory. */});
+          cache.recordFailure(key,message);
+        }
+        renderFailure(message,preserved);
       });
       button.addEventListener('click',()=>{
         if(pluginDisposed||disposed&&el.isConnected!==true)return;
@@ -232,7 +264,7 @@ export function installImageResults(app:App,plugin:Plugin,store:ImageResultStore
     const load=async(preservedRetry=false)=>{
       const active=()=>!pluginDisposed&&(!disposed||preservedRetry&&el.isConnected===true);
       if(!active()||loading)return;
-      loading=true;el.setAttribute('data-t3-image-state','loading');el.empty();el.createEl('p',{text:'Loading image…'});
+      loading=true;activeImage=undefined;el.setAttribute('data-t3-image-state','loading');el.empty();el.createEl('p',{text:'Loading image…'});
       try{
         await eviction;if(!active())return;
         const warm=cache.acquire(urls,key);
@@ -240,11 +272,16 @@ export function installImageResults(app:App,plugin:Plugin,store:ImageResultStore
         const result=await store.get(reference);if(!active())return;
         mountEntry(cache.acquireOrCreate(urls,key,result.bytes,result.mimeType,blobCtor),!disposed);
       }catch(error){
-        renderFailure(error,preservedRetry&&el.isConnected===true);
+        if(!active())return;
+        const message=failureMessage(error);
+        cache.recordFailure(key,message);
+        renderFailure(message,preservedRetry&&el.isConnected===true);
       }finally{loading=false;}
     };
     const cached=cache.acquire(urls,key);
+    const failed=cached?undefined:cache.getFailure(key);
     if(cached)mountEntry(cached,true);
+    else if(failed)renderFailure(failed,false);
     else void load();
   });
 }

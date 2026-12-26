@@ -111,3 +111,61 @@ test('reconcileResponseDOM preserves unchanged loaded .internal-embed images and
   assert.notEqual(current.querySelector('.internal-embed'),unloaded,'unloaded embed is replaced when incoming arrives');
   assert.ok(current.querySelector('img'));
 });
+
+test('reconcileResponseDOM replaces .internal-embed when the incoming img src changes while preserving same or unloaded incoming embeds',()=>{
+  const {document}=parseHTML('<!doctype html><html><body></body></html>');
+  const current=document.createElement('div'),incoming=document.createElement('div');
+  current.innerHTML='<p><span class="internal-embed media-embed image-embed is-loaded" src="captures/screen.png" alt="Screen"><img src="app://local/screen.png?100" alt="Screen"></span></p>';
+  const embed=current.querySelector('.internal-embed')!;
+  const img=current.querySelector('img')!;
+
+  incoming.innerHTML='<p><span class="internal-embed media-embed image-embed is-loaded" src="captures/screen.png" alt="Screen"><img src="app://local/screen.png?100" alt="Screen"></span></p>';
+  reconcileResponseDOM(current,incoming);
+  assert.ok(current.querySelector('.internal-embed')===embed,'same incoming img src preserves the embed');
+  assert.ok(current.querySelector('img')===img,'same incoming img src preserves the img node');
+
+  incoming.innerHTML='<p><span class="internal-embed media-embed image-embed is-loaded" src="captures/screen.png" alt="Screen"><img src="app://local/screen.png?200" alt="Screen"></span></p>';
+  reconcileResponseDOM(current,incoming);
+  assert.ok(current.querySelector('.internal-embed')!==embed,'overwritten screenshot with new mtime src replaces the embed');
+  assert.equal(current.querySelector('img')?.getAttribute('src'),'app://local/screen.png?200');
+});
+
+test('reconcileResponseDOM does not freeze markdown, canvas, pdf, or nested-img non-image embeds',()=>{
+  const {document}=parseHTML('<!doctype html><html><body></body></html>');
+  for(const [cls,inner] of [
+    ['markdown-embed','<div class="markdown-embed-content"><p>Old</p><img src="app://local/a.png"></div>'],
+    ['canvas-embed','<img src="app://local/canvas.png">'],
+    ['pdf-embed','<img src="app://local/page.png">'],
+    ['','<div class="nested-content"><img src="app://local/nested.png"></div>'],
+  ] as const){
+    const current=document.createElement('div'),incoming=document.createElement('div');
+    const classes=['internal-embed',cls,'is-loaded'].filter(Boolean).join(' ');
+    current.innerHTML=`<p><span class="${classes}" src="Doc" alt="Doc">${inner}</span></p>`;
+    const oldEmbed=current.querySelector('.internal-embed')!;
+    incoming.innerHTML=`<p><span class="${classes}" src="Doc" alt="Doc"><p>Fresh</p></span></p>`;
+    reconcileResponseDOM(current,incoming);
+    assert.ok(current.querySelector('.internal-embed')!==oldEmbed,`non-image embed (${cls||'nested'}) is replaced instead of frozen`);
+    assert.equal(current.textContent,'Fresh');
+  }
+});
+
+test('reconcileResponseDOM replaces broken .internal-embed images while preserving loading and loaded images',()=>{
+  const {document}=parseHTML('<!doctype html><html><body></body></html>');
+  const current=document.createElement('div'),incoming=document.createElement('div');
+  current.innerHTML='<p><span class="internal-embed image-embed is-loaded" src="captures/screen.png" alt="Screen"><img src="app://local/screen.png?1" alt="Screen"></span></p>';
+  const loadingImg=current.querySelector('img') as any;
+  loadingImg.complete=false;loadingImg.naturalWidth=0;
+  incoming.innerHTML='<p><span class="internal-embed" src="captures/screen.png" alt="Screen"></span></p>';
+  reconcileResponseDOM(current,incoming);
+  assert.ok(current.querySelector('img')===loadingImg,'in-progress image is still preserved');
+
+  loadingImg.complete=true;loadingImg.naturalWidth=800;
+  incoming.innerHTML='<p><span class="internal-embed" src="captures/screen.png" alt="Screen"></span></p>';
+  reconcileResponseDOM(current,incoming);
+  assert.ok(current.querySelector('img')===loadingImg,'loaded image with pixels is preserved');
+
+  loadingImg.complete=true;loadingImg.naturalWidth=0;
+  incoming.innerHTML='<p><span class="internal-embed image-embed is-loaded" src="captures/screen.png" alt="Screen"><img src="app://local/screen.png?1" alt="Screen"></span></p>';
+  reconcileResponseDOM(current,incoming);
+  assert.ok(current.querySelector('img')!==loadingImg,'broken image with complete=true and naturalWidth=0 is replaced for recovery');
+});

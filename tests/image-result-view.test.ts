@@ -28,13 +28,19 @@ function makeDocument(prefix='blob:image-'){
 }
 async function fixture(get:(value:any)=>Promise<any>,invalidate:(value:any)=>Promise<void>=async()=>{},cacheOptions?:{maxEntries?:number;maxBytes?:number}){
  const cleanups:Array<()=>void>=[],children:any[]=[],modals:any[]=[],invalidated:any[]=[];
+ const workspaceHandlers=new Map<string,Set<(...args:any[])=>void>>();
  let processor:any;
  class Child {callbacks:Array<()=>void>=[];register(callback:()=>void){this.callbacks.push(callback);}unload(){for(const callback of this.callbacks)callback();}}
  class Modal {contentEl=new Element();opened=false;closed=false;onClose?:()=>void;constructor(){modals.push(this);}setTitle(){}open(){this.opened=true;}close(){this.closed=true;this.onClose?.();}}
  const module={exports:{} as any};runInNewContext((await bundled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{MarkdownRenderChild:Child,Modal}:runtime(id),URL,Blob,TextEncoder,TextDecoder});
  const {document,created,revoked}=makeDocument();
  let disposed=false;
- module.exports.installImageResults({}, {register:(callback:()=>void)=>cleanups.push(callback),registerMarkdownCodeBlockProcessor:(language:string,callback:any)=>{assert.equal(language,'t3-image');processor=callback;}},{get,invalidate:(value:any)=>{invalidated.push(value);return invalidate(value);},dispose:()=>{disposed=true;}},cacheOptions);
+ const workspace={
+  on:(name:string,cb:(...args:any[])=>void)=>{let set=workspaceHandlers.get(name);if(!set){set=new Set();workspaceHandlers.set(name,set);}set.add(cb);return {name,cb};},
+  offref:(ref:{name:string;cb:(...args:any[])=>void})=>{workspaceHandlers.get(ref.name)?.delete(ref.cb);},
+  trigger:(name:string,...args:any[])=>{for(const cb of Array.from(workspaceHandlers.get(name)??[]))cb(...args);},
+ };
+ module.exports.installImageResults({workspace}, {register:(callback:()=>void)=>cleanups.push(callback),registerMarkdownCodeBlockProcessor:(language:string,callback:any)=>{assert.equal(language,'t3-image');processor=callback;}},{get,invalidate:(value:any)=>{invalidated.push(value);return invalidate(value);},dispose:()=>{disposed=true;}},cacheOptions);
  const mount=(ref:any=reference,doc:any=document,el:any=new Element('div',doc))=>{
   const mounted:any[]=[];
   processor(JSON.stringify(ref),el,{addChild:(child:any)=>{children.push(child);mounted.push(child);}});
@@ -42,7 +48,7 @@ async function fixture(get:(value:any)=>Promise<any>,invalidate:(value:any)=>Pro
  };
  const first=mount();
  return {
-  root:first.el,child:first.child,document,revoked,created,modals,invalidated,mount,
+  root:first.el,child:first.child,document,revoked,created,modals,invalidated,mount,workspace,
   unload:()=>{children.forEach(child=>child.unload());cleanups.forEach(cleanup=>cleanup());},
   disposePlugin:()=>{cleanups.forEach(cleanup=>cleanup());},
   get disposed(){return disposed;},
@@ -188,4 +194,77 @@ test('streaming reconciliation keeps the exact <img> node across tool call updat
  // Clean teardown revokes the cached URL and closes modals.
  child2.unload();content.remove();cleanups.forEach(fn=>fn());
  assert.deepEqual(revoked,['blob:live-0']);assert.equal(modals[0].closed,true);
+});
+
+test('two panes showing one undecodable t3-image both transition to failure state with retry while invalidating once',async()=>{
+ const f=await fixture(async()=>({bytes:new ArrayBuffer(8),mimeType:'image/png'}));await flush();
+ const second=f.mount();
+ assert.equal(f.root.getAttribute('data-t3-image-state'),'ready');
+ assert.equal(second.el.getAttribute('data-t3-image-state'),'ready');
+ const img1=f.root.children[0].children[0];
+ const img2=second.el.children[0].children[0];
+
+ img1.events.error();
+ assert.equal(f.root.getAttribute('data-t3-image-state'),'error');
+ assert.match(f.root.children[0].text,/could not be displayed/);
+ assert.equal(f.root.children[1].text,'Retry image');
+ assert.equal(f.invalidated.length,1);
+ assert.deepEqual(f.revoked,['blob:image-0']);
+
+ img2.events.error();
+ assert.equal(second.el.getAttribute('data-t3-image-state'),'error','second pane also shows failure UI after entry is already revoked');
+ assert.match(second.el.children[0].text,/could not be displayed/);
+ assert.equal(second.el.children[1].text,'Retry image');
+ assert.equal(f.invalidated.length,1,'store invalidation runs only once');
+ assert.deepEqual(f.revoked,['blob:image-0']);
+ f.unload();
+});
+
+test('remounting a failed t3-image renders the cached error and retry synchronously without flashing Loading image…',async()=>{
+ let attempts=0;
+ const f=await fixture(async()=>{if(++attempts===1)throw Error('network down');return {bytes:new ArrayBuffer(8),mimeType:'image/png'};});await flush();
+ assert.equal(attempts,1);
+ assert.equal(f.root.getAttribute('data-t3-image-state'),'error');
+
+ // Remounting on a subsequent tool call update renders failure synchronously without hitting store.get().
+ f.child.unload();
+ const remounted=f.mount();
+ assert.equal(attempts,1,'remount does not re-download a failed image on every update');
+ assert.equal(remounted.el.getAttribute('data-t3-image-state'),'error');
+ assert.equal(remounted.el.children[0].text,'Cannot load the image. Check your T3 connection, then retry.');
+ assert.equal(remounted.el.children[1].text,'Retry image');
+
+ // Explicit Retry clears the cached failure and loads the image cleanly.
+ remounted.el.children[1].events.click();
+ await flush();
+ assert.equal(attempts,2);
+ assert.equal(remounted.el.getAttribute('data-t3-image-state'),'ready');
+ assert.equal(remounted.el.children[0].children[0].attrs.src,'blob:image-0');
+ f.unload();
+});
+
+test('closing a popout window revokes and removes only that window owner from ImageUrlCache',async()=>{
+ let gets=0;
+ const f=await fixture(async()=>{gets++;return {bytes:new ArrayBuffer(16),mimeType:'image/png'};});await flush();
+ const popout=makeDocument('blob:popout-');
+ const inPopout=f.mount(reference,popout.document);await flush();
+ assert.equal(gets,2);
+ assert.deepEqual(popout.created,['blob:popout-0']);
+ assert.deepEqual(popout.revoked,[]);
+
+ // Simulate Obsidian closing the popout window.
+ f.workspace.trigger('window-close',null,popout.document.defaultView);
+ assert.deepEqual(popout.revoked,['blob:popout-0'],'popout blob URLs are revoked immediately on window-close');
+ assert.deepEqual(f.revoked,[],'main window blob URLs remain live');
+
+ // Main window still hits its cache synchronously.
+ const mainAgain=f.mount(reference,f.document);
+ assert.equal(gets,2);
+ assert.equal(mainAgain.el.children[0].children[0].attrs.src,'blob:image-0');
+
+ // Re-mounting with the closed owner misses cache (confirming owner map entry was evicted).
+ f.mount(reference,popout.document);await flush();
+ assert.equal(gets,3,'evicted popout owner is no longer pinned in cache');
+ inPopout.child.unload();
+ f.unload();
 });
