@@ -163,7 +163,7 @@ export class DirectInlinePreview {
   private watchLive(generation=++this.generation){
     const record=this.record;
     let settle:(()=>void)|undefined;
-    if(record.request.importTurn?.state==='interrupted'&&this.state.sequence===undefined){
+    if(record.request.importTurn&&record.request.importTurn.state!=='completed'&&this.state.sequence===undefined){
       const wait=new Promise<void>(resolve=>{
         settle=()=>{if(this.initialImportSnapshot===wait){this.initialImportSnapshot=undefined;this.settleInitialImportSnapshot=undefined;}resolve();};
       });

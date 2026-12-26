@@ -76,7 +76,7 @@ async function pluginFixture(){
  plugin.app={workspace:{getLeavesOfType:()=>[]},vault:{getFileByPath:()=>file,read:async()=>'User text with edits.'}};
  plugin.recoveryProject=async()=>({id:source.projectId});
  const attached:string[]=[];
- const catalog=runs(),projection={thread:{id:source.threadId,projectId:source.projectId,title:'Canonical'},runs:catalog.slice().reverse().map(run=>({id:run.turnId,ordinal:run.turn!.ordinal,userMessageId:run.messageId,status:'completed',requestedAt:at})),messages:catalog.slice().reverse().map(run=>({id:run.messageId,role:'user',runId:run.turnId,text:run.prompt,streaming:false,createdAt:at})),turnItems:[]};
+ const catalog=runs(),projection={thread:{id:source.threadId,projectId:source.projectId,title:'Canonical'},runs:catalog.slice().reverse().map(run=>({id:run.turnId,ordinal:run.turn!.ordinal,userMessageId:run.messageId,status:'completed',requestedAt:at})),messages:catalog.slice().reverse().flatMap(run=>[{id:run.messageId,role:'user',runId:run.turnId,text:run.prompt,streaming:false,createdAt:at},{id:'answer-'+run.messageId,role:'assistant',runId:run.turnId,text:'Answer '+run.prompt,streaming:false,createdAt:at}]),turnItems:[]};
  plugin.inlineThreadAccess=async()=>({origin:'https://synthetic.invalid',api:async()=>({snapshotSequence:1,hasMoreHistory:false,projection})});
  plugin.attachImportRun=async(notePath:string,_project:any,_threadId:string,messageId:string,follow:boolean,insertion:any,index:any)=>{
   assert.equal(notePath,path);assert.equal(follow,false);assert.equal(insertion,undefined);assert.equal(index.length,3);assert.equal(plugin.busy,true);

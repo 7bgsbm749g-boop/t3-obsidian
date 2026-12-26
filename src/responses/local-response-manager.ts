@@ -1,6 +1,7 @@
 import {toError} from '../shared/values';
 import {contentHash} from './completion';
 import {scheduleTimeout as setTimeout} from '../shared/clock';
+import {withDeadline} from '../connection/t3-api';
 import {DirectInlinePreview,type DirectInlineUpdate} from './direct-inline-preview';
 import {localResponseBindings,localResponseRange,storedBindingIndex,withoutLocalResponseBinding} from './local-response-binding';
 import {responseIds} from './response-container';
@@ -29,6 +30,7 @@ export interface LocalFinalNoteIO {
 type Runtime={request:ResponseRequest;record:ResponseRecord;preview:DirectInlinePreview;update?:DirectInlineUpdate;restoring?:boolean;restore?:Promise<void>;retained?:Promise<void>;work?:Promise<void>;stopped?:boolean;stopBody?:string;stopAcknowledged?:boolean;done?:boolean;saved?:boolean;detached?:boolean;pendingSave?:LocalSavePendingReason;watchWanted?:boolean;attemptRevision?:number;diagnosticState?:string};
 type NoteCache={document:string;bindings:ResponseRequest[];references:Map<string,ResponseRequest|undefined>};
 type RecoveryNote={requests:ResponseRequest[];version:number;pending:boolean;retryAt:number};
+const VERIFICATION_WAIT_MS=15_000;
 /** A saved anchor and its synced settings record are enough to reconnect.
  * Identical device final writes converge through Sync. */
 export class LocalResponseManager {
@@ -267,15 +269,17 @@ export class LocalResponseManager {
     for(const waiters of this.stateWaiters.values())for(const wake of waiters)wake();
     this.stateWaiters.clear();
   }
-  private awaitState(runtime:Runtime,work:Promise<unknown>):Promise<void>{
+  private awaitState(runtime:Runtime,work:Promise<unknown>,signal?:AbortSignal):Promise<void>{
     return new Promise<void>(resolve=>{
       let settled=false;
       const done=()=>{
         if(settled)return;settled=true;
+        signal?.removeEventListener('abort',done);
         const set=this.stateWaiters.get(runtime);set?.delete(done);if(set&&!set.size)this.stateWaiters.delete(runtime);
         resolve();
       };
       const set=this.stateWaiters.get(runtime)??new Set<()=>void>();set.add(done);this.stateWaiters.set(runtime,set);
+      if(signal?.aborted)done();else signal?.addEventListener('abort',done,{once:true});
       void work.finally(done);
     });
   }
@@ -292,7 +296,8 @@ export class LocalResponseManager {
   }
   /** A blocked save reports its state; active restore, verification, and checked
    * writes settle before reporting. */
-  async waitForSave(id:string):Promise<LocalResponseSaveResult>{
+  async waitForSave(id:string,verificationWaitMs=VERIFICATION_WAIT_MS):Promise<LocalResponseSaveResult>{
+    let deadline:number|undefined;
     for(;;){
       const runtime=this.jobs.get(id);
       if(runtime?.restore&&!this.closed&&!runtime.done&&!runtime.stopped&&!runtime.detached){
@@ -304,8 +309,13 @@ export class LocalResponseManager {
       if(result.saved||!runtime||runtime.done||runtime.stopped||this.closed)return result;
       if(result.reason==='verification'){
         const pending=runtime.preview.pendingVerification?.();
-        if(pending){await this.awaitState(runtime,pending);continue;}
-        return result;
+        if(!pending)return result;
+        deadline??=Date.now()+verificationWaitMs;
+        const remaining=deadline-Date.now();
+        if(remaining<=0)return result;
+        try{await withDeadline(remaining,()=>Error('Verification wait expired.'),signal=>this.awaitState(runtime,pending,signal));}
+        catch{return this.saveResult(this.jobs.get(id));}
+        continue;
       }
       if(result.reason!=='saving')return result;
       // A checked save already owns its completion promise. Wake when that

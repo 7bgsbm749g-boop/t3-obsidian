@@ -1733,7 +1733,7 @@ export default class SendToT3 extends Plugin {
     let save:Pick<RunImportResult,'saveState'|'pendingReason'>={saveState:pending?'streaming':'saved'};
     if(pending&&bindingId&&run.status!=='Running'){
       const result=await this.deviceInline.waitForSave(bindingId);
-      save=result.saved?{saveState:'saved'}:{saveState:'pending',pendingReason:result.reason};
+      save=result.saved?{saveState:'saved'}:run.status==='Failed'&&result.reason==='verification'?{saveState:'streaming'}:{saveState:'pending',pendingReason:result.reason};
     }
     if(follow)await this.followImportedThread(history.source,notePath,messageId,history.state);
     return {duplicate,following:follow,...save};

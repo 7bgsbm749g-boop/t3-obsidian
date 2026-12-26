@@ -12,6 +12,9 @@ import {attachAllImportRuns,runImportResultMessage} from '../src/conversations/r
 import {readImportRuns} from '../src/conversations/import-source';
 import {displayCommand,type ThreadDisplay} from '../src/conversations/thread-display';
 import {t3Api} from '../src/connection/t3-api';
+import {normalizeV2Snapshot} from '../src/connection/orchestration-v2';
+import {readThreadSnapshot} from '../src/connection/wire-types';
+import {SharedThreadStreams} from '../src/conversations/shared-thread-stream';
 import {DeviceResponseManager} from '../src/responses/device-local-responses';
 import {responseBindingRequests} from '../src/responses/response-binding-data';
 import type {LocalResponseSaveResult} from '../src/responses/local-response-save';
@@ -89,7 +92,8 @@ test('history and attachment failures preserve the previous thread',async()=>{
   }
 });
 
-async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:string)=>boolean}={}){
+type SyntheticRunSpec={status?:'completed'|'error'|'interrupted'|'running';noAnswer?:boolean;createdBy?:'user'|'agent';creationSource?:'web'|'mobile'|'mcp'};
+async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:string)=>boolean;runSpecs?:Record<number,SyntheticRunSpec>;boundedCount?:number}={}){
   class Base{}
   const api={Plugin:Base,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};
   const source={threadId:randomUUID(),projectId:randomUUID(),environmentId:'synthetic-machine'},file={path:'Existing.md'};
@@ -116,7 +120,7 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
   const at=(minutes:number)=>new Date(Date.UTC(2026,9,20,10,minutes)).toISOString();
   const thread={id:source.threadId,projectId:source.projectId,title:'Multi-run thread'};
   const runs=Array.from({length:count},(_,index)=>{
-    const n=index+1;
+    const n=index+1,spec=options.runSpecs?.[n]??{};
     return {
       n,
       runId:`run-${n}`,
@@ -125,36 +129,45 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
       itemId:`item-answer-${n}`,
       prompt:`Prompt ${n}`,
       answer:`Verified final answer ${n}.`,
+      status:spec.status??'completed',
+      noAnswer:!!spec.noAnswer,
+      createdBy:spec.createdBy,
+      creationSource:spec.creationSource,
       requestedAt:at(n*2),
-      completedAt:at(n*2+1),
+      completedAt:spec.status==='running'?undefined:at(n*2+1),
     };
   });
   const makeProjection=(subset:typeof runs)=>({
     thread,
-    runs:subset.map(r=>({id:r.runId,ordinal:r.n,userMessageId:r.messageId,status:'completed',requestedAt:r.requestedAt,completedAt:r.completedAt})),
+    runs:subset.map(r=>({id:r.runId,ordinal:r.n,userMessageId:r.messageId,status:r.status,requestedAt:r.requestedAt,...(r.completedAt?{completedAt:r.completedAt}:{})})),
     messages:subset.flatMap(r=>[
-      {id:r.messageId,role:'user',runId:r.runId,text:r.prompt,streaming:false,createdAt:r.requestedAt},
-      {id:r.answerId,role:'assistant',runId:r.runId,text:r.answer,streaming:false,createdAt:r.completedAt},
+      {id:r.messageId,role:'user',runId:r.runId,text:r.prompt,streaming:false,createdAt:r.requestedAt,...(r.createdBy?{createdBy:r.createdBy}:{}),...(r.creationSource?{creationSource:r.creationSource}:{})},
+      ...(r.noAnswer?[]:[{id:r.answerId,role:'assistant',runId:r.runId,text:r.answer,streaming:r.status==='running',createdAt:r.completedAt??r.requestedAt}]),
     ]),
-    turnItems:subset.map(r=>({id:r.itemId,threadId:source.threadId,runId:r.runId,messageId:r.answerId,type:'assistant_message',text:r.answer,streaming:false,status:'completed',ordinal:r.n*2,updatedAt:r.completedAt})),
+    turnItems:subset.map<Record<string,unknown>>(r=>r.noAnswer
+      ? {id:`item-tool-${r.n}`,threadId:source.threadId,runId:r.runId,type:'tool',status:r.status,title:'Read file',ordinal:r.n*2,updatedAt:r.completedAt??r.requestedAt}
+      : {id:r.itemId,threadId:source.threadId,runId:r.runId,messageId:r.answerId,type:'assistant_message',text:r.answer,streaming:r.status==='running',status:r.status,ordinal:r.n*2,updatedAt:r.completedAt??r.requestedAt}),
     visibleTurnItems:[],
   });
   const requests:string[]=[];
+  const boundedCount=Math.min(runs.length,Math.max(1,options.boundedCount??1));
   const httpApi=t3Api(async(path)=>{
     requests.push(path);
     if(path.includes('/bounded?')){
-      const latest=runs.at(-1)!;
-      return {snapshotSequence:20,hasMoreHistory:runs.length>1,historyCursor:runs.length>1?'older-runs':null,turnItemsOmitLocalVisible:true,projection:makeProjection([latest])};
+      const recent=runs.slice(-boundedCount);
+      return {snapshotSequence:20,hasMoreHistory:runs.length>boundedCount,historyCursor:runs.length>boundedCount?'older-runs':null,turnItemsOmitLocalVisible:true,projection:makeProjection(recent)};
     }
     if(path.includes('/history?')){
-      const older=runs.slice(0,-1);
+      const older=runs.slice(0,-boundedCount);
       return {
         snapshotSequence:20,
         hasMoreHistory:false,
         nextCursor:null,
         items:older.flatMap(r=>[
-          {sourceThreadId:source.threadId,item:{id:`item-${r.messageId}`,type:'user_message',messageId:r.messageId,runId:r.runId,text:r.prompt,streaming:false,ordinal:r.n*2-1,startedAt:r.requestedAt}},
-          {sourceThreadId:source.threadId,item:{id:r.itemId,type:'assistant_message',messageId:r.answerId,runId:r.runId,text:r.answer,streaming:false,status:'completed',ordinal:r.n*2,startedAt:r.completedAt,updatedAt:r.completedAt}},
+          {sourceThreadId:source.threadId,item:{id:`item-${r.messageId}`,type:'user_message',messageId:r.messageId,runId:r.runId,text:r.prompt,streaming:false,ordinal:r.n*2-1,startedAt:r.requestedAt,...(r.createdBy?{createdBy:r.createdBy}:{}),...(r.creationSource?{creationSource:r.creationSource}:{})}},
+          ...(r.noAnswer
+            ? [{sourceThreadId:source.threadId,item:{id:`item-tool-${r.n}`,type:'tool',runId:r.runId,title:'Read file',status:r.status,ordinal:r.n*2,startedAt:r.completedAt??r.requestedAt,updatedAt:r.completedAt??r.requestedAt}}]
+            : [{sourceThreadId:source.threadId,item:{id:r.itemId,type:'assistant_message',messageId:r.answerId,runId:r.runId,text:r.answer,streaming:r.status==='running',status:r.status,ordinal:r.n*2,startedAt:r.completedAt??r.requestedAt,updatedAt:r.completedAt??r.requestedAt}}]),
         ]),
       };
     }
@@ -169,22 +182,20 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
         if(options.failTurnItemOn?.(body.itemId))throw Error('Temporary T3 verification failure');
         const target=runs.find(r=>r.itemId===body.itemId);
         if(!target)throw Error(`Unknown turn item ${body.itemId}`);
-        return {id:target.itemId,threadId:source.threadId,runId:target.runId,messageId:target.answerId,type:'assistant_message',text:target.answer,streaming:false,status:'completed',updatedAt:target.completedAt};
+        return {id:target.itemId,threadId:source.threadId,runId:target.runId,messageId:target.answerId,type:'assistant_message',text:target.answer,streaming:false,status:target.status,updatedAt:target.completedAt};
       }
       return httpApi(path,payload,requestOptions);
     },httpApi),
   };
   plugin.inlineThreadAccess=async()=>access;
 
+  const fullSnapshot=readThreadSnapshot(normalizeV2Snapshot({snapshotSequence:20,hasMoreHistory:false,projection:makeProjection(runs)}));
+  const threadSources=new SharedThreadStreams((_id,_access,callbacks)=>{
+    queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:fullSnapshot}));
+    return {stop(){}};
+  });
   const displays:ThreadDisplay[]=[],commands:any[]=[];
-  const fullState=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{thread:{
-    id:source.threadId,projectId:source.projectId,title:thread.title,
-    messages:runs.flatMap(r=>[
-      {id:r.messageId,role:'user',text:r.prompt,createdAt:r.requestedAt,turnId:r.runId,streaming:false},
-      {id:r.answerId,role:'assistant',text:r.answer,createdAt:r.completedAt,turnId:r.runId,streaming:false},
-    ]),
-    activities:[],
-  }}}).state;
+  const fullState=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:fullSnapshot}).state;
   plugin.executeAgentCommand=async(command:any)=>{
     commands.push(command);
     return displayCommand(displays,command,{
@@ -200,6 +211,7 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
   // Real DeviceResponseManager -> LocalResponseManager -> DirectInlinePreview,
   // with async restore IO simulating IndexedDB latency.
   const deviceInline=new DeviceResponseManager(plugin.settings.vaultId,{
+    threadSources,
     localBindings:()=>responseBindingRequests(plugin.settings.responseBindings),
     saveLocalBinding:async request=>{plugin.settings.responseBindings=updateResponseBindingData(plugin.settings.responseBindings,request,'synthetic');},
     loadLocalFinal:async()=>{await new Promise(resolve=>setTimeout(resolve,5));return undefined;},
@@ -217,11 +229,13 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
   });
   plugin.deviceInline=deviceInline;
 
+  const readCatalog=()=>readImportRuns(access,source.threadId,source.projectId);
   const importAll=async(follow=true)=>{
-    const catalog=await readImportRuns(access,source.threadId,source.projectId);
+    const catalog=await readCatalog();
     return attachAllImportRuns(catalog,follow,(run,shouldFollow)=>plugin.attachImportRun(file.path,{id:source.projectId},source.threadId,run.messageId,shouldFollow,undefined,catalog));
   };
-  return {plugin,deviceInline,source,runs,displays,commands,requests,existingHeader,read:()=>document,importAll};
+  const dispose=()=>{deviceInline.dispose();threadSources.dispose();};
+  return {plugin,deviceInline,source,file,runs,displays,commands,requests,existingHeader,read:()=>document,readCatalog,importAll,dispose};
 }
 
 test('All runs waits for restore, full hydration, and verification across every run and registers follow',async()=>{
@@ -249,7 +263,7 @@ test('All runs waits for restore, full hydration, and verification across every 
     const repeat=await h.importAll(true);
     assert.deepEqual(repeat,{duplicate:true,following:true,saveState:'saved'});
     assert.equal(h.read(),beforeRepeat);
-  }finally{h.deviceInline.dispose();}
+  }finally{h.dispose();}
 });
 
 test('All runs reports a genuine verification failure without hanging and resumes cleanly on retry',async()=>{
@@ -270,5 +284,64 @@ test('All runs reports a genuine verification failure without hanging and resume
     for(const run of h.runs)assert.match(note,new RegExp(run.answer.replace('.','\\.')));
     assert.equal(h.displays.length,1);
     assert.deepEqual(h.displays[0].boundary,h.runs.map(r=>r.messageId));
-  }finally{h.deviceInline.dispose();}
+  }finally{h.dispose();}
+});
+
+test('All runs keeps failed runs attached without saving unverified prose and verifies web continuations',async()=>{
+  // Middle failed run (followed by an mcp run, not a web/mobile continuation)
+  const middle=await realAllRunsFixture(3,{boundedCount:3,runSpecs:{2:{status:'error'},3:{status:'completed',createdBy:'agent',creationSource:'mcp'}}});
+  try{
+    const result=await middle.importAll(true);
+    assert.deepEqual(result,{duplicate:false,following:true,saveState:'streaming'});
+    const note=middle.read();
+    assert.ok(note.startsWith(middle.existingHeader));
+    assert.match(note,/Verified final answer 1\./);
+    assert.doesNotMatch(note,/Verified final answer 2\./,'unverified failed run text must not be saved');
+    assert.match(note,/Verified final answer 3\./);
+    assert.equal(note.match(/:::send-to-t3-response /g)?.length,1,'only the failed run anchor remains live');
+    assert.ok(note.indexOf('Verified final answer 1.')<note.indexOf(':::send-to-t3-response ')&&note.indexOf(':::send-to-t3-response ')<note.indexOf('Verified final answer 3.'));
+    for(const run of middle.runs)assert.ok(findRunImport(note,middle.source,run.messageId));
+    assert.equal(middle.displays.length,1);
+    assert.deepEqual(middle.displays[0].boundary,middle.runs.map(r=>r.messageId));
+  }finally{middle.dispose();}
+
+  // Last failed run (no continuation)
+  const last=await realAllRunsFixture(2,{boundedCount:2,runSpecs:{2:{status:'error'}}});
+  try{
+    const result=await last.importAll(true);
+    assert.deepEqual(result,{duplicate:false,following:true,saveState:'streaming'});
+    const note=last.read();
+    assert.match(note,/Verified final answer 1\./);
+    assert.doesNotMatch(note,/Verified final answer 2\./);
+    assert.equal(note.match(/:::send-to-t3-response /g)?.length,1);
+    assert.equal(last.displays.length,1);
+    assert.deepEqual(last.displays[0].boundary,last.runs.map(r=>r.messageId));
+  }finally{last.dispose();}
+
+  // Failed run with a completed web continuation waits for its initial snapshot and saves the verified continuation
+  const continued=await realAllRunsFixture(2,{boundedCount:2,runSpecs:{1:{status:'error'},2:{status:'completed',createdBy:'user',creationSource:'web'}}});
+  try{
+    const catalog=await continued.readCatalog();
+    const result=await continued.plugin.importRun(continued.file.path,{id:continued.source.projectId},continued.source.threadId,continued.runs[0].messageId,false,undefined,catalog);
+    assert.deepEqual({...result},{duplicate:false,following:false,saveState:'saved'});
+    assert.doesNotMatch(continued.read(),/:::send-to-t3-response/);
+    assert.match(continued.read(),/Verified final answer 2\./);
+  }finally{continued.dispose();}
+});
+
+test('readImportRuns omits completed tool-only runs with no assistant message so All runs completes cleanly',async()=>{
+  const h=await realAllRunsFixture(4,{boundedCount:3,runSpecs:{2:{status:'completed',noAnswer:true},3:{status:'error',noAnswer:true}}});
+  try{
+    const catalog=await h.readCatalog();
+    assert.deepEqual(catalog.map(run=>run.turnId),['run-4','run-3','run-1']);
+    const result=await h.importAll(true);
+    assert.deepEqual(result,{duplicate:false,following:true,saveState:'streaming'});
+    const note=h.read();
+    assert.match(note,/Verified final answer 1\./);
+    assert.match(note,/Verified final answer 4\./);
+    assert.equal(findRunImport(note,h.source,'prompt-2'),undefined);
+    assert.ok(findRunImport(note,h.source,'prompt-3'));
+    assert.equal(h.displays.length,1);
+    assert.deepEqual(h.displays[0].boundary,['prompt-1','prompt-2','prompt-3','prompt-4']);
+  }finally{h.dispose();}
 });

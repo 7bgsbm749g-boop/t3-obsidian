@@ -896,3 +896,69 @@ test('waitForSave waits for interrupted import verification and reports stream f
   }finally{manager.dispose();h.io.threadSources.dispose();h.manager.dispose();}
  }
 });
+
+test('waitForSave bounds verification wait without cancelling background save or timing out checked writes',async()=>{
+ const makeBinding=():ResponseRequest=>({...request(),messageId:'prompt-1',importTurn:{turnId:'turn-1',messageId:'prompt-1',state:'completed',requestedAt:'2026-10-14T00:00:00Z',completedAt:'2026-10-14T00:01:00Z'}});
+ const makeProjection=(binding:ResponseRequest)=>({
+  snapshotSequence:10,
+  hasMoreHistory:false,
+  projection:{
+   thread:{id:binding.threadId,projectId:binding.projectId,title:'Imported'},
+   runs:[{id:'turn-1',ordinal:1,userMessageId:'prompt-1',status:'completed',requestedAt:'2026-10-14T00:00:00Z',completedAt:'2026-10-14T00:01:00Z'}],
+   messages:[
+    {id:'prompt-1',role:'user',runId:'turn-1',text:'Prompt',streaming:false,createdAt:'2026-10-14T00:00:00Z'},
+    {id:'answer-1',role:'assistant',runId:'turn-1',text:'Verified answer',streaming:false,createdAt:'2026-10-14T00:01:00Z'},
+   ],
+   turnItems:[{id:'item-1',threadId:binding.threadId,runId:'turn-1',messageId:'answer-1',type:'assistant_message',text:'Verified answer',streaming:false,status:'completed',ordinal:2,updatedAt:'2026-10-14T00:01:00Z'}],
+  },
+ });
+
+ // Hanging verification hits deadline and returns pending verification, while background preview still saves once T3 answers.
+ const silent=makeBinding(),h1=fixture(silent),p1=makeProjection(silent);
+ let releaseVerify!:(value:unknown)=>void;
+ h1.io.access=async()=>({
+  origin:'https://synthetic.invalid',
+  api:async(path:string)=>{
+   if(path.includes('importRunId=turn-1'))return p1;
+   if(path==='/api/orchestration/turn-item')return new Promise(resolve=>{releaseVerify=resolve;});
+   throw Error(`Unexpected path: ${path}`);
+  },
+ });
+ const m1=new LocalResponseManager('vault',h1.io,h1.notes);
+ let guardTimer:ReturnType<typeof setTimeout>|undefined;
+ try{
+  await m1.register(silent,false,readThreadSnapshot(normalizeV2Snapshot({...p1,hasMoreHistory:true})));
+  const outcome=await Promise.race([
+   m1.waitForSave(silent.id,30),
+   new Promise<'hung'>(resolve=>{guardTimer=setTimeout(()=>resolve('hung'),1500);}),
+  ]);
+  clearTimeout(guardTimer);
+  assert.deepEqual(outcome,{saved:false,reason:'verification'});
+  assert.equal(h1.writes(),0);
+  releaseVerify({id:'item-1',threadId:silent.threadId,runId:'turn-1',messageId:'answer-1',type:'assistant_message',text:'Verified answer',streaming:false,status:'completed',updatedAt:'2026-10-14T00:01:00Z'});
+  await drain();
+  assert.equal(h1.writes(),1);
+  assert.match(h1.read(),/Verified answer/);
+  assert.equal(m1.status(silent.id)?.finalSaved,true);
+ }finally{clearTimeout(guardTimer);m1.dispose();h1.manager.dispose();}
+
+ // Slow checked final write is never timed out by the verification deadline.
+ const slowWrite=makeBinding(),h2=fixture(slowWrite),p2=makeProjection(slowWrite);
+ const compare=h2.notes.compareAndSet;
+ h2.notes.compareAndSet=async(...args)=>{await new Promise(resolve=>setTimeout(resolve,60));return compare(...args);};
+ h2.io.access=async()=>({
+  origin:'https://synthetic.invalid',
+  api:async(path:string)=>{
+   if(path.includes('importRunId=turn-1'))return p2;
+   if(path==='/api/orchestration/turn-item')return {id:'item-1',threadId:slowWrite.threadId,runId:'turn-1',messageId:'answer-1',type:'assistant_message',text:'Verified answer',streaming:false,status:'completed',updatedAt:'2026-10-14T00:01:00Z'};
+   throw Error(`Unexpected path: ${path}`);
+  },
+ });
+ const m2=new LocalResponseManager('vault',h2.io,h2.notes);
+ try{
+  await m2.register(slowWrite,false,readThreadSnapshot(normalizeV2Snapshot({...p2,hasMoreHistory:true})));
+  const outcome=await m2.waitForSave(slowWrite.id,15);
+  assert.deepEqual(outcome,{saved:true});
+  assert.equal(h2.writes(),1);
+ }finally{m2.dispose();h2.manager.dispose();}
+});
