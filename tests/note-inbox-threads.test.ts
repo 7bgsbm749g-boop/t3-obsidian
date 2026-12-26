@@ -1,8 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {changeInboxThreads,inboxThreadTargets} from '../src/notes/note-inbox-threads';
+import {changeInboxThreads,inboxThreadTargets,noteThreadLinks} from '../src/notes/note-inbox-threads';
+import {displayInboxId,type InboxNote} from '../src/notes/note-inbox';
 import type {ThreadTarget} from '../src/conversations/thread-target';
-import type {InboxNote} from '../src/notes/note-inbox';
+import type {ThreadDisplay} from '../src/conversations/thread-display';
 import type {ResponseRequest} from '../src/responses/response-model';
 import type {NormalizedThread} from '../src/connection/wire-types';
 import type {ThreadAccess} from '../src/conversations/thread-stream';
@@ -34,4 +35,12 @@ test('parked threads are preserved; an already settled thread is not settled aga
 test('a changed note cancels dispatch and a rejected command propagates',async()=>{
  const f=fixture();let checks=0;await assert.rejects(f.run([target()],true,()=>{if(++checks===3)throw Error('note changed');}),/note changed/);assert.equal(f.commands().length,0);
  await assert.rejects(changeInboxThreads([target()],true,async()=>({origin:'http://synthetic',api:async(_path,body)=>{if(body)throw Error('permission denied');return {thread:f.threads.get('one')};}}),()=>{},()=>''),/permission denied/);
+});
+test('active ThreadDisplay subscriptions resolve and deduplicate linked thread targets',()=>{
+ const display:ThreadDisplay={id:'sub',scope:'thread',enabled:true,createdAt:'2026-01-01T00:00:00Z',boundary:[],environmentId:'one',projectId:'project',threadId:'thread',destinations:[{id:'dest',path:'Note.md'}],bindings:[]};
+ const second:ThreadDisplay={...display,id:'sub-2',environmentId:'two',threadId:'thread-2'};
+ const note={path:'Note.md',ids:[displayInboxId('sub','dest'),'a']} as InboxNote;
+ const bindings=[{id:'a',threadEnvironmentId:'one',projectId:'project',threadId:'thread'}] as ResponseRequest[];
+ assert.deepEqual(inboxThreadTargets(note,bindings,[],[display,second]),[target(),{environmentId:'two',projectId:'project',threadId:'thread-2'}]);
+ assert.deepEqual(noteThreadLinks({path:'Note.md',ids:['missing',displayInboxId('sub','dest')]} as InboxNote,[],[],[display]),{targets:[target()],complete:false});
 });

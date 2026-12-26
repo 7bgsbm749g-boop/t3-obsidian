@@ -9,16 +9,17 @@ async function harness(initial:any,deviceId=randomUUID()){
   const notices:Array<{message:string}>=[];
   class Notice {constructor(message:string){notices.push({message});}}
   class Base{}
+  class TFile {path='';}
   class Plugin {
     app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},workspace:{onLayoutReady:()=>{},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},vault:{configDir:'.obsidian',adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}}}};
     async loadData(){return current;}
     async saveData(value:any){current=value;saves++;}
     addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
   }
-  const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice};
+  const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice,TFile};
   const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout});
   const plugin=new module.exports.default();await plugin.onload();
-  return {plugin,deviceId,notices,saves:()=>saves,current:()=>current,setCurrent:(value:any)=>{current=value;}};
+  return {plugin,deviceId,notices,TFile,saves:()=>saves,current:()=>current,setCurrent:(value:any)=>{current=value;}};
 }
 
 async function noteRoutingHarness(){
@@ -485,6 +486,57 @@ test('inbox settlement updates every attached T3 thread before saving local stat
  await p.changeInboxNote(note,{kind:'settled'});assert.deepEqual(actions.map(action=>action.type??'local'),['thread.settle','thread.settle','local']);assert.equal(p.settings.noteInbox.one.shelf.value.kind,'settled');
  note.section='settled';actions.length=0;await p.changeInboxNote(note,{kind:'regular'});assert.deepEqual(actions.map(action=>action.type??'local'),['thread.unsettle','thread.unsettle','local']);assert.equal(actions[0].reason,'user');
  note.section='regular';const before=JSON.stringify(p.settings.noteInbox);fail=true;await assert.rejects(p.changeInboxNote(note,{kind:'settled'}),/offline/);assert.equal(JSON.stringify(p.settings.noteInbox),before);
+});
+
+test('plugin inbox settle sync reconciles T3 settle/unsettle, shared threads, and future-run displays',async()=>{
+ const vaultId=randomUUID(),h=await harness({vaultId}),p=h.plugin;
+ const files=new Set(['NoteA.md','NoteB.md','Future.md']);
+ p.app.vault.getAbstractFileByPath=(path:string)=>files.has(path)?Object.assign(new h.TFile(),{path}):null;
+ p.save=async()=>{};
+ p.settings.noteInbox={};
+ p.settings.responseBindings={
+  a:{request:{id:'a',vaultId,notePath:'NoteA.md',createdAt:'2026-01-01T00:00:00Z',messageId:'m-a',threadEnvironmentId:'env',projectId:'proj',threadId:'shared'}},
+  b:{request:{id:'b',vaultId,notePath:'NoteB.md',createdAt:'2026-01-01T00:00:00Z',messageId:'m-b',threadEnvironmentId:'env',projectId:'proj',threadId:'shared'}},
+ };
+ const futureDisplay={id:'sub-1',scope:'thread',enabled:true,createdAt:'2026-01-01T00:00:00Z',boundary:[],environmentId:'env',projectId:'proj',threadId:'future',destinations:[{id:'dest-1',path:'Future.md'}],bindings:[]};
+ p.threadDisplays={activeDisplays:()=>[futureDisplay],stop(){}};
+ const threads:Record<string,any>={
+  shared:{id:'shared',projectId:'proj',status:'completed',settledOverride:null,messages:[],activities:[],session:{status:'ready',activeTurnId:null}},
+  future:{id:'future',projectId:'proj',status:'idle',settledOverride:'settled',messages:[],activities:[],session:{status:'ready',activeTurnId:null}},
+ };
+ p.inlineThreadAccess=async()=>({origin:'http://synthetic',api:async(path:string,body?:any)=>{
+  if(path.startsWith('/api/orchestration/shell'))return {threads:Object.values(threads).map(thread=>structuredClone(thread))};
+  if(path==='/api/orchestration/dispatch'){
+   if(body.type==='thread.settle')threads[body.threadId].settledOverride='settled';
+   if(body.type==='thread.unsettle')threads[body.threadId].settledOverride='unsettled';
+   return {};
+  }
+  const threadId=decodeURIComponent(path.slice('/api/orchestration/threads/'.length).split('?')[0]);
+  return {snapshotSequence:5,thread:structuredClone(threads[threadId])};
+ }});
+ const section=(path:string)=>p.inboxNotes().find((note:any)=>note.path===path)?.section;
+ await p.inboxSettleSync.refresh(true);
+ assert.equal(section('NoteA.md'),'regular');
+ assert.equal(section('NoteB.md'),'regular');
+ assert.equal(section('Future.md'),'settled','future-run ThreadDisplay note settles from T3');
+
+ // Settling NoteA settles shared thread in T3 and immediately carries settled state to NoteB.
+ await p.changeInboxNote(p.inboxNotes().find((note:any)=>note.path==='NoteA.md'),{kind:'settled'});
+ await p.inboxSettleSync.refresh();
+ assert.equal(threads.shared.settledOverride,'settled');
+ assert.equal(section('NoteA.md'),'settled');
+ assert.equal(section('NoteB.md'),'settled');
+
+ // Unsettling shared thread in T3 reopens both notes on refresh.
+ threads.shared.settledOverride='unsettled';
+ await p.inboxSettleSync.refresh(true);
+ assert.equal(section('NoteA.md'),'regular');
+ assert.equal(section('NoteB.md'),'regular');
+
+ // Reopening the future-run display note unsettles its thread in T3.
+ await p.changeInboxNote(p.inboxNotes().find((note:any)=>note.path==='Future.md'),{kind:'regular'});
+ assert.equal(threads.future.settledOverride,'unsettled');
+ assert.equal(section('Future.md'),'regular');
 });
 
 test('question discovery reads only changed notes and keeps polling known targets',async()=>{

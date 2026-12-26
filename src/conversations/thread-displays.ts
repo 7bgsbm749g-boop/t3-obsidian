@@ -12,6 +12,7 @@ interface Host {
   load():Promise<unknown>;save(state:State):Promise<void>;now():number;
   displayHost:Omit<DisplayHost,'save'>;
   watchThread(target:ThreadTarget,item:(value:ThreadStreamItem)=>void,sequence:()=>number|undefined,reconnecting:()=>void):{stop():void};
+  changed?():void;
 }
 export function isThreadCommand(input:unknown):input is ThreadCommand{return isRecord(input)&&(input.kind==='reserve-thread-response'||(STREAM_COMMANDS as readonly string[]).includes(String(input.kind)));}
 export function validateThreadCommand(input:unknown):ThreadCommand{return isRecord(input)&&input.kind==='reserve-thread-response'?validateResponseReservation(input):validateDisplayCommand(input);}
@@ -34,6 +35,7 @@ export class ThreadDisplays {
   private monitors=new Map<string,{stop():void}>();
   constructor(private host:Host){}
   get active(){return this.state.displays.some(display=>display.enabled&&!display.cancelled);}
+  activeDisplays():ThreadDisplay[]{return this.state.displays.filter(display=>display.enabled&&!display.cancelled);}
   private run<T>(action:()=>Promise<T>):Promise<T>{const work=this.serial.catch(()=>{}).then(async()=>{if(this.stopped)throw Error('Reply following is stopped.');try{return await action();}finally{this.syncMonitors();}});this.serial=work.then(()=>{},()=>{});return work;}
   private save(){return this.host.save(this.state);}
   async initialize(){
@@ -43,7 +45,7 @@ export class ThreadDisplays {
     for(const value of displays){if(!isRecord(value)||typeof value.id!=='string'||!Array.isArray(value.destinations)||!Array.isArray(value.bindings))throw Error('Invalid retained reply registration.');validateDisplayCommand({version:1,id:value.id,kind:'stream-thread',scope:'thread',source:value,destinations:(value.destinations as unknown[]).filter(isRecord).map(destination=>destination.path)});}
     for(const value of reservations)validateResponseReservation({version:1,id:'00000000-0000-4000-8000-000000000000',kind:'reserve-thread-response',source:value,...(isRecord(value)?{messageId:value.messageId,responses:value.responses}:{})});
     // Old event notification/subscription fields are deliberately discarded.
-    this.state={version:1,displays:jsonClone(displays) as ThreadDisplay[],responseReservations:jsonClone(reservations) as ThreadResponseReservation[],commands:{}};await this.save();this.syncMonitors();
+    this.state={version:1,displays:jsonClone(displays) as ThreadDisplay[],responseReservations:jsonClone(reservations) as ThreadResponseReservation[],commands:{}};await this.save();this.syncMonitors();this.host.changed?.();
   }
   async command(command:ThreadCommand):Promise<ThreadDisplayResult>{return this.run(async()=>{
     const key=JSON.stringify(command),prior=this.state.commands[command.id];if(prior){if(prior.input!==key)throw Error('This request ID belongs to different input.');return jsonClone(prior.result);}
@@ -53,7 +55,7 @@ export class ThreadDisplays {
       let result:ThreadDisplayResult;
       if(command.kind==='reserve-thread-response'){reserveThreadResponse(this.state.responseReservations,command);this.state.responseReservations=this.state.responseReservations.slice(-2048);result={id:command.id,ok:true};}
       else result={id:command.id,ok:true,...await displayCommand(this.state.displays,command,this.displayIO(true),this.host.now()),monitoring:this.active};
-      if(command.kind!=='thread-streams'){this.state.commands[command.id]={input:key,result:jsonClone(result)};const ids=Object.keys(this.state.commands);for(const id of ids.slice(0,-512))delete this.state.commands[id];await this.save();}return result;
+      if(command.kind!=='thread-streams'){this.state.commands[command.id]={input:key,result:jsonClone(result)};const ids=Object.keys(this.state.commands);for(const id of ids.slice(0,-512))delete this.state.commands[id];await this.save();this.host.changed?.();}return result;
     }catch(error){this.state=before;throw error;}
   });}
   private async read(target:ThreadTarget,fresh=false){
@@ -65,7 +67,7 @@ export class ThreadDisplays {
   }
   private displayIO(fresh=false):DisplayHost{return {...this.host.displayHost,readThread:target=>this.read(target,fresh),responseBindings:async target=>[...reservedResponseBindings(this.state.responseReservations,target),...await this.host.displayHost.responseBindings(target)],save:()=>this.save()};}
   tick(){if(this.ticking)return this.ticking;const work=this.run(async()=>{for(const display of this.state.displays.filter(value=>value.enabled&&!value.cancelled)){try{await tickDisplay(display,this.displayIO());if(display.error){delete display.error;await this.save();}}catch(error){const message=errorText(error);if(display.error!==message){display.error=message;await this.save();}}}});this.ticking=work;void work.finally(()=>{if(this.ticking===work)this.ticking=undefined;}).catch(()=>{});return work;}
-  rename(before:string,after:string){return this.run(async()=>{renameDisplays(this.state.displays,before,after);renameResponseReservations(this.state.responseReservations,before,after);await this.save();});}
+  rename(before:string,after:string){return this.run(async()=>{renameDisplays(this.state.displays,before,after);renameResponseReservations(this.state.responseReservations,before,after);await this.save();this.host.changed?.();});}
   private syncMonitors(){
     if(this.stopped)return;
     const targets=new Map(this.state.displays.filter(value=>value.enabled&&!value.cancelled).map(value=>[threadTargetKey(value),value]));

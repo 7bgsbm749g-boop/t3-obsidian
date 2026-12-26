@@ -13,6 +13,8 @@ interface Viewing {path:string;since:number;acknowledged:Set<string>;commands:Ma
 interface CompletionGlowIO {
   access(environmentId:string):Promise<ThreadAccess>;
   changed():void;
+  beforeRead?(environmentId:string):number;
+  observed?(environmentId:string,rows:readonly Record<string,unknown>[],omits:boolean,readToken?:number):void;
 }
 export const COMPLETION_READ_INTERVAL_MS=15_000;
 /** Threads that a recent list leaves out change only when someone opens them in
@@ -92,13 +94,16 @@ export class CompletionGlow {
     entry.nextRead=this.now()+COMPLETION_READ_INTERVAL_MS;
     const current=entry;
     const work=Promise.resolve().then(async()=>{
+      const token=this.io.beforeRead?.(environmentId);
       const access=await this.access.get(environmentId);
       const shell:unknown=await access.api(RECENT_THREAD_LIST);
       if(!isRecord(shell)||!Array.isArray(shell.threads))throw Error('T3 did not return thread read state.');
       if(this.stopped)return;
       const sources=[...this.receipts.values()].filter(receipt=>!receipt.deleted&&receipt.completion?.environmentId===environmentId);
       const ids=new Set(sources.map(receipt=>receipt.completion!.threadId));
-      const rows=records(shell.threads),retained=omitsThreads(shell)?await this.unlisted(current,access,ids,rows,force):[];
+      const rows=records(shell.threads),omits=omitsThreads(shell);
+      this.io.observed?.(environmentId,rows,omits,token);
+      const retained=omits?await this.unlisted(current,access,ids,rows,force):[];
       if(this.stopped)return;
       // Keep no transcript or unrelated thread metadata after this read.
       current.threads=new Map([...retained,...rows].flatMap(thread=>{if(typeof thread.id!=='string'||!ids.has(thread.id)||typeof thread.projectId!=='string')return [];const value:ThreadReadState={id:thread.id,projectId:thread.projectId,lastVisitedAt:optionalString(thread.lastVisitedAt),latestRunId:optionalString(thread.latestRunId),latestRunCompletedAt:optionalString(thread.latestRunCompletedAt),status:optionalString(thread.status)};return [[thread.id,value] as [string,ThreadReadState]];}));

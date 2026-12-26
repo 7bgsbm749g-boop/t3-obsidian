@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {changeNoteInbox,inboxNotes,mergeNoteInbox,type NoteInboxData} from '../src/notes/note-inbox';
+import {changeNoteInbox,displayInboxId,inboxNotes,mergeNoteInbox,type NoteInboxData} from '../src/notes/note-inbox';
+import type {ThreadDisplay} from '../src/conversations/thread-display';
 import type {ResponseRequest} from '../src/responses/response-model';
 import type {NoteIndicator} from '../src/responses/explorer-responses';
 const binding=(id:string,path='Project/Note.md',extra:Partial<ResponseRequest>={}):ResponseRequest=>({id,notePath:path,vaultId:'vault',createdAt:'2026-01-01T00:00:00Z',messageId:'message-'+id,...extra} as ResponseRequest);
@@ -51,4 +52,14 @@ test('independent devices merge pin and shelf changes; unpin and reopen cannot b
 });
 test('malformed persisted data cannot create membership or invalid snooze deadlines',()=>{
  assert.deepEqual(mergeNoteInbox({one:{shelf:{clock:1,actor:'a',value:{kind:'snoozed',activity:'x',until:NaN}}},two:{pinned:{clock:-1,actor:'a',value:true}}}),{});
+});
+test('active future-run ThreadDisplay subscriptions enter the inbox and carry state across renames',()=>{
+ const display:ThreadDisplay={id:'sub',scope:'thread',enabled:true,createdAt:'2026-01-02T00:00:00Z',boundary:[],environmentId:'env',projectId:'proj',threadId:'thread',destinations:[{id:'dest',path:'Project/Sub.md'},{id:'removed',path:'Project/Old.md',removed:true}],bindings:[]};
+ const notes=inboxNotes([],[],new Map(),{},'vault',path=>path!=='Deleted.md',100,[display]);
+ assert.deepEqual(notes.map(note=>note.path),['Project/Sub.md']);
+ assert.deepEqual(notes[0].ids,[displayInboxId('sub','dest')]);
+ const settled=changeNoteInbox({},notes[0],{kind:'settled'},'actor',100);
+ const renamed:ThreadDisplay={...display,destinations:[{id:'dest',path:'Renamed/Sub.md'}]};
+ assert.equal(inboxNotes([],[],new Map(),settled,'vault',()=>true,100,[renamed])[0].section,'settled');
+ assert.deepEqual(inboxNotes([],[],new Map(),settled,'vault',()=>true,100,[{...display,cancelled:true}]),[]);
 });
