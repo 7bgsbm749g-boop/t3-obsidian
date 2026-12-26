@@ -191,3 +191,38 @@ test('integration labels preserve unsuccessful outcomes and source identity',()=
   if(['failed','declined','stopped'].includes(status))assert.equal(tool.activeLabel,tool.label);
  }
 });
+
+test('one live update reads each tool once and its date work does not grow with tools times messages',t=>{
+ let reads=0;
+ const live=(count:number)=>{
+  const state:InlineThreadState={messages:[],activities:[],latestTurn:{turnId:'turn',state:'running'}};
+  for(let i=0;i<count;i++){
+   state.messages.push({id:`m${i}`,turnId:'turn',role:'assistant',text:`Step ${i}.`,streaming:false,createdAt:new Date(i*2000).toISOString()});
+   state.activities.push(a(`t${i}`,i*2+1,'tool.completed',{toolCallId:`t${i}`,data:{get toolName(){reads++;return 'Read';}}}));
+  }
+  return state;
+ };
+ for(const mode of ['keep','collapse','remove'] as const){
+  reads=0;renderInlineTurn(live(20),'turn','thread','running',mode);assert.equal(reads,20,mode);
+ }
+ const parse=t.mock.method(Date,'parse');
+ const parsed=(count:number)=>{const state=live(count);parse.mock.resetCalls();assert.equal(responseToolGroups(state,['turn']).length,count);return parse.mock.callCount();};
+ const small=parsed(100),large=parsed(200);
+ assert.ok(large<small*3,`${small} date reads became ${large} when the reply doubled`);
+});
+
+test('only content of the same turn or of no turn splits a batch',()=>{
+ for(const [turnId,count] of [['turn',2],[null,2],['other',1]] as const){
+  const state:InlineThreadState={messages:[{id:'prose',turnId,role:'assistant',text:'Between.',streaming:false,createdAt:new Date(2000).toISOString()}],activities:[a('one',1,'tool.completed',{toolCallId:'one',data:{command:'pwd'}}),a('two',3,'tool.completed',{toolCallId:'two',data:{command:'ls'}})]};
+  assert.equal(responseToolGroups(state,['turn']).length,count,String(turnId));
+ }
+});
+
+test('a tool of another displayed turn does not change the live label',()=>{
+ const prose={id:'earlier',turnId:'earlier',role:'assistant',text:'Earlier text.',streaming:false,createdAt:new Date(500).toISOString()};
+ const state:InlineThreadState={messages:[prose,{id:'thought',turnId:'turn',role:'reasoning',text:'Checking the index.',streaming:false,createdAt:new Date(1000).toISOString()}],activities:[
+  {...a('late',2,'tool.completed',{toolCallId:'late',data:{command:'pwd'}}),turnId:'earlier'},a('own',3,'tool.completed',{toolCallId:'own',data:{command:'ls'}})]};
+ assert.equal(responseToolGroups(state,['turn','earlier']).length,3);
+ const body=renderInlineTurn(state,'turn','thread','running','collapse',undefined,{messages:[prose],steering:[]});
+ assert.match(body,/class="send-to-t3-response-activity"[^\n]+<span>Checking the index\.<\/span>/);
+});

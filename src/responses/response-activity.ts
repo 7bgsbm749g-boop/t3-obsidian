@@ -7,11 +7,11 @@ const text=(value:unknown)=>typeof value==='string'?value.replace(/\s+/g,' ').tr
 /** Canonical lifecycle records, never assistant prose or another turn's tools.
  * Snapshots may omit starts or arrive out of order; terminal identities win.
  * Idless legacy records are conservative and can only offer a fallback. */
-export function responseActivityLabel(state:InlineThreadState,turnId:string):string {
+export function responseActivityLabel(state:InlineThreadState,turnId:string,groups=responseToolGroups(state,[turnId])):string {
   if(!turnId)return 'Thinking';
-  const group=responseToolGroups(state,[turnId]).at(-1),thought=group?.thoughts?.at(-1);
+  const group=groups.at(-1),thought=group?.thoughts?.at(-1);
   if(thought&&!state.messages.some(message=>message.turnId===turnId&&message.role!=='reasoning'&&(Date.parse(message.createdAt??'')||0)>(Date.parse(thought.createdAt??'')||0))){const preview=liveThoughtLine(thought.text);if(preview)return preview;}
-  const current=currentResponseToolGroup(state,turnId);
+  const current=currentResponseToolGroup(state,turnId,groups);
   if(current)return current.active?current.tool.activeLabel:current.tool.label;
   return 'Thinking';
 

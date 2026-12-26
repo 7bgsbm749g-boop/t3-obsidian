@@ -128,18 +128,21 @@ export function responseTools(state:InlineThreadState,turns:string[]):ResponseTo
 export function responseToolGroups(state:InlineThreadState,turns:string[]):ResponseToolGroup[] {
   const boundaries=[...state.messages.filter(m=>m.role!=='reasoning'&&m.text.trim()).map(m=>({turnId:m.turnId,createdAt:m.createdAt,sequence:m.sequence??0})),
     ...state.activities.filter(a=>['user-input.requested','approval.requested','context-compaction','response.plan','response.proposed-plan','response.notification','response.subagent','response.html','response.image'].includes(a.kind)).map(a=>({turnId:a.turnId,createdAt:a.createdAt,sequence:a.sequence??0})),
-    ...Object.values(state.subagents??{}).filter(child=>child.createdAt||child.startedAt).map(child=>({turnId:child.runId,createdAt:child.createdAt??child.startedAt??undefined,sequence:0}))];
+    ...Object.values(state.subagents??{}).filter(child=>child.createdAt||child.startedAt).map(child=>({turnId:child.runId,createdAt:child.createdAt??child.startedAt??undefined,sequence:0}))].sort(timelineOrder);
   const entries=[...responseTools(state,turns).map(tool=>({tool,thought:undefined,turnId:tool.turnId,createdAt:tool.createdAt,sequence:tool.sequence})),
     ...state.messages.filter(m=>m.role==='reasoning'&&turns.includes(m.turnId??'')&&m.text.trim()).map(thought=>({tool:undefined,thought,turnId:thought.turnId!,createdAt:thought.createdAt,sequence:thought.sequence??0}))].sort(timelineOrder);
-  const result:ResponseToolGroup[]=[];let previousSlot='';
+  // Both lists use the same order, so one pass finds the boundaries between
+  // neighbouring entries. Long replies repeat this on every live update.
+  const result:ResponseToolGroup[]=[];let boundary=0;
   for(const entry of entries){
-    const slot=JSON.stringify([entry.turnId,boundaries.filter(b=>(b.turnId===entry.turnId||b.turnId===null)&&timelineOrder(b,entry)<=0).length]);
-    let group=result.at(-1);
-    if(!group||slot!==previousSlot){
+    let group=result.at(-1),split=group?.turnId!==entry.turnId;
+    for(;boundary<boundaries.length&&timelineOrder(boundaries[boundary],entry)<=0;boundary++){
+      const {turnId}=boundaries[boundary];if(turnId===entry.turnId||turnId===null)split=true;
+    }
+    if(!group||split){
       group={id:'',turnId:entry.turnId,createdAt:entry.createdAt,sequence:entry.sequence,tools:[],thoughts:[]};result.push(group);
     }
     if(entry.tool)group.tools.push(entry.tool);else group.thoughts!.push(entry.thought);
-    previousSlot=slot;
   }
   // Concurrent calls can finish out of order. The earliest canonical identity
   // keeps fold choices while thoughts, tools and lifecycle results arrive.
