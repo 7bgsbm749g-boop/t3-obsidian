@@ -8,17 +8,18 @@ async function harness(initial:any,deviceId=randomUUID()){
   let current=initial,saves=0,local:any={deviceId};
   const notices:Array<{message:string}>=[];
   class Notice {constructor(message:string){notices.push({message});}}
+  class TFile {constructor(public path='') {}}
   class Base{}
   class Plugin {
-    app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},workspace:{onLayoutReady:()=>{},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},vault:{configDir:'.obsidian',adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}}}};
+    app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},workspace:{onLayoutReady:()=>{},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},vault:{configDir:'.obsidian',getAbstractFileByPath:(_path:string)=>null as any,adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}}}};
     async loadData(){return current;}
     async saveData(value:any){current=value;saves++;}
     addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
   }
-  const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice};
+  const api={Plugin,TFile,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice};
   const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout});
   const plugin=new module.exports.default();await plugin.onload();
-  return {plugin,deviceId,notices,saves:()=>saves,current:()=>current,setCurrent:(value:any)=>{current=value;}};
+  return {plugin,TFile,deviceId,notices,saves:()=>saves,current:()=>current,setCurrent:(value:any)=>{current=value;}};
 }
 
 async function noteRoutingHarness(){
@@ -485,6 +486,66 @@ test('inbox settlement updates every attached T3 thread before saving local stat
  await p.changeInboxNote(note,{kind:'settled'});assert.deepEqual(actions.map(action=>action.type??'local'),['thread.settle','thread.settle','local']);assert.equal(p.settings.noteInbox.one.shelf.value.kind,'settled');
  note.section='settled';actions.length=0;await p.changeInboxNote(note,{kind:'regular'});assert.deepEqual(actions.map(action=>action.type??'local'),['thread.unsettle','thread.unsettle','local']);assert.equal(actions[0].reason,'user');
  note.section='regular';const before=JSON.stringify(p.settings.noteInbox);fail=true;await assert.rejects(p.changeInboxNote(note,{kind:'settled'}),/offline/);assert.equal(JSON.stringify(p.settings.noteInbox),before);
+});
+
+test('inbox settle updates view optimistically at 0ms, isolates Sync settings, rolls back on error, and handles rapid reopen',async()=>{
+ const vaultId=randomUUID(),streamId=randomUUID(),path='Synthetic/Optimistic.md';
+ const responseBindings={[streamId]:{version:1,clock:1,actor:'test',request:{version:4,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:randomUUID(),id:streamId,vaultId,notePath:path,createdAt:'2026-01-01T00:00:00Z',messageId:'m1',threadEnvironmentId:'local',projectId:'project',threadId:'thread-1',initialHash:'a'.repeat(64),host:{environmentId:'local',workspaceRoot:'/vault',directory:'.t3'}}}};
+ const h=await harness({vaultId,responseBindings}),p=h.plugin,file=new h.TFile(path);
+ p.app.vault.getAbstractFileByPath=(requested:string)=>requested===path?file:null;
+ p.settings.noteInbox={};
+ const refreshes:string[]=[];
+ p.noteInboxView={refresh(){refreshes.push(p.inboxNotes().find((item:any)=>item.path===path)?.section??'missing');}};
+ const pending:Array<{body?:any;resolve:(value:any)=>void;reject:(error:Error)=>void}>=[];
+ p.inlineThreadAccess=async()=>({origin:'http://synthetic',api:(_path:string,body?:any)=>new Promise((resolve,reject)=>{pending.push({body,resolve,reject});})});
+
+ const initial=p.inboxNotes()[0];assert.equal(initial.section,'regular');
+
+ // 1. Immediate 0ms visual transition before any network promise resolves, without touching settings.noteInbox or Sync data.json.
+ const settling=p.changeInboxNote(initial,{kind:'settled'});
+ assert.equal(p.inboxNotes()[0].section,'settled','visual state moves to settled synchronously before network settles');
+ assert.equal(refreshes.at(-1),'settled','view refreshes synchronously before awaiting network');
+ assert.deepEqual(p.settings.noteInbox,{},'unconfirmed settle must not enter settings.noteInbox');
+ await p.save();
+ assert.equal(h.current().noteInbox?.[streamId],undefined,'unrelated save during in-flight settle must not leak into data.json');
+
+ // 2. Rejecting network rolls back optimistic overlay cleanly and leaves settings.noteInbox untouched.
+ while(!pending.length)await Promise.resolve();
+ pending.shift()!.reject(Error('offline'));
+ await assert.rejects(settling,/offline/);
+ assert.equal(p.inboxNotes()[0].section,'regular','failed settle snaps visual state back to regular');
+ assert.equal(refreshes.at(-1),'regular','view refreshes on rollback');
+ assert.deepEqual(p.settings.noteInbox,{},'failed settle never writes to settings.noteInbox');
+
+ // 3. Rapid back-to-back settle then reopen does not clobber the second optimistic overlay or break base wake logic.
+ const first=p.changeInboxNote(p.inboxNotes()[0],{kind:'settled'});
+ assert.equal(p.inboxNotes()[0].section,'settled');
+ const second=p.changeInboxNote(p.inboxNotes()[0],{kind:'regular'});
+ assert.equal(p.inboxNotes()[0].section,'regular','reopen immediately overrides in-flight settle visually');
+
+ // Complete first action (preflight + thread.settle dispatch).
+ while(!pending.length)await Promise.resolve();
+ pending.shift()!.resolve({thread:{id:'thread-1',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}}});
+ while(!pending.length)await Promise.resolve();
+ const settleDispatch=pending.shift()!;assert.equal(settleDispatch.body.type,'thread.settle');
+ settleDispatch.resolve({});
+ await first;
+
+ // First action committed settled to settings.noteInbox, but second optimistic overlay keeps UI in regular!
+ assert.equal(p.settings.noteInbox[streamId].shelf.value.kind,'settled');
+ assert.equal(p.inboxNotes()[0].section,'regular','committing first action must not clobber queued reopen overlay');
+
+ // Complete second action (preflight + thread.unsettle dispatch proves base state was read accurately!).
+ while(!pending.length)await Promise.resolve();
+ pending.shift()!.resolve({thread:{id:'thread-1',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null},settledOverride:'settled'}});
+ while(!pending.length)await Promise.resolve();
+ const unsettleDispatch=pending.shift()!;
+ assert.equal(unsettleDispatch.body.type,'thread.unsettle');assert.equal(unsettleDispatch.body.reason,'user');
+ unsettleDispatch.resolve({});
+ await second;
+
+ assert.equal(p.settings.noteInbox[streamId].shelf.value.kind,'regular');
+ assert.equal(p.inboxNotes()[0].section,'regular');
 });
 
 test('question discovery reads only changed notes and keeps polling known targets',async()=>{

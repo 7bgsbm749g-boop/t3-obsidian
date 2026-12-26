@@ -1,7 +1,10 @@
 import type {ResponseRequest} from '../responses/response-model';
 import type {ExplorerResponse} from '../responses/explorer-responses';
-import {readInlineSnapshot,type ThreadAccess} from '../conversations/thread-stream';
+import {PendingThreadError,type ThreadAccess} from '../conversations/thread-stream';
 import type {ThreadTarget} from '../conversations/thread-target';
+import {normalizeV2Snapshot} from '../connection/orchestration-v2';
+import {readMetadataSnapshot} from '../connection/wire-readers';
+import {T3HttpError} from '../conversations/thread-access-cache';
 import type {InboxNote} from './note-inbox';
 
 /** Historical bindings retain the original machine and thread, even after Stop. */
@@ -18,20 +21,37 @@ export function inboxThreadTargets(note:InboxNote,bindings:readonly ResponseRequ
   if(!targets.size)throw Error('This note no longer has a T3 stream.');
   return [...targets.values()];
 }
+async function readInboxThread(connection:ThreadAccess,target:ThreadTarget){
+  const raw=await connection.api(`/api/orchestration/threads/${encodeURIComponent(target.threadId)}?controlOnly=true`).catch((error:unknown)=>{
+    if(error instanceof T3HttpError&&error.status===404)throw new PendingThreadError(target.threadId);
+    throw error;
+  });
+  const {thread}=readMetadataSnapshot(normalizeV2Snapshot(raw));
+  if(thread.id!==target.threadId||target.projectId&&thread.projectId!==target.projectId)throw Error('Waiting for the requested T3 thread.');
+  return thread;
+}
 /** Check every destination first. A failed command never reports a local success.
  * T3 owns actual settlement, permissions, worktree cleanup and reopened state. */
 export async function changeInboxThreads(targets:ThreadTarget[],settled:boolean,access:(environmentId:string)=>Promise<ThreadAccess>,check:()=>void,uuid:()=>string){
-  const connections=new Map<string,ThreadAccess>(),commands:ThreadTarget[]=[];
-  for(const target of targets){
-    check();let connection=connections.get(target.environmentId);
-    if(!connection){connection=await access(target.environmentId);connections.set(target.environmentId,connection);}
-    const {thread}=await readInlineSnapshot(connection,target.threadId,target.projectId);
+  const connections=new Map<string,Promise<ThreadAccess>>();
+  const connectionFor=(environmentId:string)=>{
+    let pending=connections.get(environmentId);
+    if(!pending){pending=access(environmentId);connections.set(environmentId,pending);}
+    return pending;
+  };
+  const checked=await Promise.all(targets.map(async target=>{
     check();
-    if(thread.deletedAt||thread.archivedAt)continue;
+    const connection=await connectionFor(target.environmentId);
+    const thread=await readInboxThread(connection,target);
+    check();
+    if(thread.deletedAt||thread.archivedAt)return undefined;
     if(settled&&(thread.session?.activeTurnId||thread.latestTurn?.state==='running'||thread.hasPendingApprovals||thread.hasPendingUserInput||thread.backgroundLiveness))throw Error('Wait for the attached T3 threads to finish before settling this note.');
-    if(!settled||thread.settledOverride!=='settled')commands.push(target);
-  }
-  for(const target of commands){
-    check();await connections.get(target.environmentId)!.api('/api/orchestration/dispatch',{type:settled?'thread.settle':'thread.unsettle',commandId:uuid(),threadId:target.threadId,...(!settled?{reason:'user'}:{})});
-  }
+    return !settled||thread.settledOverride!=='settled'?{target,connection}:undefined;
+  }));
+  const commands=checked.filter((entry):entry is {target:ThreadTarget;connection:ThreadAccess}=>entry!==undefined);
+  if(!commands.length)return;
+  check();
+  await Promise.all(commands.map(({target,connection})=>
+    connection.api('/api/orchestration/dispatch',{type:settled?'thread.settle':'thread.unsettle',commandId:uuid(),threadId:target.threadId,...(!settled?{reason:'user'}:{})})
+  ));
 }

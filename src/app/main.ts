@@ -173,6 +173,7 @@ function readSharedSettings(data:StoredSettings|null,newVaultId:string):SharedSe
     autoSettleThreads:data?.autoSettleThreads===true,smartSendEnabled:data?.smartSendEnabled===true,hideObsidianThreads:threadHiding(data?.hideObsidianThreads),folderLinks:loadFolderLinks(data),folderLinkChanges:loadFolderLinkChanges(data?.folderLinkChanges),noteThreads:loadNoteThreads(data?.noteThreads),vaultId:vaultIdentity(data)??newVaultId,vaultLocations:loadVaultLocations(data)};
 }
 interface VisibilityFailure { environmentId:string; message:string }
+interface OptimisticInboxAction {note:InboxNote;action:InboxAction;wake:boolean;now:number}
 export default class SendToT3 extends Plugin {
   private settingsTab?:T3Settings;
   declare settings: Settings;
@@ -297,6 +298,7 @@ export default class SendToT3 extends Plugin {
   private folderIndicators?:FolderIndicatorController;
   private noteInboxView?:NoteInboxView;
   private inboxActions=new Map<string,Promise<void>>();
+  private inboxOptimistic=new Map<string,OptimisticInboxAction[]>();
   private inboxIndicators=new Map<string,NoteIndicator>();
   private inboxViewState:InboxViewState=loadInboxViewState(undefined);
   private completionGlow?:CompletionGlow;
@@ -1123,33 +1125,69 @@ export default class SendToT3 extends Plugin {
     const responses=this.deviceInline?.explorerResponses()??[],known=new Set(responses.map(response=>response.id));
     return [...responses,...(this.inlineChat?.explorerResponses()??[]).filter(response=>!known.has(response.id))];
   }
-  private inboxNotes(){
-    return inboxNotes(responseBindingRequests(this.settings.responseBindings??{}),this.explorerResponses(),this.inboxIndicators,this.settings.noteInbox??{},this.settings.vaultId,path=>this.app.vault.getAbstractFileByPath(path) instanceof TFile);
+  private optimisticNoteInbox():NoteInboxData{
+    let data=this.settings.noteInbox??{};
+    if(!this.inboxOptimistic.size)return data;
+    for(const entries of this.inboxOptimistic.values()){
+      for(const entry of entries){
+        try{
+          if(entry.wake)data=changeNoteInbox(data,entry.note,{kind:'regular'},this.deviceId,entry.now);
+          data=changeNoteInbox(data,entry.note,entry.action,this.deviceId,entry.now);
+        }catch{/* Stale optimistic overlay cannot break inbox projection. */}
+      }
+    }
+    return data;
+  }
+  private clearOptimisticInboxAction(path:string,entry:OptimisticInboxAction){
+    const entries=this.inboxOptimistic.get(path);
+    if(!entries)return;
+    const next=entries.filter(item=>item!==entry);
+    if(next.length)this.inboxOptimistic.set(path,next);else this.inboxOptimistic.delete(path);
+  }
+  private inboxNotes(optimistic=true){
+    return inboxNotes(responseBindingRequests(this.settings.responseBindings??{}),this.explorerResponses(),this.inboxIndicators,optimistic?this.optimisticNoteInbox():this.settings.noteInbox??{},this.settings.vaultId,path=>this.app.vault.getAbstractFileByPath(path) instanceof TFile);
   }
   private async changeInboxNote(note:InboxNote,action:InboxAction){
+    const current=this.inboxNotes().find(item=>item.path===note.path);
+    if(!current)throw Error('This note no longer has a T3 stream.');
+    const now=Date.now();
+    changeNoteInbox(this.optimisticNoteInbox(),current,action,this.deviceId,now);
+    const entry:OptimisticInboxAction={note:current,action,wake:action.kind==='pin'&&action.value&&(current.section==='settled'||current.section==='snoozed'),now};
+    const entries=this.inboxOptimistic.get(note.path)??[];entries.push(entry);this.inboxOptimistic.set(note.path,entries);
+    this.noteInboxView?.refresh();
     const previous=this.inboxActions.get(note.path)??Promise.resolve();
-    const work=previous.catch(()=>{}).then(()=>this.applyInboxNote(note.path,action));this.inboxActions.set(note.path,work);
+    const work=previous.catch(()=>{}).then(()=>this.applyInboxNote(note.path,action,entry));this.inboxActions.set(note.path,work);
     try{await work;}finally{if(this.inboxActions.get(note.path)===work)this.inboxActions.delete(note.path);}
   }
-  private async applyInboxNote(path:string,action:InboxAction){
-    const before=this.inboxNotes().find(note=>note.path===path);if(!before)throw Error('This note no longer has a T3 stream.');
-    changeNoteInbox(this.settings.noteInbox??{},before,action,this.deviceId);
-    const current=()=>{
-      const found=this.inboxNotes().find(note=>note.path===path);
-      if(this.stopped||!found||found.activity!==before.activity||JSON.stringify(found.ids)!==JSON.stringify(before.ids))throw Error('This note or its streams changed. Try the action again.');
-      if(action.kind==='settled'&&(found.indicator.active||found.indicator.input))throw Error('Wait for the response before settling this note.');
-      return found;
-    };
-    const wake=action.kind==='regular'&&before.section==='settled'||action.kind==='pin'&&action.value&&before.section==='settled';
-    if(action.kind==='settled'||wake){
-      const targets=inboxThreadTargets(before,responseBindingRequests(this.settings.responseBindings??{}),this.explorerResponses());
-      await changeInboxThreads(targets,action.kind==='settled',environmentId=>this.inlineThreadAccess(environmentId),()=>{current();},randomId);
+  private async applyInboxNote(path:string,action:InboxAction,entry:OptimisticInboxAction){
+    let cleared=false;
+    const clear=()=>{if(cleared)return;cleared=true;this.clearOptimisticInboxAction(path,entry);};
+    try{
+      const before=this.inboxNotes(false).find(note=>note.path===path);if(!before)throw Error('This note no longer has a T3 stream.');
+      changeNoteInbox(this.settings.noteInbox??{},before,action,this.deviceId);
+      const current=()=>{
+        const found=this.inboxNotes(false).find(note=>note.path===path);
+        if(this.stopped||!found||found.activity!==before.activity||JSON.stringify(found.ids)!==JSON.stringify(before.ids))throw Error('This note or its streams changed. Try the action again.');
+        if(action.kind==='settled'&&(found.indicator.active||found.indicator.input))throw Error('Wait for the response before settling this note.');
+        return found;
+      };
+      const wake=action.kind==='regular'&&before.section==='settled'||action.kind==='pin'&&action.value&&before.section==='settled';
+      if(action.kind==='settled'||wake){
+        const targets=inboxThreadTargets(before,responseBindingRequests(this.settings.responseBindings??{}),this.explorerResponses());
+        await changeInboxThreads(targets,action.kind==='settled',environmentId=>this.inlineThreadAccess(environmentId),()=>{current();},randomId);
+      }
+      let data=this.settings.noteInbox??{};const latest=current();
+      if(action.kind==='pin'&&action.value&&(latest.section==='settled'||latest.section==='snoozed'))data=changeNoteInbox(data,latest,{kind:'regular'},this.deviceId);
+      this.settings.noteInbox=changeNoteInbox(data,latest,action,this.deviceId);
+      clear();
+      this.noteInboxView?.refresh();
+      await deviceState(`note-inbox:${this.deviceId}:${this.settings.vaultId}`,this.settings.noteInbox);
+      await this.save();
+    }catch(error){
+      clear();
+      this.noteInboxView?.refresh();
+      throw error;
     }
-    let data=this.settings.noteInbox??{};const latest=current();
-    if(action.kind==='pin'&&action.value&&(latest.section==='settled'||latest.section==='snoozed'))data=changeNoteInbox(data,latest,{kind:'regular'},this.deviceId);
-    this.settings.noteInbox=changeNoteInbox(data,latest,action,this.deviceId);
-    await deviceState(`note-inbox:${this.deviceId}:${this.settings.vaultId}`,this.settings.noteInbox);
-    await this.save();
   }
   refreshFolderIndicators(){this.folderIndicators?.refresh();this.noteInboxView?.refresh();this.codebase?.renderViews();}
   private async checkExternalSettings(){
@@ -3464,7 +3502,7 @@ export default class SendToT3 extends Plugin {
       throw new RequestDeliveryError(`${message(error)} ${uncertain?'T3 did not confirm delivery. Check the thread before sending again.':'No message was sent or queued.'}`,true,uncertain);
     }finally{if(request.hideObsidianThread)void this.syncThreadVisibility(true);}
   }
-  onunload(){for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questionModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
+  onunload(){for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questionModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.inboxOptimistic.clear();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
   async setThreadHiding(enabled:boolean){
     this.settings.hideObsidianThreads=enabled;
     this.settingsTab?.refreshThreadVisibilityStatus();
