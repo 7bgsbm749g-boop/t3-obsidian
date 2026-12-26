@@ -299,6 +299,7 @@ export default class SendToT3 extends Plugin {
   private noteInboxView?:NoteInboxView;
   private inboxActions=new Map<string,Promise<void>>();
   private inboxOptimistic=new Map<string,OptimisticInboxAction[]>();
+  private inboxDispatchedSettle=new Set<string>();
   private inboxIndicators=new Map<string,NoteIndicator>();
   private inboxViewState:InboxViewState=loadInboxViewState(undefined);
   private completionGlow?:CompletionGlow;
@@ -1171,10 +1172,12 @@ export default class SendToT3 extends Plugin {
         if(action.kind==='settled'&&(found.indicator.active||found.indicator.input))throw Error('Wait for the response before settling this note.');
         return found;
       };
-      const wake=action.kind==='regular'&&before.section==='settled'||action.kind==='pin'&&action.value&&before.section==='settled';
+      const hadPartialSettle=this.inboxDispatchedSettle.has(path);
+      const wake=action.kind==='regular'&&(before.section==='settled'||hadPartialSettle)||action.kind==='pin'&&action.value&&(before.section==='settled'||hadPartialSettle);
       if(action.kind==='settled'||wake){
         const targets=inboxThreadTargets(before,responseBindingRequests(this.settings.responseBindings??{}),this.explorerResponses());
-        await changeInboxThreads(targets,action.kind==='settled',environmentId=>this.inlineThreadAccess(environmentId),()=>{current();},randomId);
+        await changeInboxThreads(targets,action.kind==='settled',environmentId=>this.inlineThreadAccess(environmentId),()=>{current();},randomId,action.kind==='settled'?()=>{this.inboxDispatchedSettle.add(path);}:undefined);
+        this.inboxDispatchedSettle.delete(path);
       }
       let data=this.settings.noteInbox??{};const latest=current();
       if(action.kind==='pin'&&action.value&&(latest.section==='settled'||latest.section==='snoozed'))data=changeNoteInbox(data,latest,{kind:'regular'},this.deviceId);
@@ -3502,7 +3505,7 @@ export default class SendToT3 extends Plugin {
       throw new RequestDeliveryError(`${message(error)} ${uncertain?'T3 did not confirm delivery. Check the thread before sending again.':'No message was sent or queued.'}`,true,uncertain);
     }finally{if(request.hideObsidianThread)void this.syncThreadVisibility(true);}
   }
-  onunload(){for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questionModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.inboxOptimistic.clear();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
+  onunload(){for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questionModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.inboxOptimistic.clear();this.inboxDispatchedSettle.clear();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
   async setThreadHiding(enabled:boolean){
     this.settings.hideObsidianThreads=enabled;
     this.settingsTab?.refreshThreadVisibilityStatus();

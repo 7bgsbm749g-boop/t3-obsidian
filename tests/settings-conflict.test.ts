@@ -548,6 +548,36 @@ test('inbox settle updates view optimistically at 0ms, isolates Sync settings, r
  assert.equal(p.inboxNotes()[0].section,'regular');
 });
 
+test('queued reopen after a partly failed multi-thread settle still sends thread.unsettle',async()=>{
+ const vaultId=randomUUID(),s1=randomUUID(),s2=randomUUID(),path='Synthetic/PartialSettle.md';
+ const makeBinding=(id:string,threadId:string)=>({version:1,clock:1,actor:'test',request:{version:4,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:randomUUID(),id,vaultId,notePath:path,createdAt:'2026-01-01T00:00:00Z',messageId:'m1',threadEnvironmentId:'local',projectId:'project',threadId,initialHash:'a'.repeat(64),host:{environmentId:'local',workspaceRoot:'/vault',directory:'.t3'}}});
+ const h=await harness({vaultId,responseBindings:{[s1]:makeBinding(s1,'idle-thread'),[s2]:makeBinding(s2,'busy-thread')}}),p=h.plugin,file=new h.TFile(path);
+ p.app.vault.getAbstractFileByPath=(requested:string)=>requested===path?file:null;
+ p.settings.noteInbox={};
+ p.noteInboxView={refresh(){}};
+ const log:string[]=[];
+ p.inlineThreadAccess=async()=>({
+  origin:'http://synthetic',
+  api:async(url:string,body?:any)=>{
+   if(!body){
+    const threadId=decodeURIComponent(url.split('/threads/')[1].split('?')[0]);
+    return {thread:{id:threadId,projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}}};
+   }
+   log.push(`${body.type}:${body.threadId}`);
+   if(body.type==='thread.settle'&&body.threadId==='busy-thread')throw Error('Thread has running background command');
+   return {};
+  },
+ });
+
+ const settling=p.changeInboxNote(p.inboxNotes()[0],{kind:'settled'});
+ const reopening=p.changeInboxNote(p.inboxNotes()[0],{kind:'regular'});
+ await assert.rejects(settling,/running background command/);
+ await reopening;
+ assert.ok(log.includes('thread.unsettle:idle-thread'),'queued reopen must unsettle threads after a partly failed settle');
+ assert.ok(log.includes('thread.unsettle:busy-thread'));
+ assert.equal(p.inboxNotes()[0].section,'regular');
+});
+
 test('question discovery reads only changed notes and keeps polling known targets',async()=>{
   const {plugin}=await harness({vaultId:'vault'});
   const path='Note.md',file={path};

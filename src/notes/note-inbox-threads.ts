@@ -4,8 +4,11 @@ import {PendingThreadError,type ThreadAccess} from '../conversations/thread-stre
 import type {ThreadTarget} from '../conversations/thread-target';
 import {normalizeV2Snapshot} from '../connection/orchestration-v2';
 import {readMetadataSnapshot} from '../connection/wire-readers';
+import {forEachBounded} from '../shared/bounded-work';
 import {T3HttpError} from '../conversations/thread-access-cache';
 import type {InboxNote} from './note-inbox';
+
+const INBOX_THREAD_CONCURRENCY=4;
 
 /** Historical bindings retain the original machine and thread, even after Stop. */
 export function inboxThreadTargets(note:InboxNote,bindings:readonly ResponseRequest[],responses:readonly ExplorerResponse[]):ThreadTarget[]{
@@ -32,26 +35,35 @@ async function readInboxThread(connection:ThreadAccess,target:ThreadTarget){
 }
 /** Check every destination first. A failed command never reports a local success.
  * T3 owns actual settlement, permissions, worktree cleanup and reopened state. */
-export async function changeInboxThreads(targets:ThreadTarget[],settled:boolean,access:(environmentId:string)=>Promise<ThreadAccess>,check:()=>void,uuid:()=>string){
+export async function changeInboxThreads(targets:ThreadTarget[],settled:boolean,access:(environmentId:string)=>Promise<ThreadAccess>,check:()=>void,uuid:()=>string,onDispatchStart?:()=>void){
   const connections=new Map<string,Promise<ThreadAccess>>();
   const connectionFor=(environmentId:string)=>{
     let pending=connections.get(environmentId);
     if(!pending){pending=access(environmentId);connections.set(environmentId,pending);}
     return pending;
   };
-  const checked=await Promise.all(targets.map(async target=>{
+  const checked:Array<{target:ThreadTarget;connection:ThreadAccess}|undefined>=Array.from({length:targets.length});
+  await forEachBounded(targets.map((target,index)=>({target,index})),INBOX_THREAD_CONCURRENCY,async({target,index})=>{
     check();
     const connection=await connectionFor(target.environmentId);
     const thread=await readInboxThread(connection,target);
     check();
-    if(thread.deletedAt||thread.archivedAt)return undefined;
+    if(thread.deletedAt||thread.archivedAt)return;
     if(settled&&(thread.session?.activeTurnId||thread.latestTurn?.state==='running'||thread.hasPendingApprovals||thread.hasPendingUserInput||thread.backgroundLiveness))throw Error('Wait for the attached T3 threads to finish before settling this note.');
-    return !settled||thread.settledOverride!=='settled'?{target,connection}:undefined;
-  }));
+    if(!settled||thread.settledOverride!=='settled')checked[index]={target,connection};
+  });
   const commands=checked.filter((entry):entry is {target:ThreadTarget;connection:ThreadAccess}=>entry!==undefined);
   if(!commands.length)return;
   check();
-  await Promise.all(commands.map(({target,connection})=>
-    connection.api('/api/orchestration/dispatch',{type:settled?'thread.settle':'thread.unsettle',commandId:uuid(),threadId:target.threadId,...(!settled?{reason:'user'}:{})})
-  ));
+  onDispatchStart?.();
+  let firstError:unknown,failed=false;
+  await forEachBounded(commands,INBOX_THREAD_CONCURRENCY,async({target,connection})=>{
+    if(failed)return;
+    try{
+      await connection.api('/api/orchestration/dispatch',{type:settled?'thread.settle':'thread.unsettle',commandId:uuid(),threadId:target.threadId,...(!settled?{reason:'user'}:{})});
+    }catch(error){
+      if(!failed){failed=true;firstError=error;}
+    }
+  });
+  if(failed)throw firstError;
 }

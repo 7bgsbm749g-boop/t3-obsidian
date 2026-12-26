@@ -111,3 +111,24 @@ test('multi-thread preflight and dispatch run concurrently and deduplicate machi
  for(const release of dispatchWaiters)release();
  await work;
 });
+test('notes with more than 8 threads on one machine settle and reopen within the unary pool limit',async()=>{
+ const targets=Array.from({length:12},(_,i)=>target('one',`thread-${i}`));
+ const dispatched:Array<{type:string;threadId:string}>=[];
+ const Socket=settingsSocket(undefined,undefined,(tag,payload:any)=>{
+  if(tag==='orchestration.dispatchCommand'){dispatched.push({type:payload.type,threadId:payload.threadId});return {};}
+  throw Error(`Unexpected RPC ${tag}`);
+ });
+ const api=t3Api(async path=>{
+  if(path==='/api/auth/websocket-ticket')return {ticket:'ticket'};
+  const threadId=decodeURIComponent(path.split('/threads/')[1].split('/')[0]);
+  return {
+   snapshotSequence:1,hasMoreHistory:false,
+   projection:{thread:{id:threadId,projectId:'project',status:'completed',activeRunId:null,latestRunId:'run'},messages:[],runs:[{id:'run',status:'completed',ordinal:1}],turnItems:[],runtimeRequests:[]},
+  };
+ },'https://t3.example',url=>new Socket(url) as any);
+ let serial=0;
+ await changeInboxThreads(targets,true,async()=>({origin:'https://t3.example',api}),()=>{},()=>`settle-${++serial}`);
+ assert.equal(dispatched.filter(item=>item.type==='thread.settle').length,12);
+ await changeInboxThreads(targets,false,async()=>({origin:'https://t3.example',api}),()=>{},()=>`unsettle-${++serial}`);
+ assert.equal(dispatched.filter(item=>item.type==='thread.unsettle').length,12);
+});
