@@ -1,6 +1,6 @@
 /** Attributes that plugin listeners react to. Other attribute writes, including
  * CodeMirror's own, never reach the plugin. */
-export const OBSERVED_ATTRIBUTES=['class','data-t3-active-title','data-t3-shine','data-t3-tool-status','data-status'] as const;
+export const OBSERVED_ATTRIBUTES=['class','data-t3-active-title','data-t3-shine','data-t3-tool-status','data-t3-tool-ref','data-status'] as const;
 
 /** Attributes that mark plugin markup. */
 const PLUGIN_ATTRIBUTES=['data-t3-active-title','data-t3-tool-icon','data-t3-setup-start','data-t3-start','data-t3-tool-group','data-t3-tool-key','data-t3-answer-id','data-t3-tasks-id','data-t3-plan-id','data-t3-worktree-setup','data-t3-question'] as const;
