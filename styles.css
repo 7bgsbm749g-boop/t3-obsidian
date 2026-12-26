@@ -172,7 +172,6 @@ body .send-to-t3-question-actions button[hidden] { display: none; }
   max-width: 100%;
   overflow-x: clip;
   overflow-wrap: anywhere;
-  overflow-anchor: none;
 }
 /* Native callout content and code blocks default to horizontal scrolling.
    Streamed output must wrap within the box, including long unbroken tokens. */

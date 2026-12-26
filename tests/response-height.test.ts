@@ -142,7 +142,7 @@ test('a short document does not turn unused viewport space into a growing scroll
 test('the stylesheet gives the height spacer the height of the guard and disables scroll anchoring without !important',()=>{
   const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
   assert.match(css,new RegExp(`\\.cm-scroller > \\.send-to-t3-response-height-spacer \\{[^}]*height: var\\(${responseHeightProperty}\\)`));
-  assert.match(css,/\.callout\[data-callout="t3-progress"\]\s*\{[^}]*overflow-anchor:\s*none;/);
+  assert.doesNotMatch(css,/\.callout\[data-callout="t3-progress"\]\s*\{[^}]*overflow-anchor:\s*none;/);
   assert.match(css,/\.cm-scroller\[data-t3-response-height-guard="true"\],\s*\.cm-content\[data-t3-response-height-guard="true"\]\s*\{\s*overflow-anchor:\s*none;\s*\}/);
   assert.doesNotMatch(css,/!important/);
 });

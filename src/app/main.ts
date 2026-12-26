@@ -82,7 +82,7 @@ import {activityLeafPath,decorateActivityTabs,decorateMobileActivityTabs,type Ac
 import {readInlineSnapshot,watchThread,type ThreadAccess} from '../conversations/thread-stream';
 import {isRecoveryCommand} from '../responses/recovery-command';
 import {abortableRead,requestAborted} from '../connection/t3-api';
-import {mountToolGroups} from '../responses/response-tool-presentation';
+import {mountToolGroups,watchDocumentToolGroups} from '../responses/response-tool-presentation';
 import {attachAllImportRuns,importRuns,importBindingId,importFollowId,runImportResultMessage,type RunImportResult,type ImportRun} from '../conversations/run-import';
 import {renderRunImportPreview} from '../conversations/run-import-preview';
 import {findRunImport,runImportReceipt} from '../conversations/run-import-receipt';
@@ -132,7 +132,6 @@ import {changeInboxThreads,inboxThreadTargets} from '../notes/note-inbox-threads
 import {CompletionGlow} from '../responses/completion-glow';
 import {folderNotePath,type FolderNotesSettings} from '../projects/folder-note-adapter';
 import {installFolderIndicators,type FolderIndicatorController} from '../projects/folder-indicator';
-import {observeDocumentChanges,PROGRESS_FOLD,isProgressFold} from '../ui/dom-changes';
 import {connectVaultRemote,loadVaultLocations,vaultIdentity,vaultRegistration,waitForVaultNote,type VaultLocation,type VaultRegistration} from '../connection/vault-connection';
 import {loadProjectCreationLocations,rememberProjectCreationLocation,projectCreationDefaults,joinWorkspacePath,workspaceParentPath,type ProjectCreationLocation} from '../projects/workspace-picker';
 import {ProjectCreateModal,ProjectCreationCancelled,workspaceInsideVault,NEW_FOLDER_PROJECT,isNewProjectKey,newProjectKey,newProjectMachine,type ProjectLocation} from '../projects/project-create-ui';
@@ -313,7 +312,6 @@ export default class SendToT3 extends Plugin {
   private changedPromptNotes=new Set<string>();
   private notePrompts=new Map<string,{questions:QuestionTarget[];approvals:ApprovalTarget[]}>();
   private promptViews=new Map<MarkdownView,TFile>();
-  private toolRenderings=new Map<HTMLDetailsElement,{ref:string;child:MarkdownRenderChild;dispose:()=>void}>();
   private htmlResults?:HtmlResultViews;
   private refreshingQuestions=false;
   private deviceInline?:DeviceResponseManager;
@@ -451,29 +449,12 @@ export default class SendToT3 extends Plugin {
     setNoteAttachmentPost(async(url,body,contentType)=>({status:(await requestUrl({url,method:'POST',body,contentType,throw:false})).status}));
     this.register(()=>{setNoteAttachmentPost(undefined);clearNoteUploads();this.earlyNoteUploads.clear();});
     this.register(nativeResponses(this.app).installLoading(MarkdownView.prototype));
-    this.register(watchWorkspaceDocuments(this.app,root=>{
-      const toggle=(event:Event)=>{
-        const details=event.target as HTMLDetailsElement;if(!details?.matches?.('details[data-t3-tool-ref]')||!details.open)return;
-        const ref=details.getAttribute('data-t3-tool-ref')!,old=this.toolRenderings.get(details);if(old?.ref===ref)return;
-        if(old){old.dispose();this.removeChild(old.child);this.toolRenderings.delete(details);}
-        const child=new MarkdownRenderChild(details);this.addChild(child);
-        const dispose=mountToolGroups(details,value=>nativeResponses(this.app).toolGroup(details,value),(html,target)=>MarkdownRenderer.render(this.app,details.classList.contains('send-to-t3-response-history')?nativeResponses(this.app).renderToolBody(details,html):html,target,this.app.workspace.getActiveFile()?.path??'',child),error=>new Notice(`T3 Code: ${message(error)}`));
-        child.register(dispose);this.toolRenderings.set(details,{ref,child,dispose});
-      };
-      const closedHistory='details.send-to-t3-response-history[data-t3-tool-ref]:not([open])';
-      const isClosedHistory=(element:Element)=>element.tagName==='DETAILS'&&element.classList.contains('send-to-t3-response-history')&&element.hasAttribute('data-t3-tool-ref')&&!element.hasAttribute('open');
-      root.addEventListener('toggle',toggle,true);
-      const stopChanges=observeDocumentChanges(root,batch=>{
-        if(batch.removed)for(const [details,rendering] of this.toolRenderings)if(!details.isConnected){rendering.dispose();this.removeChild(rendering.child);this.toolRenderings.delete(details);}
-        // Only newly mounted histories and expanded progress folds can open.
-        const expanded=new Set<Element>();
-        for(const {target} of batch.attributes()){const fold=target as Element;if(isProgressFold(fold)&&!fold.classList.contains('is-collapsed'))expanded.add(fold);}
-        const candidates=new Set<HTMLDetailsElement>(batch.within(isClosedHistory) as HTMLDetailsElement[]);
-        for(const fold of expanded)for(const details of Array.from(fold.querySelectorAll<HTMLDetailsElement>(closedHistory)))candidates.add(details);
-        if(!this.stopped)for(const details of candidates){const fold=details.closest(PROGRESS_FOLD);if(fold&&!fold.classList.contains('is-collapsed'))details.open=true;}
-      });
-      return ()=>{root.removeEventListener('toggle',toggle,true);stopChanges();for(const [details,rendering] of this.toolRenderings)if(details.ownerDocument===root){rendering.dispose();this.removeChild(rendering.child);this.toolRenderings.delete(details);}};
-    }));
+    this.register(watchWorkspaceDocuments(this.app,root=>watchDocumentToolGroups(root,details=>{
+      const child=new MarkdownRenderChild(details);this.addChild(child);
+      const dispose=mountToolGroups(details,value=>nativeResponses(this.app).toolGroup(details,value),(html,target)=>MarkdownRenderer.render(this.app,details.classList.contains('send-to-t3-response-history')?nativeResponses(this.app).renderToolBody(details,html):html,target,this.app.workspace.getActiveFile()?.path??'',child),error=>new Notice(`T3 Code: ${message(error)}`),setIcon);
+      child.register(dispose);
+      return ()=>{dispose();this.removeChild(child);};
+    },()=>this.stopped)));
     const data = await this.loadSettings();
     this.lastDiskSnapshot=JSON.stringify(data);
     const local = this.app.loadLocalStorage(this.localKey) as DeviceSettings|undefined;
