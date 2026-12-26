@@ -8,7 +8,7 @@ import {regionBody,selectionAnchor} from '../conversations/inline-thread';
 import {completedSelectionDraft,type InlineSteering} from '../conversations/inline-steering';
 import type {EditorSelection,Extension,Transaction as CMTransaction,TransactionSpec} from '@codemirror/state';
 import {changedEdits,changedInterval,mergeSavedEdits} from './coordinated-merge';
-import {advanceProjection,projectResponses,savedProjection,savedToDisplay,displayToSaved,responseRegion,type LocalResponse,type ResponseProjection,ProjectionConflict} from './native-response-projection';
+import {advanceProjection,projectResponses,savedProjection,savedToDisplay,displayToSaved,displayedHistory,historySource,responseRegion,type LocalResponse,type ResponseProjection,ProjectionConflict} from './native-response-projection';
 import {ResponseScroll,type ResponseScrollState} from './response-scroll';
 import {presentToolGroups,historyToolBody,recoverToolGroups,compactToolGroups,assertCanonicalToolGroups,canonicalToolGroup,type ToolPresentation} from './response-tool-presentation';
 import {toolDisplayOffset} from './response-tool-presentation';
@@ -16,7 +16,6 @@ import {responseFrame} from './response-container';
 import {localResponseBindings} from './local-response-binding';
 import {movedResponse,responseMoveEffect,responseMoveHistory,guardResponseMoveHistory,type ResponseMove} from './response-move';
 import {registerNativeDocumentState} from './native-document-state';
-import {streamBlocks} from './stream-block';
 
 export interface NativeViewConflict {base:string;local:string;incoming:string;reason:string;awaitingCompletion?:boolean;attemptedIncoming?:string;unsafeIncoming?:boolean}
 interface CaretRegion {from:number;to:number;before?:number;after?:number;edges:boolean}
@@ -144,6 +143,8 @@ export class NativeResponseView {
   registerLocalBindings(ids:readonly string[]){for(const id of ids)this.knownLocal.add(id);}
   private localIds(document:string){return new Set([...this.knownLocal,...localResponseBindings(document).map(binding=>binding.id)]);}
   scrollControl(key:string){return !this.blocked&&!this.disposed?this.scroll.control(key):undefined;}
+  /** Text whose fold index stays valid while live replies in this view grow. */
+  historySource(document:string){return !this.blocked&&document===this.projection.display?historySource(this.projection):document;}
   responseForFold(key:string){const matches=this.responses.filter(response=>response.body.includes(`data-t3-fold="${key}"`));return matches.length===1?matches[0].id:undefined;}
   stopControl(key:string):string|undefined {
     if(this.blocked||this.disposed||this.unloading||this.view.file!==this.file||!key.endsWith(':active'))return;
@@ -657,7 +658,7 @@ export class NativeResponseView {
   private protectedCaretRegions(projection:ResponseProjection):CaretRegion[]{
     let regions=this.caretRegions.get(projection);if(regions)return regions;
     regions=projection.ranges.map(range=>({from:range.displayFrom,to:range.displayTo,before:range.displayFrom,after:range.displayTo,edges:false}));
-    for(const block of streamBlocks(projection.display))if(block.complete&&!block.tracked)regions.push({from:block.from,to:block.to,before:block.from>0?block.from-1:undefined,after:block.to<projection.display.length?block.to+1:undefined,edges:true});
+    for(const block of displayedHistory(projection))regions.push({from:block.from,to:block.to,before:block.from>0?block.from-1:undefined,after:block.to<projection.display.length?block.to+1:undefined,edges:true});
     regions.sort((a,b)=>a.from-b.from);this.caretRegions.set(projection,regions);return regions;
   }
   private correctCaret(){

@@ -2,10 +2,16 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseHTML} from 'linkedom';
 import {installStreamBlockControls} from '../src/responses/stream-block-controls';
+import {nativeResponses} from '../src/responses/native-response-manager';
+import {NativeResponseView} from '../src/responses/native-response-view';
+import {responseAnchor} from '../src/responses/native-response-projection';
+import {renderInlineInput} from '../src/conversations/inline-thread';
+import {heightFixture} from './fixtures/response-height';
+import {historyFixture} from './fixtures/stream-history';
 
 const widget=(id:string,collapsed=true)=>`<div class="cm-embed-block" id="${id}"><div class="callout${collapsed?' is-collapsed':''}" data-callout="t3-progress"><div class="callout-title"><span class="send-to-t3-fold-key" data-t3-fold="${id}:complete"></span>Done</div><div class="callout-content"><p>Output</p></div></div><div class="embed-actions"><div class="edit-block-button"></div></div></div>`;
 
-function setup(body:string){
+function setup(body:string,note?:{view:any;adapter:NativeResponseView}){
   const {document}=parseHTML(`<!doctype html><html><body><div class="markdown-source-view is-live-preview"><div class="cm-content">${body}</div></div></body></html>`);
   const root=document as unknown as Document&{win:any};
   root.win={createDiv:()=>root.createElement('div'),createSpan:()=>root.createElement('span'),createEl:(tag:string)=>root.createElement(tag)};
@@ -13,7 +19,8 @@ function setup(body:string){
   globalThis.MutationObserver=class {constructor(callback:(records:any[])=>void){deliver=callback;}observe(){}disconnect(){}} as any;
   let scans=0;const scan=root.querySelectorAll.bind(root);
   root.querySelectorAll=((selector:string)=>{if(selector.includes('t3-progress'))scans++;return scan(selector);}) as any;
-  const app:any={workspace:{getLeavesOfType:()=>[]}};
+  const app:any={workspace:{getLeavesOfType:()=>note?[{view:note.view}]:[]}};
+  if(note)nativeResponses(app).view=()=>note.adapter;
   const dispose=installStreamBlockControls(app,root,()=>{},error=>{throw error;});
   const content=root.querySelector('.cm-content')!;
   const flush=async()=>{await Promise.resolve();await Promise.resolve();};
@@ -63,4 +70,21 @@ test('stream fold keys are read from a cached title element and follow its attri
     assert.equal(lookups>0,true,'a replaced title is looked up again');
     assert.equal(h.close('first'),null,'a fold without a key loses its controls');
   }finally{h.dispose();}
+});
+
+test('a finished reply keeps its close button while a live reply quotes its heading',()=>{
+  const {body:history,key}=historyFixture(),id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',live='live-thread:turn:active';
+  const document=history+'\n\n'+responseAnchor(id),{view,cm}=heightFixture(document);
+  view.editor.getValue=()=>cm.state.doc.toString();
+  const adapter=new NativeResponseView(view,document,record=>{throw Error(record.reason);},async()=>document);
+  const fold=(name:string,foldKey:string)=>widget(name).replace(`data-t3-fold="${name}:complete"`,`data-t3-fold="${foldKey}"`);
+  const quoted=renderInlineInput(history).split('\n').map(line=>'> '+line).join('\n');
+  for(const body of ['> Working',quoted,'````md\n'+history+'\n````']){
+    adapter.setResponses([{id,body:`> [!t3-progress]+ **Live** <span class="send-to-t3-fold-key" data-t3-fold="${live}"></span>\n>\n${body}`}]);
+    assert.ok(cm.state.doc.toString().includes(body.slice(0,40)));
+    const h=setup(fold('finished',key)+fold('running',live),{view,adapter});
+    try{assert.equal((h.close('finished') as HTMLElement).hidden,false);assert.equal((h.close('running') as HTMLElement).hidden,true);}
+    finally{h.dispose();}
+  }
+  adapter.dispose();
 });

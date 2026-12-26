@@ -50,6 +50,13 @@ export function streamBlocks(document:string):StreamBlock[] {
   }
   return blocks;
 }
+// A block is complete only with one of these headings, so a live reply without
+// finished history needs no parse. The parse still decides about each match.
+const finishedHeading=/^ {0,3}> \[!t3-progress\][+-] [^\n]*(?::complete"| · Interrupted\*\*)/m;
+/** Finished history outside a live reply. */
+export function finishedStreamBlocks(document:string):StreamBlock[] {
+  return finishedHeading.test(document)?streamBlocks(document).filter(block=>block.complete&&!block.tracked):[];
+}
 export function streamBlockIndex(document:string):ReadonlyMap<string,StreamBlock|undefined> {
   const blocks=streamBlocks(document),cached=blockIndexes.get(blocks);
   if(cached)return cached;

@@ -1,5 +1,6 @@
 import {startMarker,endMarker} from '../conversations/inline-thread';
-import {containerBody,containerStart,containerEnd,containsResponseBoundary,responseFrame,responseBoundaries} from './response-container';
+import {containerBody,containerNeedsParse,containerStart,containerEnd,containsResponseBoundary,responseFrame,responseBoundaries} from './response-container';
+import {finishedStreamBlocks} from './stream-block';
 import type {Transaction} from '@codemirror/state';
 
 export interface LocalResponse {id:string;body:string;movable?:boolean;stoppable?:boolean;followable?:boolean;followPaused?:boolean}
@@ -32,8 +33,10 @@ export function projectResponses(saved:string,responses:readonly LocalResponse[]
     if(anchor!==responseAnchor(response.id,saved))throw new ProjectionConflict('Legacy response must be journaled and migrated before local projection.');
     // Validate output as well, so generated text cannot create a save escape.
     const rendered=renderResponse(response.id,response.body,saved);
-    const output=responseRegion(rendered,response.id);
-    if(!output||output.from!==0||output.to!==rendered.length)throw new ProjectionConflict('Generated text changed the response container boundaries.');
+    if(anchor!==containerBody(response.id,'')||containerNeedsParse(response.body)){
+      const output=responseRegion(rendered,response.id);
+      if(!output||output.from!==0||output.to!==rendered.length)throw new ProjectionConflict('Generated text changed the response container boundaries.');
+    }
     display+=saved.slice(cursor,region.from);
     const displayFrom=display.length;display+=rendered;
     ranges.push({id:response.id,savedFrom:region.from,savedTo:region.to,displayFrom,displayTo:display.length,anchor,...(response.followable!==undefined?{followable:response.followable}:{}),...(response.followPaused!==undefined?{followPaused:response.followPaused}:{})});cursor=region.to;
@@ -97,6 +100,24 @@ export function savedToDisplay(projection:ResponseProjection,offset:number):numb
     delta+=(range.displayTo-range.displayFrom)-(range.savedTo-range.savedFrom);
   }
   return offset+delta;
+}
+
+/** The displayed note with every live reply reduced to its anchor. This text
+ * does not change while a reply grows, so its cached parse stays valid. */
+export function historySource({display,ranges}:Pick<ResponseProjection,'display'|'ranges'>):string {
+  let source='',cursor=0;
+  for(const range of ranges){source+=display.slice(cursor,range.displayFrom)+range.anchor;cursor=range.displayTo;}
+  return source+display.slice(cursor);
+}
+
+/** Displayed positions of finished history. History inside a live reply is
+ * still tracked, so only the text around the replies can contain it. */
+export function displayedHistory(projection:Pick<ResponseProjection,'display'|'ranges'>):Array<{from:number;to:number}> {
+  return finishedStreamBlocks(historySource(projection)).map(({from,to})=>{
+    let shift=0;
+    for(const range of projection.ranges){if(from+shift<range.displayFrom)break;shift+=range.displayTo-range.displayFrom-range.anchor.length;}
+    return {from:from+shift,to:to+shift};
+  });
 }
 
 export function editableDisplayRange(projection:ResponseProjection,from:number,to:number):boolean {

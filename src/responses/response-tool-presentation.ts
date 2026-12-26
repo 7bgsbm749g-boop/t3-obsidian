@@ -1,5 +1,5 @@
 import {markdownFlowContext} from '../notes/markdown-flow';
-import {streamBlocks} from './stream-block';
+import {finishedStreamBlocks} from './stream-block';
 type CachedPresentation={collapsed?:ToolPresentation;expanded?:ToolPresentation;characters:number};
 const presentationCache=new Map<string,CachedPresentation>();
 const maxPresentationCharacters=8_000_000;
@@ -144,8 +144,8 @@ export function presentToolGroups(canonical:string,collapseHistory=true):ToolPre
  if(existing){presentationCache.delete(canonical);presentationCache.set(canonical,cached);return copyPresentation(existing);}
  const replacements:Array<{from:number;to:number;ref:string;placeholder:string}>=[];
  const flow=collapseHistory?toolFlowProjection(canonical):undefined;
- if(flow)for(const block of streamBlocks(flow.text)){
-  if(!block.complete||block.tracked||!block.text.startsWith('> [!t3-progress]- '))continue;
+ if(flow)for(const block of finishedStreamBlocks(flow.text)){
+  if(!block.text.startsWith('> [!t3-progress]- '))continue;
   const header=block.text.indexOf('\n');if(header<0)continue;
   const retained=flow.bodies.get(flow.originalOffset(block.from));
   const body=block.text.slice(header+1),prefix=/^(?:>[ \t]*\r?\n)*> ?/.exec(body)?.[0];if(!prefix)continue;
