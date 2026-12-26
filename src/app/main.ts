@@ -207,6 +207,7 @@ export default class SendToT3 extends Plugin {
   private nativeToken:CloudAccount|undefined;
   private nativeRefreshing:Promise<CloudAccount>|undefined;
   private sessionRefreshing=new Map<string,{work:Promise<PairedSession>;stage:()=>SessionSetupStage}>();
+  private machineConnecting=new Map<string,Promise<PairedConnection>>();
   private connectionSetupOwner=new AbortController();
   private renewalPreparation=new ConnectionPreparation();
   private machineRefreshing:Promise<void>|undefined;
@@ -2879,16 +2880,23 @@ export default class SendToT3 extends Plugin {
   }
   async connectAccountMachine(m:CloudMachine,candidate?:PairedConnection){
     const account=this.nativeAccount;if(!account)throw Error('Sign in with your T3 email first.');const generation=this.cloudGeneration;
-    const existing=this.settings.paired.find(c=>c.environmentId===m.environmentId&&c.url===m.url);
-    const c=existing??candidate??{id:randomId(),name:m.name,url:m.url,environmentId:m.environmentId};
-    const active=()=>!this.stopped&&this.nativeAccount===account&&generation===this.cloudGeneration&&(!existing||this.settings.paired.includes(existing))&&(!candidate||this.accountCandidates.get(this.machineKey(m))===candidate||this.settings.paired.includes(candidate));
-    const session=await connectMachine(await this.nativeCredential(),m,this.deviceId+':'+account.userId);
-    if(!active())throw Error('Connection cancelled.');
-    const changed=!existing||!c.managed||c.name!==m.name;
-    if(!this.settings.paired.includes(c))this.settings.paired.push(c);
-    c.managed=true;c.name=m.name;session.accountId=account.userId;this.replacePairedSession(c.id,session);
-    if(changed)await this.save();else await this.saveDeviceState();
-    return c;
+    const key=this.machineKey(m),pending=this.machineConnecting.get(key);
+    if(pending)return pending;
+    const work=(async()=>{
+      const existing=this.settings.paired.find(c=>c.environmentId===m.environmentId&&c.url===m.url);
+      const initial=existing??candidate??this.accountCandidates.get(key)??{id:randomId(),name:m.name,url:m.url,environmentId:m.environmentId};
+      const active=()=>!this.stopped&&this.nativeAccount===account&&generation===this.cloudGeneration&&(!existing||this.settings.paired.includes(existing))&&(!candidate||this.accountCandidates.get(key)===candidate||this.settings.paired.includes(candidate));
+      const session=await connectMachine(await this.nativeCredential(),m,this.deviceId+':'+account.userId);
+      if(!active())throw Error('Connection cancelled.');
+      const current=this.settings.paired.find(c=>c.environmentId===m.environmentId&&c.url===m.url),c=current??initial;
+      const changed=!current||!c.managed||c.name!==m.name;
+      if(!current)this.settings.paired.push(c);
+      c.managed=true;c.name=m.name;session.accountId=account.userId;this.replacePairedSession(c.id,session);
+      if(changed)await this.save();else await this.saveDeviceState();
+      return c;
+    })();
+    this.machineConnecting.set(key,work);
+    try{return await work;}finally{if(this.machineConnecting.get(key)===work)this.machineConnecting.delete(key);}
   }
   cancelCloudLogin(reason?:unknown){this.emailSignInWork=undefined;this.emailSignInPending=null;this.connectionSetupOwner.abort(reason);this.connectionSetupOwner=new AbortController();this.renewalPreparation=new ConnectionPreparation();this.smartRecoveryEmpty.clear();for(const entry of this.smartRecovering.values())entry.controller.abort();this.projectDiscovery?.invalidate();this.cloudGeneration++;this.refreshRun++;this.connecting=false;this.emailLogin=null;this.cloudChanged?.();}
   async currentCloudAccount():Promise<CloudAccount>{
@@ -3026,8 +3034,10 @@ export default class SendToT3 extends Plugin {
   }
   private pickFolderProject(folderPath:string|undefined,name:string,onChosen?:(project:Project,folderPath?:string)=>Promise<void>,machineId?:string):Promise<{project:Project;folderPath?:string}|undefined>{
     if(this.projectCreateModal)throw Error('Choose or cancel the open project workspace first.');
-    const matchesMachine=(machine:VaultMachine)=>!machineId||machine.id===machineId||(machineId.startsWith('environment:')&&machine.environmentId===machineId.slice(12));
-    if(machineId&&!this.vaultMachines().some(matchesMachine))throw Error('Reconnect the selected T3 machine before creating the project.');
+    const environment=this.machineEnvironment(machineId);
+    const matchesMachine=(machine:VaultMachine)=>!machineId||machine.id===machineId||(!!environment&&machine.environmentId===environment);
+    const selectedMachine=()=>machineId?this.vaultMachines().find(matchesMachine):undefined;
+    if(machineId&&!selectedMachine())throw Error('Reconnect the selected T3 machine before creating the project.');
     const validateFolder=(path?:string)=>{
       if(path===undefined)return;
       if(path==='/'||!(this.app.vault.getAbstractFileByPath(path) instanceof TFolder))throw Error('This Obsidian folder no longer exists. Choose a folder again.');
@@ -3037,7 +3047,7 @@ export default class SendToT3 extends Plugin {
     return new Promise(resolve=>{
       this.projectCreateModal=new ProjectCreateModal(this.app,name,{
         folderPath,validateConfiguration:validateFolder,
-        machines:()=>this.vaultMachines().filter(matchesMachine),defaults:selected=>this.projectWorkspaceDefaults(machineId??selected),connect:machine=>this.projectLocation(machine),
+        machines:()=>this.vaultMachines().filter(matchesMachine),defaults:selected=>this.projectWorkspaceDefaults(machineId?selectedMachine()?.id??machineId:selected),connect:machine=>this.projectLocation(machine),
         link:async(project,folderPath)=>{
           if(this.stopped)throw Error('The plugin was disabled before creating the project.');
           validateFolder(folderPath);
@@ -3093,7 +3103,7 @@ export default class SendToT3 extends Plugin {
   private async clearAccount(expired:boolean,reason?:unknown){
     this.signInEmail=this.nativeAccount?.identity??this.signInEmail;this.signInExpired=expired;
     this.noProjectProjects.clear();this.noProjectIdentities.clear();
-    this.disposeUnaryOwners();this.cancelCloudLogin(reason);this.nativeAccount=null;this.nativeToken=undefined;this.nativeRefreshing=undefined;this.sessionRefreshing.clear();
+    this.disposeUnaryOwners();this.cancelCloudLogin(reason);this.nativeAccount=null;this.nativeToken=undefined;this.nativeRefreshing=undefined;this.sessionRefreshing.clear();this.machineConnecting.clear();
     for(const [id,s] of Object.entries(this.pairedSessions))if(s.accountId){delete this.pairedSessions[id];this.invalidateSendPairing(id);}
     this.cloudAccount=null;this.cloudMachines=[];this.accountCandidates.clear();this.registryNextAttempt=0;this.cloudError='';this.machineErrors={};this.connectionSyncComplete=false;this.machineRefreshing=undefined;this.cloudRefreshing=undefined;
     // Clear only device credentials. Keep synced links, bindings and choices.

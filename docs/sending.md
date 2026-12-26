@@ -26,8 +26,9 @@ The composer captures the note or selection as context.
 
 Enter sends and Shift+Enter adds a line. The draft stays after a failed send and
 when a picker closes. A change of the project clears the thread, the model and the
-file and skill references. **New project** asks for its machine first; the project is
-created when you send.
+file and skill references. With multiple machines, the project row lists **No
+project** and **New project** per machine without a separate popup chooser; a new
+project is created when you send.
 
 Type `@` for files of the workspace, `$` for enabled skills, and `/` for provider
 commands and skills. `/model` opens the model picker; `/plan` and `/default` switch
