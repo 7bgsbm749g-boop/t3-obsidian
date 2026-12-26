@@ -59,11 +59,12 @@ export function inboxNotes(bindings:readonly ResponseRequest[],responses:readonl
     known.add(binding.id);add(binding.notePath,binding.id,JSON.stringify([binding.messageId,binding.localMessageId,...binding.localSteering?.map(input=>input.messageId)??[]]),Date.parse(binding.createdAt));
   }
   for(const response of responses)if(!known.has(response.id))add(response.notePath,response.id,response.completionId);
+  const boundPaths=new Set(groups.keys());
   for(const display of displays){
     if(!display.enabled||display.cancelled)continue;
     const at=Date.parse(display.createdAt);
     for(const destination of display.destinations){
-      if(destination.removed)continue;
+      if(destination.removed||boundPaths.has(destination.path))continue;
       add(destination.path,displayInboxId(display.id,destination.id),JSON.stringify(['display',display.environmentId,display.projectId,display.threadId]),at);
     }
   }

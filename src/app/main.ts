@@ -128,7 +128,7 @@ import {lastUsedNoteThread,loadNoteThreads,mergeNoteThreads,mutateNoteThreads,pr
 import {noteIndicators,type NoteIndicator} from '../responses/explorer-responses';
 import {changeNoteInbox,inboxNotes,mergeNoteInbox,type NoteInboxData,type InboxAction,type InboxNote} from '../notes/note-inbox';
 import {NoteInboxView,loadInboxViewState,type InboxViewState} from '../notes/note-inbox-view';
-import {changeInboxThreads,inboxThreadTargets,type InboxThreadChangeResult} from '../notes/note-inbox-threads';
+import {changeInboxThreads,dispatchSequence,inboxThreadTargets,type InboxThreadChangeResult} from '../notes/note-inbox-threads';
 import {NoteInboxSettleSync,type InboxSettleChange} from '../notes/note-inbox-settle-sync';
 import {CompletionGlow} from '../responses/completion-glow';
 import {folderNotePath,type FolderNotesSettings} from '../projects/folder-note-adapter';
@@ -309,6 +309,7 @@ export default class SendToT3 extends Plugin {
   private inboxViewState:InboxViewState=loadInboxViewState(undefined);
   private completionGlow?:CompletionGlow;
   private inboxSettleSync?:NoteInboxSettleSync;
+  private threadReadRefresh?:Promise<void>;
   private vaultSetup?:Promise<VaultHost>;
   private noProjectProjects=new Map<string,Project>();
   private noProjectIdentities=new Map<string,string>();
@@ -522,7 +523,7 @@ export default class SendToT3 extends Plugin {
     this.completionGlow=new CompletionGlow(this.app.loadLocalStorage(completionKey),receipts=>this.app.saveLocalStorage(completionKey,receipts),{
       access:environmentId=>this.inlineThreadAccess(environmentId),
       changed:()=>this.folderIndicators?.refresh(),
-      beforeRead:()=>this.inboxSettleSync?.beginRead()??0,
+      beforeRead:environmentId=>this.inboxSettleSync?.beginRead(environmentId)??0,
       observed:(environmentId,rows,omits,token)=>{void this.inboxSettleSync?.observeRecentRows(environmentId,rows,omits,token);},
     });
     this.smartReplica=mergeSmartSend(data?.smartSend,await deviceState(`smart-send:${this.deviceId}:${this.settings.vaultId}`));this.settings.smartSend=this.smartReplica;
@@ -786,7 +787,7 @@ export default class SendToT3 extends Plugin {
       this.registerEvent(this.app.workspace.on('active-leaf-change',()=>this.folderIndicators?.refresh()));
       this.registerDomEvent(document,'visibilitychange',()=>{this.completionGlow?.view(undefined);this.folderIndicators?.refresh();});
       this.registerDomEvent(window,'blur',()=>this.completionGlow?.view(undefined));
-      this.registerDomEvent(window,'focus',()=>{this.folderIndicators?.refresh();void this.completionGlow?.refresh(true);void this.inboxSettleSync?.refresh(true);});
+      this.registerDomEvent(window,'focus',()=>{void this.refreshThreadReads();this.folderIndicators?.refresh();});
       this.registerInterval(window.setInterval(()=>void this.checkExternalSettings().catch(error=>new Notice(`T3 settings: ${message(error)}`,12000)),5000));
     });
     this.app.workspace.onLayoutReady(()=>{
@@ -794,7 +795,7 @@ export default class SendToT3 extends Plugin {
       this.refreshProjectsInBackground(true);
       this.settlementEvents=new ThreadSettlementEvents(async job=>this.inlineThreadAccess(job.connection.environmentId??await this.localInlineEnvironment()),job=>this.monitorSettlement(job),()=>this.stopped||this.busy,undefined,(environmentId,event)=>{this.inboxSettleSync?.observeShellEvent(environmentId,event);});
       this.syncSettlementEvents();void this.syncThreadVisibility(true);
-      const recover=()=>{if(!this.stopped){this.commandRetries.clear();this.prepareConnectionRenewal();this.settlementEvents?.reconnect();void this.syncThreadVisibility(true);void this.inboxSettleSync?.refresh(true);}};
+      const recover=()=>{if(!this.stopped){this.commandRetries.clear();this.prepareConnectionRenewal();this.settlementEvents?.reconnect();void this.syncThreadVisibility(true);void this.refreshThreadReads();}};
       onReturn(recover);
     });
     this.app.workspace.onLayoutReady(()=>{
@@ -1150,6 +1151,17 @@ export default class SendToT3 extends Plugin {
   }
   private activeThreadDisplays(){
     return this.threadDisplays?.activeDisplays()??[];
+  }
+  private refreshThreadReads():Promise<void>{
+    if(this.stopped)return Promise.resolve();
+    if(this.threadReadRefresh)return this.threadReadRefresh;
+    const glowEnvs=this.completionGlow?.trackedEnvironments()??new Set<string>();
+    const work=Promise.all([
+      this.completionGlow?.refresh(true),
+      this.inboxSettleSync?.refresh(true,glowEnvs),
+    ]).then(()=>{}).finally(()=>{if(this.threadReadRefresh===work)this.threadReadRefresh=undefined;});
+    this.threadReadRefresh=work;
+    return work;
   }
   private inboxNotes(freshIndicators=false){
     const responses=this.explorerResponses();
@@ -3642,9 +3654,11 @@ export default class SendToT3 extends Plugin {
         if(inline==='wait'||!current())return;
         if(inline==='ready'){
           const api=await environmentApi(job.connection,await this.sessionFor(job.connection.connectionId??''));
-          if(!current())return;await api('/api/orchestration/dispatch',{type:'thread.settle',commandId:commandId(job.requestId,'settle'),threadId:job.threadId});
+          if(!current())return;
+          const result:unknown=await api('/api/orchestration/dispatch',{type:'thread.settle',commandId:commandId(job.requestId,'settle'),threadId:job.threadId});
           const environmentId=job.connection.environmentId??this.pairedEnvironment(job.connection.connectionId);
-          if(environmentId)this.inboxSettleSync?.recordLocalMutation([{environmentId,projectId:job.projectId,threadId:job.threadId}],true);
+          const minSnapshotSequence=dispatchSequence(result);
+          if(environmentId)this.inboxSettleSync?.recordLocalMutation([{environmentId,projectId:job.projectId,threadId:job.threadId,...(minSnapshotSequence!==undefined?{minSnapshotSequence}:{})}],true);
         }
       }
       this.settings.settlementJobs=this.settings.settlementJobs.filter(item=>item!==job);

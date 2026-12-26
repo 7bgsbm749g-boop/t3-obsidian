@@ -42,8 +42,10 @@ Use **Settings → T3 Code → Replies** to adjust reply behaviour, and **Projec
 
 Choose the **T3 icon** in the left sidebar's top row, next to **Codebase view**,
 to open the note inbox. Choose **Files** to return to the normal file tree.
-The inbox includes only existing Markdown notes with a current or past T3 stream. Several streams in a note share one row;
-sending a note without attaching a stream does not add it.
+The inbox includes existing Markdown notes with a current or past T3 stream, as
+well as notes with an active thread follow even before a reply streams in.
+Several streams in a note share one row; sending a note without attaching a
+stream or follow does not add it.
 
 Notes keep their normal labels, icons, decorations, drag behavior, and file
 menus. Pinned notes come first, followed by regular notes. The small **Working**,
@@ -56,14 +58,23 @@ unpin or reopen work. The normal note context menu offers the same actions,
 plus snooze and wake.
 Running responses and notes that need input must finish before you can settle
 or snooze them. New sends return settled work to the inbox; snoozed notes return
-when their wake time passes. Completing a response does not settle its note.
+when their wake time passes. Completing a response does not settle its note by
+default; when **Settle completed threads** is enabled under **Replies**, T3's
+settlement of the completed thread also moves the linked idle note to
+**Settled** once all of its live linked threads are settled.
 
 Inbox choices follow stream bindings through note moves and use the existing
-plugin settings sync. Settling a note also settles each attached T3 thread
-on its original machine. Reopening the note reopens those threads. The note
-enters Settled only after T3 accepts all required commands; unavailable
-threads leave its inbox state unchanged. Note files and their contents stay in place. File explorer mode and section
-collapse choices stay on the current device.
+plugin settings sync. Settlement syncs in both directions with T3: settling a
+note in Obsidian settles each attached T3 thread on its original machine
+(including active thread follows on that note), and reopening the note reopens
+those threads. The note enters Settled only after T3 accepts all required
+commands; unavailable or busy threads leave its inbox state unchanged. When all
+live linked threads of an idle note are settled in T3, the note moves to
+**Settled** in Obsidian; when any live linked thread is unsettled in T3, a
+settled note reopens. Active thread follows stay local to the current device
+and do not wake already settled or snoozed notes that have existing stream
+bindings. Note files and their contents stay in place. File explorer mode and
+section collapse choices stay on the current device.
 
 ## Right sidebar conversations
 

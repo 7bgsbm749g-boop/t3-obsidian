@@ -3,13 +3,17 @@ import type {ExplorerResponse} from '../responses/explorer-responses';
 import {readInlineSnapshot,type ThreadAccess} from '../conversations/thread-stream';
 import type {ThreadTarget} from '../conversations/thread-target';
 import type {ThreadDisplay} from '../conversations/thread-display';
+import {isRecord} from '../shared/values';
 import {displayInboxId,type InboxNote} from './note-inbox';
 
 export interface NoteThreadLinks {targets:ThreadTarget[];complete:boolean}
 export interface InboxThreadChangeResult {
-  live:Array<ThreadTarget&{snapshotSequence?:number}>;
+  live:Array<ThreadTarget&{minSnapshotSequence?:number}>;
   parked:ThreadTarget[];
 }
+
+export const dispatchSequence=(result:unknown):number|undefined=>
+  isRecord(result)&&typeof result.sequence==='number'&&Number.isSafeInteger(result.sequence)&&result.sequence>=0?result.sequence:undefined;
 
 function collectThreadTargets(
   note:InboxNote,
@@ -66,8 +70,8 @@ export function inboxThreadTargets(note:InboxNote,bindings:readonly ResponseRequ
 /** Check every destination first. A failed command never reports a local success.
  * T3 owns actual settlement, permissions, worktree cleanup and reopened state. */
 export async function changeInboxThreads(targets:ThreadTarget[],settled:boolean,access:(environmentId:string)=>Promise<ThreadAccess>,check:()=>void,uuid:()=>string):Promise<InboxThreadChangeResult>{
-  const connections=new Map<string,ThreadAccess>(),commands:ThreadTarget[]=[];
-  const live:Array<ThreadTarget&{snapshotSequence?:number}>=[],parked:ThreadTarget[]=[];
+  const connections=new Map<string,ThreadAccess>(),commands:Array<{target:ThreadTarget;entry:ThreadTarget&{minSnapshotSequence?:number}}>=[];
+  const live:Array<ThreadTarget&{minSnapshotSequence?:number}>=[],parked:ThreadTarget[]=[];
   for(const target of targets){
     check();let connection=connections.get(target.environmentId);
     if(!connection){connection=await access(target.environmentId);connections.set(target.environmentId,connection);}
@@ -75,11 +79,16 @@ export async function changeInboxThreads(targets:ThreadTarget[],settled:boolean,
     check();
     if(thread.deletedAt||thread.archivedAt){parked.push(target);continue;}
     if(settled&&(thread.session?.activeTurnId||thread.latestTurn?.state==='running'||thread.hasPendingApprovals||thread.hasPendingUserInput||thread.backgroundLiveness))throw Error('Wait for the attached T3 threads to finish before settling this note.');
-    live.push({...target,...(snapshot.snapshotSequence!==undefined?{snapshotSequence:snapshot.snapshotSequence}:{})});
-    if(!settled||thread.settledOverride!=='settled')commands.push(target);
+    const entry:ThreadTarget&{minSnapshotSequence?:number}={...target,...(snapshot.snapshotSequence!==undefined?{minSnapshotSequence:snapshot.snapshotSequence}:{})};
+    live.push(entry);
+    if(!settled||thread.settledOverride!=='settled')commands.push({target,entry});
   }
-  for(const target of commands){
-    check();await connections.get(target.environmentId)!.api('/api/orchestration/dispatch',{type:settled?'thread.settle':'thread.unsettle',commandId:uuid(),threadId:target.threadId,...(!settled?{reason:'user'}:{})});
+  for(const {target,entry} of commands){
+    check();
+    const result:unknown=await connections.get(target.environmentId)!.api('/api/orchestration/dispatch',{type:settled?'thread.settle':'thread.unsettle',commandId:uuid(),threadId:target.threadId,...(!settled?{reason:'user'}:{})});
+    const sequence=dispatchSequence(result);
+    if(sequence!==undefined)entry.minSnapshotSequence=sequence;
+    else if(entry.minSnapshotSequence!==undefined)entry.minSnapshotSequence+=1;
   }
   return {live,parked};
 }

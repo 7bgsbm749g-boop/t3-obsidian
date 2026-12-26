@@ -539,6 +539,192 @@ test('plugin inbox settle sync reconciles T3 settle/unsettle, shared threads, an
  assert.equal(section('Future.md'),'regular');
 });
 
+test('window focus triggers at most one recent thread list read per environment across CompletionGlow and settle sync',async()=>{
+ const vaultId=randomUUID(),layoutCallbacks:Array<()=>void>=[],windowListeners=new Map<string,Array<()=>void>>();
+ let current:any={vaultId};
+ class Notice {constructor(_message:string){}}
+ class Base{}
+ class TFile {path='';}
+ const files=new Set(['Env1.md','Env2.md']);
+ class Plugin {
+  manifest={id:'t-three-code'};
+  app={
+   loadLocalStorage:()=>({deviceId:randomUUID()}),
+   saveLocalStorage:()=>{},
+   workspace:{
+    onLayoutReady:(fn:()=>void)=>{layoutCallbacks.push(fn);},
+    on:()=>({}),
+    getActiveViewOfType:()=>undefined,
+    getActiveFile:()=>null,
+    getLeavesOfType:()=>[],
+    iterateAllLeaves:()=>{},
+   },
+   vault:{
+    configDir:'.obsidian',
+    on:()=>({}),
+    getAbstractFileByPath:(path:string)=>files.has(path)?Object.assign(new TFile(),{path}):null,
+    getFileByPath:(path:string)=>files.has(path)?Object.assign(new TFile(),{path}):null,
+    adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}},
+   },
+  };
+  async loadData(){return current;}
+  async saveData(value:any){current=value;}
+  addSettingTab(){}registerEvent(){}addCommand(){}register(){}registerInterval(){}
+  registerDomEvent(target:unknown,type:string,callback:()=>void){
+   if(target===fakeWindow){const list=windowListeners.get(type)??[];list.push(callback);windowListeners.set(type,list);}
+  }
+ }
+ const fakeWindow:any={setInterval:()=>0,clearInterval:()=>{},setTimeout,clearTimeout,addEventListener(){},removeEventListener(){}};
+ const fakeDocument:any={
+  hidden:false,
+  visibilityState:'visible',
+  hasFocus:()=>true,
+  defaultView:fakeWindow,
+  addEventListener(){},
+  removeEventListener(){},
+  createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;},set textContent(v:string){this.innerHTML=v;},addEventListener(){},removeEventListener(){},querySelector:()=>null,querySelectorAll:()=>[],classList:{add(){},remove(){},toggle(){},contains:()=>false},setAttribute(){},removeAttribute(){},appendChild(){},remove(){}}),
+  querySelector:()=>null,
+  querySelectorAll:()=>[],
+  body:{querySelector:()=>null,querySelectorAll:()=>[]},
+ };
+ const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice,TFile,MarkdownView:Base,TFolder:Base,FileSystemAdapter:Base};
+ const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout,window:fakeWindow,document:fakeDocument});
+ const p=new module.exports.default();
+ await p.onload();
+ p.refreshProjectsInBackground=()=>{};
+ p.syncThreadVisibility=async()=>[];
+ p.prepareConnectionRenewal=()=>{};
+ p.startPluginUpdates=()=>{};
+ p.save=async()=>{};
+ p.settings.responseBindings={
+  b1:{request:{id:'b1',vaultId,notePath:'Env1.md',createdAt:'2026-01-01T00:00:00Z',messageId:'m1',threadEnvironmentId:'env1',projectId:'proj1',threadId:'t1'}},
+  b2:{request:{id:'b2',vaultId,notePath:'Env2.md',createdAt:'2026-01-01T00:00:00Z',messageId:'m2',threadEnvironmentId:'env2',projectId:'proj2',threadId:'t2'}},
+ };
+ p.completionGlow.observe([{
+  id:'b1',notePath:'Env1.md',active:false,input:false,complete:true,
+  completionId:JSON.stringify(['m1','r1']),
+  completion:{environmentId:'env1',projectId:'proj1',threadId:'t1',runId:'r1',completedAt:'2026-10-20T10:01:00.000Z'},
+ }]);
+ const readsByEnv:Record<string,number>={};
+ let settledOverride:string|null=null;
+ p.inlineThreadAccess=async(env:string)=>({origin:'https://synthetic.invalid',api:async(path:string)=>{
+  if(path.startsWith('/api/orchestration/shell')){
+   readsByEnv[env]=(readsByEnv[env]??0)+1;
+   return {threads:[{id:env==='env1'?'t1':'t2',projectId:env==='env1'?'proj1':'proj2',status:'completed',settledOverride,latestRunId:'r1',latestRunCompletedAt:'2026-10-20T10:01:00.000Z',lastVisitedAt:'2026-10-20T10:00:00.000Z'}]};
+  }
+  return {};
+ }});
+ // Run the indicator/focus and settlement/return layout-ready handlers, then drain startup reads.
+ for(const fn of layoutCallbacks)if(fn.toString().includes('refreshThreadReads'))fn();
+ for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(p.inboxNotes().find((n:any)=>n.path==='Env1.md')?.section,'regular');
+ assert.equal(p.inboxNotes().find((n:any)=>n.path==='Env2.md')?.section,'regular');
+ settledOverride='settled';
+ readsByEnv.env1=0;readsByEnv.env2=0;
+ const focusHandlers=windowListeners.get('focus')??[];
+ assert.ok(focusHandlers.length>=2,'focus and return handlers should be registered');
+ for(const handler of focusHandlers)handler();
+ await p.threadReadRefresh;
+ for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(readsByEnv.env1,1,'env1 covered by CompletionGlow must be read once on window focus');
+ assert.equal(readsByEnv.env2,1,'env2 linked only in settle sync must be read once on window focus');
+ assert.equal(p.inboxNotes().find((n:any)=>n.path==='Env1.md')?.section,'settled');
+ assert.equal(p.inboxNotes().find((n:any)=>n.path==='Env2.md')?.section,'settled');
+ p.onunload();
+});
+
+test('autoSettleThreads records its dispatch sequence so a late pre-dispatch snapshot does not reopen the note',async()=>{
+ const vaultId=randomUUID();
+ let current:any={vaultId,autoSettleThreads:true};
+ class Notice {constructor(_message:string){}}
+ class Base{}
+ class TFile {path='';}
+ class Plugin {
+  manifest={id:'t-three-code'};
+  app={
+   loadLocalStorage:()=>({deviceId:randomUUID()}),
+   saveLocalStorage:()=>{},
+   workspace:{onLayoutReady:()=>{},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},
+   vault:{
+    configDir:'.obsidian',
+    getAbstractFileByPath:(path:string)=>path==='Auto.md'?Object.assign(new TFile(),{path}):null,
+    adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}},
+   },
+  };
+  async loadData(){return current;}
+  async saveData(value:any){current=value;}
+  addSettingTab(){}registerEvent(){}addCommand(){}register(){}
+ }
+ class FakeWebSocket {
+  readyState=1;
+  onopen:(()=>void)|null=null;
+  onmessage:((event:{data:string})=>void)|null=null;
+  onerror:(()=>void)|null=null;
+  onclose:(()=>void)|null=null;
+  constructor(){queueMicrotask(()=>this.onopen?.());}
+  send(raw:string){
+   const frame=JSON.parse(raw);
+   if(frame._tag==='Request'&&frame.tag==='orchestration.dispatchCommand'){
+    queueMicrotask(()=>this.onmessage?.({data:JSON.stringify({_tag:'Exit',requestId:frame.id,exit:{_tag:'Success',value:{sequence:15}}})}));
+   }
+  }
+  close(){this.readyState=3;this.onclose?.();}
+ }
+ const fakeFetch=async(url:string)=>{
+  if(url.endsWith('/.well-known/t3/environment'))return {ok:true,status:200,text:async()=>JSON.stringify({environmentId:'env1',label:'Synthetic',orchestrationProtocolVersion:2})};
+  if(url.endsWith('/api/auth/websocket-ticket'))return {ok:true,status:200,text:async()=>JSON.stringify({ticket:'ws-ticket'})};
+  throw Error(`Unexpected fetch: ${url}`);
+ };
+ const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice,TFile};
+ const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout,fetch:fakeFetch,WebSocket:FakeWebSocket});
+ const p=new module.exports.default();
+ await p.onload();
+ p.save=async()=>{};
+ p.settings.noteInbox={};
+ p.settings.responseBindings={
+  b1:{request:{id:'b1',vaultId,notePath:'Auto.md',createdAt:'2026-01-01T00:00:00Z',messageId:'msg-1',threadEnvironmentId:'env1',projectId:'proj1',threadId:'t1'}},
+ };
+ p.sessionFor=async()=>({token:'tok',expiresAt:Date.now()+60_000,environmentId:'env1',url:'https://synthetic.invalid'});
+ const thread={
+  id:'t1',projectId:'proj1',status:'completed',settledOverride:null,
+  messages:[
+   {id:'msg-1',role:'user',turnId:'turn-1',text:'hello',createdAt:'2026-01-01T00:00:00Z'},
+   {id:'asst-1',role:'assistant',turnId:'turn-1',text:'done',streaming:false,createdAt:'2026-01-01T00:00:01Z'},
+  ],
+  activities:[],
+  session:{status:'ready',activeTurnId:null},
+  latestTurn:{turnId:'turn-1',state:'completed',messageId:'msg-1',requestedAt:'2026-01-01T00:00:00Z',assistantMessageId:'asst-1'},
+ };
+ p.inlineThreadAccess=async()=>({origin:'https://synthetic.invalid',api:async(path:string)=>{
+  if(path.startsWith('/api/orchestration/shell'))return {threads:[structuredClone(thread)]};
+  if(path.startsWith('/api/orchestration/threads/'))return {snapshotSequence:10,thread:structuredClone(thread)};
+  return {};
+ }});
+ const job={
+  requestId:randomUUID(),
+  messageId:'msg-1',
+  threadId:'t1',
+  projectId:'proj1',
+  connection:{host:'direct',transport:'direct',connectionId:'conn-1',environmentId:'env1',url:'https://synthetic.invalid'},
+ };
+ p.settings.settlementJobs=[job];
+ await p.monitorSettlement(job);
+ for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));
+ const section=()=>p.inboxNotes().find((n:any)=>n.path==='Auto.md')?.section;
+ assert.equal(section(),'settled','autoSettleThreads settles linked note via recordLocalMutation');
+
+ // Late unsettled snapshot at seq 13 (< dispatch seq 15) must NOT reopen Auto.md.
+ p.inboxSettleSync.observeThread('env1',{id:'t1',projectId:'proj1',status:'completed',settledOverride:null},13);
+ for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(section(),'settled','late snapshot below autoSettleThreads dispatch sequence must not reopen note');
+
+ // Newer unsettled snapshot at seq 16 (>= 15) DOES reopen Auto.md.
+ p.inboxSettleSync.observeThread('env1',{id:'t1',projectId:'proj1',status:'completed',settledOverride:'unsettled'},16);
+ for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(section(),'regular','post-dispatch unsettle snapshot reopens Auto.md');
+ p.onunload();
+});
+
 test('question discovery reads only changed notes and keeps polling known targets',async()=>{
   const {plugin}=await harness({vaultId:'vault'});
   const path='Note.md',file={path};

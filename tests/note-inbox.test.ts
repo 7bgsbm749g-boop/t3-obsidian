@@ -63,3 +63,18 @@ test('active future-run ThreadDisplay subscriptions enter the inbox and carry st
  assert.equal(inboxNotes([],[],new Map(),settled,'vault',()=>true,100,[renamed])[0].section,'settled');
  assert.deepEqual(inboxNotes([],[],new Map(),settled,'vault',()=>true,100,[{...display,cancelled:true}]),[]);
 });
+test('starting, pausing, or cancelling a follow on a bound settled or snoozed note does not wake it',()=>{
+ const bindings=[binding('one','Project/Note.md')];
+ const base=project(bindings)[0];
+ const settled=changeNoteInbox({},base,{kind:'settled'},'actor',100);
+ const snoozed=changeNoteInbox({},base,{kind:'snoozed',until:500},'actor',100);
+ const active:ThreadDisplay={id:'sub',scope:'thread',enabled:true,createdAt:'2026-01-02T00:00:00Z',boundary:[],environmentId:'env',projectId:'proj',threadId:'thread',destinations:[{id:'dest',path:'Project/Note.md'}],bindings:[]};
+ for(const [label,data,expected] of [['settled',settled,'settled'],['snoozed',snoozed,'snoozed']] as const){
+  for(const displays of [[active],[{...active,enabled:false}],[{...active,cancelled:true}],[]]){
+   const note=inboxNotes(bindings,[],new Map(),data,'vault',()=>true,100,displays)[0];
+   assert.deepEqual(note.ids,['one'],`${label}: device-local display must stay out of bound note ids`);
+   assert.equal(note.activity,base.activity,`${label}: device-local display must stay out of bound note activity`);
+   assert.equal(note.section,expected,`${label}: display lifecycle must not wake the note`);
+  }
+ }
+});

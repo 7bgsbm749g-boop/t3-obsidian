@@ -44,3 +44,13 @@ test('active ThreadDisplay subscriptions resolve and deduplicate linked thread t
  assert.deepEqual(inboxThreadTargets(note,bindings,[],[display,second]),[target(),{environmentId:'two',projectId:'project',threadId:'thread-2'}]);
  assert.deepEqual(noteThreadLinks({path:'Note.md',ids:['missing',displayInboxId('sub','dest')]} as InboxNote,[],[],[display]),{targets:[target()],complete:false});
 });
+test('changeInboxThreads returns dispatch sequence as minSnapshotSequence with snapshot fallback',async()=>{
+ const thread:NormalizedThread={id:'thread',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}};
+ const runWith=async(dispatchResult:unknown,settledOverride?:string)=>{
+  const current={...thread,...(settledOverride?{settledOverride}:{})};
+  return changeInboxThreads([target()],true,async()=>({origin:'http://synthetic',api:async(_path,body)=>body?dispatchResult:{snapshotSequence:10,thread:current}}),()=>{},()=>'cmd-1');
+ };
+ assert.equal((await runWith({sequence:15})).live[0]?.minSnapshotSequence,15);
+ assert.equal((await runWith({})).live[0]?.minSnapshotSequence,11);
+ assert.equal((await runWith({sequence:15},'settled')).live[0]?.minSnapshotSequence,10);
+});

@@ -92,7 +92,7 @@ export function reconcileNoteDecision(
   lookup:(target:ThreadTarget)=>ObservedThreadSettleState|undefined,
 ):ReconcileDecision|undefined {
   if(tracked.actionPending||!tracked.targets.length)return undefined;
-  let anyLiveUnsettled=false;
+  let anyLiveUnsettledAndFresh=false;
   let allObserved=tracked.complete;
   let liveCount=0;
   let allLiveSettledAndFresh=true;
@@ -105,14 +105,14 @@ export function reconcileNoteDecision(
     if(state.kind==='parked')continue;
     liveCount++;
     if(!state.settled){
-      anyLiveUnsettled=true;
+      if(state.observedSeq>=tracked.freshAfterSeq)anyLiveUnsettledAndFresh=true;
       allLiveSettledAndFresh=false;
     }else if(state.busy||state.observedSeq<tracked.freshAfterSeq){
       allLiveSettledAndFresh=false;
     }
   }
   if(tracked.note.section==='settled'){
-    return anyLiveUnsettled?'regular':undefined;
+    return anyLiveUnsettledAndFresh?'regular':undefined;
   }
   if(tracked.busy||tracked.note.indicator.active>0||tracked.note.indicator.input>0)return undefined;
   if(allObserved&&liveCount>0&&allLiveSettledAndFresh)return 'settled';
@@ -124,7 +124,8 @@ export class NoteInboxSettleSync {
   private environments=new Map<string,EnvironmentSettleState>();
   private access:ThreadAccessCache;
   private tracked=new Map<string,TrackedInboxNote>();
-  private previousActivity=new Map<string,string>();
+  private previousNote=new Map<string,{activity:string;settled:boolean}>();
+  private appliedSettled=new Map<string,boolean>();
   private freshAfterSeq=new Map<string,number>();
   private activeActionPaths=new Map<string,number>();
   private activeActionTargets=new Map<string,number>();
@@ -157,21 +158,28 @@ export class NoteInboxSettleSync {
     const changedIdleEnvs=new Set<string>();
     for(const note of snapshot.notes){
       seen.add(note.path);
-      const previous=this.previousActivity.get(note.path);
-      const changed=previous!==undefined&&previous!==note.activity;
-      if(changed)this.freshAfterSeq.set(note.path,++this.seq);
-      this.previousActivity.set(note.path,note.activity);
+      const previous=this.previousNote.get(note.path);
+      const settled=note.section==='settled';
+      const activityChanged=previous!==undefined&&previous.activity!==note.activity;
+      const applied=this.appliedSettled.get(note.path);
+      const shelfChanged=previous!==undefined
+        ?previous.settled!==settled&&applied!==settled
+        :settled&&this.seq>0&&applied!==settled;
+      if(applied===settled)this.appliedSettled.delete(note.path);
+      if(activityChanged||shelfChanged)this.freshAfterSeq.set(note.path,++this.seq);
+      this.previousNote.set(note.path,{activity:note.activity,settled});
       const {targets,complete}=noteThreadLinks(note,snapshot.bindings,snapshot.responses,displays);
       const busy=note.indicator.active>0||note.indicator.input>0;
-      if(changed&&!busy)for(const target of targets)changedIdleEnvs.add(target.environmentId);
+      if(activityChanged&&!busy)for(const target of targets)changedIdleEnvs.add(target.environmentId);
       nextTracked.set(note.path,{
         note,targets,complete,busy,
         actionPending:false,
         freshAfterSeq:this.freshAfterSeq.get(note.path)??0,
       });
     }
-    for(const path of [...this.previousActivity.keys()])if(!seen.has(path)){
-      this.previousActivity.delete(path);
+    for(const path of [...this.previousNote.keys()])if(!seen.has(path)){
+      this.previousNote.delete(path);
+      this.appliedSettled.delete(path);
       this.freshAfterSeq.delete(path);
     }
     this.tracked=nextTracked;
@@ -194,7 +202,10 @@ export class NoteInboxSettleSync {
     return envs;
   }
 
-  beginRead():number {return this.epoch;}
+  beginRead(environmentId?:string):number {
+    if(environmentId)this.env(environmentId).nextRead=this.now()+SETTLE_SYNC_INTERVAL_MS;
+    return this.epoch;
+  }
 
   /** Prevent races with in-flight polls while Obsidian is settling or reopening a note. */
   beginLocalAction(path:string,targets:readonly ThreadTarget[]):()=>void {
@@ -216,17 +227,18 @@ export class NoteInboxSettleSync {
 
   /** Record a confirmed Obsidian-initiated settle/unsettle so stale polls cannot revert it and shared notes update immediately. */
   recordLocalMutation(
-    live:ReadonlyArray<ThreadTarget&{snapshotSequence?:number}>,
+    live:ReadonlyArray<ThreadTarget&{minSnapshotSequence?:number}>,
     settled:boolean,
     parked:readonly ThreadTarget[]=[],
   ):void {
     if(this.stopped)return;
+    this.syncTracked();
     const mutatedEpoch=++this.epoch;
     const observedSeq=++this.seq;
     for(const target of live){
       const entry=this.env(target.environmentId),previous=entry.threads.get(target.threadId);
-      const minSnapshotSequence=target.snapshotSequence!==undefined
-        ?Math.max(target.snapshotSequence,previous?.minSnapshotSequence??-Infinity)
+      const minSnapshotSequence=target.minSnapshotSequence!==undefined
+        ?Math.max(target.minSnapshotSequence,previous?.minSnapshotSequence??-Infinity)
         :previous?.minSnapshotSequence;
       entry.threads.set(target.threadId,{
         kind:'live',projectId:target.projectId,settled,busy:false,observedSeq,mutatedEpoch,
@@ -254,7 +266,7 @@ export class NoteInboxSettleSync {
     const previous=entry.threads.get(id);
     if(previous&&readEpoch<previous.mutatedEpoch)return false;
     if(snapshotSequence!==undefined){
-      if(previous?.minSnapshotSequence!==undefined&&snapshotSequence<=previous.minSnapshotSequence)return false;
+      if(previous?.minSnapshotSequence!==undefined&&snapshotSequence<previous.minSnapshotSequence)return false;
       if(previous?.snapshotSequence!==undefined&&snapshotSequence<previous.snapshotSequence)return false;
     }
     const parked=Boolean(row.archivedAt||row.deletedAt);
@@ -262,7 +274,7 @@ export class NoteInboxSettleSync {
     const settled=!parked&&row.settledOverride==='settled';
     const busy=!parked&&isRemoteThreadBusy(row);
     const minSeq=previous?.minSnapshotSequence;
-    const keepMin=minSeq!==undefined&&(snapshotSequence===undefined||snapshotSequence<=minSeq);
+    const keepMin=minSeq!==undefined&&(snapshotSequence===undefined||snapshotSequence<minSeq);
     entry.threads.set(id,{
       kind:parked?'parked':'live',
       projectId,
@@ -345,8 +357,8 @@ export class NoteInboxSettleSync {
         }
       }
     }
-    const turn=[...needsCheck].sort((a,b)=>age(b)-age(a)).slice(0,force?undefined:UNLISTED_SETTLE_CHECKS);
-    const wanted=new Set([...turn,...missing.filter(id=>age(id)>=UNLISTED_SETTLE_INTERVAL_MS)]);
+    const due=new Set([...needsCheck,...missing.filter(id=>age(id)>=UNLISTED_SETTLE_INTERVAL_MS)]);
+    const wanted=new Set([...due].sort((a,b)=>(Number(needsCheck.has(b))-Number(needsCheck.has(a)))||(age(b)-age(a))).slice(0,UNLISTED_SETTLE_CHECKS));
     if(!wanted.size)return;
     const work=Promise.resolve().then(async()=>{
       const access=await this.access.get(environmentId);
@@ -363,7 +375,13 @@ export class NoteInboxSettleSync {
       }
       for(const id of answered)if(!returned.has(id))this.markAbsent(entry,id,readEpoch);
       const checkedAt=this.now();
-      entry.checked=new Map(missing.map(id=>[id,answered.has(id)?checkedAt:entry.checked.get(id)??-Infinity]));
+      const nextChecked=new Map<string,number>();
+      for(const id of missing){
+        const prev=entry.checked.get(id);
+        if(answered.has(id))nextChecked.set(id,checkedAt);
+        else if(prev!==undefined)nextChecked.set(id,prev);
+      }
+      entry.checked=nextChecked;
       this.reconcile();
     }).catch(()=>{/* Keep last confirmed server state when offline. */});
     entry.unlistedWork=work;
@@ -444,12 +462,16 @@ export class NoteInboxSettleSync {
   }
 
   /** Refresh any linked environments not already refreshed within the current interval. */
-  async refresh(force=false):Promise<void> {
+  async refresh(force=false,skipEnvironments?:ReadonlySet<string>):Promise<void> {
     if(this.stopped)return;
     this.syncTracked();
+    if(skipEnvironments)for(const environmentId of skipEnvironments){
+      this.env(environmentId).nextRead=Math.max(this.env(environmentId).nextRead,this.now()+SETTLE_SYNC_INTERVAL_MS);
+    }
     const environments=this.linkedEnvironments();
     for(const environmentId of environments){
       if(this.stopped)return;
+      if(skipEnvironments?.has(environmentId))continue;
       await this.readEnvironment(environmentId,force);
     }
     await this.applyWork;
@@ -471,7 +493,10 @@ export class NoteInboxSettleSync {
     }
     if(!changes.length)return;
     this.applying=true;
+    for(const change of changes)this.appliedSettled.set(change.note.path,change.kind==='settled');
     const trackedWork=(async()=>{await this.io.apply(changes);})().catch(()=>{/* Keep local state consistent; next observation retries. */}).finally(()=>{
+      if(!this.stopped)this.syncTracked();
+      this.appliedSettled.clear();
       this.applying=false;
       if(this.applyWork===trackedWork)this.applyWork=undefined;
       if(this.reconcileAgain&&!this.stopped){
@@ -486,7 +511,8 @@ export class NoteInboxSettleSync {
     this.stopped=true;
     this.environments.clear();
     this.tracked.clear();
-    this.previousActivity.clear();
+    this.previousNote.clear();
+    this.appliedSettled.clear();
     this.freshAfterSeq.clear();
     this.activeActionPaths.clear();
     this.activeActionTargets.clear();
