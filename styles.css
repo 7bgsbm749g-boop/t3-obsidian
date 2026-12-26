@@ -303,8 +303,8 @@ body .send-to-t3-stream-stop[hidden] { display: none; }
 .callout[data-callout="t3-progress"] > .callout-content > :last-child { margin-bottom: 0; }
 .callout[data-callout="t3-progress"] > .callout-content > p { margin: var(--size-4-3) 0; }
 .callout[data-callout="t3-progress"] > .callout-content > ul,
-.callout[data-callout="t3-progress"] > .callout-content > ol { margin: var(--size-4-2) 0; padding-inline-start: var(--size-4-5); }
-.callout[data-callout="t3-progress"] > .callout-content li { margin: var(--size-2-1) 0; }
+.callout[data-callout="t3-progress"] > .callout-content > ol { margin-block: var(--size-4-2); }
+.callout[data-callout="t3-progress"] > .callout-content li { margin-block: var(--size-2-1); }
 .send-to-t3-file-opening { overflow-wrap: anywhere; }
 .send-to-t3-run-timer { font-variant-numeric: tabular-nums; color: var(--text-muted); font-weight: normal; }
 .send-to-t3-fold-key { display: none; }

@@ -381,6 +381,7 @@ test('presentation processes mounted folds without rescanning the document and s
 test('progress fold stylesheet aligns flush with sidebar chat typography and drops retired format toggle rules',()=>{
   const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
   assert.doesNotMatch(css,/!important/);
+  assert.doesNotMatch(css,/:has\(/);
   assert.doesNotMatch(css,/\.t3-send-format/);
   assert.doesNotMatch(css,/\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content::before/);
   const contentRule=/\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content\s*\{([^}]*)\}/.exec(css)?.[1]??'';
@@ -388,4 +389,10 @@ test('progress fold stylesheet aligns flush with sidebar chat typography and dro
   assert.match(contentRule,/border-inline-start:\s*0/);
   assert.match(contentRule,/font-size:\s*var\(--font-ui-small\)/);
   assert.match(contentRule,/line-height:\s*1\.55/);
+  const listRule=/\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content\s*>\s*ul,\s*\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content\s*>\s*ol\s*\{([^}]*)\}/.exec(css)?.[1]??'';
+  assert.match(listRule,/margin-block:\s*var\(--size-4-2\)/);
+  assert.doesNotMatch(listRule,/padding-inline-start|margin:/);
+  const itemRule=/\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content\s+li\s*\{([^}]*)\}/.exec(css)?.[1]??'';
+  assert.match(itemRule,/margin-block:\s*var\(--size-2-1\)/);
+  assert.doesNotMatch(itemRule,/margin:|margin-inline|margin-left/);
 });

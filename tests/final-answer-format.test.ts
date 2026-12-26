@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {unified} from 'unified';
 import remarkParse from 'remark-parse';
-import {quoteResponse,renderInlineTurn,initialRegion,type InlineThreadState} from '../src/conversations/inline-thread';
+import {recoveredReplyCandidates,renderInlineTurn,initialRegion,type InlineThreadState} from '../src/conversations/inline-thread';
 import {finalAnswerFormat,type IntermediateMode} from '../src/responses/response-presentation';
 import {validateResponseRequest,type ResponseRequest} from '../src/responses/response-model';
-import {escapeReplyHtml} from '../src/responses/reply-html';
+import {markdownCodeRanges} from '../src/responses/reply-html';
+import {loadSmartSend,prepareSmartSend,rememberRecoveredResponses} from '../src/notes/smart-send';
+import {projectResponses,responseAnchor} from '../src/responses/native-response-projection';
 
 const state:InlineThreadState={messages:[
   {id:'progress',role:'assistant',turnId:'turn',text:'Checking the result.\n\nA second paragraph.',streaming:false,createdAt:'2026-10-02T10:00:00Z'},
@@ -102,10 +104,58 @@ test('legacy requests keep exact bytes; defaults resolve to raw-markdown while p
   assert.throws(()=>validateResponseRequest({...request,version:3,finalAnswerFormat:'invalid'}),/final answer format/);
   assert.equal(validateResponseRequest({...request,version:3,finalAnswerFormat:'raw-markdown'}).finalAnswerFormat,'raw-markdown');
   assert.equal(validateResponseRequest({...request,version:3,finalAnswerFormat:'formatted'}).finalAnswerFormat,'formatted');
-  // Smart Send saved-note recognition handles both legacy quoted and new unquoted saved replies.
-  const prose='Answer with <tag> and paragraph.\n\nSecond paragraph.';
-  const candidates=[...new Set([quoteResponse(prose.trim()),escapeReplyHtml(prose.replace(/\n+$/,''))])];
-  assert.equal(candidates.length,2);
-  assert.match(candidates[0],/^> Answer with \\<tag>/);
-  assert.match(candidates[1],/^Answer with \\<tag>/);
+});
+
+test('Smart Send recovery skips progress prose inside t3-progress folds and excludes both fold and final answer',async()=>{
+  const turnState:InlineThreadState={
+    messages:[
+      {id:'progress',role:'assistant',turnId:'turn',text:'Checking the result.\n\nA second paragraph.',streaming:false,createdAt:'2026-10-02T10:00:01Z'},
+      {id:'final',role:'assistant',turnId:'turn',text:'Answer with <tag> and paragraph.\n\nSecond paragraph.',streaming:false,createdAt:'2026-10-02T10:00:05Z'},
+    ],
+    activities:[
+      {id:'tool',kind:'tool.completed',summary:'Read README.md',turnId:'turn',createdAt:'2026-10-02T10:00:02Z',payload:{itemType:'read_file',toolName:'read_file',status:'completed',title:'Read README.md'}},
+    ],
+    latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'final',completedAt:'2026-10-02T10:00:06Z'},
+  };
+  for(const format of ['raw-markdown','formatted'] as const){
+    const rendered=renderInlineTurn(turnState,'turn','thread','complete','collapse','environment',undefined,{messageId:'user-1',text:'Summarize the build output.'},'Stream',{startedAt:'2026-10-02T10:00:00Z'},format);
+    const document=`User opening.\n\n${rendered}\nUser follow-up.`;
+    const data=loadSmartSend(undefined);
+    await rememberRecoveredResponses(data,'Note.md','history:test',document,turnState.messages,recoveredReplyCandidates);
+    const plan=await prepareSmartSend(data,'Note.md','env/project/thread',document);
+    assert.equal(plan.text.replace(/\n+/g,'\n').trim(),'User opening.\nUser follow-up.',format);
+    assert.doesNotMatch(plan.text,/t3-progress|Worked for|t3-steering|Summarize the build output|send-to-t3-tool|Read README\.md|Checking the result|A second paragraph|Answer with|Second paragraph/,format);
+  }
+});
+
+test('unclosed and column-zero fences inside list items stay closed without swallowing following note text or breaking projection',()=>{
+  const samples=[
+    {name:'truncated list fence',text:'1. Run this:\n   ```sh\n   npm test'},
+    {name:'list fence closed at column zero',text:'1. Run this:\n   ```sh\n   npm test\n```'},
+  ];
+  const id=randomUUID();
+  for(const sample of samples){
+    const turnState:InlineThreadState={
+      messages:[
+        {id:'progress',role:'assistant',turnId:'turn',text:sample.text,streaming:false,createdAt:'2026-10-02T10:00:01Z'},
+        {id:'final',role:'assistant',turnId:'turn',text:sample.text,streaming:false,createdAt:'2026-10-02T10:00:02Z'},
+      ],
+      activities:[],
+      latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'final',completedAt:'2026-10-02T10:00:03Z'},
+    };
+    for(const mode of ['remove','collapse'] as const){
+      const body=renderInlineTurn(turnState,'turn','thread','complete',mode,'environment',undefined,undefined,undefined,{startedAt:'2026-10-02T10:00:00Z'}).trimEnd();
+      const saved=`User opening.\n\n${responseAnchor(id)}\n\n# Next Heading\n\nFollowing user text.`;
+      const projected=projectResponses(saved,[{id,body}]);
+      assert.ok(projected.display.includes(body),`${sample.name} (${mode}) projects cleanly`);
+      const combined=`${body}\n\n# Next Heading\n\nFollowing user text.`;
+      const code=markdownCodeRanges(combined);
+      const headingAt=combined.indexOf('# Next Heading'),afterAt=combined.indexOf('Following user text.');
+      assert.equal(code.some(([from,to])=>headingAt>=from&&headingAt<to),false,`${sample.name} (${mode}) keeps heading outside code`);
+      assert.equal(code.some(([from,to])=>afterAt>=from&&afterAt<to),false,`${sample.name} (${mode}) keeps user text outside code`);
+      const ast=unified().use(remarkParse).parse(combined);
+      assert.ok(ast.children.some(node=>node.type==='heading'),`${sample.name} (${mode}) parses heading as heading`);
+      assert.ok(ast.children.some(node=>node.type==='paragraph'&&combined.slice(node.position!.start.offset!,node.position!.end.offset!).includes('Following user text.')),`${sample.name} (${mode}) parses following text as paragraph`);
+    }
+  }
 });

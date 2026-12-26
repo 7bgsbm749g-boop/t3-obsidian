@@ -10,7 +10,7 @@ Stop and the final write.
 Each record has a logical clock and a device actor, so devices merge records in
 the same way in any order. A device-local copy keeps them when an older settings
 file replaces a newer one. Received prose, final bodies and stream events never
-enter `data.json`; the prompt, steering inputs and format choices do, because
+enter `data.json`; the prompt, steering inputs and presentation options do, because
 each device must produce the same result.
 
 A note reconnects when its exact empty anchor and its record are both present,

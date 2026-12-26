@@ -2,6 +2,7 @@ import {readThreadStreamItem} from '../connection/thread-events';
 import {isRecord} from '../shared/values';
 import type {ThreadSnapshot,WireRuntimeRequest,WireTurnItem} from '../connection/wire-types';
 import {escapeReplyHtml,inRanges,markdownCodeRanges} from '../responses/reply-html';
+import {markdownFlowEvents} from '../notes/markdown-flow';
 import {contentHash} from '../responses/completion';
 import {pendingQuestions,renderQuestion} from '../interaction/questions';
 import {interactiveApproval,pendingApprovals,renderApproval} from '../interaction/approvals';
@@ -302,9 +303,26 @@ function openFence(text:string){
   }
   return fence;
 }
+function unclosedTailFence(text:string):{prefix:string;sequence:string}|undefined {
+  if(!text.includes('```')&&!text.includes('~~~'))return;
+  let open:{start:number;sequence?:string;fences:number}|undefined,last:{start:number;end:number;sequence:string;fences:number}|undefined;
+  for(const [kind,token] of markdownFlowEvents(text)){
+    if(kind==='enter'&&token.type==='codeFenced')open={start:token.start.offset,fences:0};
+    else if(kind==='enter'&&token.type==='codeFencedFence'&&open)open.fences++;
+    else if(kind==='enter'&&token.type==='codeFencedFenceSequence'&&open&&!open.sequence)open.sequence=text.slice(token.start.offset,token.end.offset);
+    else if(kind==='exit'&&token.type==='codeFenced'&&open){if(open.sequence)last={start:open.start,end:token.end.offset,sequence:open.sequence,fences:open.fences};open=undefined;}
+  }
+  if(!last||last.fences>=2||last.end<text.length&&/\S|\n\r?\n/.test(text.slice(last.end)))return;
+  const lineStart=last.start?text.lastIndexOf('\n',last.start-1)+1:0;
+  return {prefix:text.slice(lineStart,last.start).replace(/[^>\t]/g,' '),sequence:last.sequence};
+}
 function closeOpenFence(text:string):string {
-  const fence=openFence(text);
-  return fence?`${text}\n${fence.character.repeat(fence.length)}`:text;
+  let result=text;
+  for(let step=0;step<4;step++){
+    const open=unclosedTailFence(result);if(!open)break;
+    result+=`${result.endsWith('\n')?'':'\n'}${open.prefix}${open.sequence}`;
+  }
+  return result;
 }
 
 function tableCells(line:string):string[]|null {
@@ -387,6 +405,8 @@ export function quoteResponse(text:string):string {
   }).filter(Boolean).join('\n\n');
 }
 
+export const recoveredReplyCandidates=(text:string)=>[quoteResponse(text.trim()),escapeReplyHtml(text.replace(/\n+$/,''))];
+
 /** Completed blocks use normal Markdown. The growing tail stays literal until
  * a blank-line boundary outside a fence, so incomplete syntax cannot repeatedly
  * turn an existing paragraph into a table, heading, or code widget. */
@@ -394,7 +414,7 @@ function streamingResponse(text:string):string {
   const boundary=completeBlocksEnd(text);
   const prefix=text.slice(0,boundary).trimEnd(),tail=text.slice(boundary);
   const escaped=tail.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/\n/g,'&#10;');
-  return (prefix?escapeReplyHtml(closeOpenFence(prefix))+(tail?'\n\n':''):'')+(tail?`<span class="send-to-t3-stream-tail">${escaped}</span>`:'');
+  return (prefix?closeOpenFence(escapeReplyHtml(prefix))+(tail?'\n\n':''):'')+(tail?`<span class="send-to-t3-stream-tail">${escaped}</span>`:'');
 }
 
 /** Select the completed turn's prose consistently for rendering and assets. */
@@ -456,7 +476,7 @@ export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:
   if(finalReady&&completedFinal)finalIds.add(completedFinal.id);
   const quotedFinal=(id?:string)=>format==='formatted'&&!!id&&finalIds.has(id);
   const growing=(id?:string)=>phase==='running'&&!!all.find(message=>message.id===id)?.streaming;
-  const formatProse=(text:string)=>escapeReplyHtml(closeOpenFence(text.replace(/\n+$/,'')));
+  const formatProse=(text:string)=>closeOpenFence(escapeReplyHtml(text.replace(/\n+$/,'')));
   const assistant=(text:string,id?:string)=>quotedFinal(id)?quoteResponse(closeOpenFence(text.trim())):growing(id)?streamingResponse(text):formatProse(text);
   const label=inlineThreadLabel(state.title??threadTitle);
   const delegated=delegatedWork(state,[turnId]),waiting=phase==='running'&&delegated.paused;
@@ -466,11 +486,11 @@ export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:
   const timer=timing?' '+runTimer(timing):'';
   const spinner=['running','sending','importing'].includes(phase)?' <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>':'';
   const displayedTurns=[...new Set([turnId,...all.map(message=>message.turnId).filter((id):id is string=>!!id)])];
-  const {toolGroups,imageRows,workRows,historyRows,currentTool,currentEmission,activityGroup}=responseWork(state,displayedTurns,turnId,phase,mode,waiting,text=>escapeReplyHtml(closeOpenFence(text.trim())),environmentId?{environmentId,threadId}:undefined);
+  const {toolGroups,imageRows,workRows,historyRows,currentTool,currentEmission,activityGroup}=responseWork(state,displayedTurns,turnId,phase,mode,waiting,text=>closeOpenFence(escapeReplyHtml(text.trim())),environmentId?{environmentId,threadId}:undefined);
   const htmlResults=responseHtmlResults(state.activities,displayedTurns,environmentId,threadId);
   const htmlBodies:Array<{body:string;at:number;sequence?:number}>=htmlResults.map(reference=>({body:renderHtmlResult(reference),at:Date.parse(state.activities.find(activity=>activity.kind==='response.html'&&activity.payload?.itemId===reference.itemId)?.createdAt??'')||0}));
   if(mode!=='collapse')htmlBodies.push(...imageRows.map(row=>({body:row.body,at:Date.parse(row.createdAt??'')||0,sequence:row.sequence})));
-  if(mode!=='collapse')htmlBodies.push(...responseEmissions(state,displayedTurns,text=>escapeReplyHtml(closeOpenFence(text.trim())),undefined,environmentId?{environmentId,threadId}:undefined).filter(item=>item.kind==='response.proposed-plan'||item.kind==='response.plan'&&(retain||phase!=='complete')).map(item=>({body:item.body,at:Date.parse(item.createdAt??'')||0,sequence:item.sequence})));
+  if(mode!=='collapse')htmlBodies.push(...responseEmissions(state,displayedTurns,text=>closeOpenFence(escapeReplyHtml(text.trim())),undefined,environmentId?{environmentId,threadId}:undefined).filter(item=>item.kind==='response.proposed-plan'||item.kind==='response.plan'&&(retain||phase!=='complete')).map(item=>({body:item.body,at:Date.parse(item.createdAt??'')||0,sequence:item.sequence})));
   htmlBodies.sort((a,b)=>a.at-b.at||(a.sequence??0)-(b.sequence??0));
   let htmlIndex=0;
   const htmlBefore=(at=Infinity,sequence=Infinity)=>{const parts:string[]=[];while(htmlIndex<htmlBodies.length&&(htmlBodies[htmlIndex].at<at||htmlBodies[htmlIndex].at===at&&(htmlBodies[htmlIndex].sequence??0)<=sequence))parts.push(htmlBodies[htmlIndex++].body);return parts.length?parts.join('\n\n')+'\n\n':'';};
@@ -524,7 +544,7 @@ export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:
       const message=state.messages.find(message=>message.id===piece.messageId)??all.find(message=>message.id===piece.messageId),createdAt=piece.createdAt??message?.createdAt;if(createdAt)toolsBefore(Date.parse(createdAt),message?.sequence??Infinity);
       if(index===finalIndex)final=assistant(piece.text,piece.messageId);
       else if(piece.role==='user')history.push(renderInput(piece));
-      else if(piece.text.trim())history.push(growing(piece.messageId)?streamingResponse(piece.text):escapeReplyHtml(closeOpenFence(piece.text.trim())));
+      else if(piece.text.trim())history.push(growing(piece.messageId)?streamingResponse(piece.text):closeOpenFence(escapeReplyHtml(piece.text.trim())));
     }
     toolsBefore();
     // Only offer a group action when its target is in this fold's history.
