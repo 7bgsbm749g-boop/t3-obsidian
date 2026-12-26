@@ -180,6 +180,7 @@ export async function sendDirect(r:Request,s:PairedSession|undefined,save:()=>Pr
    // A message with files restarts a running turn on some providers, so a
    // message to a running thread leaves the optional note file out.
    const running=thread.session?.status==='running'||!!r.inlineSteering;
+   if(running&&r.jobOptions?.inlineNote)throw Error('This thread is running and cannot accept inline note contents. Wait for the run to finish or choose another thread.');
    const attachments=(r.attachments??[]).filter(attachment=>!running||!isNoteFileAttachment(attachment));
    const turn=existingThreadTurn(thread,{threadId:r.threadId,projectId:r.project.id},commandId(r.id,'turn'),{messageId:commandId(r.id,'message'),role:'user',text:r.prompt,attachments,...(r.context?{context:r.context}:{})});
    if(r.inlineSteering?.activeTurnId&&!responseOwnsActiveTurn(thread,{turnId:r.inlineSteering.activeTurnId}))throw Error('This response no longer owns the active turn. Reopen the chooser before sending.');

@@ -472,3 +472,99 @@ for(const userAsk of ['Summarize this',''])test(`openAsk in inline-note mode dis
  }
  manager.dispose();
 });
+
+test('inline-note send with cached Idle status rejects a live running thread in prepareNoteSteering and sendDirect before steering or echoing',async()=>{
+ // 1. End-to-end composer cached as Idle while live thread is running with an active response block in the note.
+ const {document,window}=parseHTML('<html><body></body></html>');
+ const proto=window.HTMLElement.prototype as any;
+ proto.createEl=function(tag:string,o:any={}){const el=document.createElement(tag);el.textContent=o.text??'';el.className=o.cls??'';for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};
+ proto.createSvg=function(tag:string,o:any={}){const el=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};
+ proto.createDiv=function(o:any){return this.createEl('div',o);};
+ proto.createSpan=function(o:any){return this.createEl('span',o);};
+ proto.empty=function(){this.replaceChildren();};
+ proto.setText=function(t:string){this.textContent=t;};
+ proto.setRangeText=function(text:string,start:number,end:number){this.value=this.value.slice(0,start)+text+this.value.slice(end);};
+ proto.setCssProps=function(props:Record<string,string>){for(const [name,value] of Object.entries(props))this.style.setProperty(name,value);};
+ window.SVGElement.prototype.createSvg=proto.createSvg;
+ class Base{}
+ class Plugin extends Base{async loadData(){return null;}}
+ class Modal{
+  titleEl=document.createElement('h2');contentEl=document.createElement('div');modalEl=document.createElement('div');
+  constructor(public app:any){this.modalEl.className='modal';this.contentEl.className='modal-content';this.modalEl.append(this.titleEl,this.contentEl);}
+  open(){document.body.append(this.modalEl);(this as any).onOpen?.();}
+  close(){this.modalEl.remove();(this as any).onClose?.();}
+  onOpen(){}onClose(){}setPlaceholder(){}
+ }
+ class Component{load(){}unload(){}registerDomEvent(){}}
+ const notices:string[]=[];
+ class Notice{constructor(text:string){notices.push(text);}}
+ const api={Plugin,MarkdownView:Base,Modal,FuzzySuggestModal:Modal,Component,ItemView:Base,PluginSettingTab:Base,Notice,Platform:{isMobile:false,isMacOS:false},setIcon:(el:any,icon:string)=>{el.setAttribute('data-icon',icon);}};
+ const hostWindow={document,HTMLElement:window.HTMLElement,Event:window.Event,addEventListener:()=>{},removeEventListener:()=>{},setInterval,clearInterval};
+ const module={exports:{} as any};
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?api:require(id),document,window:hostWindow,HTMLElement:window.HTMLElement,Event:window.Event,process,Buffer,Uint8Array,console,TextEncoder,TextDecoder,crypto:webcrypto,URL,URLSearchParams,setTimeout,clearTimeout,setInterval,clearInterval,performance,AbortController,DOMException,structuredClone});
+
+ const responseId=randomUUID(),threadId='live-running-thread';
+ const activeBlock=initialRegion(responseId).text;
+ const initialDoc=`# Secret Note\n\nBody text that must not steer.\n\n${activeBlock}`;
+ let value=initialDoc;
+ const file={path:'Note.md',name:'Note.md',extension:'md'};
+ const editor={getValue:()=>value,getCursor:()=>0,getSelection:()=>'',posToOffset:(p:number)=>p,offsetToPos:(o:number)=>o,replaceRange:(text:string,from:number,to=from)=>{value=value.slice(0,from)+text+value.slice(to);}};
+ const view={file,editor,getViewData:()=>value,setViewData:(text:string)=>{value=text;},getMode:()=>'source',requestSave:()=>{},save:async()=>{}};
+ const app={loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},workspace:{getActiveFile:()=>file,getActiveViewOfType:()=>view,getLeavesOfType:()=>[{view}]},vault:{adapter:{getFullPath:(path:string)=>'/vault/'+path},getName:()=>'Synthetic',getFileByPath:()=>file,read:async()=>value}};
+ const plugin=new module.exports.default();
+ const manager=new module.exports.InlineChatManager(app,'jobs');
+ manager.prepare=async()=>{};
+ plugin.app=app;
+ plugin.inlineChat=manager;
+ plugin.sendPreviews={preparing:()=>()=>{},begin:()=>()=>{},hide:()=>{}};
+ const bindingRequest={id:responseId,vaultId:'vault-1',notePath:file.path,threadId,projectId:'p',threadEnvironmentId:'env-1',finalAnswerFormat:'formatted'};
+ plugin.settings={vaultId:'vault-1',pending:[],directProjects:[],paired:[{id:'conn',environmentId:'env-1',url:'https://synthetic.example'}],noteThreads:[],folderLinks:[],vaultLocations:[],inlineStreaming:{enabled:true,keepIntermediate:false},threadTitleGeneration:'note-name',responseBindings:{[responseId]:{request:bindingRequest}}};
+ plugin.deviceInline={localResponse:(id:string)=>id===responseId?{host:{environmentId:'env-1',workspaceRoot:'/vault',directory:'.obsidian/inline'},record:{request:bindingRequest,state:{turnId:'turn-1',status:'streaming',notePath:file.path}}}:undefined};
+ plugin.preUploadNote=()=>{};
+ plugin.destinationContext=()=>({getNotePath:()=>file.path,getDefaultProjectKey:()=>'conn:p',getProjectName:()=>'Project',getTargetDescription:()=>'Project',getProjectChoices:()=>[],getDefaultThread:()=>threadId,getDefaultDestination:async()=>({label:'Cached idle thread',threadId,projectKey:'conn:p',status:'Idle'}),getModels:async()=>({selection:{instanceId:'p',model:'m'},models:[]})});
+ plugin.chatTarget=async()=>({project:{id:'p',title:'P',workspaceRoot:'/',connectionId:'conn'},link:{id:'link'}});
+ plugin.projectReadinessError=()=>undefined;
+ plugin.connection=()=>({transport:'direct',host:'direct',url:'https://synthetic.example',connectionId:'conn',environmentId:'env-1'});
+ plugin.assertNoteMode=async()=>{};
+ plugin.sessionFor=async()=>({token:'tok',expiresAt:Date.now()+600_000,environmentId:'env-1'});
+ plugin.vaultConnection=()=>undefined;
+ plugin.requestTitle=async()=>'Cached idle thread';
+ plugin.prepareImages=async(markdown:string)=>({markdown,attachments:[]});
+ let liveThreadReads=0;
+ plugin.readChatThread=async()=>{liveThreadReads++;return {id:threadId,projectId:'p',title:'Cached idle thread',session:{status:'running',activeTurnId:'turn-1'}};};
+ plugin.recordSendFailure=()=>{};
+ plugin.save=async()=>{};
+ const dispatched:any[]=[];
+ plugin.dispatch=async(request:any)=>{dispatched.push(request);return threadId;};
+
+ plugin.openAsk(file,'',{editor,view});
+ const composer=plugin.composerPanel;
+ await composer.ready;
+ await composer.modelReady;
+ const toggle=Array.from(composer.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')==='Insert note contents into composer')!;
+ assert.ok(toggle&&!toggle.disabled,'cached Idle destination allows entering inline-note mode');
+ toggle.click();
+ await new Promise(resolve=>setImmediate(resolve));
+ composer.field.value+='User ask';
+ composer.field.dispatchEvent(new window.Event('input'));
+ await composer.choose();
+
+ assert.equal(liveThreadReads,1,'must read live thread in prepareNoteSteering');
+ assert.equal(dispatched.length,0,'live running thread must reject before dispatch');
+ assert.equal(plugin.settings.pending.length,0,'failed preparation must not leave a pending request');
+ assert.equal(value,initialDoc,'must not echo the inline note or create a steering bubble');
+ assert.ok(notices.some(text=>/Steering a running thread cannot send inline note contents/.test(text)),`must show actionable running-thread notice; got: ${notices.join(' | ')}`);
+ manager.dispose();
+
+ // 2. Direct dispatch rejects a live running thread before saving a plan when no local steering block exists.
+ let saves=0,dispatches=0;
+ const directRequest:any={id:randomUUID(),project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',url:'https://synthetic.example',environmentId:'env-1',host:'direct'},title:'Cached idle thread',prompt:'# Secret Note\n\nUser ask',threadId,jobOptions:resolveJobOptions({enabled:true},{inlineNote:true,inlineUserPrompt:'User ask'})};
+ const directApi:any=async(path:string)=>{
+  if(path.includes('controlOnly'))return {thread:{id:threadId,projectId:'p',title:'Cached idle thread',session:{status:'running',activeTurnId:'turn-1'}}};
+  dispatches++;return {sequence:1};
+ };
+ await assert.rejects(sendDirect(directRequest,undefined,async()=>{saves++;},undefined,{api:directApi,origin:'https://synthetic.example'} as any),/running.*inline note contents/i);
+ assert.equal(directRequest.directPlan,undefined,'must reject before constructing or saving directPlan');
+ assert.equal(saves,0,'must not persist a plan for a rejected inline-note send');
+ assert.equal(dispatches,0,'must not dispatch a turn to a running thread');
+});

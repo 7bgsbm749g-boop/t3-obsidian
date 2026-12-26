@@ -76,8 +76,9 @@ the note, the early copy is deleted from T3 at once (`attachments.delete`). If t
 upload is refused or takes more than 20 seconds, the message is sent without it. A
 message to a running thread does not carry the file, because some providers restart
 a running turn for files. Clicking the note chip in the composer switches a whole-note
-send from a file attachment to editable inline prompt text, deleting any pre-uploaded
-copy and letting you switch back while keeping your draft. Agents read the attached
+send from a file attachment to editable inline prompt text and lets you switch back
+while keeping your draft; any pre-uploaded copy is discarded when the inline message
+is sent. Agents read the attached
 file on the T3 computer and use `read_note` only as a fallback.
 
 ## Saved vault folders

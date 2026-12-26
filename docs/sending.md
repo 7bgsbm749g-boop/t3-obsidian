@@ -10,7 +10,9 @@ agent…** and the floating icon open the composer.
 The composer captures the note or selection as context. For a whole note in Editor
 stream mode, click the note chip at the top of the composer to insert the note
 contents as editable prompt text instead of attaching the file, and click **Send note
-as attachment** to switch back while keeping your draft.
+as attachment** to switch back while keeping your draft. If you edited the inserted
+note text, switching back to attachment mode keeps your edited text in the composer
+with a notice.
 
 - Leave the question empty to send the note or selection. Type a question to ask
   about it.

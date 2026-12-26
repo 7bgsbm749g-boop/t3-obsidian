@@ -310,80 +310,87 @@ test('switching between attachment and inline-note modes repeatedly preserves us
  h.modal.close();
 });
 
-test('inline-note span tracking preserves newly typed user text across all edits without falling back to stale drafts',async()=>{
+test('inline-note exact-prefix split extracts intact drafts and keeps edited text without data loss',async()=>{
  const h=await fixture();
- const {composeInlineNote,updateInlineNoteSpan,extractInlineUserDraft}=h.exports;
+ const {composeInlineNote,splitInlineNote}=h.exports;
+ const split=(note:string,value:string)=>{const res=splitInlineNote(note,value);return {intact:res.intact,draft:res.draft};};
 
- // 1. Shortening the note + typing a new question
- let span=composeInlineNote('# Heading\n\nLine 1\nLine 2','Old ask');
- span=updateInlineNoteSpan(span,'# Heading\n\nLine 1\n\nOld ask');
- span=updateInlineNoteSpan(span,'# Heading\n\nLine 1\n\nNew question');
- assert.equal(extractInlineUserDraft(span),'New question');
+ const composed=composeInlineNote('# Heading\n\nBody','');
+ assert.equal(composed.insertedNote,'# Heading\n\nBody');
+ assert.equal(composed.value,'# Heading\n\nBody\n\n');
+ assert.deepEqual(split(composed.insertedNote,composed.value),{intact:true,draft:''});
 
- // 2. Select-all + replace (both unrelated text and text sharing leading characters with the note)
- span=composeInlineNote('# Heading\n\nLine 1\nLine 2','Saved ask');
- span=updateInlineNoteSpan(span,'Completely unrelated replacement');
- assert.equal(extractInlineUserDraft(span),'Completely unrelated replacement');
- span=composeInlineNote('# Heading\n\nLine 1\nLine 2','Saved ask');
- span=updateInlineNoteSpan(span,'# Brand new question');
- assert.equal(extractInlineUserDraft(span),'# Brand new question');
- span=composeInlineNote('Note','Old ask');
- span=updateInlineNoteSpan(span,'N');
- span=updateInlineNoteSpan(span,'New question');
- assert.equal(extractInlineUserDraft(span),'New question');
-
- // 3. Clearing the field (and typing fresh text afterwards)
- span=composeInlineNote('# Heading\n\nLine 1\nLine 2','Saved ask');
- span=updateInlineNoteSpan(span,'');
- assert.equal(extractInlineUserDraft(span),'');
- span=updateInlineNoteSpan(span,'Fresh ask after clear');
- assert.equal(extractInlineUserDraft(span),'Fresh ask after clear');
-
- // 4. Deleting blank lines after a 1-line note + typing
- span=composeInlineNote('Single line note','');
- span=updateInlineNoteSpan(span,'Single line note');
- span=updateInlineNoteSpan(span,'Single line note\nFollow up');
- assert.equal(extractInlineUserDraft(span),'Follow up');
-
- // 5. Typing above + editing inside the note
- span=composeInlineNote('# Heading\n\nLine 1\nLine 2','Ask');
- span=updateInlineNoteSpan(span,'Above\n\n# Heading\n\nLine 1\nLine 2\n\nAsk');
- span=updateInlineNoteSpan(span,'Above\n\n# Edited Heading\n\nLine 1\nLine 2\n\nAsk');
- span=updateInlineNoteSpan(span,'Above\n\n# Edited Heading\n\nLine 1\nLine 2 edited\n\nAsk');
- span=updateInlineNoteSpan(span,'Above\n\n# Edited Heading\n\nLine 1\nLine 2 edited\n\nAsk more');
- assert.equal(extractInlineUserDraft(span),'Above\n\nAsk more');
-
- // 6. Two-paragraph ask
- span=composeInlineNote('# Heading\n\nLine 1\nLine 2','');
- span=updateInlineNoteSpan(span,'# Heading\n\nLine 1\nLine 2\n\nParagraph one.\n\nParagraph two.');
- assert.equal(extractInlineUserDraft(span),'Paragraph one.\n\nParagraph two.');
- span=updateInlineNoteSpan(span,'# Heading\n\nParagraph one.\n\nParagraph two.');
- assert.equal(extractInlineUserDraft(span),'Paragraph one.\n\nParagraph two.');
+ // Typing on the blank line directly under the note.
+ assert.deepEqual(split(composed.insertedNote,'# Heading\n\nBody\nSummarize this\n'),{intact:true,draft:'Summarize this'});
+ // Pressing Enter twice after the note body and typing a question.
+ assert.deepEqual(split(composed.insertedNote,'# Heading\n\nBody\n\nQuestion'),{intact:true,draft:'Question'});
+ // Two-paragraph draft preserves internal blank lines.
+ assert.deepEqual(split(composed.insertedNote,'# Heading\n\nBody\n\nFirst para.\n\nSecond para.'),{intact:true,draft:'First para.\n\nSecond para.'});
+ // Replacing the note text while leaving trailing blank lines.
+ assert.deepEqual(split(composed.insertedNote,'Question\n\n'),{intact:false,draft:'Question\n\n'});
+ // Selecting all and pasting text with a trailing newline.
+ assert.deepEqual(split(composed.insertedNote,'Explain why this fails\n'),{intact:false,draft:'Explain why this fails\n'});
+ // Selecting all and pasting text sharing the first line of the note.
+ assert.deepEqual(split(composed.insertedNote,'# Heading\nOther text'),{intact:false,draft:'# Heading\nOther text'});
+ // Editing inside note body or typing above note keeps the full text intact.
+ assert.deepEqual(split(composed.insertedNote,'# Heading\n\n(please expand)\n\nBody\n\nQuestion'),{intact:false,draft:'# Heading\n\n(please expand)\n\nBody\n\nQuestion'});
+ assert.deepEqual(split(composed.insertedNote,'Review this:\n\n# Heading\n\nBody\n\nQuestion'),{intact:false,draft:'Review this:\n\n# Heading\n\nBody\n\nQuestion'});
+ // One-line note: deleting blank lines + typing below stays intact; replacing the end of the line is treated as edited.
+ const oneLine=composeInlineNote('Single line note','');
+ assert.deepEqual(split(oneLine.insertedNote,'Single line note\nFollow up'),{intact:true,draft:'Follow up'});
+ assert.deepEqual(split(oneLine.insertedNote,'Single line replaced\n\n'),{intact:false,draft:'Single line replaced\n\n'});
+ assert.deepEqual(split(oneLine.insertedNote,'Single line note edited'),{intact:false,draft:'Single line note edited'});
+ // Empty note never strips user text.
+ const empty=composeInlineNote('\n\n','Ask');
+ assert.deepEqual({insertedNote:empty.insertedNote,value:empty.value},{insertedNote:'',value:'Ask'});
+ assert.deepEqual(split(empty.insertedNote,'Ask'),{intact:false,draft:'Ask'});
  h.modal.close();
 });
 
-test('composer preserves edited user drafts on switch back, Inline agent switch, and draft persistence',async()=>{
- const cases:[string,string,string,string[],string][]=[
-  ['shortening note + new question','# Heading\n\nLine 1\nLine 2','Old ask',['# Heading\n\nLine 1\n\nOld ask','# Heading\n\nLine 1\n\nFresh question'],'Fresh question'],
-  ['select-all + replace','# Heading\n\nLine 1\nLine 2','Stale ask',['Completely unrelated replacement'],'Completely unrelated replacement'],
-  ['clearing field','# Heading\n\nLine 1\nLine 2','Stale ask',[''],''],
-  ['deleting blank lines after 1-line note + typing','One line note','',['One line note','One line note\nTyped question'],'Typed question'],
-  ['typing above + editing inside','# Heading\n\nLine 1\nLine 2','Ask',['Intro\n\n# Heading\n\nLine 1\nLine 2\n\nAsk','Intro\n\n# Heading edited\n\nLine 1\nLine 2\n\nAsk','Intro\n\n# Heading edited\n\nLine 1\nLine 2\n\nAsk updated'],'Intro\n\nAsk updated'],
-  ['two-paragraph ask','# Heading\n\nLine 1','',['# Heading\n\nLine 1\n\nFirst para.\n\nSecond para.'],'First para.\n\nSecond para.'],
+test('switching back from inline-note mode restores intact drafts silently and keeps edited text with a notice',async()=>{
+ const cases:[string,string,string,string,string,boolean][]=[
+  ['typing on blank line under note','# Heading\n\nBody','','# Heading\n\nBody\nSummarize this\n','Summarize this',false],
+  ['entering twice after body','# Heading\n\nBody','','# Heading\n\nBody\n\nQuestion','Question',false],
+  ['replacing note while keeping blank lines','# Heading\n\nBody','','Question\n\n','Question\n\n',true],
+  ['select-all paste with trailing newline','# Heading\n\nBody','Stale ask','Explain why this fails\n','Explain why this fails\n',true],
+  ['select-all paste sharing heading','# Heading\n\nBody','Stale ask','# Heading\nOther text','# Heading\nOther text',true],
+  ['editing inside note body','# Heading\n\nBody','Ask','# Heading\n\n(please expand)\n\nBody\n\nAsk','# Heading\n\n(please expand)\n\nBody\n\nAsk',true],
+  ['typing above note','# Heading\n\nBody','Ask','Review this:\n\n# Heading\n\nBody\n\nAsk','Review this:\n\n# Heading\n\nBody\n\nAsk',true],
+  ['one-line note end replacement','Single line note','','Single line replaced\n\n','Single line replaced\n\n',true],
+  ['one-line note blank-line delete and follow-up','Single line note','','Single line note\nFollow up','Follow up',false],
+  ['clearing field completely','# Heading\n\nBody','Stale ask','','',false],
+  ['empty note','','Ask','Ask','Ask',false],
  ];
- for(const [label,note,initial,edits,expected] of cases){
+ for(const [label,note,initial,edited,expected,expectNotice] of cases){
   const drafts:string[]=[];
   const h=await fixture({noteContent:note,drafts});
   if(initial)h.type(initial);
   h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
-  for(const edit of edits)h.type(edit);
+  h.type(edited);
   assert.equal(drafts.at(-1),expected,`draftChanged failed for: ${label}`);
   h.button('Send note as attachment').click();
   assert.equal(h.modal.field.value,expected,`toggle back failed for: ${label}`);
   assert.equal(drafts.at(-1),expected,`toggle back draftChanged failed for: ${label}`);
+  if(expectNotice){
+   assert.equal(h.notices.length,1,`expected notice for: ${label}`);
+   assert.match(h.notices[0],/Kept your edited text/);
+  }else{
+   assert.equal(h.notices.length,0,`unexpected notice for: ${label}`);
+  }
   h.modal.close();
  }
- // Also verify Inline agent mode switch preserves newly typed text after select-all + replace.
+ // Edited inline note omits inlineUserPrompt on send so the reply You quote never echoes the note.
+ const editedSend=await fixture({noteContent:'# Heading\n\nBody'});
+ await editedSend.modal.modelReady;
+ editedSend.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+ editedSend.type('# Heading\n\nEdited body\n\nSummarize this');
+ await editedSend.modal.choose();
+ assert.equal(editedSend.sent.length,1);
+ assert.equal(editedSend.sent[0].options.inlineNote,true);
+ assert.equal(editedSend.sent[0].options.inlineUserPrompt,undefined);
+ editedSend.modal.close();
+
+ // Switching to Inline agent mode after editing keeps edited text with a notice.
  const drafts:string[]=[];
  const h=await fixture({noteContent:'# Heading\n\nBody',drafts});
  h.type('Stale ask');
@@ -392,6 +399,8 @@ test('composer preserves edited user drafts on switch back, Inline agent switch,
  h.button('Composer mode').click();
  assert.equal(h.modal.field.value,'Brand new inline instruction');
  assert.equal(drafts.at(-1),'Brand new inline instruction');
+ assert.equal(h.notices.length,1);
+ assert.match(h.notices[0],/Kept your edited text/);
  h.modal.close();
 });
 
@@ -436,10 +445,46 @@ test('sending in inline-note mode sets inlineNote true, avoids slash-command mis
  assert.equal(h.sent[1].options.providerCommand,undefined);
  assert.equal(drafts.at(-1),'');
 
- // Leading whitespace before /word is also guarded; normal notes and paths are sent unchanged.
- assert.equal(h.exports.inlineNoteDispatchPrompt('  \n/compact note'),'Note contents:\n\n  \n/compact note');
- assert.equal(h.exports.inlineNoteDispatchPrompt('# Regular heading\n\n/compact'),'# Regular heading\n\n/compact');
- assert.equal(h.exports.inlineNoteDispatchPrompt('/path/to/file\n\nAsk'),'/path/to/file\n\nAsk');
+ // Leading whitespace before /word is guarded only when the inserted note is intact; normal notes and paths stay unchanged.
+ assert.equal(h.exports.inlineNoteDispatchPrompt('  \n/compact note\n\n','  \n/compact note'),'Note contents:\n\n  \n/compact note\n\n');
+ assert.equal(h.exports.inlineNoteDispatchPrompt('/compact','# Heading\n\nBody'),'/compact');
+ assert.equal(h.exports.inlineNoteDispatchPrompt('# Regular heading\n\n/compact','# Regular heading'),'# Regular heading\n\n/compact');
+ assert.equal(h.exports.inlineNoteDispatchPrompt('/path/to/file\n\nAsk','/path/to/file'),'/path/to/file\n\nAsk');
+
+ // Clearing the inserted note and typing /compact routes normally as a provider command without prepending Note contents.
+ const cleared=await fixture({noteContent:'# Heading\n\nBody'});
+ await cleared.modal.modelReady;
+ cleared.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+ cleared.type('/compact');
+ await cleared.modal.choose();
+ assert.equal(cleared.sent.length,1);
+ assert.equal(cleared.sent[0].text,'/compact');
+ assert.equal(cleared.sent[0].options.providerCommand,'compact');
+ cleared.modal.close();
+});
+
+test('running-thread inline-note abort in 1:1 mode omits New thread and states whether note text was removed or kept',async()=>{
+ for(const edited of [false,true]){
+  const h=await fixture({remembered:true,restriction:'1:1 mode keeps the linked thread.',noteContent:'# Important Note\n\nBody'});
+  h.type('User ask');
+  h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+  if(edited)h.type('# Important Note\n\nEdited body\n\nUser ask');
+  const sending=h.modal.choose();
+  h.checks[0].resolve({...continuation,status:'Running'});
+  await sending;
+  assert.equal(h.sent.length,0);
+  assert.equal(h.notices.length,1);
+  assert.doesNotMatch(h.notices[0],/New thread/);
+  assert.match(h.notices[0],/wait for the run to finish or send only your message/i);
+  if(edited){
+   assert.match(h.notices[0],/Kept your edited text/);
+   assert.equal(h.modal.field.value,'# Important Note\n\nEdited body\n\nUser ask');
+  }else{
+   assert.match(h.notices[0],/Removed the note text/);
+   assert.equal(h.modal.field.value,'User ask');
+  }
+  h.modal.close();
+ }
 });
 
 test('sending inline-note while previous thread check resolves to Running aborts cleanly without dropping the note',async()=>{

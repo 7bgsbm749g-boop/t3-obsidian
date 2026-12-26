@@ -3233,6 +3233,7 @@ export default class SendToT3 extends Plugin {
     if(!candidates.length)return false;
     const thread=await this.readChatThread(request.connection,request.project,request.threadId);
     const target=noteSteeringTarget(thread,{notePath:path,threadId:request.threadId,projectId:request.project.id,environmentId:environment},candidates,preferredId);
+    if(request.jobOptions?.inlineNote&&(target||thread.session?.status==='running'))throw Error(this.settings.threadNoteMode==='one-to-one'?'Steering a running thread cannot send inline note contents. Wait for the run to finish or send only your message.':'Steering a running thread cannot send inline note contents. Choose New thread or wait for the run to finish.');
     if(!target)return false;
     if(target.binding&&target.binding.vaultId!==this.settings.vaultId)throw Error('This response belongs to another vault.');
     if(!target.hosted)throw Error('The active response is reconnecting. Wait before sending again.');
