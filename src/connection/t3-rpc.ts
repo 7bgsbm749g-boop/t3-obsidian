@@ -139,11 +139,11 @@ export class T3UnaryRpcPool {
       this.entry=entry;
       if(this.expiry===undefined&&Number.isFinite(this.validUntil))this.expiry=this.time.timer(()=>this.dispose(),Math.min(2_147_483_647,Math.max(0,this.validUntil-Date.now())));
       const opening=this.time.timer(()=>controller.abort(Error('The unary connection did not open in time.')),15_000);
-      entry.work=connectT3Rpc(this.api,this.origin,this.makeSocket,controller.signal,8).then(rpc=>{entry.rpc=rpc;return rpc;}).finally(()=>this.time.clear(opening));
+      entry.work=connectT3Rpc(this.api,this.origin,this.makeSocket,controller.signal,8+HYDRATE_CONCURRENCY).then(rpc=>{entry.rpc=rpc;return rpc;}).finally(()=>this.time.clear(opening));
       void entry.work.catch(()=>{if(this.entry===entry)this.entry=undefined;});
     }
     const entry=this.entry;
-    if(entry.users.size>=8)throw Error('Too many concurrent unary operations. Retry when the current work finishes.');
+    if(entry.users.size>=8+HYDRATE_CONCURRENCY)throw Error('Too many concurrent unary operations. Retry when the current work finishes.');
     const reader=new AbortController();let released=false;
     const release=()=>{
       if(released)return;released=true;signal?.removeEventListener('abort',release);reader.abort(signal?.reason??Error('Unary reader released.'));entry.users.delete(release);

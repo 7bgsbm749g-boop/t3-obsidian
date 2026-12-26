@@ -48,11 +48,13 @@ test('subagent page has no composer, starts no parent monitor, and renders child
 });
 test('opening a subagent preserves editor focus across splits, activates same-split tabs, keeps mobile drawer open, and restores pop-out focus',async()=>{
  const f=await fixture();
- const rootSplit={id:'root'},rightSplit={id:'right'},popoutSplit={id:'popout'};
+ const leftSplit={id:'left'},rootSplit={id:'root'},rightSplit={id:'right'},popoutSplit={id:'popout'};
+ f.app.workspace.leftSplit=leftSplit;f.app.workspace.rightSplit=rightSplit;f.app.workspace.rootSplit=rootSplit;
  const editorContainer=f.window.document.createElement('div'),editorInput=f.window.document.createElement('div');
  editorInput.setAttribute('tabindex','0');editorContainer.appendChild(editorInput);f.window.document.body.appendChild(editorContainer);
  const sidebarEl=f.window.document.createElement('div');sidebarEl.setAttribute('tabindex','0');f.window.document.body.appendChild(sidebarEl);
- const editorLeaf:any={parent:{id:'root-tabs'},getRoot:()=>rootSplit,view:{containerEl:editorContainer}};
+ const mainContainer={win:f.window};
+ const editorLeaf:any={parent:{id:'root-tabs'},getRoot:()=>rootSplit,getContainer:()=>mainContainer,view:{containerEl:editorContainer}};
  const rightTabs={id:'right-tabs'};
  const focusCalls:any[]=[];
  const origFocus=editorInput.focus.bind(editorInput);
@@ -68,7 +70,8 @@ test('opening a subagent preserves editor focus across splits, activates same-sp
  (popout.document as any).hasFocus=()=>popoutHasFocus;
  const origPopoutFocus=popoutInput.focus.bind(popoutInput);
  popoutInput.focus=()=>{popoutActiveEl=popoutInput;origPopoutFocus();};
- const popoutLeaf:any={parent:{id:'popout-tabs'},getRoot:()=>popoutSplit,view:{containerEl:popoutContainer}};
+ const popoutWindowContainer={win:popout.window};
+ const popoutLeaf:any={parent:{id:'popout-tabs'},getRoot:()=>popoutSplit,getContainer:()=>popoutWindowContainer,view:{containerEl:popoutContainer}};
 
  let activeLeaf:any=editorLeaf,selectedRightLeaf:any=undefined,rightDrawerOpen=false;
  const viewStates:any[]=[],activated:any[]=[];
@@ -80,7 +83,7 @@ test('opening a subagent preserves editor focus across splits, activates same-sp
   if(leaf===popoutLeaf&&params?.focus)popoutHasFocus=true;
  };
  f.app.workspace.getRightLeaf=()=>{
-  const leaf:any={parent:rightTabs,getRoot:()=>rightSplit,view:{containerEl:sidebarEl},async setViewState(state:any){
+  const leaf:any={parent:rightTabs,getRoot:()=>rightSplit,getContainer:()=>mainContainer,view:{containerEl:sidebarEl},async setViewState(state:any){
    viewStates.push(state);
    if(state.active){activeLeaf=leaf;sidebarEl.focus();}
   }};
@@ -90,13 +93,17 @@ test('opening a subagent preserves editor focus across splits, activates same-sp
  // Model Obsidian's real revealLeaf:
  // - opens right drawer and selects the tab in the right split
  // - on desktop cross-split from main window: steals DOM focus and activeLeaf
- // - on desktop cross-split from pop-out window: moves OS focus to main window (popout.hasFocus()=false) while popout.activeElement stays on popoutInput
+ // - on desktop cross-split from pop-out window: Electron moves OS focus asynchronously so blur arrives later while popout.activeElement stays on popoutInput
  // - on desktop same-split: selects the tab without changing activeLeaf
  // - on mobile: opens right drawer without changing activeLeaf unless activated
  f.app.workspace.revealLeaf=async(leaf:any)=>{
   if(leaf.getRoot?.()===rightSplit){rightDrawerOpen=true;selectedRightLeaf=leaf;}
   if(f.Platform.isMobile)return;
-  if(activeLeaf===popoutLeaf&&leaf.getRoot?.()!==popoutSplit){popoutHasFocus=false;activeLeaf=leaf;return;}
+  if(activeLeaf===popoutLeaf&&leaf.getRoot?.()!==popoutSplit){
+   activeLeaf=leaf;
+   setTimeout(()=>{popoutHasFocus=false;popout.window.dispatchEvent(new popout.window.Event('blur'));},10);
+   return;
+  }
   if(activeLeaf?.getRoot?.()===leaf.getRoot?.())return;
   activeLeaf=leaf;sidebarEl.focus();
  };
@@ -115,7 +122,7 @@ test('opening a subagent preserves editor focus across splits, activates same-sp
  assert.equal(focusCalls.at(-1)?.preventScroll,true);
 
  // 2. Desktop editor -> existing subagent preserves activeLeaf and editor DOM focus.
- const existingSubagentLeaf:any={parent:rightTabs,getRoot:()=>rightSplit,view:Object.assign(new f.exports.SidebarThreadView({contentEl:sidebarEl},f.owner,'subagent'),{target:{...parent,threadId:'sub-1',title:'Subagent 1',kind:'subagent',parent}})};
+ const existingSubagentLeaf:any={parent:rightTabs,getRoot:()=>rightSplit,getContainer:()=>mainContainer,view:Object.assign(new f.exports.SidebarThreadView({contentEl:sidebarEl},f.owner,'subagent'),{target:{...parent,threadId:'sub-1',title:'Subagent 1',kind:'subagent',parent}})};
  f.app.workspace.getLeavesOfType=()=>[existingSubagentLeaf];
  activated.length=0;focusCalls.length=0;
  await owner.open({...parent,threadId:'sub-1',title:'Subagent 1',kind:'subagent',parent});
@@ -123,7 +130,7 @@ test('opening a subagent preserves editor focus across splits, activates same-sp
  assert.ok(f.window.document.activeElement===editorInput,'Existing subagent leaf must preserve editorInput focus');
 
  // 3. Desktop same-split sidebar -> new AND existing nested subagent must activate the visible subagent tab.
- const rightParentLeaf:any={parent:rightTabs,getRoot:()=>rightSplit,view:{containerEl:sidebarEl}};
+ const rightParentLeaf:any={parent:rightTabs,getRoot:()=>rightSplit,getContainer:()=>mainContainer,view:{containerEl:sidebarEl}};
  activeLeaf=rightParentLeaf;f.app.workspace.getLeavesOfType=()=>[];viewStates.length=0;activated.length=0;createdLeaves.length=0;
  await owner.open({...parent,threadId:'sub-2',title:'Nested subagent',kind:'subagent',parent});
  assert.equal(viewStates[0].active,true,'Same-split nested subagent must pass active: true to setViewState');
@@ -158,6 +165,43 @@ test('opening a subagent preserves editor focus across splits, activates same-sp
  assert.equal(viewStates[0].active,true,'Side chat must activate normally');
  assert.ok(activeLeaf!==editorLeaf,'Side chat must move activeLeaf to the sidebar');
  assert.equal(activated.length,0);
+});
+
+test('opening a subagent in another main-area tab group preserves editor focus while nested sidebar splits still activate',async()=>{
+ const f=await fixture();
+ const rootSplit={id:'root'},leftSplit={id:'left'},rightSplit={id:'right'},mainContainer={win:f.window};
+ f.app.workspace.leftSplit=leftSplit;f.app.workspace.rightSplit=rightSplit;f.app.workspace.rootSplit=rootSplit;
+ const editorContainer=f.window.document.createElement('div'),editorInput=f.window.document.createElement('div');
+ editorInput.setAttribute('tabindex','0');editorContainer.appendChild(editorInput);f.window.document.body.appendChild(editorContainer);
+ const subagentEl=f.window.document.createElement('div');subagentEl.setAttribute('tabindex','0');f.window.document.body.appendChild(subagentEl);
+ const parent={threadId:'parent',projectId:'project',environmentId:'env'};
+ const target={...parent,threadId:'sub-main',title:'Main split subagent',kind:'subagent',parent};
+ const editorLeaf:any={parent:{id:'root-group-1'},getRoot:()=>rootSplit,getContainer:()=>mainContainer,view:{containerEl:editorContainer}};
+ const mainSubagentLeaf:any={parent:{id:'root-group-2'},getRoot:()=>rootSplit,getContainer:()=>mainContainer,view:Object.assign(new f.exports.SidebarThreadView({contentEl:subagentEl},f.owner,'subagent'),{target})};
+ let activeLeaf:any=editorLeaf;
+ const activated:any[]=[];
+ f.app.workspace.getActiveViewOfType=()=>({leaf:activeLeaf});
+ f.app.workspace.setActiveLeaf=(leaf:any,params?:any)=>{activeLeaf=leaf;activated.push({leaf,params});if(leaf===mainSubagentLeaf&&params?.focus)subagentEl.focus();};
+ f.app.workspace.getLeavesOfType=()=>[mainSubagentLeaf];
+ f.app.workspace.revealLeaf=async(leaf:any)=>{
+  if(leaf.parent!==activeLeaf?.parent){activeLeaf=leaf;subagentEl.focus();}
+ };
+ const owner=new f.exports.SidebarThreads(f.app,{},{});
+ editorInput.focus();
+ await owner.open(target);
+ assert.ok(activeLeaf===editorLeaf,'Opening a subagent in another rootSplit tab group must keep the editor leaf active');
+ assert.ok(f.window.document.activeElement===editorInput,'Opening a subagent in another rootSplit tab group must preserve editor DOM focus');
+ assert.ok(activated.at(-1)?.leaf===editorLeaf,'setActiveLeaf must restore the editor leaf');
+ assert.equal(activated.at(-1)?.params?.focus,true);
+
+ // Different tab groups inside rightSplit still activate the nested subagent tab.
+ const rightTopLeaf:any={parent:{id:'right-top'},getRoot:()=>rightSplit,getContainer:()=>mainContainer,view:{containerEl:subagentEl}};
+ const rightBottomTarget={...parent,threadId:'sub-right',title:'Nested right subagent',kind:'subagent',parent};
+ const rightBottomLeaf:any={parent:{id:'right-bottom'},getRoot:()=>rightSplit,getContainer:()=>mainContainer,view:Object.assign(new f.exports.SidebarThreadView({contentEl:subagentEl},f.owner,'subagent'),{target:rightBottomTarget})};
+ activeLeaf=rightTopLeaf;activated.length=0;
+ f.app.workspace.getLeavesOfType=()=>[rightBottomLeaf];
+ await owner.open(rightBottomTarget);
+ assert.ok(activeLeaf===rightBottomLeaf,'Subagent in another rightSplit tab group must activate');
 });
 
 test('chooseSubagent skips parent and child hydration, uses parent thread title, and seeds the child view',async()=>{

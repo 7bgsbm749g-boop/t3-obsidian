@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {T3UnaryRpcPool,T3UnaryRpcOwner,type RpcClock} from '../src/connection/t3-rpc';
+import {HYDRATE_CONCURRENCY,T3UnaryRpcPool,T3UnaryRpcOwner,type RpcClock} from '../src/connection/t3-rpc';
 import {t3Api,SEND_ACKNOWLEDGEMENT_MS} from '../src/connection/t3-api';
 import {readNewThreadDefaults} from '../src/conversations/model-defaults';
 import {settingsSocket} from './rpc-fixture';
@@ -140,12 +140,13 @@ test('concurrent leases share opening, reader cancellation is isolated, and late
 });
 
 test('ownership and pending request limits do not queue or replay uncertain mutations',async()=>{
- const h=fixture(),leases=await Promise.all(Array.from({length:8},()=>h.pool.acquire()));
+ const limit=8+HYDRATE_CONCURRENCY;
+ const h=fixture(),leases=await Promise.all(Array.from({length:limit},()=>h.pool.acquire()));
  await assert.rejects(h.pool.acquire(),/concurrent/);
  const calls=leases.map(lease=>lease.call('orchestration.dispatchCommand',{}));
  await assert.rejects(leases[0].call('server.getConfig',{}),/pending/);
  const rejected=calls.map(call=>assert.rejects(call,/closed|stopped|released/));h.pool.dispose();await Promise.all(rejected);
- assert.equal(h.requests.length,8);assert.equal(h.tickets(),1);assert.equal(h.sockets[0].closed,true);assert.equal(h.timers.size,0);
+ assert.equal(h.requests.length,limit);assert.equal(h.tickets(),1);assert.equal(h.sockets[0].closed,true);assert.equal(h.timers.size,0);
  await assert.rejects(h.pool.acquire(),/stopped/);
 });
 

@@ -13,6 +13,7 @@ import {SidebarThreadTransport,sidebarTarget,sidebarRunning,subagentTarget,type 
 import type {SubagentReference} from '../responses/response-subagents';
 import type {ThreadChoice} from './thread-target';
 import {errorText,isRecord} from '../shared/values';
+import {scheduleTimeout,cancelTimeout} from '../shared/clock';
 
 const TYPES:Record<SidebarKind,string>={thread:'t3-thread','side-chat':'t3-side-chat',subagent:'t3-subagent'};
 const LABELS:Record<SidebarKind,string>={thread:'T3 thread','side-chat':'Side chat',subagent:'Subagent'};
@@ -65,14 +66,41 @@ export class SidebarThreads {
     return element&&element!==doc?.body&&typeof (element as HTMLElement).focus==='function'?element as HTMLElement:undefined;
   }
   private sameSplit(a?:WorkspaceLeaf,b?:WorkspaceLeaf){
-    return !!a&&!!b&&(a===b||a.parent!=null&&a.parent===b.parent||typeof a.getRoot==='function'&&typeof b.getRoot==='function'&&a.getRoot()===b.getRoot());
+    if(!a||!b)return false;
+    if(a===b||a.parent!=null&&a.parent===b.parent)return true;
+    const root=typeof a.getRoot==='function'&&typeof b.getRoot==='function'?a.getRoot():undefined;
+    return !!root&&root===b.getRoot()&&(root===this.app.workspace.leftSplit||root===this.app.workspace.rightSplit);
   }
   private focusLost(element?:HTMLElement){
     return !!element&&element.isConnected&&(element.ownerDocument?.activeElement!==element||typeof element.ownerDocument?.hasFocus==='function'&&!element.ownerDocument.hasFocus());
   }
-  private restoreFocus(previousLeaf:WorkspaceLeaf|undefined,previousFocus:HTMLElement|undefined){
-    if(previousLeaf)this.app.workspace.setActiveLeaf?.(previousLeaf,{focus:this.focusLost(previousFocus)});
-    if(this.focusLost(previousFocus))previousFocus!.focus({preventScroll:true});
+  private restoreFocus(previousLeaf:WorkspaceLeaf|undefined,previousFocus:HTMLElement|undefined,leaf?:WorkspaceLeaf){
+    const crossWindow=!!previousLeaf&&!!leaf&&typeof previousLeaf.getContainer==='function'&&typeof leaf.getContainer==='function'&&previousLeaf.getContainer()!==leaf.getContainer();
+    const previousWin=crossWindow?(previousFocus?.ownerDocument?.defaultView??previousLeaf.getContainer()?.win):undefined;
+    const winBlurred=()=>typeof previousWin?.document?.hasFocus==='function'&&!previousWin.document.hasFocus();
+    const apply=(force=false)=>{
+      const lost=force||this.focusLost(previousFocus)||winBlurred();
+      if(previousLeaf)this.app.workspace.setActiveLeaf?.(previousLeaf,{focus:lost});
+      if(previousFocus?.isConnected&&(force||this.focusLost(previousFocus)))previousFocus.focus({preventScroll:true});
+    };
+    const stillFocused=!!previousWin&&typeof previousWin.addEventListener==='function'&&!this.focusLost(previousFocus)&&!winBlurred();
+    if(!stillFocused){apply();return;}
+    return new Promise<void>(resolve=>{
+      let settled=false,winTimer:number|undefined,fallbackTimer:ReturnType<typeof scheduleTimeout>|undefined;
+      const timerWin=typeof previousWin.setTimeout==='function'&&typeof previousWin.clearTimeout==='function'?previousWin:undefined;
+      const onBlur=()=>finish(true);
+      const finish=(blurred:boolean)=>{
+        if(settled)return;settled=true;
+        previousWin.removeEventListener('blur',onBlur);
+        if(winTimer!==undefined)timerWin?.clearTimeout(winTimer);
+        if(fallbackTimer!==undefined)cancelTimeout(fallbackTimer);
+        apply(blurred);
+        resolve();
+      };
+      previousWin.addEventListener('blur',onBlur,{once:true});
+      if(timerWin)winTimer=timerWin.setTimeout(()=>finish(false),250);
+      else fallbackTimer=scheduleTimeout(()=>finish(false),250);
+    });
   }
   async open(target:SidebarTarget,initialSnapshot?:ThreadSnapshot){
     if(!sidebarTarget(target))throw Error('Choose an available T3 thread.');
@@ -95,7 +123,7 @@ export class SidebarThreads {
         if(key)this.seededSnapshots.delete(key);
       }
     }
-    if(preserveFocus)this.restoreFocus(previousLeaf,previousFocus);
+    if(preserveFocus)await this.restoreFocus(previousLeaf,previousFocus,leaf);
     else if(target.kind==='subagent')this.app.workspace.setActiveLeaf?.(leaf,{focus:true});
   }
   async openSubagent(reference:SubagentReference){

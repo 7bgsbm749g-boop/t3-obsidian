@@ -405,3 +405,53 @@ for(const query of ['','?controlOnly=true','?turnLimit=20','?importRuns=true'])t
   const api=t3Api(async()=>structuredClone(body),'https://t3.example');
   assert.deepEqual(await api('/api/orchestration/threads/thread'+query),body);
 });
+
+test('seven concurrent non-hydration reads succeed alongside a hydrating snapshot with twelve omitted items',async()=>{
+  const owner=new T3UnaryRpcOwner();
+  const items=Array.from({length:12},(_,i)=>({id:`item-${i}`,type:'command_execution',runId:run.id,ordinal:i+1,status:'completed',outputOmitted:true,updatedAt:at}));
+  const byId=new Map(items.map(item=>[item.id,item]));
+  let hydrateInFlight=0,maxHydrate=0,assetInFlight=0,maxTotal=0;
+  let hydrateSaturated!:()=>void,assetsSaturated!:()=>void;
+  const hydrateReady=new Promise<void>(resolve=>{hydrateSaturated=resolve;});
+  const assetsReady=new Promise<void>(resolve=>{assetsSaturated=resolve;});
+  const hydratePending:Array<()=>void>=[],assetPending:Array<()=>void>=[];
+  const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{
+    if(tag==='assets.createUrl'){
+      assetInFlight++;maxTotal=Math.max(maxTotal,hydrateInFlight+assetInFlight);
+      return new Promise(resolve=>{
+        assetPending.push(()=>{assetInFlight--;resolve({relativeUrl:`/api/assets/${payload.resource.attachmentId}`,expiresAt:999});});
+        if(assetPending.length===7)assetsSaturated();
+      });
+    }
+    assert.equal(tag,'orchestration.getTurnItem');
+    hydrateInFlight++;maxHydrate=Math.max(maxHydrate,hydrateInFlight);maxTotal=Math.max(maxTotal,hydrateInFlight+assetInFlight);
+    return new Promise(resolve=>{
+      hydratePending.push(()=>{
+        hydrateInFlight--;
+        const item=byId.get(payload.itemId)!;
+        resolve({item:{...item,output:`hydrated-${item.id}`,outputOmitted:false}});
+      });
+      if(hydratePending.length===4)hydrateSaturated();
+    });
+  });
+  const api=t3Api(async path=>path==='/api/auth/websocket-ticket'?{ticket:'ticket'}:snapshot({turnItems:items}),'https://t3.example',url=>new Socket(url) as any,Infinity,owner);
+  try{
+    const hydrating=api('/api/orchestration/threads/thread?turnLimit=20');
+    await hydrateReady;
+    const reads=Array.from({length:7},(_,i)=>api('/api/assets/create-url',{resource:{_tag:'attachment',attachmentId:`chart-${i}`,mimeType:'text/html',disposition:'inline'}}));
+    const allReads=Promise.all(reads);
+    await Promise.race([assetsReady,allReads]);
+    assert.equal(maxHydrate,4,'Hydration must stay capped at 4 concurrent RPCs');
+    assert.equal(maxTotal,11,'All 4 hydration RPCs and 7 non-hydration reads must overlap without refusing any slot');
+    for(const done of assetPending.splice(0))done();
+    const urls=await allReads;
+    assert.deepEqual(urls.map((u:any)=>u.relativeUrl),Array.from({length:7},(_,i)=>`/api/assets/chart-${i}`));
+    while(hydratePending.length){
+      for(const done of hydratePending.splice(0))done();
+      for(let i=0;i<10;i++)await Promise.resolve();
+    }
+    const result=expectSnapshot(await hydrating);
+    assert.equal(result.thread.activities.length,12);
+    for(let i=0;i<12;i++)assert.equal(expectRecord(expectRecord(result.thread.activities[i].payload).data).output,`hydrated-item-${i}`);
+  }finally{owner.dispose();}
+});
