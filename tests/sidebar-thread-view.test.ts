@@ -5,15 +5,15 @@ import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {installElementHelpers} from './dom-factories';
 const compiled=build({entryPoints:['src/conversations/sidebar-thread-view.ts'],bundle:true,platform:'browser',format:'cjs',write:false});
-async function fixture(kind='thread',parentRunning=false){
+async function fixture(kind='thread',parentRunning=false,platform={isMobile:false}){
  const {document,window}=parseHTML('<html><body></body></html>');
  installElementHelpers(window);
  class Component{addChild(){}removeChild(){}}
- class ItemView extends Component{app:any;contentEl:any;constructor(leaf:any){super();this.app=app;this.contentEl=leaf.contentEl;}async setState(){}}
+ class ItemView extends Component{app:any;contentEl:any;constructor(leaf:any){super();this.app=app;this.contentEl=leaf.contentEl;}async setState(){}setEphemeralState(){}}
  let saves=0;
  const app:any={workspace:{requestSaveLayout(){saves++;},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[];
  class FileReader {result='data:image/png;base64,YWJj';onload?:()=>void;onloadend?:()=>void;readAsDataURL(){this.onload?.();this.onloadend?.();}}
- runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({ItemView,Component,FuzzySuggestModal:class{},Modal:class{},setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader});
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({ItemView,Component,FuzzySuggestModal:class{},Modal:class{},setIcon:()=>{},Platform:platform,Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader});
  const contentEl=document.createElement('div');document.body.appendChild(contentEl);
  let serial=0,fail=false;
  const owner:any={host:{uuid:()=>`id-${++serial}`,projects:()=>[],watch:({threadId:id}:any,callbacks:any)=>{const entry={id,callbacks,stopped:false};watches.push(entry);if(id==='parent')queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:0,thread:{id:'parent',projectId:'project',messages:[],activities:[],session:{status:parentRunning?'running':'ready',activeTurnId:parentRunning?'parent-run':null}}}}));return {stop:()=>{entry.stopped=true;}};}},transport:{send:async(...args:any[])=>{sent.push(args);if(fail)throw Error('Unconfirmed');}},report:(error:Error)=>notices.push(error.message)};
@@ -43,18 +43,28 @@ test('all sidebar modes and a new-thread draft use tabs in the existing sidebar 
  const f=await fixture(),created:any[]=[],revealed:any[]=[],splits:boolean[]=[];
  f.app.workspace.getRightLeaf=(split:boolean)=>{splits.push(split);const leaf={async setViewState(state:any){created.push(state);}};return leaf;};
  f.app.workspace.revealLeaf=async(leaf:any)=>{revealed.push(leaf);};
+ const focused:any[]=[];f.app.workspace.setActiveLeaf=(leaf:any,options:any)=>{assert.equal(leaf,revealed.at(-1));focused.push(options);};
  const owner=new f.exports.SidebarThreads(f.app,{},{});
  const parent={threadId:'parent',projectId:'project',environmentId:'env'};
  for(const kind of ['thread','side-chat','subagent'])await owner.open({...parent,threadId:kind,title:kind,kind,...(kind==='thread'?{}:{parent})});
  await owner.openDraft({key:'project',label:'Project',projectId:'project',environmentId:'env'});
- assert.deepEqual(splits,[false,false,false,false]);assert.equal(revealed.length,4);
+ assert.deepEqual(splits,[false,false,false,false]);assert.equal(revealed.length,4);assert.deepEqual(focused.map(options=>options.focus),[true,true,true,true]);
  assert.deepEqual(created.map(state=>state.type),['t3-thread','t3-side-chat','t3-subagent','t3-thread']);
  assert.equal(created[3].state.project.key,'project');
 });
 test('opening an existing exact thread selects its tab without creating another sidebar leaf',async()=>{
  const f=await fixture(),leaf={view:f.view},revealed:any[]=[];
  f.app.workspace.getLeavesOfType=()=>[leaf];f.app.workspace.getRightLeaf=()=>assert.fail('must reuse existing tab');f.app.workspace.revealLeaf=async(value:any)=>{revealed.push(value);};
- const owner=new f.exports.SidebarThreads(f.app,{},{});await owner.open(f.view.target);assert.deepEqual(revealed,[leaf]);
+ const owner=new f.exports.SidebarThreads(f.app,{},{});const focused:any[]=[];f.app.workspace.setActiveLeaf=(value:any,options:any)=>{focused.push([value,options.focus]);};await owner.open(f.view.target);assert.deepEqual(revealed,[leaf]);assert.deepEqual(focused,[[leaf,true]]);
+});
+test('moving to a chat tab puts the cursor in its message box, except on mobile and in a subagent page',async()=>{
+ const focuses=async(kind:string,state:unknown,isMobile=false)=>{
+  const f=await fixture(kind,false,{isMobile});await f.snapshot();let count=0;const field=f.contentEl.querySelector('textarea');if(field)field.focus=()=>{count++;};
+  f.view.setEphemeralState(state);return count;
+ };
+ assert.equal(await focuses('thread',{focus:true}),1);assert.equal(await focuses('side-chat',{focus:true}),1);
+ assert.equal(await focuses('thread',{}),0);assert.equal(await focuses('thread',undefined),0);
+ assert.equal(await focuses('thread',{focus:true},true),0);assert.equal(await focuses('subagent',{focus:true}),0);
 });
 
 test('sidebar uses input bubbles, chronological work and bottom activity',async()=>{
