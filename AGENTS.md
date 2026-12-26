@@ -81,6 +81,15 @@ target). Include the problem, changed behavior, validation results, and any
 remaining limits in the PR. Use a draft PR if required validation is incomplete.
 Do not merge the PR unless the user requests it.
 
+The PR title becomes the line of this change in the release notes. If the PR has a
+measured gain in speed, size, memory or data, end its title with the main result in
+brackets: what improved, by how much or from which value to which, and the test size
+if the result depends on it. For example:
+`perf(connection): shorter thread list for background checks (90% less data: 14.4 MB to 1.4 MB with 4,800 threads)`.
+Use only results that the PR body shows with their measurement, and name the part that
+was measured, not the whole plugin. Without a measured gain, add no number. Correct
+the title if a later commit changes the result.
+
 `push`, `push to GitHub`, and `push to main` authorize source uploads only.
 Personal-vault delivery and directory submission are separate requests.
 
