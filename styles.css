@@ -772,12 +772,15 @@ a.send-to-t3-subagent:focus-visible { outline:2px solid var(--interactive-accent
 .t3-model-picker-switch::after { content: ''; display: block; width: 12px; height: 12px; border-radius: 50%; background: var(--text-on-accent); }
 .t3-model-picker-row[aria-checked="true"] .t3-model-picker-switch { background: var(--interactive-accent); }
 .t3-model-picker-row[aria-checked="true"] .t3-model-picker-switch::after { transform: translateX(10px); }
-/* Native note rows, filtered in place. Shelf geometry follows T3's
+/* Native sidebar inbox view. Shelf geometry follows T3's
    CollapsibleSectionHeader: 32px high, 12px text, trailing count and chevron. */
-.t3-note-inbox-toggle { align-self:center; flex:none; }
-.t3-note-inbox-toggle.is-active { color:var(--interactive-accent); background:var(--background-modifier-hover); }
-.t3-note-inbox-spacer { height:var(--t3-inbox-gap, 8px); }
-.t3-note-inbox-heading { gap:8px; width:100%; height:32px; padding:0 8px; border:0; border-radius:var(--radius-m); box-shadow:none; background:transparent; color:var(--text-muted); font-size:var(--font-ui-smaller); font-weight:var(--font-medium); text-align:start; cursor:pointer; }
+body .t3-note-inbox-explorer [hidden] { display:none; }
+.t3-note-inbox-explorer { display:flex; flex-direction:column; }
+.t3-note-inbox-list { display:flex; flex-direction:column; flex:1 0 auto; }
+.t3-note-inbox-explorer .tree-item-inner { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.t3-note-inbox-empty { color:var(--text-muted); font-size:var(--font-ui-smaller); padding:4px 12px; }
+.t3-note-inbox-spacer { flex:1 1 auto; min-height:8px; }
+.t3-note-inbox-heading { display:flex; align-items:center; gap:8px; width:100%; height:32px; padding:0 8px; border:0; border-radius:var(--radius-m); box-shadow:none; background:transparent; color:var(--text-muted); font-size:var(--font-ui-smaller); font-weight:var(--font-medium); text-align:start; cursor:pointer; }
 .t3-note-inbox-heading:hover { background:transparent; box-shadow:none; }
 .t3-note-inbox-heading:focus-visible { outline:1px solid var(--background-modifier-border-focus); outline-offset:-1px; }
 .t3-note-inbox-rule { flex:1; min-width:8px; }

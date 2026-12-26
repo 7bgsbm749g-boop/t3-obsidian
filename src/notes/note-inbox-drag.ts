@@ -24,6 +24,7 @@ export class NoteInboxDrag {
     const paths=this.host.selected(path),notes=this.host.notes(),source=paths.map(path=>notes.find(note=>note.path===path));
     if(!source.length||source.some(note=>!note))return;
     this.finish();this.source=source as InboxNote[];this.tree.classList.add('t3-note-inbox-dragging');
+    if(event.dataTransfer){try{event.dataTransfer.effectAllowed='move';event.dataTransfer.setData?.('text/plain',paths.join('\n'));}catch{/* Synthetic test events may omit setData. */}}
     for(const [destination,label] of [['pinned','Pinned'],['settled','Settled']] as const){
       const zone=this.tree.createDiv({cls:'t3-note-inbox-drop-target',text:label,attr:{'data-t3-inbox-drop':destination,'aria-hidden':'true'}});this.zones.push(zone);
     }
