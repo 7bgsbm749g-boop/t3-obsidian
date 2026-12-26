@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {nativeInboxFixture as fixture} from './native-inbox-fixture';
@@ -111,19 +112,22 @@ test('hover row actions mount for each inbox section, enforce busy state, and is
  const buttons=(path:string)=>Array.from(f.rows.get(path).title.querySelectorAll('.t3-note-inbox-row-actions button')) as HTMLButtonElement[];
 
  const regular=buttons('Docs/Regular.md');
- assert.deepEqual(regular.map(b=>[b.getAttribute('data-icon'),b.getAttribute('aria-label'),b.title,b.disabled]),[
-  ['check','Settle note','Settle note',false],
-  ['alarm-clock','Snooze note','Snooze note',false],
+ assert.deepEqual(regular.map(b=>[b.getAttribute('data-icon'),b.getAttribute('aria-label'),b.getAttribute('title'),b.disabled]),[
+  ['check','Settle note',null,false],
+  ['alarm-clock','Snooze note',null,false],
  ]);
  assert.deepEqual(buttons('Docs/Pinned.md').map(b=>[b.getAttribute('data-icon'),b.disabled]),[['check',false],['alarm-clock',false]]);
  assert.deepEqual(buttons('Docs/Working.md').map(b=>[b.getAttribute('data-icon'),b.disabled]),[['check',true],['alarm-clock',true]]);
- assert.deepEqual(buttons('Docs/Snoozed.md').map(b=>[b.getAttribute('data-icon'),b.getAttribute('aria-label'),b.disabled]),[['undo-2','Wake note',false]]);
- assert.deepEqual(buttons('Docs/Settled.md').map(b=>[b.getAttribute('data-icon'),b.getAttribute('aria-label'),b.disabled]),[['undo-2','Reopen note',false]]);
+ assert.deepEqual(buttons('Docs/Snoozed.md').map(b=>[b.getAttribute('data-icon'),b.getAttribute('aria-label'),b.getAttribute('title'),b.disabled]),[['undo-2','Wake note',null,false]]);
+ assert.deepEqual(buttons('Docs/Settled.md').map(b=>[b.getAttribute('data-icon'),b.getAttribute('aria-label'),b.getAttribute('title'),b.disabled]),[['undo-2','Reopen note',null,false]]);
 
  const rowEvents:string[]=[];
- for(const type of ['pointerdown','mousedown','click','dragstart'])f.rows.get('Docs/Regular.md').title.addEventListener(type,()=>rowEvents.push(type));
- for(const type of ['pointerdown','mousedown'])regular[0].dispatchEvent(new f.window.Event(type,{bubbles:true,cancelable:true}));
- regular[0].click();await Promise.resolve();
+ for(const type of ['click','auxclick','dragstart'])f.rows.get('Docs/Regular.md').title.addEventListener(type,()=>rowEvents.push(type));
+ const pointerDown=Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'mouse'});
+ const mouseDown=new f.window.Event('mousedown',{bubbles:true,cancelable:true});
+ regular[0].dispatchEvent(pointerDown);regular[0].dispatchEvent(mouseDown);
+ assert.equal(mouseDown.defaultPrevented,true);
+ regular[0].dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'mouse'}));await Promise.resolve();
  assert.deepEqual(rowEvents,[]);assert.deepEqual(f.opened,[]);
  assert.equal(f.changes.length,1);assert.equal(f.changes[0].note.path,'Docs/Regular.md');assert.equal(f.changes[0].action.kind,'settled');
 
@@ -219,4 +223,84 @@ test('hover row actions diff idempotently, clean up when unprojected, and conver
 
  f.setNotes([]);f.controller.refresh();
  assert.equal(row.title.querySelector('.t3-note-inbox-row-actions'),null,'emptying the inbox removes all row actions');
+});
+
+test('hover row action styles gate hover reveal behind @media (hover: hover) and disable pointer events on disabled buttons',()=>{
+ const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+ const hoverMediaBlocks:string[]=[];
+ let outsideHoverMedia='',cursor=0;
+ for(const match of css.matchAll(/@media\s*\(\s*hover\s*:\s*hover\s*\)\s*\{/g)){
+  const start=match.index!,bodyStart=start+match[0].length;
+  let depth=1,i=bodyStart;
+  while(i<css.length&&depth>0){if(css[i]==='{')depth++;else if(css[i]==='}')depth--;i++;}
+  outsideHoverMedia+=css.slice(cursor,start);
+  hoverMediaBlocks.push(css.slice(bodyStart,i-1));
+  cursor=i;
+ }
+ outsideHoverMedia+=css.slice(cursor);
+ assert.match(hoverMediaBlocks.join('\n'),/\.t3-note-inbox-mode\s+\.nav-file-title:hover\s*>\s*\.t3-note-inbox-row-actions\s*\{[^}]*opacity\s*:\s*1[^}]*pointer-events\s*:\s*auto/);
+ assert.doesNotMatch(outsideHoverMedia,/:hover[^{]*\.t3-note-inbox-row-actions/,'hover reveal must stay inside @media (hover: hover)');
+ assert.match(css,/\.t3-note-inbox-row-action:disabled\s*\{[^}]*pointer-events\s*:\s*none/);
+});
+
+test('hover row actions ignore synthetic touch clicks while allowing mouse and keyboard clicks',async(t)=>{
+ const f=await fixture();t.after(()=>f.controller.dispose());f.toggle();
+ const [settle,snooze]=Array.from(f.rows.get('Docs/Regular.md').title.querySelectorAll('.t3-note-inbox-row-actions button')) as HTMLButtonElement[];
+
+ settle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1}));
+ snooze.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1}));
+ await Promise.resolve();
+ assert.equal(f.changes.length,0,'synthetic touch click without mouse pointerdown must not settle');
+ assert.equal(f.openedMenus.length,0,'synthetic touch click without mouse pointerdown must not open snooze menu');
+ assert.deepEqual(f.opened,[]);
+
+ settle.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'touch'}));
+ settle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'touch'}));
+ await Promise.resolve();
+ assert.equal(f.changes.length,0,'touch pointerdown + click must not settle');
+
+ settle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:0}));
+ await Promise.resolve();
+ assert.equal(f.changes.length,1,'keyboard Enter/Space click (detail 0) still triggers settle');
+
+ snooze.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+ snooze.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'mouse'}));
+ assert.equal(f.openedMenus.length,1,'mouse pointerdown + click opens snooze menu');
+});
+
+test('hover row actions prevent drag on mousedown while bubbling mousedown/pointerdown to window and stopping auxclick',async(t)=>{
+ const f=await fixture();t.after(()=>f.controller.dispose());f.toggle();
+ f.document.querySelector<HTMLButtonElement>('[data-t3-inbox-shelf="working"]')!.click();
+ const regularTitle=f.rows.get('Docs/Regular.md').title as HTMLElement;
+ const regularOverlay=regularTitle.querySelector<HTMLElement>('.t3-note-inbox-row-actions')!;
+ const [settle]=Array.from(regularOverlay.querySelectorAll('button')) as HTMLButtonElement[];
+ const workingTitle=f.rows.get('Docs/Working.md').title as HTMLElement;
+ const workingOverlay=workingTitle.querySelector<HTMLElement>('.t3-note-inbox-row-actions')!;
+ const [disabledSettle]=Array.from(workingOverlay.querySelectorAll('button')) as HTMLButtonElement[];
+
+ const windowEvents:Array<{type:string;defaultPrevented:boolean}>=[];
+ for(const type of ['pointerdown','mousedown'])f.window.addEventListener(type,(event:Event)=>windowEvents.push({type,defaultPrevented:event.defaultPrevented}));
+
+ for(const target of [settle,regularOverlay,disabledSettle,workingOverlay]){
+  const pd=Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'mouse'});
+  const md=new f.window.Event('mousedown',{bubbles:true,cancelable:true});
+  target.dispatchEvent(pd);target.dispatchEvent(md);
+  assert.equal(md.defaultPrevented,true,'mousedown on overlay or button must call preventDefault to block drag and focus retention');
+ }
+ assert.deepEqual(windowEvents,[
+  {type:'pointerdown',defaultPrevented:false},{type:'mousedown',defaultPrevented:true},
+  {type:'pointerdown',defaultPrevented:false},{type:'mousedown',defaultPrevented:true},
+  {type:'pointerdown',defaultPrevented:false},{type:'mousedown',defaultPrevented:true},
+  {type:'pointerdown',defaultPrevented:false},{type:'mousedown',defaultPrevented:true},
+ ],'pointerdown and mousedown must bubble to window so open Obsidian menus close');
+
+ const titleAuxClicks:string[]=[];
+ regularTitle.addEventListener('auxclick',()=>titleAuxClicks.push('regular'));
+ workingTitle.addEventListener('auxclick',()=>titleAuxClicks.push('working'));
+ for(const target of [settle,regularOverlay,disabledSettle,workingOverlay]){
+  const aux=Object.assign(new f.window.Event('auxclick',{bubbles:true,cancelable:true}),{button:1});
+  target.dispatchEvent(aux);
+  assert.equal(aux.defaultPrevented,true,'auxclick must call preventDefault');
+ }
+ assert.deepEqual(titleAuxClicks,[],'auxclick on overlay or buttons must never reach .nav-file-title');
 });

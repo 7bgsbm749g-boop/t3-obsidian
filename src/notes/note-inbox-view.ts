@@ -99,15 +99,24 @@ export class NoteInboxView {
       if(existing){existing.el.remove();explorer.rowActions.delete(row);}
       for(const stale of Array.from(row.querySelectorAll('.t3-note-inbox-row-actions')))stale.remove();
       const el=row.ownerDocument.win.createDiv({cls:'t3-note-inbox-row-actions'});
-      const stop=(event:Event)=>{event.stopPropagation();if(event.type==='dragstart')event.preventDefault();};
-      for(const name of ['pointerdown','mousedown','click','dragstart'] as const)el.addEventListener(name,stop);
+      let pointerDown=false;
+      el.addEventListener('pointerdown',event=>{pointerDown=event.pointerType!=='touch';});
+      for(const name of ['pointercancel','pointerleave'] as const)el.addEventListener(name,()=>{pointerDown=false;});
+      el.addEventListener('mousedown',event=>{event.preventDefault();});
+      el.addEventListener('click',event=>{pointerDown=false;event.stopPropagation();});
+      for(const name of ['auxclick','dragstart'] as const)el.addEventListener(name,event=>{event.preventDefault();event.stopPropagation();});
       const entry:RowActions={el,path:note.path,mode,busy,note,buttons:[]};
       const addButton=(icon:string,label:string,disabled:boolean,action:(button:HTMLButtonElement)=>void)=>{
-        const button=el.createEl('button',{cls:'clickable-icon t3-note-inbox-row-action',attr:{type:'button','aria-label':label,title:label,draggable:'false'}});
+        const button=el.createEl('button',{cls:'clickable-icon t3-note-inbox-row-action',attr:{type:'button','aria-label':label,draggable:'false'}});
         button.disabled=disabled;
         setIcon(button,icon);
-        for(const name of ['pointerdown','mousedown','dragstart'] as const)button.addEventListener(name,stop);
-        button.addEventListener('click',event=>{event.stopPropagation();if(button.disabled)return;action(button);});
+        button.addEventListener('click',event=>{
+          const allowed=event.pointerType!=='touch'&&(!(event.detail>0)||pointerDown);
+          pointerDown=false;
+          event.stopPropagation();
+          if(!allowed||button.disabled)return;
+          action(button);
+        });
         entry.buttons.push(button);
       };
       if(mode==='active'){
