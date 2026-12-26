@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {parseHTML} from 'linkedom';
 import {installResponsePresentation} from '../src/responses/response-presentation';
 import {installToolGroupMounting,mountToolGroups,presentToolGroups,canonicalToolGroup} from '../src/responses/response-tool-presentation';
+import {renderResponseToolGroup,type ResponseTool,type ResponseToolGroup} from '../src/responses/response-tools';
 import {NativeResponseView} from '../src/responses/native-response-view';
+import {OBSERVED_ATTRIBUTES} from '../src/ui/dom-changes';
 import {heightFixture} from './fixtures/response-height';
 import {historyFixture} from './fixtures/stream-history';
 
@@ -16,7 +18,7 @@ function browserDetails(root:Document,details:HTMLDetailsElement){
     set(value:boolean){
       const next=Boolean(value),previous=details.hasAttribute('open');
       details.toggleAttribute('open',next);
-      if(next!==previous)queueMicrotask(()=>{details.dispatchEvent(new EventCtor('toggle',{bubbles:false}));});
+      if(next!==previous)queueMicrotask(()=>{details.dispatchEvent(new EventCtor('toggle',{bubbles:true}));});
     },
   });
 }
@@ -36,19 +38,27 @@ function installNativeFoldClicks(root:Document,deliver:(records:MutationRecord[]
 
 function flush(){return new Promise(resolve=>setTimeout(resolve,10));}
 
-function createHarness(html:string,resolve:(ref:string)=>string|undefined|Promise<string|undefined>,onFailure?:(error:unknown)=>void){
+function createHarness(
+  html:string,
+  resolve:(ref:string)=>string|undefined|Promise<string|undefined>,
+  onFailure?:(error:unknown)=>void,
+  renderHistory?:(body:string,target:HTMLElement,prepare:(scope:ParentNode)=>void)=>void,
+){
   const {document}=parseHTML(`<!doctype html><html><body><div class="workspace-leaf-content"><div class="cm-content">${html}</div></div></body></html>`);
   const root=document as unknown as Document;
   (root as unknown as {win:{createDiv:()=>HTMLElement}}).win={createDiv:()=>root.createElement('div')};
-  const savedObserver=globalThis.MutationObserver,savedElement=(globalThis as unknown as {Element?:unknown}).Element;
-  (globalThis as unknown as {Element:unknown}).Element=(root.defaultView as unknown as {Element:unknown}).Element;
+  const view=root.defaultView as unknown as {Element:unknown;MutationObserver?:unknown};
+  const savedObserver=globalThis.MutationObserver,savedViewObserver=view.MutationObserver,savedElement=(globalThis as unknown as {Element?:unknown}).Element;
+  (globalThis as unknown as {Element:unknown}).Element=view.Element;
   const observers:Array<{target:Node;options:MutationObserverInit;callback:(records:MutationRecord[])=>void;disconnected:boolean}>=[];
-  (globalThis as unknown as {MutationObserver:unknown}).MutationObserver=class {
+  class MockObserver {
     private entry:{target:Node;options:MutationObserverInit;callback:(records:MutationRecord[])=>void;disconnected:boolean};
     constructor(callback:(records:MutationRecord[])=>void){this.entry={target:root.body,options:{},callback,disconnected:false};observers.push(this.entry);}
     observe(target:Node,options:MutationObserverInit){this.entry.target=target;this.entry.options=options;}
     disconnect(){this.entry.disconnected=true;}
-  };
+  }
+  (globalThis as unknown as {MutationObserver:unknown}).MutationObserver=MockObserver;
+  view.MutationObserver=MockObserver;
   const deliver=(records:MutationRecord[])=>{
     for(const observer of [...observers]){
       if(observer.disconnected)continue;
@@ -71,7 +81,12 @@ function createHarness(html:string,resolve:(ref:string)=>string|undefined|Promis
     mount:details=>{
       mounts++;
       const dispose=mountToolGroups(details,resolve,(body,target)=>{
-        const p=root.createElement('p');p.className='rendered-history';p.textContent=body;target.append(p);
+        if(details.classList.contains('send-to-t3-response-history')){
+          if(renderHistory){renderHistory(body,target,prepare);return;}
+          const p=root.createElement('p');p.className='rendered-history';p.textContent=body;target.append(p);
+          return;
+        }
+        target.innerHTML=body;prepare(target);
       },onFailure);
       return ()=>{disposals++;dispose();};
     },
@@ -82,7 +97,7 @@ function createHarness(html:string,resolve:(ref:string)=>string|undefined|Promis
     deliver,
     prepare,
     counts:()=>({mounts,disposals}),
-    dispose:()=>{stopMounting();stopNativeFolds();stopPresentation();globalThis.MutationObserver=savedObserver;(globalThis as unknown as {Element?:unknown}).Element=savedElement;},
+    dispose:()=>{stopMounting();stopNativeFolds();stopPresentation();globalThis.MutationObserver=savedObserver;view.MutationObserver=savedViewObserver;(globalThis as unknown as {Element?:unknown}).Element=savedElement;},
   };
 }
 
@@ -163,8 +178,8 @@ test('already-open history details in an expanded callout still mounts and reloa
     h.deliver([{type:'attributes',target:details,attributeName:'data-t3-tool-ref',oldValue:firstRef} as unknown as MutationRecord]);
     await flush();
     assert.match(details.querySelector('.send-to-t3-tool-group-content')!.textContent!,/Updated history\./);
-    assert.equal(h.counts().disposals,2,'previous ref rendering is cleanly disposed before remounting');
-    assert.equal(h.counts().mounts,3);
+    assert.equal(h.counts().disposals,1,'in-place ref change reloads without tearing down the mounted renderer');
+    assert.equal(h.counts().mounts,2);
   }finally{h.dispose();}
 });
 
@@ -236,4 +251,176 @@ test('persisted imported stream blocks resolve their history ref in a fresh Nati
   openAndCheck();
   // Simulate unloading and reopening the note in a fresh view.
   openAndCheck();
+});
+
+const toolRow=(id:string,label:string,status:ResponseTool['status']='completed'):ResponseTool=>({
+  id,turnId:'turn',key:JSON.stringify(['turn',id]),status,label,activeLabel:label,icon:'terminal',action:'command',sequence:1,
+});
+const toolGroupHtml=(id:string,tools:ResponseTool[])=>renderResponseToolGroup({id,turnId:'turn',tools} as ResponseToolGroup);
+
+test('open live tool group stays populated across detached widget reconciliation, ref updates, and completion',async()=>{
+  const first=toolGroupHtml('live-group',[toolRow('1','Ran step one','inProgress')]);
+  const second=toolGroupHtml('live-group',[toolRow('1','Ran step one'),toolRow('2','Ran step two','inProgress')]);
+  const complete=toolGroupHtml('live-group',[toolRow('1','Ran step one'),toolRow('2','Ran step two'),toolRow('3','Ran step three')]);
+  const p1=presentToolGroups(first),p2=presentToolGroups(second),p3=presentToolGroups(complete);
+  const ref1=p1.groups[0].ref,ref2=p2.groups[0].ref,ref3=p3.groups[0].ref;
+  const byRef=new Map<string,string>([[ref1,first],[ref2,second],[ref3,complete]]);
+  const h=createHarness(`<div class="cm-embed-block" id="live-1">${p1.display}</div>`,ref=>byRef.get(ref));
+  try{
+    const block1=h.root.getElementById('live-1')!;
+    const details=block1.querySelector<HTMLDetailsElement>('details')!;
+    details.open=true;
+    await flush();
+    assert.match(details.querySelector('.send-to-t3-tool-group-content')!.textContent!,/Ran step one/);
+
+    const replaceWidget=async(oldBlock:Element,id:string,placeholder:string,expectedRef:string)=>{
+      oldBlock.remove();
+      h.deliver([{type:'childList',target:h.content,addedNodes:[],removedNodes:[oldBlock]} as unknown as MutationRecord]);
+      await flush();
+
+      const holder=h.root.createElement('div');
+      holder.innerHTML=`<div class="cm-embed-block" id="${id}">${placeholder}</div>`;
+      const nextBlock=holder.firstElementChild!;
+      const freshDetails=nextBlock.querySelector<HTMLDetailsElement>('details')!;
+      h.prepare(nextBlock);
+      h.content.append(nextBlock);
+      h.deliver([{type:'childList',target:h.content,addedNodes:[nextBlock],removedNodes:[]} as unknown as MutationRecord]);
+      await flush();
+
+      assert.ok(nextBlock.querySelector('details')===details,'presentation swaps retained open tool group into replacement widget');
+      assert.equal(details.open,true);
+      assert.equal(details.getAttribute('data-t3-tool-ref'),expectedRef);
+
+      h.deliver([{type:'childList',target:nextBlock,addedNodes:[details],removedNodes:[freshDetails]} as unknown as MutationRecord]);
+      await flush();
+      return nextBlock;
+    };
+
+    const block2=await replaceWidget(block1,'live-2',p2.display,ref2);
+    assert.match(details.querySelector('.send-to-t3-tool-group-content')!.textContent!,/Ran step one/);
+    assert.match(details.querySelector('.send-to-t3-tool-group-content')!.textContent!,/Ran step two/);
+
+    await replaceWidget(block2,'live-3',p3.display,ref3);
+    assert.match(details.querySelector('.send-to-t3-tool-group-content')!.textContent!,/Ran step three/);
+  }finally{h.dispose();}
+});
+
+test('collapsing an expanded history box while a nested tool group loads mounts and renders it on re-expand',async()=>{
+  const nestedCanonical=toolGroupHtml('nested-group',[toolRow('1','Nested step one'),toolRow('2','Nested step two')]);
+  const nestedPresented=presentToolGroups(nestedCanonical);
+  const nestedRef=nestedPresented.groups[0].ref;
+  const historyBody=historyFixture().body.replace('Checking.',nestedCanonical);
+  const historyPresented=presentToolGroups(historyBody);
+  const historyRef=historyPresented.groups[0].ref;
+  const historyCanonical=canonicalToolGroup(historyPresented,historyRef)!;
+  let nestedAttempts=0;
+  let releaseNested:((value:string|undefined)=>void)|undefined;
+  const h=createHarness(
+    blockMarkup('box-nested',historyRef),
+    ref=>{
+      if(ref===historyRef)return historyCanonical;
+      if(ref===nestedRef){
+        nestedAttempts++;
+        if(nestedAttempts===1)return new Promise<string|undefined>(resolve=>{releaseNested=resolve;});
+        return nestedCanonical;
+      }
+      return undefined;
+    },
+    undefined,
+    (body,target,prepare)=>{
+      target.innerHTML=presentToolGroups(body).display;
+      prepare(target);
+    },
+  );
+  try{
+    const block=h.root.getElementById('box-nested')!;
+    const title=block.querySelector<HTMLElement>('.callout-title')!;
+    const historyDetails=block.querySelector<HTMLDetailsElement>('details')!;
+    const historyContent=historyDetails.querySelector('.send-to-t3-tool-group-content')!;
+
+    title.click();
+    await flush();
+    const nestedDetails=historyContent.querySelector<HTMLDetailsElement>('details[data-t3-tool-group="nested-group"]')!;
+    assert.ok(nestedDetails);
+    h.deliver([{type:'childList',target:historyContent,addedNodes:Array.from(historyContent.children),removedNodes:[]} as unknown as MutationRecord]);
+    await flush();
+
+    // Open nested group so its load is in-flight, then collapse the outer history box.
+    nestedDetails.open=true;
+    await flush();
+    assert.equal(nestedAttempts,1);
+    assert.ok(releaseNested);
+
+    title.click();
+    await flush();
+    assert.equal(historyDetails.open,false);
+    releaseNested!(nestedCanonical);
+    await flush();
+    assert.equal(nestedDetails.open,true);
+    assert.equal(nestedDetails.querySelector('.send-to-t3-tool-group-content')!.textContent,'');
+
+    // Re-expand the outer history box; presentation swaps the retained open empty nested group back in.
+    title.click();
+    await flush();
+    const freshNested=historyContent.querySelector<HTMLDetailsElement>('details[data-t3-tool-group="nested-group"]')!;
+    assert.ok(freshNested&&freshNested!==nestedDetails);
+    const nestedParent=freshNested.parentElement!;
+    h.deliver([{type:'childList',target:historyContent,addedNodes:Array.from(historyContent.children),removedNodes:[nestedDetails]} as unknown as MutationRecord]);
+    await flush();
+
+    assert.ok(nestedParent.querySelector('details[data-t3-tool-group="nested-group"]')===nestedDetails,'presentation restores retained open nested group');
+    assert.equal(nestedDetails.open,true);
+    h.deliver([{type:'childList',target:nestedParent,addedNodes:[nestedDetails],removedNodes:[freshNested]} as unknown as MutationRecord]);
+    await flush();
+
+    assert.equal(nestedAttempts,2);
+    assert.match(nestedDetails.querySelector('.send-to-t3-tool-group-content')!.textContent!,/Nested step one/);
+    assert.match(nestedDetails.querySelector('.send-to-t3-tool-group-content')!.textContent!,/Nested step two/);
+  }finally{h.dispose();}
+});
+
+test('reattaching the same open history element remounts cleanly after scroll away and back',async()=>{
+  const body=historyFixture().body.replace('Checking.','Scrolled history.');
+  const presented=presentToolGroups(body),ref=presented.groups[0].ref,canonical=canonicalToolGroup(presented,ref)!;
+  const h=createHarness(blockMarkup('box-scroll',ref),key=>key===ref?canonical:undefined);
+  try{
+    const block=h.root.getElementById('box-scroll')!;
+    const title=block.querySelector<HTMLElement>('.callout-title')!;
+    const details=block.querySelector<HTMLDetailsElement>('details')!;
+
+    title.click();
+    await flush();
+    assert.equal(details.open,true);
+    assert.equal(h.counts().mounts,1);
+    assert.match(details.querySelector('.send-to-t3-tool-group-content')!.textContent!,/Scrolled history\./);
+
+    // Scroll away: detach the expanded block while keeping the same open details element.
+    block.remove();
+    h.deliver([{type:'childList',target:h.content,addedNodes:[],removedNodes:[block]} as unknown as MutationRecord]);
+    await flush();
+    assert.equal(h.counts().disposals,1);
+    assert.equal(details.open,true);
+
+    // Reset placeholder text before reattaching to confirm remount renders fresh content.
+    details.querySelector('.send-to-t3-tool-group-content')!.innerHTML='<p>Loading history…</p>';
+
+    // Scroll back: reattach the same block with the same already-open history element.
+    h.content.append(block);
+    h.deliver([{type:'childList',target:h.content,addedNodes:[block],removedNodes:[]} as unknown as MutationRecord]);
+    await flush();
+    assert.ok(block.querySelector('details')===details,'same open history element is reattached');
+    assert.equal(details.open,true);
+    assert.equal(h.counts().mounts,2);
+    assert.match(details.querySelector('.send-to-t3-tool-group-content')!.textContent!,/Scrolled history\./);
+
+    // Collapsing after reattach disposes cleanly.
+    title.click();
+    await flush();
+    assert.equal(details.open,false);
+    assert.equal(h.counts().disposals,2);
+  }finally{h.dispose();}
+});
+
+test('document observer does not watch data-t3-tool-ref globally',()=>{
+  assert.equal((OBSERVED_ATTRIBUTES as readonly string[]).includes('data-t3-tool-ref'),false);
 });

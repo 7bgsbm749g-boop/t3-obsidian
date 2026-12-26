@@ -212,7 +212,7 @@ export function recoverToolGroups(display:string,presentation:ToolPresentation){
 
 const HISTORY_DETAILS='details.send-to-t3-response-history[data-t3-tool-ref]';
 const isHistoryElement=(element:Element)=>element.classList?element.classList.contains('send-to-t3-response-history'):(element.getAttribute('class')?.split(/\s+/).includes('send-to-t3-response-history')??false);
-const isHistoryDetails=(element:Element)=>element.tagName==='DETAILS'&&isHistoryElement(element)&&element.hasAttribute('data-t3-tool-ref');
+const isToolDetails=(element:Element)=>element.tagName==='DETAILS'&&element.hasAttribute('data-t3-tool-ref');
 
 /** Inject the existing sanitized Markdown renderer. Details are fetched and
  * rendered only when a group is expanded; cancelled/detached views stay inert. */
@@ -273,23 +273,20 @@ export function installToolGroupMounting(root:Document,host:{mount:(details:HTML
  const toggle=(event:Event)=>{
   const details=event.target as HTMLDetailsElement;
   if(!details?.matches?.('details[data-t3-tool-ref]')||!details.open)return;
-  if(isHistoryDetails(details)){syncHistory(details);return;}
+  if(isHistoryElement(details)){syncHistory(details);return;}
   mountDetails(details);
  };
  root.addEventListener('toggle',toggle,true);
  const stopChanges=observeDocumentChanges(root,batch=>{
   if(batch.removed)for(const details of [...renderings.keys()])if(!details.isConnected)disposeDetails(details);
-  const candidates=new Set<HTMLDetailsElement>(batch.within(isHistoryDetails) as HTMLDetailsElement[]);
+  const candidates=new Set<HTMLDetailsElement>();
+  for(const details of batch.within(isToolDetails) as HTMLDetailsElement[]){
+   if(isHistoryElement(details))candidates.add(details);
+   else if(details.open)mountDetails(details);
+  }
   for(const {target,attributeName} of batch.attributes()){
    const element=target as Element;
-   if(attributeName==='class'&&isProgressFold(element)){
-    for(const details of Array.from(element.querySelectorAll<HTMLDetailsElement>(HISTORY_DETAILS)))candidates.add(details);
-   }else if(attributeName==='data-t3-tool-ref'&&element.tagName==='DETAILS'){
-    const details=element as HTMLDetailsElement;
-    if(!details.getAttribute('data-t3-tool-ref'))disposeDetails(details);
-    else if(isHistoryDetails(details))candidates.add(details);
-    else if(details.open)mountDetails(details);
-   }
+   if(attributeName==='class'&&isProgressFold(element))for(const details of Array.from(element.querySelectorAll<HTMLDetailsElement>(HISTORY_DETAILS)))candidates.add(details);
   }
   for(const details of candidates)syncHistory(details);
  });
