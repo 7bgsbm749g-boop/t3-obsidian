@@ -127,7 +127,7 @@ import {assertThreadNoteMode,oneToOneNoteThreads,threadNoteMode,type ThreadNoteM
 import {lastUsedNoteThread,loadNoteThreads,mergeNoteThreads,mutateNoteThreads,previousNoteThreads,bindNoteThreadIds,resolveNoteThreadPaths,type NoteThread} from '../notes/note-threads';
 import {noteIndicators,type NoteIndicator} from '../responses/explorer-responses';
 import {changeNoteInbox,inboxNotes,mergeNoteInbox,type NoteInboxData,type InboxAction,type InboxNote} from '../notes/note-inbox';
-import {NOTE_INBOX_VIEW,NoteInboxController,loadInboxViewState,type InboxViewState} from '../notes/note-inbox-view';
+import {NoteInboxController,loadInboxViewState,type InboxViewState} from '../notes/note-inbox-view';
 import {changeInboxThreads,inboxThreadTargets} from '../notes/note-inbox-threads';
 import {CompletionGlow} from '../responses/completion-glow';
 import {folderNotePath,type FolderNotesSettings} from '../projects/folder-note-adapter';
@@ -866,7 +866,7 @@ export default class SendToT3 extends Plugin {
         });
         return;
       }
-      if (!(file instanceof TFile) || file.extension.toLowerCase() !== 'md' || (!Platform.isMobile && source !== 'file-explorer-context-menu' && source !== NOTE_INBOX_VIEW)) return;
+      if (!(file instanceof TFile) || file.extension.toLowerCase() !== 'md' || (!Platform.isMobile && source !== 'file-explorer-context-menu')) return;
       menu.addItem(item => {
         item.setTitle('Send to agent').setIcon('send');
         item.setDisabled(this.busy||this.defaultSending).onClick(event=>this.openNoteSend(file,Boolean(event?.ctrlKey)));

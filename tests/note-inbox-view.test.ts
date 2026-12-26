@@ -25,9 +25,9 @@ test('registers t3-note-inbox as an independent ItemView with custom icon and ze
   // Reordering sidebar tabs is never overridden on refresh (no placeButton glue to t3-codebase).
   const inboxTab=f.leaf().tabHeaderEl;
   f.tabs.insertBefore(inboxTab,f.fileTab);
-  assert.equal(f.tabs.firstElementChild,inboxTab);
+  assert.ok(f.tabs.firstElementChild===inboxTab);
   f.controller.refresh();
-  assert.equal(f.tabs.firstElementChild,inboxTab,'reordered inbox tab stays where the user moved it');
+  assert.ok(f.tabs.firstElementChild===inboxTab,'reordered inbox tab stays where the user moved it');
 });
 
 test('layout-ready preserves an existing restored inbox leaf and Open T3 inbox reveals it',async(t)=>{
@@ -36,6 +36,21 @@ test('layout-ready preserves an existing restored inbox leaf and Open T3 inbox r
   assert.equal(f.app.workspace.getLeavesOfType('t3-note-inbox').length,1);
   await f.controller.show(true);
   assert.equal(f.revealed(),1);
+});
+
+test('reloading plugin while layoutReady is true restores existing placeholder leaf without creating a duplicate',async(t)=>{
+  const f=await fixture();t.after(()=>f.controller.dispose());
+  assert.equal(f.leftLeafCreates(),1);
+  assert.equal(f.app.workspace.getLeavesOfType('t3-note-inbox').length,1);
+  const originalLeaf=f.leaf();
+
+  // Simulates disablePlugin -> enablePlugin while workspace.layoutReady === true.
+  await f.reloadPlugin();
+
+  assert.equal(f.leftLeafCreates(),1,'plugin reload must not create a second inbox leaf');
+  assert.equal(f.app.workspace.getLeavesOfType('t3-note-inbox').length,1);
+  assert.ok(f.leaf()===originalLeaf,'reloaded view must reuse the restored placeholder leaf');
+  assert.deepEqual(f.visiblePaths(),['Docs/Pinned.md','Docs/Regular.md']);
 });
 
 test('renders sections in order with collapsible shelves and persists shelf state',async(t)=>{
@@ -112,10 +127,11 @@ test('clicking, mod-clicking, middle-clicking, and keyboard open notes and track
   assert.deepEqual(f.opened[3],{path:'Docs/Regular.md',mode:false});
 });
 
-test('context menu provides inbox actions, triggers file-menu, and respects busy state',async(t)=>{
+test('context menu provides native file actions, inbox actions, file-explorer-context-menu source, and respects busy state',async(t)=>{
   const f=await fixture();t.after(()=>f.controller.dispose());
+  const sources:string[]=[];
   f.app.workspace.on('file-menu',(menu:any,_file:any,source:string)=>{
-    assert.equal(source,'t3-note-inbox');
+    sources.push(source);
     menu.addItem((item:any)=>item.setTitle('Native action').setIcon('file'));
   });
   for(const header of Array.from(f.view().contentEl.querySelectorAll<HTMLButtonElement>('.t3-note-inbox-heading')))header.click();
@@ -127,9 +143,10 @@ test('context menu provides inbox actions, triggers file-menu, and respects busy
     return f.menus.at(-1)!;
   };
 
-  // Regular note: Open actions + Pin + Settle + 3 Snooze + file-menu extension.
+  // Regular note: Open actions + Inbox actions + Rename/Make a copy/Delete + file-explorer-context-menu source.
   const regularMenu=openMenu('Docs/Regular.md');
   assert.ok(regularMenu.shownAt);
+  assert.deepEqual(sources,['file-explorer-context-menu']);
   const titles=regularMenu.items.filter(item=>!item.separator).map(item=>item.title);
   assert.ok(titles.includes('Open in new tab'));
   assert.ok(titles.includes('Pin note'));
@@ -137,8 +154,26 @@ test('context menu provides inbox actions, triggers file-menu, and respects busy
   assert.ok(titles.includes('Snooze for 1 hour'));
   assert.ok(titles.includes('Snooze until tomorrow'));
   assert.ok(titles.includes('Snooze for 1 week'));
+  assert.ok(titles.includes('Rename'));
+  assert.ok(titles.includes('Make a copy'));
+  assert.ok(titles.includes('Delete'));
   assert.ok(titles.includes('Native action'));
   assert.equal(regularMenu.items.find(item=>item.title==='Settle note').disabled,false);
+  assert.equal(regularMenu.items.find(item=>item.title==='Delete').warning,true);
+
+  regularMenu.items.find(item=>item.title==='Rename').click();
+  assert.equal(f.renamed.length,1);
+  assert.equal(f.renamed[0].path,'Docs/Regular.md');
+
+  regularMenu.items.find(item=>item.title==='Make a copy').click();
+  await Promise.resolve();
+  assert.deepEqual(f.copied,[{from:'Docs/Regular.md',to:'Docs/Regular 1.md'}]);
+
+  regularMenu.items.find(item=>item.title==='Delete').click();
+  await Promise.resolve();
+  assert.equal(f.deleted.length,1);
+  assert.equal(f.deleted[0].path,'Docs/Regular.md');
+
   regularMenu.items.find(item=>item.title==='Settle note').click();
   await Promise.resolve();
   assert.equal(f.changes[0].note.path,'Docs/Regular.md');
@@ -182,7 +217,7 @@ test('drag-and-drop pins, settles, reopens, blocks busy settles, and cleans up t
 
   // Drag regular to Pinned drop target.
   const started=fire('dragstart',row('Docs/Regular.md'));
-  assert.equal(started.transferred['text/plain'],'Docs/Regular.md');
+  assert.equal(started.transferred['text/plain'],'obsidian://open?file=Docs%2FRegular.md');
   assert.equal(f.view().contentEl.querySelectorAll('[data-t3-inbox-drop]').length,2);
   const pinZone=f.view().contentEl.querySelector<HTMLElement>('[data-t3-inbox-drop="pinned"]')!;
   assert.equal(fire('dragover',pinZone).event.defaultPrevented,true);
@@ -222,6 +257,110 @@ test('drag-and-drop pins, settles, reopens, blocks busy settles, and cleans up t
   assert.equal(f.view().contentEl.querySelector('[data-t3-inbox-drop]'),null);
 });
 
+test('wires Obsidian dragManager without hardcoding draggable or overwriting dataTransfer',async(t)=>{
+  const f=await fixture();t.after(()=>f.controller.dispose());
+  const regular=f.view().contentEl.querySelector<HTMLElement>('.nav-file-title[data-path="Docs/Regular.md"]')!;
+  assert.equal(regular.getAttribute('draggable'),null,'rows must not hardcode raw draggable="true"');
+  assert.ok(f.dragRegistrations.some(entry=>entry.el===regular),'row must be registered via app.dragManager.handleDrag');
+
+  // Verify NoteInboxDrag.start does not overwrite existing dataTransfer payload or effectAllowed,
+  // and that dragManager.dragFile receives the live TFile looked up by path.
+  const event=new f.window.Event('dragstart',{bubbles:true,cancelable:true});
+  const setDataCalls:Array<[string,string]>=[];
+  const dt={dropEffect:'none',effectAllowed:'copyMove',setData:(k:string,v:string)=>{setDataCalls.push([k,v]);}};
+  Object.defineProperty(event,'dataTransfer',{value:dt});
+  regular.dispatchEvent(event);
+
+  assert.equal(dt.effectAllowed,'copyMove','NoteInboxDrag must not overwrite dataTransfer.effectAllowed');
+  assert.deepEqual(setDataCalls,[['text/plain','obsidian://open?file=Docs%2FRegular.md']],'only dragManager.dragFile should populate dataTransfer');
+  assert.equal(f.draggedFiles.length,1);
+  assert.ok(f.draggedFiles[0].file===f.filesByPath.get('Docs/Regular.md'));
+  assert.equal(f.onDragCalls.length,1);
+
+  // Clean fallback when app.dragManager is unavailable.
+  const noDrag=await fixture(undefined,{dragManager:false});t.after(()=>noDrag.controller.dispose());
+  const fallbackRow=noDrag.view().contentEl.querySelector<HTMLElement>('.nav-file-title[data-path="Docs/Regular.md"]')!;
+  assert.equal(fallbackRow.getAttribute('draggable'),null);
+  const fallbackEvent=new noDrag.window.Event('dragstart',{bubbles:true,cancelable:true});
+  const fallbackCalls:Array<[string,string]>=[];
+  const fallbackDt={dropEffect:'none',effectAllowed:'uninitialized',setData:(k:string,v:string)=>{fallbackCalls.push([k,v]);}};
+  Object.defineProperty(fallbackEvent,'dataTransfer',{value:fallbackDt});
+  fallbackRow.dispatchEvent(fallbackEvent);
+  assert.equal(fallbackDt.effectAllowed,'uninitialized');
+  assert.deepEqual(fallbackCalls,[]);
+});
+
+test('supports Alt-click toggle, Shift-click visible range excluding collapsed shelves, and multi-select drag',async(t)=>{
+  const f=await fixture();t.after(()=>f.controller.dispose());
+  // Expand Settled only so Working and Snoozed remain collapsed between Regular and Settled.
+  f.view().contentEl.querySelector<HTMLButtonElement>('[data-t3-inbox-shelf="settled"]')!.click();
+  assert.deepEqual(f.visiblePaths(),['Docs/Pinned.md','Docs/Regular.md','Docs/Settled.md']);
+
+  const row=(path:string)=>f.view().contentEl.querySelector<HTMLElement>(`.nav-file-title[data-path="${path}"]`)!;
+  const click=(path:string,mods:Record<string,boolean>={})=>{
+    const event=Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),mods);
+    row(path).dispatchEvent(event);
+  };
+  const fireDrag=(type:string,target:HTMLElement)=>{
+    const event=new f.window.Event(type,{bubbles:true,cancelable:true});
+    Object.defineProperty(event,'dataTransfer',{value:{dropEffect:'none',effectAllowed:'none',setData:()=>{}}});
+    target.dispatchEvent(event);
+  };
+
+  // Alt-click toggles selection without opening notes.
+  click('Docs/Regular.md',{altKey:true});
+  click('Docs/Pinned.md',{altKey:true});
+  await Promise.resolve();
+  assert.equal(f.opened.length,0,'Alt-click must not open notes');
+  assert.equal(row('Docs/Regular.md').classList.contains('is-selected'),true);
+  assert.equal(row('Docs/Pinned.md').classList.contains('is-selected'),true);
+
+  click('Docs/Regular.md',{altKey:true});
+  assert.equal(row('Docs/Regular.md').classList.contains('is-selected'),false);
+  assert.equal(row('Docs/Pinned.md').classList.contains('is-selected'),true);
+
+  // Plain click clears multi-selection, sets anchor, and opens the note.
+  click('Docs/Pinned.md');
+  await Promise.resolve();
+  assert.equal(f.opened.length,1);
+  assert.equal(f.opened[0].path,'Docs/Pinned.md');
+  assert.equal(row('Docs/Pinned.md').classList.contains('is-selected'),false);
+
+  // Shift-click selects the visible rendered range (excluding collapsed Working/Snoozed shelves) without opening.
+  click('Docs/Settled.md',{shiftKey:true});
+  await Promise.resolve();
+  assert.equal(f.opened.length,1,'Shift-click must not open notes');
+  assert.equal(row('Docs/Pinned.md').classList.contains('is-selected'),true);
+  assert.equal(row('Docs/Regular.md').classList.contains('is-selected'),true);
+  assert.equal(row('Docs/Settled.md').classList.contains('is-selected'),true);
+
+  // Dragging any selected row moves all selected notes (and not collapsed notes) to Settled.
+  fireDrag('dragstart',row('Docs/Regular.md'));
+  fireDrag('drop',f.view().contentEl.querySelector<HTMLElement>('[data-t3-inbox-drop="settled"]')!);
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(
+    f.changes.map(entry=>({path:entry.note.path,kind:entry.action.kind})),
+    [
+      {path:'Docs/Pinned.md',kind:'settled'},
+      {path:'Docs/Regular.md',kind:'settled'},
+      {path:'Docs/Settled.md',kind:'settled'},
+    ],
+  );
+
+  // Collapsing Settled prunes Settled from selectedPaths; dragging Pinned pins only remaining selected notes.
+  f.view().contentEl.querySelector<HTMLButtonElement>('[data-t3-inbox-shelf="settled"]')!.click();
+  fireDrag('dragstart',row('Docs/Pinned.md'));
+  fireDrag('drop',f.view().contentEl.querySelector<HTMLElement>('[data-t3-inbox-drop="pinned"]')!);
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(
+    f.changes.slice(3).map(entry=>({path:entry.note.path,action:{...entry.action}})),
+    [
+      {path:'Docs/Pinned.md',action:{kind:'pin',value:true}},
+      {path:'Docs/Regular.md',action:{kind:'pin',value:true}},
+    ],
+  );
+});
+
 test('folder indicators decorate inbox rows and converge without infinite refresh loops',async(t)=>{
   const f=await fixture();t.after(()=>f.controller.dispose());
   f.view().contentEl.querySelector<HTMLButtonElement>('[data-t3-inbox-shelf="working"]')!.click();
@@ -247,7 +386,7 @@ test('folder indicators decorate inbox rows and converge without infinite refres
   assert.equal(regularRow.getAttribute('data-t3-completion-glow'),'note');
   // Unchanged refresh preserves DOM node identity and indicator decorations.
   f.controller.refresh();
-  assert.equal(f.view().contentEl.querySelector('.nav-file-title[data-path="Docs/Working.md"]'),workingRow);
+  assert.ok(f.view().contentEl.querySelector('.nav-file-title[data-path="Docs/Working.md"]')===workingRow);
   assert.equal(regularRow.getAttribute('data-t3-completion-glow'),'note');
 
   // Closing the view detaches cleanly.

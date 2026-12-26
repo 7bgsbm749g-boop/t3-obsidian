@@ -1,4 +1,4 @@
-import {ItemView,Keymap,Menu,Notice,TFile,addIcon,setIcon,type App,type PaneType,type Plugin,type UserEvent,type WorkspaceLeaf} from 'obsidian';
+import {ItemView,Keymap,Menu,Notice,TFile,addIcon,setIcon,type App,type FileManager,type PaneType,type Plugin,type UserEvent,type WorkspaceLeaf} from 'obsidian';
 import {NoteInboxDrag} from './note-inbox-drag';
 import {errorText} from '../shared/values';
 import {INBOX_SECTIONS,type InboxAction,type InboxNote,type InboxSection} from './note-inbox';
@@ -25,11 +25,19 @@ export interface InboxHost {
   attached?():void;
 }
 interface Row {path:string;note:InboxNote;node:HTMLElement;title:HTMLElement;content:HTMLElement}
+type ObsidianDragManager={
+  handleDrag?:(el:HTMLElement,fn:(event:DragEvent)=>unknown)=>void;
+  dragFile?:(event:DragEvent,file:TFile)=>unknown;
+  dragFiles?:(event:DragEvent,files:TFile[])=>unknown;
+  onDrag?:(event:DragEvent,draggable:unknown)=>void;
+};
 
 /** Native Obsidian sidebar view for T3 inbox notes and collapsible shelves. */
 export class NoteInboxView extends ItemView {
   private rows=new Map<string,Row>();
   private headers=new Map<Shelf,HTMLButtonElement>();
+  private selectedPaths=new Set<string>();
+  private anchorPath?:string;
   private list?:HTMLElement;
   private spacer?:HTMLElement;
   private empty?:HTMLElement;
@@ -54,6 +62,8 @@ export class NoteInboxView extends ItemView {
     this.drag=undefined;
     this.rows.clear();
     this.headers.clear();
+    this.selectedPaths.clear();
+    this.anchorPath=undefined;
     this.list=undefined;
     this.spacer=undefined;
     this.empty=undefined;
@@ -72,7 +82,7 @@ export class NoteInboxView extends ItemView {
     this.drag=new NoteInboxDrag(this.containerEl,this.contentEl,{
       enabled:()=>!this.closed,
       notes:()=>this.owner.host.notes(),
-      selected:path=>[path],
+      selected:path=>this.selectedPathsFor(path),
       change:async(note,action)=>{await this.owner.host.change(note,action);this.owner.refresh();},
       error:error=>this.owner.report(error),
     });
@@ -91,6 +101,77 @@ export class NoteInboxView extends ItemView {
     try{await this.app.workspace.getLeaf(mode).openFile(file);}
     catch(error){this.owner.report(error);}
   }
+  private selectedPathsFor(path:string){
+    return this.selectedPaths.has(path)?[...this.selectedPaths]:[path];
+  }
+  private syncSelection(){
+    for(const [path,row] of this.rows){
+      const selected=this.selectedPaths.has(path);
+      if(row.title.classList.contains('is-selected')!==selected)row.title.classList.toggle('is-selected',selected);
+    }
+  }
+  private visibleRowPaths(){
+    return this.visibleRowTitles().map(el=>el.getAttribute('data-path')).filter((path):path is string=>!!path);
+  }
+  private onRowClick(event:MouseEvent,row:Row){
+    const path=row.path;
+    if(!event.ctrlKey&&!event.metaKey){
+      if(event.altKey){
+        event.preventDefault();
+        if(this.selectedPaths.has(path))this.selectedPaths.delete(path);
+        else this.selectedPaths.add(path);
+        this.anchorPath=path;
+        this.syncSelection();
+        return;
+      }
+      if(event.shiftKey){
+        event.preventDefault();
+        const visible=this.visibleRowPaths();
+        const to=visible.indexOf(path);
+        if(to<0)return;
+        const from=this.anchorPath?visible.indexOf(this.anchorPath):-1;
+        this.selectedPaths.clear();
+        if(from<0){
+          this.anchorPath=path;
+          this.selectedPaths.add(path);
+        }else{
+          const [start,end]=from<=to?[from,to]:[to,from];
+          for(let i=start;i<=end;i++)this.selectedPaths.add(visible[i]);
+        }
+        this.syncSelection();
+        return;
+      }
+    }
+    if(this.selectedPaths.size){
+      this.selectedPaths.clear();
+      this.syncSelection();
+    }
+    this.anchorPath=path;
+    void this.openFile(path,event);
+  }
+  private copyPath(file:TFile){
+    const slash=file.path.lastIndexOf('/'),dir=slash>0?`${file.path.slice(0,slash)}/`:'',ext=file.extension?`.${file.extension}`:'';
+    let index=1,target=`${dir}${file.basename} ${index}${ext}`;
+    while(this.app.vault.getAbstractFileByPath(target)){index++;target=`${dir}${file.basename} ${index}${ext}`;}
+    return target;
+  }
+  private async copyFile(file:TFile){
+    try{await this.app.vault.copy(file,this.copyPath(file));}
+    catch(error){this.owner.report(error);}
+  }
+  private wireDrag(title:HTMLElement,row:Row){
+    const dragManager=(this.app as App&{dragManager?:ObsidianDragManager}).dragManager;
+    if(!dragManager?.handleDrag||!dragManager.dragFile)return;
+    dragManager.handleDrag(title,event=>{
+      const paths=this.selectedPathsFor(row.path);
+      if(paths.length>1&&dragManager.dragFiles){
+        const files=paths.map(path=>this.app.vault.getAbstractFileByPath(path)).filter((item):item is TFile=>item instanceof TFile);
+        if(files.length>1)return dragManager.dragFiles(event,files);
+      }
+      const file=this.app.vault.getAbstractFileByPath(row.path);
+      return file instanceof TFile?dragManager.dragFile!(event,file):null;
+    });
+  }
   private openMenu(note:InboxNote,event:MouseEvent){
     const file=this.app.vault.getAbstractFileByPath(note.path);
     if(!(file instanceof TFile))return;
@@ -98,7 +179,12 @@ export class NoteInboxView extends ItemView {
     menu.addItem(item=>item.setTitle('Open in new tab').setIcon('file-plus').onClick(()=>{void this.openFile(note.path,'tab');}));
     menu.addItem(item=>item.setTitle('Open to the right').setIcon('separator-vertical').onClick(()=>{void this.openFile(note.path,'split');}));
     this.owner.addMenuItems(menu,note);
-    this.app.workspace.trigger('file-menu',menu,file,NOTE_INBOX_VIEW,this.leaf);
+    menu.addSeparator();
+    const fileManager=this.app.fileManager as (FileManager&{promptForFileRename?:(file:TFile)=>void})|undefined;
+    if(fileManager?.promptForFileRename)menu.addItem(item=>item.setTitle('Rename').setIcon('pencil').onClick(()=>{fileManager.promptForFileRename!(file);}));
+    menu.addItem(item=>item.setTitle('Make a copy').setIcon('copy').onClick(()=>{void this.copyFile(file);}));
+    if(fileManager?.promptForDeletion)menu.addItem(item=>item.setTitle('Delete').setIcon('trash-2').setWarning(true).onClick(()=>{void fileManager.promptForDeletion(file).catch(error=>this.owner.report(error));}));
+    this.app.workspace.trigger('file-menu',menu,file,'file-explorer-context-menu',this.leaf);
     menu.showAtMouseEvent(event);
   }
   private visibleRowTitles(){
@@ -163,11 +249,12 @@ export class NoteInboxView extends ItemView {
             let row=this.rows.get(note.path);
             if(!row){
               const node=this.list!.createDiv({cls:'nav-file tree-item'});
-              const title=node.createDiv({cls:'nav-file-title tree-item-self is-clickable',attr:{'data-path':note.path,draggable:'true',role:'treeitem',tabindex:'-1',title:note.path}});
+              const title=node.createDiv({cls:'nav-file-title tree-item-self is-clickable',attr:{'data-path':note.path,role:'treeitem',tabindex:'-1',title:note.path}});
               const content=title.createDiv({cls:'nav-file-title-content tree-item-inner'});
               row={path:note.path,note,node,title,content};
               this.rows.set(note.path,row);
-              title.addEventListener('click',event=>{void this.openFile(row!.path,event);});
+              this.wireDrag(title,row);
+              title.addEventListener('click',event=>this.onRowClick(event,row!));
               title.addEventListener('auxclick',event=>{if(event.button===1){event.preventDefault();void this.openFile(row!.path,event);}});
               title.addEventListener('contextmenu',event=>{event.preventDefault();this.openMenu(row!.note,event);});
               title.addEventListener('keydown',event=>this.onRowKeydown(event,row!));
@@ -177,12 +264,16 @@ export class NoteInboxView extends ItemView {
             if(row.content.textContent!==label)row.content.setText(label);
             const active=note.path===activePath;
             if(row.title.classList.contains('is-active')!==active)row.title.classList.toggle('is-active',active);
+            const selected=this.selectedPaths.has(note.path);
+            if(row.title.classList.contains('is-selected')!==selected)row.title.classList.toggle('is-selected',selected);
             desired.push(row.node);
           }
         }
       }
     }
     for(const [path,row] of this.rows)if(!seenPaths.has(path)){row.node.remove();this.rows.delete(path);}
+    for(const path of [...this.selectedPaths])if(!seenPaths.has(path))this.selectedPaths.delete(path);
+    if(this.anchorPath&&!seenPaths.has(this.anchorPath))this.anchorPath=undefined;
     for(const [shelf,header] of this.headers)if(!seenShelves.has(shelf)){header.remove();this.headers.delete(shelf);}
     if(this.spacer&&!desired.includes(this.spacer))this.spacer.remove();
     let previous:HTMLElement|undefined;
@@ -205,17 +296,30 @@ export class NoteInboxController {
   private stopped=false;
   private wake?:number;
   constructor(readonly app:App,private plugin:Plugin,readonly host:InboxHost){}
+  private findInboxLeaf(){
+    const existing=this.app.workspace.getLeavesOfType(NOTE_INBOX_VIEW)[0];
+    if(existing)return existing;
+    let found:WorkspaceLeaf|undefined;
+    this.app.workspace.iterateAllLeaves?.(leaf=>{
+      if(found)return;
+      const type=leaf.getViewState?.().type;
+      const viewType=(leaf.view as {getViewType?:()=>string}|undefined)?.getViewType?.();
+      if(type===NOTE_INBOX_VIEW||viewType===NOTE_INBOX_VIEW)found=leaf;
+    });
+    return found;
+  }
   install(){
     if(typeof addIcon==='function')addIcon(NOTE_INBOX_ICON,T3_ICON_SVG);
+    const restoreExisting=!!this.app.workspace.layoutReady&&!!this.findInboxLeaf();
     this.plugin.registerView(NOTE_INBOX_VIEW,leaf=>new NoteInboxView(leaf,this));
     this.plugin.addCommand({id:'note-inbox-view',name:'Open T3 inbox',callback:()=>void this.show()});
     this.plugin.registerEvent(this.app.workspace.on('file-open',()=>this.refresh()));
     this.plugin.registerEvent(this.app.workspace.on('active-leaf-change',()=>this.refresh()));
-    this.app.workspace.onLayoutReady(()=>void this.show(false));
+    if(!restoreExisting)this.app.workspace.onLayoutReady(()=>void this.show(false));
   }
   async show(active=true){
     if(this.stopped)return;
-    let leaf:WorkspaceLeaf|undefined=this.app.workspace.getLeavesOfType(NOTE_INBOX_VIEW)[0];
+    let leaf=this.findInboxLeaf();
     if(!leaf){
       leaf=this.app.workspace.getLeftLeaf?.(false)??undefined;
       if(!leaf)return;

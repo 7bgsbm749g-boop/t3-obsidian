@@ -5,7 +5,7 @@ import {installElementHelpers} from './dom-factories';
 
 const compiled=build({entryPoints:['src/notes/note-inbox-view.ts','src/projects/folder-indicator.ts'],bundle:true,platform:'browser',format:'cjs',outdir:'fixture',write:false});
 
-export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:boolean}){
+export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:boolean;dragManager?:boolean}){
   const {document,window}=parseHTML('<html><body><div class="workspace-tab-header-container"><div class="workspace-tab-header is-active" data-type="file-explorer"></div><div class="workspace-tab-header" data-type="t3-codebase"></div></div><div data-type="file-explorer" class="workspace-leaf-content"><div class="nav-header"><div class="nav-buttons-container"><button>Native button</button></div></div><div class="nav-files-container"><div class="nav-folder mod-root"><div class="nav-file"><div class="nav-file-title" data-path="Docs/Unbound.md"><div class="nav-file-title-content">Unbound</div></div></div></div></div></div></body></html>');
   installElementHelpers(window);
   class TFile {
@@ -37,6 +37,12 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
   const menus:Array<{items:any[];shownAt:any}>=[];
   const changes:any[]=[];
   const notices:string[]=[];
+  const renamed:TFile[]=[];
+  const deleted:TFile[]=[];
+  const copied:Array<{from:string;to:string}>=[];
+  const dragRegistrations:Array<{el:HTMLElement;fn:(event:any)=>unknown}>=[];
+  const draggedFiles:Array<{path:string;file:TFile}>=[];
+  const onDragCalls:Array<{draggable:unknown}>=[];
   const workspaceEvents=new Map<string,Set<Function>>();
   let layoutReadyCallbacks:Array<()=>void>=[];
   let activeFile:TFile|null=null;
@@ -47,10 +53,11 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
     shownAt:any=null;
     addSeparator(){this.items.push({separator:true});return this;}
     addItem(fn:(item:any)=>void){
-      const item:any={disabled:false};
+      const item:any={disabled:false,warning:false};
       item.setTitle=(title:string)=>{item.title=title;return item;};
       item.setIcon=(icon:string)=>{item.icon=icon;return item;};
       item.setDisabled=(disabled:boolean)=>{item.disabled=disabled;return item;};
+      item.setWarning=(warning:boolean)=>{item.warning=warning;return item;};
       item.onClick=(fn:Function)=>{item.click=fn;return item;};
       fn(item);
       this.items.push(item);
@@ -70,9 +77,12 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
     filesByPath.set(file.path,file);
   }
 
+  const fileExplorerLeaf={view:{containerEl:fileExplorerRoot,getViewType:()=>'file-explorer'},tabHeaderEl:fileTab,getViewState:()=>({type:'file-explorer'})};
+  const codebaseLeaf={view:{getViewType:()=>'t3-codebase'},tabHeaderEl:codebaseTab,getViewState:()=>({type:'t3-codebase'})};
+  const allLeaves:any[]=[fileExplorerLeaf,codebaseLeaf];
   const leavesByType=new Map<string,any[]>([
-    ['file-explorer',[{view:{containerEl:fileExplorerRoot},tabHeaderEl:fileTab}]],
-    ['t3-codebase',[{tabHeaderEl:codebaseTab}]],
+    ['file-explorer',[fileExplorerLeaf]],
+    ['t3-codebase',[codebaseLeaf]],
   ]);
 
   const makeLeaf=(existing=false)=>{
@@ -92,6 +102,7 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
       tabHeaderEl,
       view:null,
       viewState:null,
+      getViewState(){return this.viewState??{type:'empty'};},
       async setViewState(state:any){
         this.viewState=state;
         containerEl.setAttribute('data-type',state.type);
@@ -109,15 +120,47 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
         activeFile=file;
       },
     };
+    allLeaves.push(leaf);
     if(!existing)leftLeafCreates++;
     return leaf;
+  };
+
+  const dragManager=options?.dragManager===false?undefined:{
+    handleDrag:(el:HTMLElement,fn:(event:any)=>unknown)=>{
+      dragRegistrations.push({el,fn});
+      el.addEventListener('dragstart',(event:any)=>{
+        const draggable=fn(event);
+        if(draggable)dragManager!.onDrag(event,draggable);
+      });
+    },
+    dragFile:(event:any,file:TFile)=>{
+      draggedFiles.push({path:file.path,file});
+      event.dataTransfer?.setData?.('text/plain',`obsidian://open?file=${encodeURIComponent(file.path)}`);
+      return {type:'file',file};
+    },
+    onDrag:(_event:any,draggable:unknown)=>{
+      onDragCalls.push({draggable});
+    },
   };
 
   const app:any={
     vault:{
       getAbstractFileByPath:(path:string)=>filesByPath.get(path)??null,
+      copy:async(file:TFile,newPath:string)=>{
+        const copy=new TFile(newPath);
+        filesByPath.set(newPath,copy);
+        copied.push({from:file.path,to:newPath});
+        return copy;
+      },
     },
+    fileManager:{
+      promptForFileRename:(file:TFile)=>{renamed.push(file);},
+      promptForDeletion:async(file:TFile)=>{deleted.push(file);return true;},
+    },
+    ...(dragManager?{dragManager}:{}),
     workspace:{
+      layoutReady:false,
+      iterateAllLeaves:(fn:(leaf:any)=>void)=>{for(const leaf of allLeaves)fn(leaf);},
       getLeavesOfType:(type:string)=>leavesByType.get(type)??[],
       getLeftLeaf:()=>{const leaf=makeLeaf();leaf.app=app;return leaf;},
       getLeaf:(mode:any)=>({openMode:mode,async openFile(file:TFile){opened.push({path:file.path,mode});activeFile=file;}}),
@@ -131,12 +174,25 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
       },
       offref:(ref:any)=>{workspaceEvents.get(ref.name)?.delete(ref.fn);},
       trigger:(name:string,...args:any[])=>{for(const fn of workspaceEvents.get(name)??[])fn(...args);},
-      onLayoutReady:(fn:()=>void)=>{layoutReadyCallbacks.push(fn);},
+      onLayoutReady:(fn:()=>void)=>{
+        if(app.workspace.layoutReady)fn();
+        else layoutReadyCallbacks.push(fn);
+      },
     },
   };
 
   const plugin:any={
-    registerView:(type:string,factory:(leaf:any)=>any)=>{views.set(type,factory);},
+    registerView:(type:string,factory:(leaf:any)=>any)=>{
+      views.set(type,factory);
+      if(app.workspace.layoutReady){
+        const pending=allLeaves.filter(leaf=>leaf.getViewState?.().type===type&&leaf.view?.getViewType?.()!==type);
+        if(pending.length){
+          void Promise.resolve().then(async()=>{
+            for(const leaf of pending)await leaf.setViewState(leaf.getViewState());
+          });
+        }
+      }
+    },
     addCommand:(command:any)=>{commands.push(command);},
     registerEvent:(ref:any)=>ref,
   };
@@ -185,7 +241,7 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
     saveState:(next:any)=>{state=next;},
     attached:()=>{attachedCalls++;},
   };
-  const controller=new ui.NoteInboxController(app,plugin,host);
+  let controller=new ui.NoteInboxController(app,plugin,host);
   controller.install();
 
   if(options?.existingLeaf){
@@ -193,9 +249,27 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
     leaf.app=app;
     await leaf.setViewState({type:ui.NOTE_INBOX_VIEW,active:false});
   }
+  app.workspace.layoutReady=true;
   for(const fn of layoutReadyCallbacks)fn();
+  layoutReadyCallbacks=[];
   await Promise.resolve();
   await Promise.resolve();
+
+  const reloadPlugin=async()=>{
+    controller.dispose();
+    const existing=[...(leavesByType.get(ui.NOTE_INBOX_VIEW)??[])];
+    for(const item of existing){
+      await item.view?.onClose?.();
+      item.view={getViewType:()=>'empty'};
+      item.viewState={type:ui.NOTE_INBOX_VIEW,active:false};
+    }
+    leavesByType.set(ui.NOTE_INBOX_VIEW,[]);
+    views.delete(ui.NOTE_INBOX_VIEW);
+    controller=new ui.NoteInboxController(app,plugin,host);
+    controller.install();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    return controller;
+  };
 
   const leaf=()=>app.workspace.getLeavesOfType(ui.NOTE_INBOX_VIEW)[0];
   const view=()=>leaf()?.view as {contentEl:HTMLElement;containerEl:HTMLElement;getViewType():string;getDisplayText():string;getIcon():string;onClose():Promise<void>};
@@ -203,9 +277,11 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
   const indicators=(getNotes:()=>Map<string,any>,changed?:()=>void)=>load('folder-indicator').installFolderIndicators(()=>[document.body],()=>[],getNotes,()=>undefined,changed);
 
   return {
-    controller,ui,app,document,window,tabs,fileTab,codebaseTab,fileExplorerRoot,
+    get controller(){return controller;},
+    ui,app,document,window,tabs,fileTab,codebaseTab,fileExplorerRoot,
     icons,views,commands,opened,menus,changes,notices,filesByPath,
-    leaf,view,visiblePaths,indicators,
+    renamed,deleted,copied,dragRegistrations,draggedFiles,onDragCalls,
+    leaf,view,visiblePaths,indicators,reloadPlugin,
     revealed:()=>revealed,
     leftLeafCreates:()=>leftLeafCreates,
     attachedCalls:()=>attachedCalls,
