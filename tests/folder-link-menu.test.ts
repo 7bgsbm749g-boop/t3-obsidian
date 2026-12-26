@@ -287,23 +287,20 @@ test('default No project uses a paired loopback API and stages in its exact proj
  }finally{h.plugin.onunload();}
 });
 
-test('a single paired remote No project works without a chooser',async()=>{
+test('No project never opens a machine-chooser modal, even with multiple machines',async()=>{
  const h=await folderMenuHarness(),notices=h.notices.length;
  try{
+  const bundle=await readFile('dist/main.js','utf8');
+  assert.equal(bundle.includes('ConnectedMachineModal'),false);
+  assert.equal(bundle.includes('Choose a connected T3 machine'),false);
   const reads:any[]=[];h.plugin.readNoProjectProject=async(connection:any)=>{reads.push(connection);return {id:'remote-scratch',title:'No project',workspaceRoot:'/remote-scratch'};};
   const result=await h.plugin.noProjectTarget();assert.equal(result.project.connectionId,'c');assert.equal(reads.length,1);assert.equal(reads[0].transport,'direct');assert.equal(h.modals.length,0);assert.equal(h.notices.length,notices);
   await assert.rejects(h.plugin.noProjectTarget('thread:no-project:local'),/selected local T3/);assert.equal(reads.length,1);
+  // Even with two machines and no prior choice, resolving No project selects deterministically without a modal.
   h.plugin.defaultNoProjectMachine=()=>undefined;
-  // One machine is used without asking; the picker opens only for two or more.
   const machines=h.plugin.vaultMachines();h.plugin.vaultMachines=()=>[...machines,{id:'environment:other',name:'Other',environmentId:'other'}];
-  const choosing=h.plugin.noProjectTarget(),picker=h.modals.at(-1);
-  assert.equal(reads.length,1,'Opening the machine picker must not send or read a project');
-  picker.close();picker.onChooseItem(h.plugin.vaultMachines()[0]);
-  assert.equal((await choosing).project.connectionId,'c','Native close-before-choose order must retain the selected machine');
-  assert.equal(reads.length,1,'Selecting the same machine reuses only its verified catalog identity');
-  const cancelled=h.plugin.noProjectTarget(),rejected=assert.rejects(cancelled,/Machine selection was cancelled/);
-  h.modals.at(-1).close();await rejected;
-  assert.equal(reads.length,1,'Cancelling must not resolve a project');
+  assert.equal((await h.plugin.noProjectTarget()).project.connectionId,'c');
+  assert.equal(h.modals.length,0);assert.equal(reads.length,1,'Selecting the same machine reuses only its verified catalog identity');
  }finally{h.plugin.onunload();}
 });
 
@@ -424,12 +421,16 @@ test('new-project send lets the user name the project and link a higher Obsidian
   }finally{h.plugin.onunload();}
 });
 
-test('new-project composer resolves a machine before reading models and pins workspace creation to it',async()=>{
+test('new-project choices bake each machine into project selection and pin workspace creation without a modal',async()=>{
  const h=await folderMenuHarness();
  try{
   const second={id:'other',name:'VPS',url:'https://other.example',environmentId:'other-env'};h.plugin.settings.paired.push(second);
-  const context=h.rawDestinationContext({path:'Notes/A.md'});const choosing=context.chooseProject('folder:new');const machines=h.modals.at(-1);
-  machines.onChooseItem(second);const key=await choosing;assert.equal(key,'folder:new:other');assert.match(context.getProjectName(key),/VPS/);
+  const context=h.rawDestinationContext({path:'Notes/A.md'});
+  assert.deepEqual(JSON.parse(JSON.stringify(context.getProjectChoices().filter((item:any)=>item.key.startsWith('folder:new')))),[
+    {key:'folder:new:c',label:'New project · Laptop'},
+    {key:'folder:new:other',label:'New project · VPS'},
+  ]);
+  const key=await context.chooseProject('folder:new:other');assert.equal(key,'folder:new:other');assert.equal(h.modals.length,0);assert.match(context.getProjectName(key),/VPS/);
   let modelTarget:string|undefined;h.plugin.existingTarget=async(_path:string,key:string)=>{modelTarget=key;throw Error('Selected catalog route inspected');};
   await assert.rejects(context.getModels(key),/Selected catalog route inspected/);assert.equal(modelTarget,'thread:no-project:other');
   await assert.rejects(context.getModels('folder:new'),/Choose a machine/);
@@ -441,12 +442,45 @@ test('new-project composer resolves a machine before reading models and pins wor
  }finally{h.plugin.onunload();}
 });
 
-test('cancelling the new-project machine picker does not open a workspace or read a catalog',async()=>{
+test('unpaired cloud machines choose New project and open the composer without popups or settings redirects',async()=>{
  const h=await folderMenuHarness();
  try{
-  h.plugin.settings.paired.push({id:'other',name:'VPS',url:'https://other.example',environmentId:'other-env'});
-  const pending=h.rawDestinationContext({path:'Notes/A.md'}).chooseProject('folder:new');const picker=h.modals.at(-1);picker.close();
-  await assert.rejects(pending,/Project creation cancelled/);assert.equal(h.modals.length,1);assert.equal(h.networkRequests(),0);
+  let settingsOpened=0;h.plugin.openSettings=()=>{settingsOpened++;};
+  h.plugin.settings.paired=[];h.plugin.settings.directProjects=[];
+  h.plugin.cloudMachines=[
+    {environmentId:'alpha',name:'Alpha',url:'https://alpha.example'},
+    {environmentId:'beta',name:'Beta',url:'https://beta.example'},
+  ];
+  const context=h.rawDestinationContext({path:'Notes/A.md'});
+  assert.equal(context.getDefaultProjectKey(),'thread:no-project:environment:alpha');
+  assert.equal(context.getProjectName(),'No project · Alpha');
+  assert.deepEqual(JSON.parse(JSON.stringify(context.getProjectChoices())),[
+    {key:'folder:new:environment:alpha',label:'New project · Alpha'},
+    {key:'folder:new:environment:beta',label:'New project · Beta'},
+    {key:'thread:no-project:environment:alpha',label:'No project · Alpha'},
+    {key:'thread:no-project:environment:beta',label:'No project · Beta'},
+  ]);
+  await assert.rejects(context.chooseProject('folder:new'),/Choose a machine for the new project/);
+  assert.equal(h.modals.length,0);assert.equal(h.networkRequests(),0);
+  // Opening models on an unpaired cloud machine never opens a machine-chooser modal or settings.
+  await assert.rejects(context.getModels(context.getDefaultProjectKey()),/Sign in with your T3 email/);
+  assert.equal(h.modals.length,0);assert.equal(settingsOpened,0);
+  // Selecting New project · Beta pairs Beta directly and returns its pinned new-project key with no modal.
+  const connected:string[]=[];
+  h.plugin.connectAccountMachine=async(machine:any)=>{
+    connected.push(machine.environmentId);
+    const paired={id:'paired-'+machine.environmentId,name:machine.name,url:machine.url,environmentId:machine.environmentId,managed:true};
+    h.plugin.settings.paired.push(paired);
+    return paired;
+  };
+  const key=await context.chooseProject('folder:new:environment:beta');
+  assert.deepEqual(connected,['beta']);assert.equal(key,'folder:new:paired-beta');assert.equal(h.modals.length,0);
+  assert.equal(context.getProjectName(key),'New project · Beta');
+  // Opening models with zero machines also never forces settings open.
+  h.plugin.settings.paired=[];h.plugin.cloudMachines=[];
+  const empty=h.rawDestinationContext({path:'Notes/A.md'});
+  await assert.rejects(empty.getModels(empty.getDefaultProjectKey()),/Sign in or pair T3/);
+  assert.equal(h.modals.length,0);assert.equal(settingsOpened,0);
  }finally{h.plugin.onunload();}
 });
 
