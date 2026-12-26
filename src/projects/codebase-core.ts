@@ -13,7 +13,7 @@ export interface CodebaseIO {
   timings?:Array<{operation:string;milliseconds:number}>;
   dispose?():void|Promise<void>;
   catalog?(environmentId:string):Promise<CodebaseScope[]>;
-  workspaces?(scope:CodebaseScope):Promise<CodebaseScope[]>;
+  workspaces?(scope:CodebaseScope,refresh?:boolean):Promise<CodebaseScope[]>;
   list(scope:CodebaseScope,directory:string):Promise<{entries:CodebaseEntry[];truncated:boolean}>;
   search(scope:CodebaseScope,name:string):Promise<CodebaseEntry[]>;
   read(scope:CodebaseScope,path:string):Promise<string>;

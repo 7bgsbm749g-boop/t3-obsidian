@@ -1,3 +1,4 @@
+import {RECENT_THREAD_LIST,omitsThreads,readThreadRows} from '../connection/thread-list';
 import {isRecord,records,parseJson,optionalString} from '../shared/values';
 import type {CompletionSource,ExplorerResponse,NoteIndicator} from './explorer-responses';
 import type {ResponseRequest} from './response-model';
@@ -6,13 +7,17 @@ import {ThreadAccessCache} from '../conversations/thread-access-cache';
 
 export interface CompletionReceipt {id:string;completionId:string;notePath:string;completion?:CompletionSource;deleted?:boolean}
 interface ThreadReadState {id:string;projectId:string;lastVisitedAt?:string;latestRunId?:string;latestRunCompletedAt?:string;status?:string}
-interface EnvironmentRead {threads:Map<string,ThreadReadState>;nextRead:number;work?:Promise<void>}
+interface EnvironmentRead {threads:Map<string,ThreadReadState>;nextRead:number;checked:Map<string,number>;work?:Promise<void>}
 interface Viewing {path:string;since:number;acknowledged:Set<string>;commands:Map<string,{type:'thread.visit';commandId:string;threadId:string;visitedAt:string}>}
 export interface CompletionGlowIO {
   access(environmentId:string,reason?:ThreadAccessCloseReason):Promise<ThreadAccess>;
   changed():void;
 }
 export const COMPLETION_READ_INTERVAL_MS=15_000;
+/** Threads that a recent list leaves out change only when someone opens them in
+ * T3. One that is unread here can be read there at any time. */
+export const UNLISTED_READ_INTERVAL_MS=300_000;
+const UNREAD_CHECKS=16;
 const timestamp=(value:unknown)=>typeof value==='string'?Date.parse(value):NaN;
 const validSource=(value:unknown):value is CompletionSource=>isRecord(value)&&['environmentId','projectId','threadId','runId'].every(key=>typeof value[key]==='string'&&value[key].length>0)&&
   (value.completedAt===undefined||Number.isFinite(timestamp(value.completedAt)));
@@ -81,20 +86,22 @@ export class CompletionGlow {
   }
   private async read(environmentId:string,force=false):Promise<void>{
     let entry=this.environments.get(environmentId);
-    if(!entry){entry={threads:new Map(),nextRead:0};this.environments.set(environmentId,entry);}
+    if(!entry){entry={threads:new Map(),nextRead:0,checked:new Map()};this.environments.set(environmentId,entry);}
     if(entry.work){const previous=entry.work;await previous;if(!force||this.stopped)return;if(entry.work!==undefined&&entry.work!==previous){await entry.work;return;}}
     if(this.stopped||!force&&this.now()<entry.nextRead)return;
     entry.nextRead=this.now()+COMPLETION_READ_INTERVAL_MS;
     const current=entry;
     const work=Promise.resolve().then(async()=>{
       const access=await this.access.get(environmentId);
-      const shell:unknown=await access.api('/api/orchestration/shell');
+      const shell:unknown=await access.api(RECENT_THREAD_LIST);
       if(!isRecord(shell)||!Array.isArray(shell.threads))throw Error('T3 did not return thread read state.');
       if(this.stopped)return;
       const sources=[...this.receipts.values()].filter(receipt=>!receipt.deleted&&receipt.completion?.environmentId===environmentId);
       const ids=new Set(sources.map(receipt=>receipt.completion!.threadId));
+      const rows=records(shell.threads),retained=omitsThreads(shell)?await this.unlisted(current,access,ids,rows,force):[];
+      if(this.stopped)return;
       // Keep no transcript or unrelated thread metadata after this read.
-      current.threads=new Map(records(shell.threads).flatMap(thread=>{if(typeof thread.id!=='string'||!ids.has(thread.id)||typeof thread.projectId!=='string')return [];const value:ThreadReadState={id:thread.id,projectId:thread.projectId,lastVisitedAt:optionalString(thread.lastVisitedAt),latestRunId:optionalString(thread.latestRunId),latestRunCompletedAt:optionalString(thread.latestRunCompletedAt),status:optionalString(thread.status)};return [[thread.id,value] as [string,ThreadReadState]];}));
+      current.threads=new Map([...retained,...rows].flatMap(thread=>{if(typeof thread.id!=='string'||!ids.has(thread.id)||typeof thread.projectId!=='string')return [];const value:ThreadReadState={id:thread.id,projectId:thread.projectId,lastVisitedAt:optionalString(thread.lastVisitedAt),latestRunId:optionalString(thread.latestRunId),latestRunCompletedAt:optionalString(thread.latestRunCompletedAt),status:optionalString(thread.status)};return [[thread.id,value] as [string,ThreadReadState]];}));
       let changed=false;
       for(const receipt of sources){
         const source=receipt.completion!,state=this.state(receipt);
@@ -105,7 +112,23 @@ export class CompletionGlow {
     }).catch(()=>{/* Keep the last confirmed server state. Offline is never a local read receipt. */});
     current.work=work;try{await work;}finally{if(current.work===work)current.work=undefined;}
   }
-  /** At most one small shell read per machine per interval, shared by all notes. */
+  /** Read states that a recent list leaves out, from exact reads. Unread threads
+   * are checked each time, in turns if there are many. The rest keep their state
+   * between slower checks. */
+  private async unlisted(entry:EnvironmentRead,access:ThreadAccess,ids:ReadonlySet<string>,rows:readonly Record<string,unknown>[],force:boolean):Promise<Record<string,unknown>[]>{
+    const now=this.now(),listed=new Set(rows.map(row=>row.id)),missing=[...ids].filter(id=>!listed.has(id));
+    const age=(id:string)=>now-(entry.checked.get(id)??-Infinity);
+    const unread=new Set([...this.receipts.values()].filter(receipt=>this.unread(receipt)).map(receipt=>receipt.completion!.threadId));
+    const turn=missing.filter(id=>unread.has(id)).sort((a,b)=>age(b)-age(a)).slice(0,force?undefined:UNREAD_CHECKS);
+    const wanted=new Set([...turn,...missing.filter(id=>age(id)>=UNLISTED_READ_INTERVAL_MS)]);
+    let read:Record<string,unknown>[]=[],confirmed:ReadonlySet<string>=new Set();
+    try{
+      read=await readThreadRows(access,[...wanted]);confirmed=wanted;
+      entry.checked=new Map(missing.map(id=>[id,wanted.has(id)?now:entry.checked.get(id)!]));
+    }catch{/* The recent rows are still current. The next read tries these again. */}
+    return [...missing.flatMap(id=>{const state=confirmed.has(id)?undefined:entry.threads.get(id);return state?[{...state}]:[];}),...read];
+  }
+  /** At most one recent-thread read per machine per interval, shared by all notes. */
   async refresh(force=false):Promise<void>{
     const environments=new Set([...this.receipts.values()].filter(receipt=>!receipt.deleted&&receipt.completion).map(receipt=>receipt.completion!.environmentId));
     // Sequential reads bound work when several saved machines are offline.

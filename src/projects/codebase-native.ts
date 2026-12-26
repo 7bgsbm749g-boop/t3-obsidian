@@ -1,3 +1,4 @@
+import {readListWithThread} from '../connection/thread-list';
 import {browserFetch} from '../connection/browser-fetch';
 import {toError} from '../shared/values';
 import {nativeHost,type NativeSwitcher} from '../shared/native-host';
@@ -371,7 +372,7 @@ export class CodebaseBridge {
     this.observeSource(request);
     const parsed=projectLink(reference.source);if(!parsed)return undefined;
     let shell:unknown;
-    try{shell=await access.api('/api/orchestration/shell');}catch{/* Absolute file access does not require a project catalog. */}
+    try{shell=await readListWithThread(access,request.threadId);}catch{/* Absolute file access does not require a project catalog. */}
     const scopes=catalogCodebases(request.threadEnvironmentId,shell).filter(scope=>scope.projectId===request.projectId&&(!scope.threadId||scope.threadId===request.threadId));
     for(const scope of scopes)this.knownScopes.set(virtualPath(scope,'identity'),scope);
     const route=projectPathRoutes(reference.source,scopes);let match:{scope:CodebaseScope;path:string}|undefined=route.matches[0];

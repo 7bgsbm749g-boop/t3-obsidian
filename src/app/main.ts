@@ -15,6 +15,7 @@ import {readImportThreads,readImportRuns,readImportRun,readImportPreview,importH
 import {readImportAccess} from '../conversations/import-access';
 import {orderedRoutes,routeGroups,routePairing,routeMethod,localRoute,routeNames,type ConnectionMethod} from '../connection/routes';
 import {forEachBounded} from '../shared/bounded-work';
+import {RetryDelay} from '../shared/retry-delay';
 import {AgentSetup,type AgentProvider} from '../agents/setup';
 import {agentAssets,agentBundleHash} from '../agents/assets';
 import {AgentToolsSettings} from '../agents/settings';
@@ -263,12 +264,14 @@ export default class SendToT3 extends Plugin {
   private projectCreateModal?:ProjectCreateModal;
   private commandHosts=new Map<string,{host:ConnectCommandHost;rpc:Awaited<ReturnType<typeof connectT3Rpc>>;files:CommandFiles}>();
   private commandProjects=new Map<string,Project>();
+  private commandRetries=new RetryDelay(4000,29_000);
   private verifiedConnections=new RouteAuthorizationCache<{api:T3Api;authority:string}>();
   private unaryCredentialKey(paired:PairedConnection,session:PairedSession|undefined){return JSON.stringify([paired.url,paired.environmentId,session?.token,session?.expiresAt,session?.dpopKeyId,session?.accountId,session?.permissions]);}
   private unaryOwners=new Map<string,{key:string;pool:T3UnaryRpcOwner}>();
   private sendPairings=new Map<string,{preparing:AbortController}>();
   private sendAuthority(session:PairedSession|undefined){return JSON.stringify([session?.accountId,[...new Set(session?.permissions)].sort()]);}
   private replacePairedSession(id:string,session:PairedSession){
+    this.commandRetries.clear();
     const pairing=this.sendPairings.get(id);
     const previous=this.pairedSessions[id];
     this.pairedSessions[id]=session;
@@ -836,7 +839,7 @@ export default class SendToT3 extends Plugin {
       this.refreshProjectsInBackground(true);
       this.settlementEvents=new ThreadSettlementEvents(async job=>this.inlineThreadAccess(job.connection.environmentId??await this.localInlineEnvironment()),job=>this.monitorSettlement(job),()=>this.stopped||this.busy,error=>logFailure('thread.settlement.failed',error));
       this.syncSettlementEvents();void this.syncThreadVisibility(true);
-      const recover=()=>{if(!this.stopped){this.prepareConnectionRenewal();this.settlementEvents?.reconnect();void this.syncThreadVisibility(true);}};
+      const recover=()=>{if(!this.stopped){this.commandRetries.clear();this.prepareConnectionRenewal();this.settlementEvents?.reconnect();void this.syncThreadVisibility(true);}};
       if(typeof document.addEventListener==='function')this.registerDomEvent(document,'visibilitychange',()=>{if(!document.hidden)recover();});
       if(typeof window.addEventListener==='function'){this.registerDomEvent(window,'focus',recover);this.registerDomEvent(window,'online',recover);}
     });
@@ -1698,6 +1701,7 @@ export default class SendToT3 extends Plugin {
       machineKey:project=>this.connection(project).environmentId??project.connectionId??'local',
       threads:(project,signal)=>read(project,async access=>{threadSources.set(projectKey(project),access.api);return this.availableModeThreads(file.path,project,await readImportThreads(access,project.id,signal));},signal),
       watchThreads:(project,changed)=>{const api=threadSources.get(projectKey(project));return api?.watchImportThreads?.(project.id,()=>{const threads=api.cachedImportThreads?.(project.id);if(threads)void this.availableModeThreads(file.path,project,threads).then(changed).catch(()=>{});})??(()=>{});},
+      olderThreads:project=>{const api=threadSources.get(projectKey(project));return api?.missingImportThreads?.()?api.prepareImportCatalog?.():undefined;},
       runs:async(project,thread,signal,progress)=>{const remember=(runs:ImportRun[])=>{for(const run of runs)catalogs.set(run,runs);return runs;};return remember(await read(project,access=>readImportRuns(access,thread.id,project.id,signal,runs=>progress?.(remember(runs))),signal));},
       prepareSelection:async(project,thread,run)=>{
         if(!this.htmlResults||!run.turnId)return;
@@ -2411,6 +2415,7 @@ export default class SendToT3 extends Plugin {
     routed.trackConnection=connection=>this.routeStatus.track(paired.id,connection);
     routed.cachedImportThreads=projectId=>authorized.api.cachedImportThreads?.(projectId);
     Object.defineProperty(routed,'importCacheIdentity',{get:()=>authorized.api.importCacheIdentity});
+    routed.missingImportThreads=()=>authorized.api.missingImportThreads?.()??false;
     routed.prepareImportCatalog=async signal=>{await current(signal);await authorized.api.prepareImportCatalog?.(signal);};
     routed.watchImportThreads=(projectId,changed)=>authorized.api.watchImportThreads?.(projectId,changed)??(()=>{});
     return {origin:endpoint(paired.url),diagnosticRoute:{routeId:paired.id,environmentId,routeKind:localRoute(paired)?'local':'remote'},get expiresAt(){return session?.expiresAt;},api:routed};
@@ -2435,7 +2440,7 @@ export default class SendToT3 extends Plugin {
     })();this.noteCommandOpening=work;try{await work;}finally{if(this.noteCommandOpening===work)this.noteCommandOpening=undefined;}
   }
   private async openCommandHost(environmentId:string){
-    if(this.stopped||this.commandHosts.has(environmentId))return;
+    if(this.stopped||this.commandHosts.has(environmentId)||!this.commandRetries.ready(environmentId))return;
     let rpc:Awaited<ReturnType<typeof connectT3Rpc>>|undefined,host:ConnectCommandHost|undefined;
     try{
       const access=await this.inlineThreadAccess(environmentId),project=await this.commandProject(environmentId);rpc=await connectT3Rpc(access.api,access.origin);
@@ -2448,8 +2453,8 @@ export default class SendToT3 extends Plugin {
         execute:async(command,target)=>{if(this.stopped||!this.settings.paired.some(connection=>connection.environmentId===target.environmentId))throw Error('This T3 machine was disconnected.');const result=await this.executeAgentCommand(command,target);if(!isRecord(result))throw Error('Invalid command result.');return result;},
       });
       if(this.stopped||!this.settings.paired.some(connection=>connection.environmentId===environmentId)){await host.dispose();rpc.close();return;}
-      this.commandHosts.set(environmentId,{host,rpc,files});await host.tick();
-    }catch(error){if(this.commandHosts.get(environmentId)?.rpc===rpc)this.commandHosts.delete(environmentId);await host?.dispose();rpc?.close();logFailure('commands.connect',error,{environmentId});}
+      this.commandHosts.set(environmentId,{host,rpc,files});await host.tick();this.commandRetries.succeeded(environmentId);
+    }catch(error){this.commandRetries.failed(environmentId);if(this.commandHosts.get(environmentId)?.rpc===rpc)this.commandHosts.delete(environmentId);await host?.dispose();rpc?.close();logFailure('commands.connect',error,{environmentId});}
   }
   private async commandProject(environmentId:string){
     const cached=this.commandProjects.get(environmentId);if(cached)return cached;
@@ -3843,7 +3848,7 @@ export default class SendToT3 extends Plugin {
     if(!current())return;
     try{
       if(this.settings.pending.some(request=>!request.cleanupOnly&&request.threadId===job.threadId&&request.connection.environmentId===job.connection.environmentId))return;
-      const shell=await runBridge(job.connection,['threads','--project',job.projectId]);
+      const shell=await runBridge(job.connection,['threads','--project',job.projectId,'--thread',job.threadId]);
       const summary=readThreadList(shell).find(thread=>thread.id===job.threadId);
       const full=readThreadSnapshot({thread:await runBridge(job.connection,['read',job.threadId])}).thread;
       if(!current())return;

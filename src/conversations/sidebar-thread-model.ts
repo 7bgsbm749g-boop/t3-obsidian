@@ -1,3 +1,4 @@
+import {RECENT_THREAD_LIST} from '../connection/thread-list';
 import {acquireT3UnaryRpc} from '../connection/t3-rpc';
 import {delegatedWork} from './inline-delegation';
 import {readNewThreadDefaults} from './model-defaults';
@@ -67,7 +68,7 @@ export class SidebarThreadTransport {
   }
   async launch(project:SidebarProject,text:string,commandId:string,threadId:string,messageId:string,options:SidebarSendOptions={}):Promise<SidebarTarget>{
     const access=await this.access(project.environmentId);try{
-      const shell=await access.api('/api/orchestration/shell');const entries:unknown[]=isRecord(shell)&&Array.isArray(shell.projects)?shell.projects:[];const found=entries.find(row=>isRecord(row)&&row.id===project.projectId);
+      const shell=await access.api(RECENT_THREAD_LIST);const entries:unknown[]=isRecord(shell)&&Array.isArray(shell.projects)?shell.projects:[];const found=entries.find(row=>isRecord(row)&&row.id===project.projectId);
       if(!isRecord(found)||typeof found.id!=='string')throw Error('This project is no longer available.');
       const defaults=await readNewThreadDefaults(access.api,access.origin,{id:found.id,workspaceRoot:typeof found.workspaceRoot==='string'?found.workspaceRoot:undefined});
       await access.api('/api/orchestration/launch',{commandId,threadId,projectId:project.projectId,title:text.slice(0,80)||'New thread',generateTitle:true,creationSource:'web',modelSelection:options.modelSelection??defaults.modelSelection,runtimeMode:options.runtimeMode??defaults.runtimeMode,interactionMode:options.interactionMode??'default',workspaceStrategy:defaults.workspaceStrategy??{type:'root'},initialMessage:{messageId,role:'user',text,attachments:options.attachments??[],...(options.context?{context:options.context}:{})}});

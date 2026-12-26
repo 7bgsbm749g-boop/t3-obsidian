@@ -8,6 +8,7 @@ import {htmlRenderFromToolItem} from '../responses/html-results';
 import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
 import {uploadNoteFiles,isNoteFileAttachment} from './note-attachment';
 import {logFailure} from '../app/diagnostics';
+import {FULL_THREAD_LIST,readThreadRows} from './thread-list';
 
 interface Attachment {id:string;dataUrl?:string;type?:string;name?:string;mimeType?:string;sizeBytes?:number}
 
@@ -31,8 +32,9 @@ export function abortableRead<T>(work:Promise<T>,signal?:AbortSignal):Promise<T>
 
 /** All wire mutations use v2 RPC (projects have their own HTTP API). The old
  * path is an internal routing key for durable plugin commands, never sent. */
-export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory,validUntil=Infinity,sharedUnary?:T3UnaryRpcOwner):T3Api {
+export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory,validUntil=Infinity,sharedUnary?:T3UnaryRpcOwner,exactThreads=false):T3Api {
   const unary=sharedUnary?.connection(raw,origin,makeSocket,validUntil)??new T3UnaryRpcPool(raw,origin,makeSocket,undefined,validUntil);
+  const rowAccess={origin,api:Object.assign((path:string,payload?:unknown,options?:T3RequestOptions)=>raw(path,payload,options),{acquireUnaryRpc:(signal?:AbortSignal)=>unary.acquire(signal)})};
   const outputs=new Map<string,WireTurnItem>();
   const outputSizes=new Map<string,number>();let outputCharacters=0;
   const senderTitles=new Map<string,string|undefined>();let senderRefresh=-Infinity;
@@ -110,8 +112,9 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
     if(refresh&&ids.length&&(age>=30_000||age>=1000&&ids.some(id=>!senderTitles.has(id)))){
       senderRefresh=Date.now();
       try{
-        // Shell metadata resolves exact IDs without reading other conversations.
-        const shell:unknown=await abortableRead(raw('/api/orchestration/shell',undefined,{signal}),signal);
+        // Exact rows resolve sender IDs without reading other conversations.
+        // Servers without them resolve the same IDs from the whole list.
+        const shell:unknown=await abortableRead(exactThreads?readThreadRows(rowAccess,ids,signal).then(threads=>({threads})):raw(FULL_THREAD_LIST,undefined,{signal}),signal);
         if(isRecord(shell)&&Array.isArray(shell.threads)){
           const threads=readThreadList({threads:[...(shell.threads as unknown[]),...(Array.isArray(shell.archivedThreads)?shell.archivedThreads as unknown[]:[])]});
           for(const id of ids){
