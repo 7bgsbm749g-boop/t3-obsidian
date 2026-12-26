@@ -2,7 +2,7 @@ import {outgoingMessage,type OutgoingAttachment,type OutgoingMessage} from './se
 import {readRawSnapshot,readHistory,readThreadList} from './wire-readers';
 import type {WireSnapshot,WireMessage,WireTurnItem} from './wire-types';
 import {toError,isRecord,isUuid} from '../shared/values';
-import {T3UnaryRpcPool,type T3UnaryRpcOwner,connectT3Rpc,type T3Api,type T3RpcConnection,type SocketFactory} from './t3-rpc';
+import {HYDRATE_CONCURRENCY,T3UnaryRpcPool,type T3UnaryRpcOwner,connectT3Rpc,type T3Api,type T3RpcConnection,type SocketFactory} from './t3-rpc';
 import {normalizeV2Snapshot,restoreCompactSnapshot,terminal,v2Command} from './orchestration-v2';
 import {htmlRenderFromToolItem} from '../responses/html-results';
 import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
@@ -10,7 +10,6 @@ import {uploadNoteFiles} from './note-attachment';
 import {FULL_THREAD_LIST,readThreadRows} from './thread-list';
 
 export const SEND_ACKNOWLEDGEMENT_MS=120_000;
-const HYDRATE_CONCURRENCY=6;
 export interface SendTransmission {onMessageSent:()=>void;onThreadCreateSent:()=>void}
 export interface T3RequestOptions {beforeThreadCreate?:()=>void|Promise<void>;beforeSendTransmission?:()=>void;sendPreparationSignal?:AbortSignal;sendTransmission?:SendTransmission;signal?:AbortSignal;compactImport?:boolean;deferHistoricalDetails?:{messageIds:string[];turnIds:string[]};continueHistory?:()=>boolean;onImportSnapshot?:(snapshot:import('./wire-types').ThreadSnapshot)=>void}
 export type AbortableT3Api=(path:string,payload?:unknown,options?:T3RequestOptions)=>Promise<unknown>;
@@ -162,17 +161,14 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
       if(cached)hydrated.set(key,cached);
       else uncached.push({item,key});
     }
-    let rpc:T3RpcConnection|undefined;
     try{
       if(uncached.length){
-        requestAborted(signal);
-        rpc=await unary.acquire(signal);
         let cursor=0,stop=false;
         const worker=async()=>{
           while(!stop){
             requestAborted(signal);
             const entry=uncached[cursor++];if(!entry)return;
-            const result=await rpc!.call('orchestration.getTurnItem',{threadId:snapshot.projection.thread.id,itemId:entry.item.id,revision:entry.item.updatedAt});
+            const result=await unary.hydrate(rpc=>rpc.call('orchestration.getTurnItem',{threadId:snapshot.projection.thread.id,itemId:entry.item.id,revision:entry.item.updatedAt}),signal);
             requestAborted(signal);
             if(stop)return;
             if(isRecord(result)&&isRecord(result.item)&&result.item.id===entry.item.id&&result.item.updatedAt===entry.item.updatedAt){
@@ -185,7 +181,6 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
       }
     }catch{requestAborted(signal);/* A missing tool detail must not block canonical reply recovery. */}
     finally{
-      rpc?.close();
       // Cancellation must leave the shared cache bounded too.
       while(outputs.size>256||outputCharacters>2_000_000){const key=outputs.keys().next().value!;outputs.delete(key);outputCharacters-=outputSizes.get(key)??0;outputSizes.delete(key);}
     }

@@ -88,6 +88,7 @@ export class T3UnaryRpcOwner {
   dispose(){this.disposed=true;this.pool?.dispose();}
 }
 
+export const HYDRATE_CONCURRENCY=4;
 /** One authenticated unary socket per API/credential owner. A lease releases
  * only its own reader; streams and command-file hosts never borrow this pool.
  * There is no retry here: a lost mutation result remains uncertain. */
@@ -96,7 +97,36 @@ export class T3UnaryRpcPool {
   private idle?:ReturnType<typeof setTimeout>;
   private disposed=false;
   private expiry?:ReturnType<typeof setTimeout>;
+  private hydrating=0;
+  private hydrationWaiters:Array<()=>void>=[];
   constructor(private api:T3Api,private origin:string,private makeSocket?:SocketFactory,private time:RpcClock=clock,private validUntil=Infinity){}
+  private releaseHydration(){
+    const next=this.hydrationWaiters.shift();
+    if(next)next();
+    else this.hydrating--;
+  }
+  async hydrate<T>(work:(rpc:T3RpcConnection)=>Promise<T>,signal?:AbortSignal):Promise<T>{
+    if(Date.now()>=this.validUntil)this.dispose();
+    if(this.disposed)throw Error('The unary connection owner stopped.');
+    requestAborted(signal);
+    if(this.hydrating<HYDRATE_CONCURRENCY&&!this.hydrationWaiters.length){
+      this.hydrating++;
+    }else{
+      await new Promise<void>((resolve,reject)=>{
+        const wake=()=>{signal?.removeEventListener('abort',cancel);if(this.disposed)reject(Error('The unary connection owner stopped.'));else resolve();};
+        const cancel=()=>{const i=this.hydrationWaiters.indexOf(wake);if(i>=0)this.hydrationWaiters.splice(i,1);reject(toError(signal?.reason??Error('Request cancelled.')));};
+        this.hydrationWaiters.push(wake);
+        signal?.addEventListener('abort',cancel,{once:true});
+      });
+    }
+    try{
+      requestAborted(signal);
+      const rpc=await this.acquire(signal);
+      try{return await work(rpc);}finally{rpc.close();}
+    }finally{
+      this.releaseHydration();
+    }
+  }
   async acquire(signal?:AbortSignal):Promise<T3RpcConnection>{
     if(Date.now()>=this.validUntil)this.dispose();
     if(this.disposed)throw Error('The unary connection owner stopped.');
@@ -132,6 +162,7 @@ export class T3UnaryRpcPool {
   }
   dispose(){
     this.disposed=true;if(this.expiry!==undefined)this.time.clear(this.expiry);this.expiry=undefined;if(this.idle!==undefined)this.time.clear(this.idle);this.idle=undefined;
+    for(const wake of this.hydrationWaiters.splice(0))wake();
     const entry=this.entry;this.entry=undefined;if(!entry)return;
     entry.controller.abort(Error('The unary connection owner stopped.'));
     for(const release of entry.users)release();entry.rpc?.close();

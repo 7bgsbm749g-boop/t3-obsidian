@@ -1,7 +1,7 @@
 import type {OutgoingAttachment,OutgoingContext} from '../connection/send-contracts';
 import type {ThreadStreamItem} from '../connection/thread-events';
 import type {ThreadSnapshot} from '../connection/wire-types';
-import {FuzzySuggestModal,ItemView,Modal,Notice,Setting,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
+import {FuzzySuggestModal,ItemView,Modal,Notice,Platform,Setting,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
 import {ChatTranscript} from './chat-transcript';
 import {ChatComposer} from './chat-composer';
 import {readChatObservations,type ChatObservations} from './chat-observations';
@@ -64,24 +64,24 @@ export class SidebarThreads {
     const element=doc?.activeElement;
     return element&&element!==doc?.body&&typeof (element as HTMLElement).focus==='function'?element as HTMLElement:undefined;
   }
-  private restoreFocus(previousLeaf:WorkspaceLeaf|undefined,previousFocus:HTMLElement|undefined,openedLeaf:WorkspaceLeaf){
-    const sameGroup=!!previousLeaf&&(
-      previousLeaf===openedLeaf||
-      previousLeaf.parent!=null&&previousLeaf.parent===openedLeaf.parent||
-      typeof previousLeaf.getRoot==='function'&&typeof openedLeaf.getRoot==='function'&&previousLeaf.getRoot()===openedLeaf.getRoot()
-    );
-    if(sameGroup)return;
-    const focusLost=!!previousFocus&&previousFocus.isConnected&&previousFocus.ownerDocument?.activeElement!==previousFocus;
-    if(previousLeaf)this.app.workspace.setActiveLeaf?.(previousLeaf,{focus:focusLost});
-    if(previousFocus?.isConnected&&previousFocus.ownerDocument?.activeElement!==previousFocus)previousFocus.focus({preventScroll:true});
+  private sameSplit(a?:WorkspaceLeaf,b?:WorkspaceLeaf){
+    return !!a&&!!b&&(a===b||a.parent!=null&&a.parent===b.parent||typeof a.getRoot==='function'&&typeof b.getRoot==='function'&&a.getRoot()===b.getRoot());
+  }
+  private focusLost(element?:HTMLElement){
+    return !!element&&element.isConnected&&(element.ownerDocument?.activeElement!==element||typeof element.ownerDocument?.hasFocus==='function'&&!element.ownerDocument.hasFocus());
+  }
+  private restoreFocus(previousLeaf:WorkspaceLeaf|undefined,previousFocus:HTMLElement|undefined){
+    if(previousLeaf)this.app.workspace.setActiveLeaf?.(previousLeaf,{focus:this.focusLost(previousFocus)});
+    if(this.focusLost(previousFocus))previousFocus!.focus({preventScroll:true});
   }
   async open(target:SidebarTarget,initialSnapshot?:ThreadSnapshot){
     if(!sidebarTarget(target))throw Error('Choose an available T3 thread.');
-    const preserveFocus=target.kind==='subagent';
-    const previousLeaf=preserveFocus?this.activeLeaf():undefined;
-    const previousFocus=preserveFocus?this.focusedElement(previousLeaf):undefined;
+    const capture=target.kind==='subagent'&&!Platform.isMobile;
+    const previousLeaf=capture?this.activeLeaf():undefined;
+    const previousFocus=capture?this.focusedElement(previousLeaf):undefined;
     const existing=this.app.workspace.getLeavesOfType(TYPES[target.kind]).find(leaf=>{const view=leaf.view;return view instanceof SidebarThreadView&&view.target?.environmentId===target.environmentId&&view.target.threadId===target.threadId;});
     const leaf=existing??this.app.workspace.getRightLeaf(false);if(!leaf)throw Error('The right sidebar is unavailable.');
+    const preserveFocus=capture&&!this.sameSplit(previousLeaf,leaf);
     const key=initialSnapshot?this.snapshotKey(target):undefined;
     if(existing){
       if(initialSnapshot&&existing.view instanceof SidebarThreadView)existing.view.seedSnapshot(initialSnapshot);
@@ -95,7 +95,8 @@ export class SidebarThreads {
         if(key)this.seededSnapshots.delete(key);
       }
     }
-    if(preserveFocus)this.restoreFocus(previousLeaf,previousFocus,leaf);
+    if(preserveFocus)this.restoreFocus(previousLeaf,previousFocus);
+    else if(target.kind==='subagent')this.app.workspace.setActiveLeaf?.(leaf,{focus:true});
   }
   async openSubagent(reference:SubagentReference){
     const access=await this.host.access(reference.environmentId);
@@ -131,9 +132,13 @@ export class SidebarThreads {
   }
   async chooseSubagent(source:SidebarTarget){
     try{
-      const {thread}=await this.transport.snapshot(source),targets=Object.values(thread.subagents??{}).flatMap(child=>{const target=subagentTarget(source,child);return target?[{target,status:child.status}]:[];});
-      if(!targets.length){new Notice('This thread has no subagent thread to open.');return;}
-      new Choice(this.app,targets,item=>`${item.target.title} · ${item.status}`,item=>{void this.open(item.target).catch(error=>this.report(error));},'Choose a subagent thread').open();
+      const access=await this.host.access(source.environmentId);
+      const {thread}=await readUnhydratedSnapshot(access,source.threadId,{projectId:source.projectId});
+      if(thread.archivedAt||thread.deletedAt)throw Error('This thread is no longer available.');
+      const parent={...source,title:thread.title||source.title};
+      const items=Object.values(thread.subagents??{}).flatMap(child=>{const target=subagentTarget(parent,child);return target?[{child,target}]:[];});
+      if(!items.length){new Notice('This thread has no subagent thread to open.');return;}
+      new Choice(this.app,items,item=>`${item.target.title} · ${item.child.status}`,item=>{void this.openSubagent({version:1,environmentId:source.environmentId,threadId:source.threadId,runId:item.child.runId,subagentId:item.child.id}).catch(error=>this.report(error));},'Choose a subagent thread').open();
     }catch(error){this.report(error);}
   }
 }
@@ -217,9 +222,7 @@ export class SidebarThreadView extends ItemView {
     this.updateControls();
   }
   seedSnapshot(snapshot:ThreadSnapshot){
-    if(this.closed||!this.target)return;
-    const sequence=snapshot.snapshotSequence;
-    if(this.online&&typeof sequence==='number'&&sequence<=this.sequence)return;
+    if(this.closed||!this.target||this.online)return;
     this.applyItem(this.target,this.epoch,{kind:'snapshot',snapshot});
   }
   private connect(){

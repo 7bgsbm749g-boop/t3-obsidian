@@ -11,7 +11,7 @@ const reference={version:1 as const,environmentId:'local',threadId:'parent',runI
 const at='2026-11-16T12:00:00.000Z';
 async function fixture(remote=false){
  const module={exports:{} as any};class Component{}const {document}=parseHTML('<html><body></body></html>');
- runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({Component,ItemView:Component,FuzzySuggestModal:Component,Modal:Component,Setting:Component,Notice:Component,setIcon(){}}),document});
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({Component,ItemView:Component,FuzzySuggestModal:Component,Modal:Component,Platform:{isMobile:false},Setting:Component,Notice:Component,setIcon(){}}),document});
  const opened:any[]=[],reads:any[]=[];
  let runId='run',removed=false,deleted=false,wrongIdentity=false;
  const child=()=>({id:'task',runId,title:'Check configuration',status:'running',childThreadId:remote?null:'child',...(remote?{remoteChild:{environmentId:'remote',threadId:'child',label:'Remote'}}:{})});
@@ -46,7 +46,7 @@ test('openSubagent performs zero tool-hydration RPCs, skips parent history when 
  document.body.appendChild(leaf.contentEl);
  const app:any={workspace:{requestSaveLayout(){},getLeavesOfType:()=>[],getRightLeaf:()=>leaf,revealLeaf:async()=>{}}};
  const module={exports:{} as any};
- runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({Component,ItemView,FuzzySuggestModal:Component,Modal:Component,Setting:Component,Notice:Component,setIcon(){},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{el.textContent=text;}}}),document});
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({Component,ItemView,FuzzySuggestModal:Component,Modal:Component,Platform:{isMobile:false},Setting:Component,Notice:Component,setIcon(){},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{el.textContent=text;}}}),document});
  const omittedTools=(prefix:string,runId:string)=>Array.from({length:40},(_,i)=>({id:`${prefix}-tool-${i}`,type:'command_execution',runId,ordinal:i+1,status:'completed',outputOmitted:true,updatedAt:at}));
  const api=t3Api(async path=>{
   httpPaths.push(path);
@@ -91,7 +91,7 @@ test('openSubagent performs zero tool-hydration RPCs, skips parent history when 
 
 test('openSubagent paginates parent history only when absent from bounded and stops on the page where the subagent is found',async()=>{
  const module={exports:{} as any};class Component{}const {document}=parseHTML('<html><body></body></html>');
- runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({Component,ItemView:Component,FuzzySuggestModal:Component,Modal:Component,Setting:Component,Notice:Component,setIcon(){}}),document});
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({Component,ItemView:Component,FuzzySuggestModal:Component,Modal:Component,Platform:{isMobile:false},Setting:Component,Notice:Component,setIcon(){}}),document});
  const httpPaths:string[]=[],opened:any[]=[];
  const api=t3Api(async path=>{
   httpPaths.push(path);

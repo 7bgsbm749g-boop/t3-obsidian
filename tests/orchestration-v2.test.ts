@@ -8,6 +8,7 @@ import {applyThreadItem,restoreInlineBindings,inlineBindingCheckpoint,turnForMes
 import {pendingQuestions} from '../src/interaction/questions';
 import {pendingApprovals} from '../src/interaction/approvals';
 import {t3Api} from '../src/connection/t3-api';
+import {T3UnaryRpcOwner} from '../src/connection/t3-rpc';
 import {environmentApi} from '../src/connection/direct';
 import {settingsSocket} from './rpc-fixture';
 import {incomingLabel} from '../src/conversations/inline-steering';
@@ -322,7 +323,7 @@ test('history recovery stops between pages on newer exact evidence and retains i
 });
 
 test('omitted tool output hydration uses bounded concurrency instead of serializing one RPC per roundtrip',async()=>{
-  const items=Array.from({length:18},(_,i)=>({id:`tool-${i}`,type:'command_execution',runId:run.id,ordinal:i+1,status:'completed',outputOmitted:true,updatedAt:at}));
+  const items=Array.from({length:12},(_,i)=>({id:`tool-${i}`,type:'command_execution',runId:run.id,ordinal:i+1,status:'completed',outputOmitted:true,updatedAt:at}));
   let inFlight=0,maxInFlight=0,batches=0;
   const waiters:Array<()=>void>=[];
   const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{
@@ -330,17 +331,73 @@ test('omitted tool output hydration uses bounded concurrency instead of serializ
     inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);
     return new Promise(resolve=>{
       waiters.push(()=>{inFlight--;resolve({item:{...items.find(item=>item.id===payload.itemId),output:`out-${payload.itemId}`,outputOmitted:false}});});
-      if(waiters.length===6){batches++;const ready=waiters.splice(0);for(const done of ready)done();}
+      if(waiters.length===4){batches++;const ready=waiters.splice(0);for(const done of ready)done();}
     });
   });
   const api=t3Api(async path=>path.endsWith('/bounded?compactTurnItems=1')?snapshot({turnItems:items}):{ticket:'ticket'},'https://t3.example',url=>new Socket(url) as any);
   try{
     const result=expectSnapshot(await api('/api/orchestration/threads/thread?turnLimit=20'));
-    assert.equal(maxInFlight,6,'Hydration must overlap up to 6 concurrent RPCs');
-    assert.equal(batches,3,'18 omitted items should complete in 3 concurrent batches instead of 18 serial roundtrips');
-    assert.equal(result.thread.activities.length,18);
-    assert.equal(expectRecord(expectRecord(result.thread.activities[17].payload).data).output,'out-tool-17');
+    assert.equal(maxInFlight,4,'Hydration must overlap up to 4 concurrent RPCs');
+    assert.equal(batches,3,'12 omitted items should complete in 3 concurrent batches instead of 12 serial roundtrips');
+    assert.equal(result.thread.activities.length,12);
+    assert.equal(expectRecord(expectRecord(result.thread.activities[11].payload).data).output,'out-tool-11');
   }finally{api.disposeUnaryRpc?.();}
+});
+
+test('concurrent thread hydration shares a pool-wide concurrency limit and leaves slots for dispatch',async()=>{
+  const owner=new T3UnaryRpcOwner();
+  const makeItems=(prefix:string)=>Array.from({length:12},(_,i)=>({id:`${prefix}-${i}`,type:'command_execution',runId:run.id,ordinal:i+1,status:'completed',outputOmitted:true,updatedAt:at}));
+  const itemsA=makeItems('a'),itemsB=makeItems('b');
+  const allItems=new Map([...itemsA,...itemsB].map(item=>[item.id,item]));
+  let inFlight=0,maxInFlight=0,dispatches=0,saturated!:()=>void;
+  const reachedCap=new Promise<void>(resolve=>{saturated=resolve;});
+  const pending:Array<()=>void>=[];
+  const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{
+    if(tag==='orchestration.dispatchCommand'){
+      assert.equal(payload.type,'run.interrupt');
+      dispatches++;
+      return {sequence:99};
+    }
+    assert.equal(tag,'orchestration.getTurnItem');
+    inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);
+    return new Promise(resolve=>{
+      pending.push(()=>{
+        inFlight--;
+        const item=allItems.get(payload.itemId)!;
+        resolve({item:{...item,output:`hydrated-${item.id}`,outputOmitted:false}});
+      });
+      if(pending.length===4)saturated();
+    });
+  });
+  const makeApi=(threadId:string,items:typeof itemsA)=>t3Api(async path=>{
+    if(path==='/api/auth/websocket-ticket')return {ticket:'ticket'};
+    return snapshot({thread:{id:threadId,projectId:'project',title:threadId,runtimeMode:'approval-required'},turnItems:items});
+  },'https://t3.example',url=>new Socket(url) as any,Infinity,owner);
+  const apiA=makeApi('thread-a',itemsA),apiB=makeApi('thread-b',itemsB);
+  try{
+    const readA=apiA('/api/orchestration/threads/thread-a?turnLimit=20');
+    const readB=apiB('/api/orchestration/threads/thread-b?turnLimit=20');
+    await reachedCap;
+    for(let i=0;i<10;i++)await Promise.resolve();
+    assert.equal(maxInFlight,4,'Shared pool must cap hydration across concurrent snapshots at 4');
+    // Interrupt/dispatch must succeed immediately while hydration is at its concurrency cap.
+    const interrupted=await apiA('/api/orchestration/dispatch',{type:'thread.turn.interrupt',commandId:'stop-1',threadId:'thread-a',turnId:run.id,createdAt:at});
+    assert.deepEqual(interrupted,{sequence:99});
+    assert.equal(dispatches,1);
+    while(pending.length){
+      const batch=pending.splice(0);
+      for(const done of batch)done();
+      for(let i=0;i<10;i++)await Promise.resolve();
+    }
+    const [resA,resB]=[expectSnapshot(await readA),expectSnapshot(await readB)];
+    assert.equal(maxInFlight,4,'Hydration concurrency across shared pool must never exceed 4');
+    assert.equal(resA.thread.activities.length,12);
+    assert.equal(resB.thread.activities.length,12);
+    for(let i=0;i<12;i++){
+      assert.equal(expectRecord(expectRecord(resA.thread.activities[i].payload).data).output,`hydrated-a-${i}`);
+      assert.equal(expectRecord(expectRecord(resB.thread.activities[i].payload).data).output,`hydrated-b-${i}`);
+    }
+  }finally{owner.dispose();}
 });
 
 for(const query of ['','?controlOnly=true','?turnLimit=20','?importRuns=true'])test('a thread answer with an empty projection returns its metadata'+(query&&' for '+query),async()=>{
