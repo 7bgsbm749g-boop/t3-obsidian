@@ -8,6 +8,10 @@ const compiled=build({entryPoints:['src/conversations/sidebar-thread-view.ts'],b
 async function fixture(kind='thread',parentRunning=false){
  const {document,window}=parseHTML('<html><body></body></html>');
  installElementHelpers(window);
+ let activeEl:any=document.body;
+ Object.defineProperty(document,'activeElement',{get:()=>activeEl,configurable:true});
+ const origProtoFocus=window.HTMLElement.prototype.focus;
+ window.HTMLElement.prototype.focus=function(){activeEl=this;origProtoFocus?.call(this);};
  class Component{addChild(){}removeChild(){}}
  class ItemView extends Component{app:any;contentEl:any;constructor(leaf:any){super();this.app=app;this.contentEl=leaf.contentEl;}async setState(){}}
  let saves=0;
@@ -25,16 +29,65 @@ async function fixture(kind='thread',parentRunning=false){
 }
 test('native pages share transcript, preserve composer during updates, reject stale/wrong-source data and stop on close',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retained draft');const field=f.contentEl.querySelector('textarea');assert.match(f.contentEl.textContent!,/Question.*Answer/s);
- await f.snapshot({messages:[{id:'reply',role:'assistant',text:'Updated',turnId:'run',streaming:true}]});assert.equal(f.contentEl.querySelector('textarea'),field);assert.equal(field!.value,'Retained draft');
+ await f.snapshot({messages:[{id:'reply',role:'assistant',text:'Updated',turnId:'run',streaming:true}]});assert.ok(f.contentEl.querySelector('textarea')===field,'composer textarea must be preserved');assert.equal(field!.value,'Retained draft');
  [...f.watches].reverse().find(watch=>watch.id==='thread').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:4,thread:{id:'thread',projectId:'project',messages:[],activities:[]}}});assert.match(f.contentEl.textContent!,/Updated/);
  await f.view.onClose();assert.equal(f.watches.at(-1).stopped,true);await f.snapshot({title:'Late'});assert.doesNotMatch(f.contentEl.textContent!,/Late/);
 });
 test('failed send retains draft and exact command IDs; successful retry clears it',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retry me');f.setFail(true);await f.view.send();assert.equal(f.view.getState().draft,'Retry me');assert.match(f.notices[0],/Unconfirmed/);f.setFail(false);await f.view.send();assert.deepEqual(f.sent[0],f.sent[1]);assert.equal(f.view.getState().draft,'');
 });
-test('subagent page has no composer; native child links appear only for available local threads',async()=>{
- const f=await fixture('subagent');await f.snapshot({subagents:{one:{id:'one',runId:'run',title:'Visible child',status:'running',childThreadId:'child'},two:{id:'two',runId:'run',title:'No child',status:'running'}}});
- assert.equal(f.contentEl.querySelector('textarea'),null);assert.match(f.contentEl.textContent!,/Visible child/);assert.match(f.contentEl.textContent!,/No child/);assert.equal(f.contentEl.querySelectorAll('a.send-to-t3-subagent').length,1);await f.view.send();assert.equal(f.sent.length,0);
+test('subagent page has no composer, starts no parent monitor, and renders child links only for available local threads',async()=>{
+ const f=await fixture('subagent');
+ assert.deepEqual(f.watches.map(watch=>watch.id),['thread'],'Subagent view must not watch its parent thread');
+ await f.snapshot({subagents:{one:{id:'one',runId:'run',title:'Visible child',status:'running',childThreadId:'child'},two:{id:'two',runId:'run',title:'No child',status:'running'}}});
+ assert.ok(f.contentEl.querySelector('textarea')===null,'subagent page must not render a composer textarea');assert.match(f.contentEl.textContent!,/Visible child/);assert.match(f.contentEl.textContent!,/No child/);assert.equal(f.contentEl.querySelectorAll('a.send-to-t3-subagent').length,1);await f.view.send();assert.equal(f.sent.length,0);
+});
+test('opening a subagent keeps editor active leaf and DOM focus while side-chat and thread still activate normally',async()=>{
+ const f=await fixture();
+ const rootSplit={id:'root'},rightSplit={id:'right'};
+ const editorContainer=f.window.document.createElement('div'),editorInput=f.window.document.createElement('div');
+ editorInput.setAttribute('tabindex','0');editorContainer.appendChild(editorInput);f.window.document.body.appendChild(editorContainer);
+ const sidebarEl=f.window.document.createElement('div');sidebarEl.setAttribute('tabindex','0');f.window.document.body.appendChild(sidebarEl);
+ const editorLeaf:any={parent:{id:'root-tabs'},getRoot:()=>rootSplit,view:{containerEl:editorContainer}};
+ const focusCalls:any[]=[];
+ const origFocus=editorInput.focus.bind(editorInput);
+ editorInput.focus=(options?:any)=>{focusCalls.push(options);origFocus();};
+ let activeLeaf:any=editorLeaf;
+ const viewStates:any[]=[],activated:any[]=[];
+ f.app.workspace.getActiveViewOfType=()=>({leaf:activeLeaf});
+ f.app.workspace.setActiveLeaf=(leaf:any,params?:any)=>{activeLeaf=leaf;activated.push({leaf,params});};
+ f.app.workspace.getRightLeaf=()=>{
+  const leaf:any={parent:{id:'right-tabs'},getRoot:()=>rightSplit,view:{containerEl:sidebarEl},async setViewState(state:any){viewStates.push(state);if(state.active){activeLeaf=leaf;sidebarEl.focus();}}};
+  return leaf;
+ };
+ f.app.workspace.revealLeaf=async(leaf:any)=>{activeLeaf=leaf;sidebarEl.focus();};
+ const owner=new f.exports.SidebarThreads(f.app,{},{});
+ const parent={threadId:'parent',projectId:'project',environmentId:'env'};
+ editorInput.focus();focusCalls.length=0;
+ await owner.open({...parent,threadId:'sub-1',title:'Subagent 1',kind:'subagent',parent});
+ assert.equal(viewStates[0].active,false,'Subagent setViewState must pass active: false');
+ assert.ok(activeLeaf===editorLeaf,'Opening a subagent must preserve the active editor leaf');
+ assert.ok(f.window.document.activeElement===editorInput,'Opening a subagent must preserve editor DOM focus');
+ assert.equal(activated.length,1);
+ assert.ok(activated.at(-1).leaf===editorLeaf,'setActiveLeaf must restore editorLeaf');
+ assert.equal(activated.at(-1).params?.focus,true);
+ assert.equal(focusCalls.at(-1)?.preventScroll,true);
+ // Opening an existing subagent leaf also preserves editor focus.
+ const existingSubagentLeaf:any={parent:{id:'right-tabs'},getRoot:()=>rightSplit,view:Object.assign(new f.exports.SidebarThreadView({contentEl:sidebarEl},f.owner,'subagent'),{target:{...parent,threadId:'sub-1',title:'Subagent 1',kind:'subagent',parent}})};
+ f.app.workspace.getLeavesOfType=()=>[existingSubagentLeaf];
+ activated.length=0;focusCalls.length=0;
+ await owner.open({...parent,threadId:'sub-1',title:'Subagent 1',kind:'subagent',parent});
+ assert.ok(activeLeaf===editorLeaf,'Existing subagent leaf must preserve editorLeaf');assert.ok(f.window.document.activeElement===editorInput,'Existing subagent leaf must preserve editorInput focus');
+ // Clicking a nested subagent from inside the right sidebar must NOT switch tabs back to the previous right-sidebar leaf.
+ const rightParentLeaf:any={parent:{id:'right-tabs'},getRoot:()=>rightSplit,view:{containerEl:sidebarEl}};
+ activeLeaf=rightParentLeaf;f.app.workspace.getLeavesOfType=()=>[];activated.length=0;
+ await owner.open({...parent,threadId:'sub-2',title:'Nested subagent',kind:'subagent',parent});
+ assert.equal(activated.length,0,'Same-split sidebar navigation must not switch away from the newly opened subagent tab');
+ // Side-chat and regular thread views still activate normally.
+ activeLeaf=editorLeaf;viewStates.length=0;activated.length=0;
+ await owner.open({...parent,threadId:'side-1',title:'Side chat',kind:'side-chat',parent});
+ assert.equal(viewStates[0].active,true,'Side chat must activate normally');
+ assert.ok(activeLeaf!==editorLeaf,'Side chat must move activeLeaf to the sidebar');assert.equal(activated.length,0);
 });
 test('wrong project snapshot disables sending and never renders its messages',async()=>{
  const f=await fixture();await f.snapshot({projectId:'other'});f.input('Do not send');assert.doesNotMatch(f.contentEl.textContent!,/Question/);assert.equal(f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.disabled,true);await f.view.send();assert.equal(f.sent.length,0);
@@ -54,7 +107,7 @@ test('all sidebar modes and a new-thread draft use tabs in the existing sidebar 
 test('opening an existing exact thread selects its tab without creating another sidebar leaf',async()=>{
  const f=await fixture(),leaf={view:f.view},revealed:any[]=[];
  f.app.workspace.getLeavesOfType=()=>[leaf];f.app.workspace.getRightLeaf=()=>assert.fail('must reuse existing tab');f.app.workspace.revealLeaf=async(value:any)=>{revealed.push(value);};
- const owner=new f.exports.SidebarThreads(f.app,{},{});await owner.open(f.view.target);assert.deepEqual(revealed,[leaf]);
+ const owner=new f.exports.SidebarThreads(f.app,{},{});await owner.open(f.view.target);assert.equal(revealed.length,1);assert.ok(revealed[0]===leaf,'must reveal existing leaf');
 });
 
 test('sidebar uses input bubbles, chronological work and bottom activity',async()=>{
@@ -117,7 +170,7 @@ test('model button follows the selected provider driver, including renamed insta
  assert.equal(button.querySelector('[data-provider-icon]')!.getAttribute('data-provider-icon'),'codex');assert.ok(button.querySelector('svg path'));
  const first=button.querySelector('path')!.getAttribute('d');
  driver='claudeAgent';await f.view.composer.refreshModels();assert.notEqual(button.querySelector('path')!.getAttribute('d'),first);assert.match(button.textContent!,/Current model/);
- driver='custom-agent';await f.view.composer.refreshModels();assert.equal(button.querySelector('svg'),null);assert.equal(button.querySelector('[data-provider-icon]')!.textContent,'EA');
+ driver='custom-agent';await f.view.composer.refreshModels();assert.ok(button.querySelector('svg')===null,'custom agent must fall back to initials');assert.equal(button.querySelector('[data-provider-icon]')!.textContent,'EA');
 });
 
 test('side chat follows live parent status, fails closed on reconnect, and releases both subscriptions',async()=>{
@@ -146,8 +199,8 @@ test('generated HTML stays visible outside collapsed work and keeps its DOM node
  const f=await fixture(),activities=[{id:'html',kind:'response.html',summary:'Page',turnId:'run',payload:{itemId:'page',htmlRender:{attachmentId:'synthetic_html',title:'Generated page',height:300}}}];
  await f.snapshot({activities,messages:[{id:'reply',role:'assistant',text:'Final answer',turnId:'run',streaming:false}],turns:{run:{turnId:'run',state:'completed'}}});
  const result=f.contentEl.querySelector('.t3-chat-result')!,work=f.contentEl.querySelector('details')!;
- assert.ok(result);assert.equal(result.closest('details'),null);assert.match(result.textContent!,/t3-html/);assert.equal(work.open,false);
+ assert.ok(result);assert.ok(result.closest('details')===null,'generated HTML must stay outside collapsed work');assert.match(result.textContent!,/t3-html/);assert.equal(work.open,false);
  assert.ok(result.nextElementSibling?.classList.contains('t3-chat-answer'));
  await f.snapshot({activities,messages:[{id:'reply',role:'assistant',text:'Updated answer',turnId:'run',streaming:false}],turns:{run:{turnId:'run',state:'completed'}}});
- assert.equal(f.contentEl.querySelector('.t3-chat-result'),result);assert.match(result.nextElementSibling!.textContent!,/Updated answer/);
+ assert.ok(f.contentEl.querySelector('.t3-chat-result')===result,'generated HTML DOM node must be preserved');assert.match(result.nextElementSibling!.textContent!,/Updated answer/);
 });

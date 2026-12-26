@@ -48,6 +48,21 @@ export async function readInlineSnapshot(access:ThreadAccess,threadId:string,pro
   return snapshot;
 }
 
+/** Lightweight canonical snapshot read that skips omitted tool-item hydration.
+ * When `subagentId` is given, parent history pagination runs only if the
+ * subagent is absent from the bounded snapshot and stops once it is found. */
+export async function readUnhydratedSnapshot(access:ThreadAccess,threadId:string,options?:{projectId?:string;subagentId?:string;signal?:AbortSignal}):Promise<ThreadSnapshot> {
+  const signal=options?.signal;
+  requestAborted(signal);
+  const query=options?.subagentId?`skipHydration=true&subagentId=${encodeURIComponent(options.subagentId)}`:'turnLimit=20&skipHydration=true';
+  const raw=await abortableRead(access.api(`/api/orchestration/threads/${encodeURIComponent(threadId)}?${query}`,undefined,{signal}),signal)
+    .catch((error:unknown)=>{if(error instanceof T3HttpError&&error.status===404)throw new PendingThreadError(threadId);throw error;});
+  requestAborted(signal);
+  const snapshot=readThreadSnapshot(normalizeV2Snapshot(raw));
+  if(snapshot.thread.id!==threadId||options?.projectId&&snapshot.thread.projectId!==options.projectId)throw Error('Waiting for the requested T3 thread.');
+  return snapshot;
+}
+
 /** The Effect RPC stream stays open until stopped. Every reconnect asks for a
  * fresh snapshot, so lost deltas cannot duplicate text or leave a gap. */
 export function watchThread(threadId:string,accessFactory:()=>Promise<ThreadAccess>,callbacks:ThreadStreamCallbacks,makeSocket:(url:string)=>WebSocket=url=>new WebSocket(url),historyTargets?:()=>InlineHistoryTargets,replay?:{afterSequence:()=>number|undefined;pollSnapshots?:boolean|(()=>boolean);pollImmediately?:boolean;jitter?:boolean;diagnostics?:()=>StreamDiagnosticContext}):ThreadWatch {

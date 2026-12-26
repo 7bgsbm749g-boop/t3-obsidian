@@ -321,6 +321,28 @@ test('history recovery stops between pages on newer exact evidence and retains i
  }
 });
 
+test('omitted tool output hydration uses bounded concurrency instead of serializing one RPC per roundtrip',async()=>{
+  const items=Array.from({length:18},(_,i)=>({id:`tool-${i}`,type:'command_execution',runId:run.id,ordinal:i+1,status:'completed',outputOmitted:true,updatedAt:at}));
+  let inFlight=0,maxInFlight=0,batches=0;
+  const waiters:Array<()=>void>=[];
+  const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{
+    assert.equal(tag,'orchestration.getTurnItem');
+    inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);
+    return new Promise(resolve=>{
+      waiters.push(()=>{inFlight--;resolve({item:{...items.find(item=>item.id===payload.itemId),output:`out-${payload.itemId}`,outputOmitted:false}});});
+      if(waiters.length===6){batches++;const ready=waiters.splice(0);for(const done of ready)done();}
+    });
+  });
+  const api=t3Api(async path=>path.endsWith('/bounded?compactTurnItems=1')?snapshot({turnItems:items}):{ticket:'ticket'},'https://t3.example',url=>new Socket(url) as any);
+  try{
+    const result=expectSnapshot(await api('/api/orchestration/threads/thread?turnLimit=20'));
+    assert.equal(maxInFlight,6,'Hydration must overlap up to 6 concurrent RPCs');
+    assert.equal(batches,3,'18 omitted items should complete in 3 concurrent batches instead of 18 serial roundtrips');
+    assert.equal(result.thread.activities.length,18);
+    assert.equal(expectRecord(expectRecord(result.thread.activities[17].payload).data).output,'out-tool-17');
+  }finally{api.disposeUnaryRpc?.();}
+});
+
 for(const query of ['','?controlOnly=true','?turnLimit=20','?importRuns=true'])test('a thread answer with an empty projection returns its metadata'+(query&&' for '+query),async()=>{
   const body={snapshotSequence:7,projection:null,thread:{id:'thread',projectId:'project',messages:[],activities:[]}};
   const api=t3Api(async()=>structuredClone(body),'https://t3.example');
