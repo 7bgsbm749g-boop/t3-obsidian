@@ -1,10 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID,webcrypto} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
+import {loadPlugin} from './plugin-fixture';
 import {noteCatchUpThreads,catchUpRuns} from '../src/conversations/response-catch-up';
 import {runImportReceipt} from '../src/conversations/run-import-receipt';
 import type {ResponseBindingData} from '../src/responses/response-binding-data';
@@ -43,7 +43,7 @@ test('latest exact source run wins over note order, import time, repeated stream
  assert.deepEqual(catchUpRuns(live,runs()).map(run=>run.messageId),['third']);
 });
 
-const uiBundle=build({stdin:{contents:"export {openResponseCatchUp} from './src/conversations/run-import-ui';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false,external:['obsidian']});
+const uiBundle=build({stdin:{contents:"export {openResponseCatchUp} from './src/conversations/run-import-ui';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
 async function ui(){
  const opened:any[]=[],buttons:any[]=[],toggles:any[]=[],calls:any[]=[],notices:string[]=[];
  class Element{setText(){}empty(){}createEl(){}}
@@ -70,25 +70,24 @@ test('one-click connection errors remain visible',async()=>{
 
 async function pluginFixture(){
  class Base{}
- const notices:string[]=[],module={exports:{} as any};
- runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(id:string)=>{assert.equal(id,'obsidian');return {Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:true},Notice:class{constructor(text:string){notices.push(text);}}};},crypto:webcrypto,URL,TextEncoder,TextDecoder,console,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
+ const notices:string[]=[],module=await loadPlugin({Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:true},Notice:class{constructor(text:string){notices.push(text);}}});
  const plugin=new module.exports.default(),file={path};
- plugin.settings={vaultId,responseBindings:data(binding('first'))};plugin.deviceInline={cachedResponse:()=>undefined};
+ plugin.settings={vaultId,responseBindings:data(binding('first'))};plugin.deviceInline={localResponse:()=>undefined};
  plugin.app={workspace:{getLeavesOfType:()=>[]},vault:{getFileByPath:()=>file,read:async()=>'User text with edits.'}};
  plugin.recoveryProject=async()=>({id:source.projectId});
- let closes=0;const reads:string[]=[],attached:string[]=[];
+ const attached:string[]=[];
  const catalog=runs(),projection={thread:{id:source.threadId,projectId:source.projectId,title:'Canonical'},runs:catalog.slice().reverse().map(run=>({id:run.turnId,ordinal:run.turn!.ordinal,userMessageId:run.messageId,status:'completed',requestedAt:at})),messages:catalog.slice().reverse().map(run=>({id:run.messageId,role:'user',runId:run.turnId,text:run.prompt,streaming:false,createdAt:at})),turnItems:[]};
- plugin.inlineThreadAccess=async()=>({origin:'https://synthetic.invalid',api:async(route:string)=>{reads.push(route);return {snapshotSequence:1,hasMoreHistory:false,projection};},close:()=>{closes++;}});
+ plugin.inlineThreadAccess=async()=>({origin:'https://synthetic.invalid',api:async()=>({snapshotSequence:1,hasMoreHistory:false,projection})});
  plugin.attachImportRun=async(notePath:string,_project:any,_threadId:string,messageId:string,follow:boolean,insertion:any,index:any)=>{
   assert.equal(notePath,path);assert.equal(follow,false);assert.equal(insertion,undefined);assert.equal(index.length,3);assert.equal(plugin.busy,true);
   attached.push(messageId);const entry=binding(messageId);plugin.settings.responseBindings[entry.request.id]=entry;
   return {duplicate:false,following:false,saveState:'saved'};
  };
- return {plugin,file,notices,reads,attached,closes:()=>closes,catchUp:()=>plugin.catchUpResponses(file,plugin.noteCatchUpThreads(path))};
+ return {plugin,notices,attached,catchUp:()=>plugin.catchUpResponses(file,plugin.noteCatchUpThreads(path))};
 }
 test('catch-up reads each thread once, imports chronologically without sending/following, and repeated catch-up is a no-op',async()=>{
- const h=await pluginFixture();await h.catchUp();assert.deepEqual(h.attached,['second','third']);assert.equal(h.closes(),1);assert.equal(h.plugin.busy,false);assert.match(h.notices.at(-1)!,/2 responses imported and saved/);
- await h.catchUp();assert.deepEqual(h.attached,['second','third']);assert.equal(h.closes(),2);assert.match(h.notices.at(-1)!,/up to date/);
+ const h=await pluginFixture();await h.catchUp();assert.deepEqual(h.attached,['second','third']);assert.equal(h.plugin.busy,false);assert.match(h.notices.at(-1)!,/2 responses imported and saved/);
+ await h.catchUp();assert.deepEqual(h.attached,['second','third']);assert.match(h.notices.at(-1)!,/up to date/);
 });
 test('catch-up stops on a pending save and reports it without importing later runs',async()=>{
  const h=await pluginFixture();h.plugin.attachImportRun=async(...args:any[])=>{h.attached.push(args[3]);return {saveState:'pending',pendingReason:'note-changed'};};

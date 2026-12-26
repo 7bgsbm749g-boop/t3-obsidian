@@ -54,7 +54,7 @@
       const file = await app.vault.create(state.path, '# Mobile recovery fixture\n\nOrdinary text remains.\n\n' + anchor(id) + '\n');
       await app.workspace.getLeaf(false).openFile(file);
       const manager = p.deviceInline.manager();
-      manager.makePreview = (_record, _access, callback) => ({receive: callback, tick() {}, update() {}, delivery() {}, reconnect() {}, suspend() {}, dispose() {}});
+      manager.makePreview = (_record, _access, callback) => ({receive: callback, pendingSend() {}, restore() {}, tick() {}, update() {}, delivery() {}, reconnect() {}, suspend() {}, dispose() {}});
       await p.deviceInline.register(state.request);
       await pause(100);
       receive({request: state.request, messageId: state.request.messageId, sequence: 1, turnId: 'synthetic-mobile-turn', phase: 'running', completionVerified: false, body: 'Synthetic mobile reply is streaming.'});
@@ -109,7 +109,7 @@
       const next = Object.fromEntries(Object.entries(p.responseBindingReplica).filter(([key]) => key !== id));
       p.responseBindingReplica = next; p.settings.responseBindings = next;
       await p.save(true);
-      const result = {clean: !app.vault.getFileByPath(state.path), deletedNote: state.path, testThreads: []};
+      const result = {clean: !app.vault.getFileByPath(state.path), deletedNote: state.path};
       localStorage.removeItem(key); state = null;
       return result;
     },

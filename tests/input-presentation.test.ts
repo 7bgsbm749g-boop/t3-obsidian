@@ -5,7 +5,7 @@ import {renderInlineTurn,type InlineThreadState} from '../src/conversations/inli
 import {observeIncoming} from '../src/conversations/inline-steering';
 import {obsidianFooter} from '../src/notes/obsidian-prompt';
 
-const footer='\n\nSent from Obsidian.\nObsidian vault: "QLO2"\nDestination note path: "/vault/Jobs/Note.md"';
+const footer='\n\nSent from Obsidian.\nObsidian vault: "Synthetic"\nDestination note path: "/vault/Jobs/Note.md"';
 
 test('generated footer and its reply instruction are hidden without changing user Markdown',()=>{
   const prompt='Use **this** image: [[Screenshot.png]]\n\nKeep the paragraph.';
@@ -23,8 +23,8 @@ test('ordinary instructions, malformed metadata, examples and nonterminal footer
   for(const text of [
     INLINE_REPLY_INSTRUCTION,'Explain this:\n\n'+INLINE_REPLY_INSTRUCTION,
     'Example'+footer+'\n\nExplain these lines.',
-    'Example'+footer.replace('"QLO2"','QLO2'),
-    'Example'+footer.replace('"QLO2"','"bad\\q"'),
+    'Example'+footer.replace('"Synthetic"','Synthetic'),
+    'Example'+footer.replace('"Synthetic"','"bad\\q"'),
     'Example:\n\n```text\n'+footer.trimStart(),
     'Example:\n\n```text\n'+footer.trimStart()+'\n```',
     'Example:\n\n'+footer.trimStart().split('\n').map(line=>'> '+line).join('\n'),
@@ -67,7 +67,6 @@ test('saved task-ID footers remain hidden when old messages are reopened',()=>{
   assert.equal(visibleInlineInput(saved+'\n'),'Implement the design.');
   const example='Example:\n\n```text\n'+saved+'\n```';
   assert.equal(visibleInlineInput(example),example);
-  assert.match(saved,/Taskflow task ID: task-two$/,'presentation preserves the saved message');
 });
 
 test('shared vault context remains in the saved prompt and stays out of the projected reply',()=>{

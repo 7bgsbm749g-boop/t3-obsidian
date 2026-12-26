@@ -1,10 +1,9 @@
 import {nativeHost} from '../shared/native-host';
-import {isRecord} from '../shared/values';
+import {errorText,isRecord} from '../shared/values';
 import {ItemView,apiVersion,type App,type Plugin,type WorkspaceLeaf,type View} from 'obsidian';
-import {CODE_VIEW_TYPES,codeLanguage,nativeLanguageVersion,type CodeViewType} from './code-language';
+import {CODE_VIEW_TYPES,CodeGrammarCache,codeLanguage,nativeLanguageVersion,type CodeViewType} from './code-language';
 import type {LanguageSupport} from '@codemirror/language';
-import {CodeGrammarCache} from './code-language';
-/** Factories register synchronously; the native adapter and grammars stay lazy. */
+/** Grammars load on first use. */
 export class NativeLanguageViews {
   private factories=new Map<CodeViewType,(leaf:WorkspaceLeaf)=>View>();
   private stopped=false;
@@ -24,7 +23,7 @@ export class NativeLanguageViews {
           async onOpen(){this.contentEl.createEl('p',{text:message});}
         })(leaf);
         if(this.stopped||!nativeLanguageVersion(apiVersion))return unavailable('This Obsidian version cannot safely open the native code editor. Your project files and saved local edits are retained.');
-        try{if(!native)throw nativeError instanceof Error?nativeError:Error('Native editor module did not load.');return native.createNativeLanguageView(leaf,type,this);}catch(error){return unavailable(`The native code editor is unavailable: ${error instanceof Error?error.message:String(error)}. Your project files and saved local edits are retained.`);}
+        try{if(!native)throw nativeError instanceof Error?nativeError:Error('Native editor module did not load.');return native.createNativeLanguageView(leaf,type,this);}catch(error){return unavailable(`The native code editor is unavailable: ${errorText(error)}. Your project files and saved local edits are retained.`);}
       };
       try{this.plugin.registerView(type,factory);this.factories.set(type,factory);}catch{/* A conflicting plugin owns this view type. */}
     }

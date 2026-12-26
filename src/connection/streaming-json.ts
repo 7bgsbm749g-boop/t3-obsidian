@@ -10,10 +10,8 @@ export class StreamingJson {
  private special=/["\\\x00-\x1f]/g;
  private escape=false;private unicode=0;
  private primitive?:{keep:boolean;parts:string[]};
- private characters=0;
- constructor(private omit:(path:Path)=>boolean=()=>false){}
- get retainedCharacters(){return this.characters;}
- private emit(text:string){if(text){this.parts.push(text);this.characters+=text.length;}}
+ constructor(private omit:(path:Path)=>boolean){}
+ private emit(text:string){if(text)this.parts.push(text);}
  private fail():never{throw Error('T3 returned an invalid response; response contents withheld.');}
  private begin(){
   const frame=this.frames.at(-1);let path:Path=[],skip=false;

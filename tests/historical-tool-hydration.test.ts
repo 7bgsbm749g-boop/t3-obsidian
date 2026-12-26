@@ -142,8 +142,8 @@ for(const mode of ['characters','entries'] as const)test(`cancelled hydration ke
    for(const item of details)items.set(item.id,item);
    oldest||=details[0].id;latest=details.at(-1)!.id;await cancelRead(details,String(round));
   }
-  // Keep the probes cancelled too: a successful hydration would trim the old
-  // implementation's oversized cache and hide the cancellation defect.
+  // Cancel the probes too: a completed hydration trims the cache and would hide
+  // entries that cancelled reads left above the bound.
   await cancelRead([items.get(latest)!],'retained-probe');
   assert.equal(reads.get(latest),1,'The most recent exact revision still reuses its detail');
   await cancelRead([items.get(oldest)!],'evicted-probe');

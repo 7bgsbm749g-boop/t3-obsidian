@@ -1,15 +1,13 @@
 node_modules/
 data.json
 
-# Generated plugin bundles; distributed in releases, rebuilt from source.
+# Generated plugin bundle.
 /dist/
-/main.js
-/main.js.map
 
-# Local validation artifacts and packaged releases.
+# Local evidence and old release archives.
 /evidence
 /release/
 
-# Python bytecode from local deployment tooling.
+# Python bytecode.
 __pycache__/
 *.py[cod]

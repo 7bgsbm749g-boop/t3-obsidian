@@ -4,19 +4,19 @@ import {contentHash} from '../responses/completion';
 import {responseIds,responseFrame} from '../responses/response-container';
 import {streamBlocks} from '../responses/stream-block';
 import {runImportReceipts} from '../conversations/run-import-receipt';
-import {markdownCodeRanges} from '../responses/reply-html';
+import {inRanges,markdownCodeRanges} from '../responses/reply-html';
 import {markdownText,mergeSpans as union,subtractSpans} from './smart-markdown';
 import {changedEdits} from '../responses/coordinated-merge';
 import {noteIdentityRanges} from './note-identity';
 
 export type Span=[number,number];
-export interface PackedText {hash:string;encoding:'text'|'gzip';data:string}
+interface PackedText {hash:string;encoding:'text'|'gzip';data:string}
 interface NoteIdentity {path:string;revision:number;deleted?:boolean;renamedAt?:number}
 interface ResponseText {noteId:string;body:string;before:string;after:string;offset:number}
 interface NoteEditText {noteId:string;source:PackedText;added:Span[]}
-export interface SmartCapture {noteId:string;source:PackedText;covered:Span[];parents:string[];bindings?:string[]}
+export interface SmartCapture {noteId:string;source:PackedText;covered:Span[];parents:string[]}
 interface SentText extends SmartCapture {destination:string}
-export interface SmartRecovery {checkedAt:number;noteId:string;revision:number;documentHash:string;sourceHash:string;responses:string[];proof:string}
+interface SmartRecovery {checkedAt:number;noteId:string;revision:number;documentHash:string;sourceHash:string;responses:string[];proof:string}
 export interface SmartSendData {recoveries?:Record<string,SmartRecovery>;version:1;notes:Record<string,NoteIdentity>;responses:Record<string,ResponseText>;noteEdits?:Record<string,NoteEditText>;bodies:Record<string,PackedText>;heads:Record<string,SentText>;retired:string[]}
 const empty=():SmartSendData=>({version:1,notes:{},responses:{},noteEdits:{},bodies:{},heads:{},retired:[]});
 type Projection=Awaited<ReturnType<typeof computeSourceProjection>>;
@@ -79,7 +79,7 @@ export function loadSmartSend(value:unknown):SmartSendData{
   for(const [id,e] of entries(value.noteEdits))if(isRecord(e)&&typeof e.noteId==='string'&&packed(e.source)&&spans(e.added)){
     const source=e.source;if(e.added.every(([,to])=>source.encoding!=='text'||to<=source.data.length))out.noteEdits![id]={noteId:e.noteId,source,added:e.added};
   }
-  for(const [id,h] of entries(value.heads))if(isRecord(h)&&typeof h.noteId==='string'&&typeof h.destination==='string'&&packed(h.source)&&spans(h.covered)&&strings(h.parents)&&(h.bindings===undefined||strings(h.bindings)))out.heads[id]=h as unknown as SentText;
+  for(const [id,h] of entries(value.heads))if(isRecord(h)&&typeof h.noteId==='string'&&typeof h.destination==='string'&&packed(h.source)&&spans(h.covered)&&strings(h.parents))out.heads[id]=h as unknown as SentText;
   for(const [key,r] of entries(value.recoveries))if(isRecord(r)&&typeof r.checkedAt==='number'&&Number.isSafeInteger(r.checkedAt)&&typeof r.noteId==='string'&&typeof r.revision==='number'&&typeof r.documentHash==='string'&&typeof r.sourceHash==='string'&&strings(r.responses)&&r.responses.length>0&&r.responses.length<=256&&typeof r.proof==='string'&&key===contentHash(JSON.stringify([r.noteId,r.revision,r.documentHash,r.sourceHash]))) (out.recoveries??={})[key]=r as unknown as SmartRecovery;
   trimRecoveries(out);
   out.retired=Array.isArray(value.retired)?value.retired.filter((id:unknown):id is string=>typeof id==='string'):[];return out;
@@ -207,9 +207,9 @@ export function sourceProjection(data:SmartSendData,noteId:string,document:strin
   const work=computeSourceProjection(data,document,records,edits);
   if(document.length<=1_000_000){
     const entry={document,signature,work,characters:document.length+signature.length};index.projections.delete(noteId);index.projections.set(noteId,entry);
-    let total=[...index.projections.values()].reduce((sum,value)=>sum+value.characters,0);
-    while(index.projections.size>4||total>2_000_000){const key=index.projections.keys().next().value!;total-=index.projections.get(key)!.characters;index.projections.delete(key);}
-    void work.then(result=>{entry.characters+=result.text.length;let retained=[...index.projections.values()].reduce((sum,value)=>sum+value.characters,0);while(retained>2_000_000&&index.projections.size){const key=index.projections.keys().next().value!;retained-=index.projections.get(key)!.characters;index.projections.delete(key);}},()=>{if(index.projections.get(noteId)===entry)index.projections.delete(noteId);});
+    const trim=()=>{let total=[...index.projections.values()].reduce((sum,value)=>sum+value.characters,0);while(index.projections.size>4||total>2_000_000){const key=index.projections.keys().next().value!;total-=index.projections.get(key)!.characters;index.projections.delete(key);}};
+    trim();
+    void work.then(result=>{entry.characters+=result.text.length;trim();},()=>{if(index.projections.get(noteId)===entry)index.projections.delete(noteId);});
   }
   return work;
 }
@@ -262,7 +262,7 @@ async function computeSourceProjection(data:SmartSendData,document:string,record
  * tracking comments remain excluded; examples inside code stay literal text. */
 export function explicitSelectionText(document:string,[start,end]:Span):string {
   const code=markdownCodeRanges(document);
-  const hidden=union([...noteIdentityRanges(document),...[...runImportReceipts(document)].filter(receipt=>!code.some(([from,to])=>receipt.from>=from&&receipt.from<to))].map(({from,to})=>[from,to] as Span));
+  const hidden=union([...noteIdentityRanges(document),...[...runImportReceipts(document)].filter(receipt=>!inRanges(code,receipt.from))].map(({from,to})=>[from,to] as Span));
   let text='',cursor=start;
   for(const [from,to] of hidden){
     if(to<=cursor||from>=end)continue;
@@ -283,7 +283,7 @@ export async function prepareSmartSend(data:SmartSendData,path:string,destinatio
     if(old?.projection===projection&&old.signature===signature&&old.generation.length===epoch.length&&epoch.every((value,n)=>value===old.generation[n]))work=old.work;
     else{
       // Snapshot the small mutable receipt fields before asynchronous decoding.
-      work=computeSmartSend(noteId,projection,heads.map(([id,head])=>[id,{...head,source:{...head.source},covered:head.covered.map(([from,to]):Span=>[from,to]),parents:[...head.parents],bindings:[...head.bindings??[]]}]),selection);
+      work=computeSmartSend(noteId,projection,heads.map(([id,head])=>[id,{...head,source:{...head.source},covered:head.covered.map(([from,to]):Span=>[from,to]),parents:[...head.parents]}]),selection);
       const entry={projection,signature,generation:epoch,work,characters:document.length+projection.text.length+signature.length};
       if(index.preparationGeneration===cacheGeneration)index.preparation=entry.characters<=2_000_000?entry:undefined;
       void work.then(result=>{
@@ -294,7 +294,7 @@ export async function prepareSmartSend(data:SmartSendData,path:string,destinatio
     }
     const plan=await work;
     // Every consumer owns its capture; queued requests cannot mutate the cache.
-    return {text:plan.text,capture:{...plan.capture,source:{...plan.capture.source},covered:plan.capture.covered.map(([from,to]):Span=>[from,to]),parents:[...plan.capture.parents],bindings:[...plan.capture.bindings??[]]},ranges:plan.ranges.map(([from,to]):Span=>[from,to])};
+    return {text:plan.text,capture:{...plan.capture,source:{...plan.capture.source},covered:plan.capture.covered.map(([from,to]):Span=>[from,to]),parents:[...plan.capture.parents]},ranges:plan.ranges.map(([from,to]):Span=>[from,to])};
   }catch(error){index.preparation=undefined;throw error;}
 }
 async function computeSmartSend(noteId:string,projection:Projection,heads:Array<[string,SentText]>,scope?:Span){
@@ -303,7 +303,7 @@ async function computeSmartSend(noteId:string,projection:Projection,heads:Array<
   const requested:Span[]=scope?projection.segments.flatMap(segment=>{const from=Math.max(scope[0],segment.rawFrom),to=Math.min(scope[1],segment.rawTo);return to>from?[[segment.from+from-segment.rawFrom,segment.from+to-segment.rawFrom] as Span]:[];}):[[0,current.length]];
   const added=subtractSpans(requested,covered),view=markdownText(current);
   const text=view.render(view.map(added));
-  const capture:SmartCapture={noteId,source:await packText(current),covered:union([...covered,...added]),parents:heads.map(([id])=>id),bindings:[...new Set(heads.flatMap(([,h])=>h.bindings??[]))]};
+  const capture:SmartCapture={noteId,source:await packText(current),covered:union([...covered,...added]),parents:heads.map(([id])=>id)};
   // Retain exact source coordinates before the generated-response projection
   // is discarded. Steering consumes only this newly sent source.
   const ranges:Span[]=projection.segments.flatMap(segment=>added.flatMap(([from,to])=>{
@@ -312,9 +312,9 @@ async function computeSmartSend(noteId:string,projection:Projection,heads:Array<
   }));
   return {text,capture,ranges};
 }
-export function confirmSmartSend(data:SmartSendData,id:string,destination:string,capture:SmartCapture,bindings:string[]=[]){
+export function confirmSmartSend(data:SmartSendData,id:string,destination:string,capture:SmartCapture){
   if(data.heads[id]||data.retired.includes(id))return;
-  data.heads[id]={...capture,destination,bindings:[...new Set([...(capture.bindings??[]),...bindings])]};data.retired=[...new Set([...data.retired,...capture.parents])].sort();for(const parent of data.retired)delete data.heads[parent];
+  data.heads[id]={...capture,destination};data.retired=[...new Set([...data.retired,...capture.parents])].sort();for(const parent of data.retired)delete data.heads[parent];
 }
 
 /** Exact note bytes and source membership are required even after a reload.

@@ -10,12 +10,11 @@ from pathlib import Path
 import re
 import subprocess
 
-from release_policy import bump, release_title, require_target
+from release_policy import NUMERIC_VERSION, require_target
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = {'main.js': 'dist/main.js', 'manifest.json': 'manifest.json', 'styles.css': 'styles.css'}
 VERSION_FILES = ('manifest.json', 'package.json', 'package-lock.json', 'versions.json')
-NUMERIC_VERSION = re.compile(r'0\.0\.(0|[1-9][0-9]*)\Z')
 
 
 def command(*args: str) -> str:
@@ -35,26 +34,14 @@ def api(path: str, *, missing: bool = False, payload: dict | None = None, method
     return json.loads(result.stdout) if result.stdout.strip() else None
 
 
-def base_version(reference: str) -> str:
-    source = command('git', 'rev-parse', '--verify', '--end-of-options', reference + '^{commit}')
-    if not re.fullmatch(r'[a-f0-9]{40}', source):
-        raise ValueError('Invalid base commit.')
-    previous = json.loads(command('git', 'show', source + ':manifest.json'))['version']
-    require_target(ROOT, previous)
-    return previous
-
-
-def version(base: str | None = None) -> str:
-    selected = metadata_version({name: json.loads((ROOT / name).read_text()) for name in VERSION_FILES})
-    if base is not None and int(selected.rsplit('.', 1)[1]) <= int(base_version(base).rsplit('.', 1)[1]):
-        raise ValueError('Explicit base validation requires a newer 0.0.BUILD than its target.')
-    return selected
+def version() -> str:
+    return metadata_version({name: json.loads((ROOT / name).read_text()) for name in VERSION_FILES})
 
 
 def metadata_version(values: dict) -> str:
     manifest, package, lock, history = (values[name] for name in VERSION_FILES)
     selected = manifest['version']
-    require_target(ROOT, selected)
+    require_target(selected)
     if not selected == package['version'] == lock['version'] == lock['packages']['']['version']:
         raise ValueError('Align manifest.json, package.json and package-lock.json before releasing.')
     if history.get(selected) != manifest['minAppVersion']:
@@ -62,29 +49,10 @@ def metadata_version(values: dict) -> str:
     return selected
 
 
-def bump_version(base: str) -> str:
-    """Update only version metadata; never create a tag or publish."""
-    values = {name: json.loads((ROOT / name).read_text()) for name in VERSION_FILES}
-    manifest, package, lock, history = (values[name] for name in VERSION_FILES)
-    candidates = [base_version(base), manifest['version'], package['version'], lock['version'], lock['packages']['']['version']]
-    candidates.extend(item for item in history if re.fullmatch(r'0\.0\.(0|[1-9][0-9]*)', item))
-    for candidate in candidates:
-        require_target(ROOT, candidate)
-    selected = bump(ROOT, max(candidates, key=lambda item: int(item.rsplit('.', 1)[1])), 'patch')
-    write_version(values, selected)
-    return selected
-
-
 def set_version(values: dict, selected: str) -> None:
     manifest, package, lock, history = (values[name] for name in VERSION_FILES)
     manifest['version'] = package['version'] = lock['version'] = lock['packages']['']['version'] = selected
     history[selected] = manifest['minAppVersion']
-
-
-def write_version(values: dict, selected: str) -> None:
-    set_version(values, selected)
-    for name, value in values.items():
-        (ROOT / name).write_text(json.dumps(value, indent=2) + '\n')
 
 
 def pages(path: str) -> list:
@@ -149,7 +117,7 @@ def prepare(repo: str, selected: str, source: str) -> None:
     if existing is not None and existing != source:
         raise ValueError('This version already belongs to another commit. Repair post-merge assignment; never move a release tag.')
     latest = api(f'repos/{repo}/releases/latest', missing=True)
-    if (latest is not None and re.fullmatch(r'0\.0\.(0|[1-9][0-9]*)', latest['tag_name'])
+    if (latest is not None and NUMERIC_VERSION.fullmatch(latest['tag_name'])
             and int(selected.rsplit('.', 1)[1]) < int(latest['tag_name'].rsplit('.', 1)[1])):
         raise ValueError('The assigned version is older than the latest release. Update main before releasing.')
     if existing is not None:
@@ -178,7 +146,7 @@ def publish(repo: str, selected: str, source: str) -> None:
     release = find_release(repo, selected)
     if release is None:
         command('gh', 'release', 'create', selected, '--repo', repo, '--verify-tag', '--target', source,
-                '--title', release_title(ROOT, selected), '--notes', 'Source commit: ' + source,
+                '--title', 't3-obsidian ' + selected, '--notes', 'Source commit: ' + source,
                 '--generate-notes', '--draft', *ASSETS.values())
         release = find_release(repo, selected)
     else:
@@ -201,7 +169,7 @@ def publish(repo: str, selected: str, source: str) -> None:
     if release['draft']:
         # An older slow build must not replace a newer release as Latest.
         latest = api(f'repos/{repo}/releases/latest', missing=True)
-        newer = (latest is None or not re.fullmatch(r'0\.0\.(0|[1-9][0-9]*)', latest['tag_name'])
+        newer = (latest is None or not NUMERIC_VERSION.fullmatch(latest['tag_name'])
                  or int(selected.rsplit('.', 1)[1]) > int(latest['tag_name'].rsplit('.', 1)[1]))
         command('gh', 'release', 'edit', selected, '--repo', repo, '--draft=false',
                 '--prerelease=false', '--latest=' + str(newer).lower())
@@ -210,34 +178,21 @@ def publish(repo: str, selected: str, source: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['validate', 'bump', 'prepare', 'publish'])
-    parser.add_argument('--base', help='Optional comparison reference; low-level bump defaults to origin/main.')
+    parser.add_argument('action', choices=['validate', 'publish'])
     args = parser.parse_args()
-    if args.base is not None and args.action not in ('validate', 'bump'):
-        parser.error('--base applies only to validation or version allocation.')
-    if args.action == 'bump':
-        print(bump_version(args.base or 'origin/main'))
-        return
-    selected = version(args.base)
+    selected = version()
     if args.action == 'validate':
         print(selected)
         return
     repo = os.environ['GITHUB_REPOSITORY']
-    source = command('git', 'rev-parse', 'HEAD') if args.action == 'prepare' else os.environ['GITHUB_SHA']
+    source = os.environ['GITHUB_SHA']
     if not re.fullmatch(r'[\w.-]+/[\w.-]+', repo) or not re.fullmatch(r'[a-f0-9]{40}', source):
         raise ValueError('Invalid GitHub source identity.')
     if command('git', 'rev-parse', 'HEAD') != source:
         raise ValueError('Checkout does not match the event source commit.')
-    expected = 'refs/heads/main' if args.action == 'prepare' else 'refs/tags/' + selected
-    if os.environ['GITHUB_REF'] != expected:
+    if os.environ['GITHUB_REF'] != 'refs/tags/' + selected:
         raise ValueError('Release action does not match the event ref.')
-    if args.action == 'prepare' and os.environ.get('GITHUB_EVENT_NAME') not in ('push', 'workflow_dispatch'):
-        raise ValueError('Only post-merge assignment or manual recovery can prepare a release.')
-    if args.action == 'prepare':
-        from merge_versions import versioned_snapshot
-        versioned_snapshot(ROOT, source)
-        command('git', 'merge-base', '--is-ancestor', source, 'origin/main')
-    (prepare if args.action == 'prepare' else publish)(repo, selected, source)
+    publish(repo, selected, source)
 
 
 if __name__ == '__main__':

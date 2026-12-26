@@ -1,11 +1,7 @@
-import * as cmView from '@codemirror/view';
-import * as cmState from '@codemirror/state';
-import type {MarkdownView} from 'obsidian';
-import {editorLivePreviewField} from 'obsidian';
-import {Notice,editorInfoField,type App} from 'obsidian';
+import {Decoration,EditorView,ViewPlugin,WidgetType,type DecorationSet,type ViewUpdate} from '@codemirror/view';
+import {StateEffect,StateField,type Extension} from '@codemirror/state';
+import {Notice,editorInfoField,editorLivePreviewField,type App,type MarkdownView} from 'obsidian';
 import {NoteTabPanel} from '../notes/note-tab-panel';
-import type {Extension} from '@codemirror/state';
-import type {DecorationSet,EditorView,ViewUpdate} from '@codemirror/view';
 import {parseQuestionToken,questionKey,questionSections,type QuestionTarget} from './questions';
 import {QuestionController} from './question-controller';
 import {observeDocumentChanges,closestWhere} from '../ui/dom-changes';
@@ -36,7 +32,6 @@ export function installQuestionLinks(root:Document,controller:QuestionController
   };
   // Bind only links that a change added; release controls only after removals.
   const stopChanges=observeDocumentChanges(root,batch=>{
-    if(batch.opaque){scan();return;}
     if(!batch.elements)return;
     const links=batch.within(isQuestionLink) as HTMLAnchorElement[];
     if(links.length||batch.removed&&controls.size)scan(links,batch.removed);
@@ -161,8 +156,6 @@ export class QuestionModal extends NoteTabPanel {
 
 /** Replace the readable Markdown answer link with a real Live Preview button. */
 export function questionEditorExtension(controller:QuestionController,open:(target:QuestionTarget,notePath?:string)=>void):Extension {
-  const {Decoration,EditorView,ViewPlugin,WidgetType}=cmView;
-  const {StateEffect,StateField}=cmState;
   const refreshDismissed=StateEffect.define<void>();
   const hidden=(document:string)=>controller.hasHiddenQuestions()?Decoration.set(questionSections(document).filter(section=>controller.isHidden(section.target)).map(section=>Decoration.replace({block:true}).range(section.from,section.to))):Decoration.none;
   // Direct StateField decorations can hide complete multiline sections. The
@@ -194,14 +187,13 @@ export function questionEditorExtension(controller:QuestionController,open:(targ
     private unsubscribe?:()=>void;
     constructor(readonly target:QuestionTarget){super();}
     eq(other:AnswerWidget){return questionKey(this.target)===questionKey(other.target);}
-    toDOM(view?:EditorView){const path=view&&editorInfoField?view.state.field(editorInfoField,false)?.file?.path:undefined;const result=questionButton(controller,this.target,target=>open(target,path),view?.dom.ownerDocument);this.unsubscribe=result.unsubscribe;return result.button;}
+    toDOM(view:EditorView){const path=view.state.field(editorInfoField,false)?.file?.path;const result=questionButton(controller,this.target,target=>open(target,path),view.dom.ownerDocument);this.unsubscribe=result.unsubscribe;return result.button;}
     destroy(){this.unsubscribe?.();}
-    ignoreEvent(){return true;}
   }
   const build=(view:EditorView)=>{
     const doc=view.state.doc.toString(),ranges=[];
     // Obsidian exposes livePreview on the view; source mode keeps ordinary Markdown.
-    const live=view.contentDOM?.closest('.markdown-source-view')?.classList.contains('is-live-preview');
+    const live=view.contentDOM.closest('.markdown-source-view')?.classList.contains('is-live-preview');
     if(!live)return Decoration.none;
     const regexp=/^> \[Answer\]\(t3-question:([^\s)]+)\)$/gm;
     for(const match of doc.matchAll(regexp)){const target=parseQuestionToken(match[1]);if(target&&!controller.isDismissed(target))ranges.push(Decoration.replace({widget:new AnswerWidget(target)}).range(match.index+2,match.index+match[0].length));}

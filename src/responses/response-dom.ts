@@ -28,7 +28,7 @@ export function reconcileResponseDOM(current:Element,incoming:Element){
       if(next.nodeType===1)reconcileResponseDOM(cursor as Element,next as Element);
       else if(cursor.nodeValue!==next.nodeValue)cursor.nodeValue=next.nodeValue;
       cursor=cursor.nextSibling;
-    }else {const node=next;current.insertBefore(node,cursor);if(cursor&&!(oldKey&&incomingKeys.has(oldKey))){const old=cursor;cursor=cursor.nextSibling;old.remove();}}
+    }else {current.insertBefore(next,cursor);if(cursor&&!(oldKey&&incomingKeys.has(oldKey))){const old=cursor;cursor=cursor.nextSibling;old.remove();}}
   }
   while(cursor){const old=cursor;cursor=cursor.nextSibling;old.remove();}
   if(preserveOpen)current.toggleAttribute('open',open);

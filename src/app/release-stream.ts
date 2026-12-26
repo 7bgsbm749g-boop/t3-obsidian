@@ -14,21 +14,17 @@ export function subscribeToReleases(onVersion:(version:string)=>Promise<boolean>
     const source=new EventSource('https://kiri.wtf/t3-obsidian/releases');
     current=source;
     let receivedVersion='';
-    function reconnect(){
-      if(current!==source)return;
-      current=undefined;
-      source.close();
-      window.clearTimeout(timer);
-      timer=window.setTimeout(connect,delay+Math.random()*delay);
-      delay=Math.min(60000,delay*2);
-    }
     function disconnected(){
       if(current!==source)return;
       if(Date.now()>=nextFallback){
         nextFallback=Date.now()+6*60*60*1000;
         onUnavailable();
       }
-      reconnect();
+      current=undefined;
+      source.close();
+      window.clearTimeout(timer);
+      timer=window.setTimeout(connect,delay+Math.random()*delay);
+      delay=Math.min(60000,delay*2);
     }
     function heartbeat(){
       if(current!==source)return;

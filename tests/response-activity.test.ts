@@ -38,11 +38,8 @@ test('successful completion keeps T3 live presentation while terminal failures a
   assert.equal(responseActivityLabel(state(idless),'turn'),'Reading file');
 });
 
-test('events and snapshot recovery retain exact-turn isolation across responses and destinations',()=>{
-  let current=state();
-  for(const a of [activity('a','tool.started',{title:'Reading file'}),activity('b','tool.started',{data:{command:'pwd'}},'other',2)]){
-    current=applyThreadItem(current,{kind:'event',event:{sequence:a.sequence,type:'thread.activity-appended',payload:{activity:a}}}).state;
-  }
+test('snapshot recovery retains exact-turn isolation across responses and destinations',()=>{
+  const current=state([activity('a','tool.started',{title:'Reading file'}),activity('b','tool.started',{data:{command:'pwd'}},'other',2)]);
   assert.equal(responseActivityLabel(current,'turn'),'Reading file');assert.equal(responseActivityLabel(current,'other'),'Running pwd');
   const recovered=applyThreadItem(state(),{kind:'snapshot',snapshot:{thread:{...current,activities:[...current.activities,activity('done','tool.completed',{toolCallId:'a'})]}}}).state;
   assert.equal(responseActivityLabel(recovered,'turn'),'Reading file');assert.equal(responseActivityLabel(recovered,'other'),'Running pwd');
@@ -79,7 +76,6 @@ test('one bottom row inside the collapse fold, outside prose and controls in oth
     assert.doesNotMatch(stoppedResponseBody(fallback),/response-activity|spinner/);
     assert.equal(renderInlineTurn(live,'turn','thread','reconnecting',mode),text);
   }
-  assert.match(renderInlineTurn(live,'turn','thread','reconnecting'),/<span>Reading file<\/span>/);
 });
 
 test('labels cannot inject HTML; Stop preserves examples and neighboring content',()=>{

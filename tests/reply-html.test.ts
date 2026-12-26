@@ -25,7 +25,7 @@ test('renderer preserves quote paragraphs, bold and lists in running, final and 
   const expected='> **New project: \\<folder name>** before creation.\n>\n> Next **paragraph**.\n>\n> - **First**\n> - Second\n';
   assert.equal(renderInlineTurn(state,'turn','thread','complete'),expected);
   assert.ok(renderInlineTurn(state,'turn','thread','running').endsWith(expected+'\n\n'+responseActivityRow()+'\n'));
-  assert.equal(renderInlineTurn(state,'turn','thread','complete',true,undefined,{messages:[message],steering:[]}),expected);
+  assert.equal(renderInlineTurn(state,'turn','thread','complete','keep',undefined,{messages:[message],steering:[]}),expected);
   assert.equal(message.text,text);
 });
 

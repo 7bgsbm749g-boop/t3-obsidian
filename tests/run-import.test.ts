@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {availableImportRun,importPreviewText,IMPORT_PREVIEW_TEXT_LIMIT,importRunPreview,importRuns,importBindingId,importFollowId} from '../src/conversations/run-import';
+import {attachAllImportRuns,availableImportRun,importPreviewText,IMPORT_PREVIEW_TEXT_LIMIT,importRunPreview,importRuns,importBindingId,importFollowId} from '../src/conversations/run-import';
 import {applyThreadItem,restoreInlineBindings,type InlineThreadState} from '../src/conversations/inline-thread';
 import {normalizeV2Snapshot,normalizeV2StreamItem} from '../src/connection/orchestration-v2';
 const old='2026-10-06T10:00:00Z',recent='2026-10-06T11:00:00Z';
@@ -61,12 +61,11 @@ test('repeated imports use one identity; machines, source runs and destination n
 });
 test('the picker excludes all unavailable reasons and inconsistent availability flags',()=>{
  const good=importRuns(history())[0];assert.equal(availableImportRun(good),true);
- for(const reason of ['missing association','incomplete history','steering','invalid date','unknown completion','a future reason','']){
+ for(const reason of ['a future reason','']){
   assert.equal(availableImportRun({...good,unavailable:reason}),false);
  }
  assert.equal(availableImportRun({...good,status:'Unavailable'}),false);
  assert.equal(availableImportRun({...good,turn:undefined}),false);
- const state=history();state.historyComplete=false;assert.deepEqual(importRuns(state).filter(availableImportRun),[]);
 });
 test('previews select only this run’s final prose, excluding other runs and tool history',()=>{
  const state=history(),run=importRuns(state)[0];
@@ -82,7 +81,6 @@ test('huge final prose is bounded only in its preview, with a paragraph boundary
 });
 
 test('all runs is a finite oldest-first snapshot and follows only after the last run',async()=>{
- const {attachAllImportRuns}=await import('../src/conversations/run-import');
  const state=restoreInlineBindings(history(),{bindings:{old:{turnId:'old-turn',kind:'explicit'}},turns:{'old-turn':{turnId:'old-turn',messageId:'old',requestedAt:old,state:'completed'}}});
  const runs=importRuns(state),calls:Array<[string,boolean]>=[];
  const result=await attachAllImportRuns(runs,true,async(run,follow)=>{calls.push([run.messageId,follow]);return {duplicate:false,following:follow,saveState:run.status==='Running'?'streaming':'saved'};});

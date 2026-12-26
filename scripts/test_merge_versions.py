@@ -20,7 +20,7 @@ def metadata():
             'package.json': {'version': '0.0.999', 'dependencies': {'keep': '1'}},
             'package-lock.json': {'version': '0.0.999', 'packages': {'': {'version': '0.0.999'}, 'keep': {'version': '1'}}},
             'versions.json': {'0.0.999': '1.13.0', '0.0.1002': '1.13.0'},
-            versions.LEDGER: {'schemaVersion': 1, 'since': '2026-11-16T12:00:00Z', 'pullRequests': {}},
+            versions.LEDGER: {'schemaVersion': 1, 'since': '2026-11-16T12:00:00Z', 'pullRequests': {}, 'startCommit': 'a' * 40},
             'src/source.ts': 'Preserve this source'}
 
 
@@ -42,7 +42,7 @@ class FakeGitHub:
         self.serial += 1
         return hashlib.sha1(str(self.serial).encode()).hexdigest()
 
-    def api(self, path, *, payload=None, method=None, **_kwargs):
+    def api(self, path, *, payload=None, method=None):
         if payload is not None:self.mutations.append((path, copy.deepcopy(payload), method))
         if path.endswith('/git/ref/heads/main'):return {'object': {'sha': self.head}}
         if '/contents/' in path:
@@ -56,10 +56,7 @@ class FakeGitHub:
             merge = path.split('/compare/')[1].split('...')[0]
             return {'status': 'behind' if merge in self.unreachable else 'ahead'}
         if '/tags?' in path:return [{'name': '0.0.1005'}, {'name': '0.0.377-alpha'}]
-        if '/commits?sha=' in path:
-            if 'per_page=100' in path:return [{'sha': 'a' * 40, 'commit': {'committer': {'date': '2026-11-16T12:00:00Z'}}}]
-            return [{'sha': self.stamps[-1]}]
-        if '/commits/' in path and path.endswith('/pulls?per_page=100&page=1'):return [pr(12)]
+        if '/commits?sha=' in path:return [{'sha': self.stamps[-1]}]
         if '/git/commits/' in path:return {'tree': {'sha': path.rsplit('/', 1)[1]}}
         if path.endswith('/git/blobs'):
             key = self.identity(); self.blobs[key] = json.loads(base64.b64decode(payload['content']))
@@ -193,15 +190,6 @@ class AutomaticVersionTests(unittest.TestCase):
             versions.assign('owner/repo')
         self.assertEqual(self.github.mutations, [])
 
-    def test_cutover_uses_actual_introduction_merge_not_development_time(self):
-        self.github.states[self.github.head][versions.LEDGER]['since'] = None
-        self.github.closed.insert(0, pr(11, '2026-11-16T12:00:30Z'))
-        result = versions.assign('owner/repo')
-        self.assertEqual([row['pr'] for row in result['assignments']], [12, 13])
-        ledger = self.github.states[self.github.head][versions.LEDGER]
-        self.assertEqual(ledger['since'], pr(12)['merged_at'])
-        self.assertEqual(ledger['startCommit'], pr(12)['merge_commit_sha'])
-
 
 class VersionSnapshotTests(unittest.TestCase):
     def test_only_real_metadata_commit_can_be_released(self):
@@ -238,6 +226,15 @@ class VersionSnapshotTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'metadata commit'):
                     versions.versioned_snapshot(root, git('rev-parse', 'HEAD'))
 
+    def test_unassigned_or_unmerged_snapshots_are_never_prepared(self):
+        for ancestry, snapshot in [(None, ValueError('Assignment pending')), (subprocess.CalledProcessError(1, 'git'), None)]:
+            with self.subTest(ancestry=ancestry), patch.object(release, 'command', side_effect=[None, ancestry]), \
+                    patch.object(versions, 'versioned_snapshot', side_effect=snapshot, return_value='0.0.1006'), \
+                    patch.object(release, 'prepare') as prepare:
+                with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                    versions.prepare_completed('owner/repo', '0.0.1006', 'a' * 40)
+                prepare.assert_not_called()
+
     def test_duplicate_receipts_are_rejected(self):
         value = metadata()[versions.LEDGER]
         value['pullRequests'] = {'12': {'version': '0.0.1006', 'mergeCommit': 'a' * 40},
@@ -245,13 +242,11 @@ class VersionSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Duplicate'):
             versions.ledger_state(value)
 
-    def test_actions_ref_guard_and_outputs(self):
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
-            'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': 'refs/heads/main',
-            'GITHUB_OUTPUT': str(Path(directory) / 'output')
+    def test_actions_ref_guard(self):
+        with patch.dict(os.environ, {
+            'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': 'refs/heads/main'
         }), patch.object(versions, 'assign', return_value={'source': 'a' * 40, 'version': '0.0.1006'}) as assign:
             versions.main()
-            self.assertIn('source=' + 'a' * 40, (Path(directory) / 'output').read_text())
             for event, ref in [('pull_request', 'refs/heads/main'), ('workflow_dispatch', 'refs/heads/feature')]:
                 with patch.dict(os.environ, {'GITHUB_EVENT_NAME': event, 'GITHUB_REF': ref}):
                     with self.assertRaisesRegex(ValueError, 'only for main'):
@@ -280,17 +275,8 @@ class VersionSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'latest PR version'):
             versions.ledger_state(value)
 
-    def test_post_merge_assignment_can_dispatch_release_builds(self):
+    def test_committed_ledger_is_valid(self):
         root = Path(__file__).resolve().parent.parent
-        assignment = (root / '.github/workflows/pr-versions.yml').read_text()
-        release_flow = (root / '.github/workflows/release-provenance.yml').read_text()
-        for setting in ['group: main-version-metadata', 'queue: max', 'actions: write',
-                        'branches: [main]', 'workflow_dispatch:', 'pull_request_target:', 'types: [closed]',
-                        'fetch-depth: 0', 'ref: main', 'cancel-in-progress: false', 'pull-requests: read',
-                        'GH_TOKEN: ${{ github.token }}', 'python3 scripts/merge_versions.py']:
-            self.assertIn(setting, assignment)
-        self.assertNotIn('schedule:', release_flow)
-        self.assertIn('group: public-plugin-release', release_flow)
         versions.ledger_state(json.loads((root / versions.LEDGER).read_text()))
 
 

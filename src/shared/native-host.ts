@@ -1,6 +1,6 @@
 import type {App,View,WorkspaceLeaf} from 'obsidian';
 
-export interface NativeViewRegistry {
+interface NativeViewRegistry {
   getTypeByExtension?(extension:string):string|undefined;
   getViewCreatorByType?(type:string):((leaf:WorkspaceLeaf)=>View)|undefined;
   viewByType?:Record<string,((leaf:WorkspaceLeaf)=>View)|undefined>;
@@ -14,5 +14,4 @@ interface NativeHost {
   viewRegistry?:NativeViewRegistry;
   internalPlugins?:{getPluginById?(id:string):{instance?:{QuickSwitcherModal?:{prototype:NativeSwitcher}}}|undefined};
 }
-/** These host adapters keep the existing optional capability checks. */
 export function nativeHost(app:App):App&NativeHost{return app as App&NativeHost;}

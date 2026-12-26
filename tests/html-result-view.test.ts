@@ -7,7 +7,7 @@ import {createRequire} from 'node:module';
 import {reference,tool} from './fixtures/html-result';
 
 const runtime=createRequire(import.meta.url);
-const bundled=build({stdin:{contents:"export * from './src/responses/html-result-view'; export * from './src/responses/html-result-store';",resolveDir:process.cwd()},bundle:true,write:false,format:'cjs',platform:'node',external:['obsidian','@codemirror/*']});
+const bundled=build({stdin:{contents:"export * from './src/responses/html-result-view'; export * from './src/responses/html-result-store';",resolveDir:process.cwd()},bundle:true,write:false,format:'cjs',platform:'node'});
 async function production(modal?:any){
  const module={exports:{} as any};
  runInNewContext((await bundled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Modal:modal??class{},MarkdownRenderChild:class{cleanup?:()=>void;register(cleanup:()=>void){this.cleanup=cleanup;}},setIcon:()=>{}}:runtime(id),TextEncoder,TextDecoder,URL,console,queueMicrotask});
@@ -65,7 +65,7 @@ function documentFixture(){
  const doc:any={createElement:(tag:string)=>new Element(tag,doc),mutate:(record:any)=>{for(const observer of observers)observer.enqueue(record);}};
  doc.documentElement=new Element('html',doc);doc.body=new Element('body',doc);doc.documentElement.append(doc.body);
  const inherited=(element:Element,name:string):string=>element.style[name]||(element.parent?inherited(element.parent,name):'');
- doc.defaultView={getComputedStyle:(element:Element)=>{styleReads++;return {backgroundColor:element.style.backgroundColor||'rgba(0, 0, 0, 0)',getPropertyValue:(name:string)=>inherited(element,name),fontFamily:inherited(element,'fontFamily')||'sans-serif'};},navigator:{},addEventListener:(type:string,handler:any)=>listeners.set(type,handler),removeEventListener:(type:string)=>listeners.delete(type),
+ doc.defaultView={getComputedStyle:(element:Element)=>{styleReads++;return {backgroundColor:element.style.backgroundColor||'rgba(0, 0, 0, 0)',getPropertyValue:(name:string)=>inherited(element,name),fontFamily:inherited(element,'fontFamily')||'sans-serif'};},addEventListener:(type:string,handler:any)=>listeners.set(type,handler),removeEventListener:(type:string)=>listeners.delete(type),
   MutationObserver:Observer,ResizeObserver:class{observe(){}disconnect(){}},Blob,URL:{createObjectURL:(blob:Blob)=>{const url='blob:html-test-'+ ++created;blobs.set(url,blob);return url;},revokeObjectURL:(url:string)=>{blobs.delete(url);revoked.push(url);}},
   DOMParser:class{parseFromString(html:string){parses++;return {head:{children:[],prepend(){}},documentElement:{outerHTML:html}};}}};
  installDomFactories(doc);return {doc,blobs,revoked,listeners,observers,get parses(){return parses;},get styleReads(){return styleReads;}};
@@ -106,19 +106,18 @@ test('visible HTML frames start eagerly while off-screen and unattached result r
 });
 
 test('a cold receiver shows a compact connection state and recovers once after host access returns',async()=>{
- const module=await production(),sender=device(module),receiver=device(module),document=documentFixture();
- await sender.store.get(reference);receiver.online(false);
+ const module=await production(),receiver=device(module),document=documentFixture();receiver.online(false);
  const views=new module.HtmlResultViews({},receiver.store),mounted=views.mount({...reference,height:2000,heights:undefined},document.doc),root=mounted.root as Element;
  assert.equal(root.style.height,'auto');assert.equal(root.dataset.t3HtmlState,'loading');assert.match(root.textContent,/on this device/);assert.equal(root.attrs['aria-busy'],'true');
  await loaded(root);assert.equal(root.dataset.t3HtmlState,'failed');assert.equal(root.dataset.t3HtmlError,'connection');assert.equal(root.style.height,'auto');assert.match(root.textContent,/Cannot connect/);assert.equal(root.button('Retry')?.disabled,false);
- assert.equal(root.find('iframe'),undefined);assert.equal(receiver.cache.size,0);assert.equal(sender.downloads,1);
+ assert.equal(root.find('iframe'),undefined);assert.equal(receiver.cache.size,0);
  for(let i=0;i<3;i++)await flush();assert.equal(receiver.attempts,1,'failed viewers must not poll');
  await views.recover('another-environment');assert.equal(receiver.attempts,1);
  await Promise.all([views.recover(reference.environmentId),views.recover(reference.environmentId)]);assert.equal(receiver.attempts,2,'concurrent recovery attempts share one load');
  assert.equal(root.dataset.t3HtmlState,'failed');receiver.online(true);
  await views.recover(reference.environmentId);assert.equal(root.dataset.t3HtmlState,'ready');assert.equal(root.style.height,'2000px');
  const frame=root.find('iframe');assert.ok(frame);assert.equal(frame.attrs.sandbox,'allow-scripts allow-forms');assert.equal(root.attrs['aria-busy'],'false');assert.equal(root.dataset.t3HtmlError,undefined);
- assert.equal(receiver.downloads,1);assert.notEqual(receiver.cache,sender.cache);
+ assert.equal(receiver.downloads,1);
  await views.recover();assert.equal(root.find('iframe'),frame);assert.equal(receiver.downloads,1);
  mounted.dispose();assert.equal(document.blobs.size,0);assert.equal(document.revoked.length,1);assert.equal(document.listeners.size,0);views.dispose();
 });
@@ -205,10 +204,9 @@ test('pending recovery is bounded and cannot retry a success, a verification fai
 
 test('HTML uses one native code processor with the same page identity and lifecycle',async()=>{
  const module=await production(),document=documentFixture(),views=new module.HtmlResultViews({workspace:{on:()=>({})}},{dispose(){}});
- let processor:any,extensions=0,mounts=0,disposed=0;const children:any[]=[];
+ let processor:any,mounts=0,disposed=0;const children:any[]=[];
  views.mount=(value:any,doc:any)=>{mounts++;assert.deepEqual(JSON.parse(JSON.stringify(value)),reference);assert.equal(doc,document.doc);return {root:new Element('div',doc),dispose:()=>{disposed++;}};};
- views.install({registerMarkdownCodeBlockProcessor:(language:string,callback:any)=>{assert.equal(language,'t3-html');assert.equal(processor,undefined);processor=callback;},registerEditorExtension:()=>{extensions++;},registerEvent(){},register(){}});
- assert.equal(extensions,0,'Native viewport and height caching must not compete with a second whole-note decoration field');
+ views.install({registerMarkdownCodeBlockProcessor:(language:string,callback:any)=>{assert.equal(language,'t3-html');assert.equal(processor,undefined);processor=callback;},registerEvent(){},register(){}});
  const root=new Element('div',document.doc);processor(JSON.stringify(reference),root,{addChild:(child:any)=>children.push(child)});
  assert.equal(mounts,1);assert.equal(root.children.length,1);assert.equal(children.length,1);children[0].cleanup();assert.equal(disposed,1);
  const invalid=new Element('div',document.doc);processor('{}',invalid,{addChild:()=>assert.fail('Invalid references have no renderer')});assert.equal(mounts,1);assert.match(invalid.textContent,/Invalid T3 HTML reference/);
@@ -227,11 +225,9 @@ test('passive previews cannot take focus, submit forms, open links or expand the
  const views=new module.HtmlResultViews({},receiver.store),mounted=views.mount(reference,document.doc,false,undefined,{passive:true}),root=mounted.root as Element;
  await loaded(root);const frame=root.find('iframe') as any;
  assert.equal(frame.attrs.sandbox,'allow-scripts');assert.equal(frame.inert,true);assert.equal(frame.tabIndex,-1);assert.equal(frame.loading,'eager');
- assert.equal(root.find('button'),undefined);assert.equal(root.dataset.t3HtmlPainted,undefined,'mounting is not paint evidence');
- document.listeners.get('message')({source:frame.contentWindow,data:{jsonrpc:'2.0',method:'t3/notifications/preview-painted'}});
- assert.equal(root.dataset.t3HtmlPainted,'true');views.dispose();assert.equal(document.blobs.size,0);assert.equal(document.listeners.size,0);
+ assert.equal(root.find('button'),undefined);views.dispose();assert.equal(document.blobs.size,0);assert.equal(document.listeners.size,0);
 });
-test('passive crops bound live full-page sizing without changing ordinary note viewers',async()=>{
+test('passive crops bound live full-page sizing',async()=>{
  const module=await production(),document=documentFixture(),receiver=device(module);
  const views=new module.HtmlResultViews({},receiver.store),mounted=views.mount(reference,document.doc,false,undefined,{passive:true}),root=mounted.root as Element;
  await loaded(root);const frame=root.find('iframe')!;

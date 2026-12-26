@@ -1,8 +1,6 @@
-import {valueText} from '../shared/values';
-import {records} from '../shared/values';
+import {escapeHtml as html,records,valueText} from '../shared/values';
 import {micromark} from 'micromark';
 
-const html=(text:string)=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 type TaskState='pending'|'in_progress'|'completed';
 const stateLabel={pending:'Pending',in_progress:'In progress',completed:'Completed'};
 function task(text:string,state:TaskState){
@@ -13,7 +11,7 @@ function task(text:string,state:TaskState){
 export function renderResponseTasks(id:string,payload:{text?:string;steps?:unknown[]}):string {
   let body='';
   if(Array.isArray(payload.steps)&&payload.steps.length){
-    body=records(payload.steps).map(step=>task(valueText(step.step??step.text??step.content??'').replace(/[\r\n]+/g,' '),step.status==='completed'?'completed':step.status==='running'||step.status==='in_progress'?'in_progress':'pending')).join('');
+    body=records(payload.steps).map(step=>task(valueText(step.step??step.text??step.content).replace(/[\r\n]+/g,' '),step.status==='completed'?'completed':step.status==='running'||step.status==='in_progress'?'in_progress':'pending')).join('');
   }else{
     let prose:string[]=[],fence='';
     const flush=()=>{if(prose.length)body+=micromark(prose.join('\n'));prose=[];};

@@ -1,6 +1,8 @@
 import {relativeCodebasePath,type CodebaseScope} from './codebase-core';
 import {hasControlCharacters} from '../shared/values';
 
+const encodePath=(path:string)=>encodeURI(path).replace(/[?#]/g,value=>encodeURIComponent(value));
+
 /** A file's parent is an RPC cwd, not a registered project or a folder link. */
 export function filesystemReference(value:string,environmentId:string){
   const parsed=projectLink(value);if(!parsed)return undefined;
@@ -14,7 +16,7 @@ export function filesystemReference(value:string,environmentId:string){
 }
 
 export function validFilesystemScope(scope:CodebaseScope){
-  const target=encodeURI(scope.root.replace(/\/?$/,'/')+'identity').replace(/[?#]/g,value=>encodeURIComponent(value));
+  const target=encodePath(scope.root.replace(/\/?$/,'/')+'identity');
   return scope.filesystem===true&&scope.projectId===''&&!scope.threadId&&filesystemReference(target,scope.environmentId)?.scope.root===scope.root;
 }
 
@@ -30,12 +32,11 @@ export function relativeFilesystemReference(value:string,scope:CodebaseScope,sou
     if(part==='..'){if(!parts.length)return;parts.pop();}
     else{if(!part)return;parts.push(part);}
   }
-  const target=encodeURI(prefix+parts.join('/')).replace(/[?#]/g,value=>encodeURIComponent(value));
-  return filesystemReference(target,scope.environmentId);
+  return filesystemReference(encodePath(prefix+parts.join('/')),scope.environmentId);
 }
 
 export function projectMarkdownLink(scope:CodebaseScope,path:string,name:string){
-  const target=encodeURI(scope.root.replace(/\\/g,'/').replace(/\/$/,'')+'/'+path).replace(/[?#]/g,value=>encodeURIComponent(value));
+  const target=encodePath(scope.root.replace(/\\/g,'/').replace(/\/$/,'')+'/'+path);
   return `[${name.replace(/[\\[\]]/g,value=>'\\'+value)}](<${target}>)`;
 }
 
@@ -61,5 +62,5 @@ export function projectPathRoutes(value:string,scopes:CodebaseScope[]){
   for(const scope of scopes){let root=normalized(scope.root),path=link.path;if(root.startsWith('/')&&!path.startsWith('/'))path='/'+path;const windows=/^[a-z]:\//i.test(root),compareRoot=windows?root.toLowerCase():root,comparePath=windows?path.toLowerCase():path;if(comparePath===compareRoot||comparePath.startsWith(directoryPrefix(compareRoot)))roots.push({scope,root,value:path});}
   const longest=new Map<string,number>();for(const r of roots)longest.set(r.scope.environmentId,Math.max(longest.get(r.scope.environmentId)??0,r.root.length));
   for(const {scope,root,value} of roots.filter(r=>r.root.length===longest.get(r.scope.environmentId)))try{const path=value.slice(directoryPrefix(root).length);relativeCodebasePath(path);matches.push({scope,path});}catch{/* Owned invalid paths cannot create vault notes. */}
-  return {owned:roots.length>0,matches,link};
+  return {owned:roots.length>0,matches};
 }

@@ -1,11 +1,10 @@
 import type {InlineSubagent,InlineThreadState} from '../conversations/inline-thread';
-import {isRecord,hasControlCharacters} from '../shared/values';
+import {escapeHtml as html,isRecord,hasControlCharacters} from '../shared/values';
 import {runTimer} from './response-presentation';
 import {subagentProviderIcon} from './subagent-provider-icon';
 
 export interface SubagentSource {environmentId:string;threadId:string}
 export interface SubagentReference extends SubagentSource {version:1;runId:string;subagentId:string}
-const html=(text:string)=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\r?\n/g,'&#10;');
 const text=(value:unknown,limit:number)=>typeof value==='string'?value.slice(0,limit):undefined;
 const terminal=(status:string)=>['completed','failed','cancelled','interrupted','rolled_back','expired'].includes(status);
 const statuses:Record<string,string>={pending:'Queued',queued:'Queued',preparing:'Starting',starting:'Starting',running:'Running',in_progress:'Running',waiting:'Waiting',idle:'Idle · resumable',completed:'Completed',failed:'Failed',error:'Failed',cancelled:'Stopped',interrupted:'Stopped',rolled_back:'Stopped',expired:'Stopped'};
@@ -29,8 +28,8 @@ export function parseSubagentUrl(url:string):SubagentReference|undefined {
  }catch{return;}
 }
 
-export function renderSubagent(child:InlineSubagent,source?:SubagentSource,event?:{id?:string;outcome:string;createdAt?:string}):string {
- const position=event?'notice:'+(event.id??event.createdAt??event.outcome):'start';
+export function renderSubagent(child:InlineSubagent,source?:SubagentSource,event?:{id:string;outcome:string;createdAt?:string}):string {
+ const position=event?'notice:'+event.id:'start';
  const resumed=event&&Date.parse(child.startedAt??'')>Date.parse(event.createdAt??'');
  if(resumed)event=undefined;
  const status=event&&['completed','failed','cancelled'].includes(event.outcome)?event.outcome:child.status;
@@ -55,8 +54,7 @@ export function notificationSubagents(state:InlineThreadState,source:unknown):In
   const ids=new Set(taskIds);return children.filter(child=>ids.has(child.id));
  }
  const child=(source.kind==='subagent'||source.kind==='background_task'&&source.work==='subagent')&&typeof source.childThreadId==='string'?children.find(child=>child.childThreadId===source.childThreadId):undefined;
- if(child)return [child];
- return [];
+ return child?[child]:[];
 }
 
 /** One document listener covers live, saved, reading and pop-out renderers. */

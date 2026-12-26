@@ -1,7 +1,8 @@
 import {Component,Notice,Platform,setIcon} from 'obsidian';
-import type {ComposerModel,ComposerOption,ComposerSettings} from './composer-models';
+import {composerModel,isReasoning,type ComposerModel,type ComposerOption,type ComposerSettings} from './composer-models';
 import type {ModelSelection,RuntimeMode} from './model-defaults';
 import {renderProviderIcon} from './provider-icons';
+import {errorText} from '../shared/values';
 
 /** Obsidian DOM adaptation of T3 Code's docked ProviderModelPicker,
  * ModelPickerContent, ModelPickerSidebar, and ComposerModelEffort.
@@ -9,11 +10,10 @@ import {renderProviderIcon} from './provider-icons';
  * Geometry and interaction follow T3; all surfaces use the vault's theme. */
 const permissions:Record<RuntimeMode,string>={'approval-required':'Ask before changes','auto-accept-edits':'Allow edits',auto:'Automatic','full-access':'Full access'};
 function copy(settings:ComposerSettings):ComposerSettings{return {...settings,modelSelection:settings.modelSelection?{...settings.modelSelection,options:settings.modelSelection.options?.map(option=>({...option}))}:undefined};}
-export function composerOptionValue(model:ComposerModel,settings:ComposerSettings,option:ComposerOption):string|boolean|undefined{
+function composerOptionValue(model:ComposerModel,settings:ComposerSettings,option:ComposerOption):string|boolean|undefined{
  const saved=settings.modelSelection?.instanceId===model.selection.instanceId&&settings.modelSelection.model===model.selection.model?settings.modelSelection.options?.find(value=>value.id===option.id)?.value:undefined;
  return typeof saved==='string'||typeof saved==='boolean'?saved:option.currentValue??(option.type==='boolean'?false:option.options.find(choice=>choice.isDefault)?.id??option.options[0]?.id);
 }
-const isReasoning=(option:ComposerOption)=>option.role==='reasoning'||/effort|reasoning|thought/i.test(option.id);
 const isSpeed=(option:ComposerOption)=>['serviceTier','fastMode','ultracode'].includes(option.id);
 export class ComposerModelPicker extends Component {
  readonly el:HTMLElement;
@@ -37,9 +37,9 @@ export class ComposerModelPicker extends Component {
  }
  update(settings:ComposerSettings){if(this.pending||this.closed||JSON.stringify(settings)===JSON.stringify(this.settings))return;this.settings=copy(settings);this.render();}
  close(focus=true){if(this.closed)return;this.closed=true;this.el.remove();this.unload();this.anchor.setAttribute('aria-expanded','false');if(focus&&this.anchor.isConnected)this.anchor.focus();this.dismissed();}
- private selected(){return this.models.find(model=>model.selection.instanceId===this.settings.modelSelection?.instanceId&&model.selection.model===this.settings.modelSelection.model);}
+ private selected(){return composerModel(this.models,this.settings.modelSelection);}
  private position(){
-  if(this.closed)return;if(!this.anchor.isConnected){this.close(false);return;}
+  if(!this.anchor.isConnected){this.close(false);return;}
   const owner=this.anchor.ownerDocument.defaultView;if(!owner)return;const rect=this.anchor.getBoundingClientRect(),width=Math.min(552,owner.innerWidth-16),height=Math.min(width<480?590:392,owner.innerHeight-16);
   const left=Math.max(8,Math.min(rect.right-width,owner.innerWidth-width-8)),top=Math.max(8,Math.min(rect.top-height-8,owner.innerHeight-height-8));
   this.el.setCssProps({'--t3-picker-left':`${left}px`,'--t3-picker-top':`${top}px`,'--t3-picker-width':`${width}px`,'--t3-picker-height':`${height}px`});
@@ -49,7 +49,7 @@ export class ComposerModelPicker extends Component {
  }
  private icon(parent:HTMLElement,name:string){const icon=parent.createSpan({cls:'t3-model-picker-icon',attr:{'aria-hidden':'true'}});setIcon(icon,name);}
  private render(){
-  if(this.closed)return;this.menu?.remove();this.menu=undefined;this.menuTrigger=undefined;this.rail.empty();
+  this.menu?.remove();this.menu=undefined;this.menuTrigger=undefined;this.rail.empty();
   const favorites=this.button(this.rail,'Favorites',()=>{this.tab='favorites';this.query='';this.search.value='';this.render();this.search.focus();},'t3-model-picker-provider');this.icon(favorites,'star');favorites.setAttribute('aria-pressed',String(this.tab==='favorites'));
   this.rail.createDiv({cls:'t3-model-picker-divider'});
   const providers=[...new Map(this.models.map(model=>[model.selection.instanceId,model])).values()];
@@ -69,7 +69,7 @@ export class ComposerModelPicker extends Component {
   if(!query&&this.tab!=='favorites'&&models.some(model=>model.isLegacy&&!model.isFavorite))this.button(this.list,this.expanded.has(this.tab)?'Show less':'Show more',()=>{if(this.expanded.has(this.tab))this.expanded.delete(this.tab);else this.expanded.add(this.tab);this.renderModels();}).setText(this.expanded.has(this.tab)?'Show less':'Show more');
  }
  private async pickModel(model:ComposerModel,trigger:HTMLButtonElement){
-  if(model.disabled)return;const next=copy(this.settings),same=next.modelSelection?.instanceId===model.selection.instanceId;
+  const next=copy(this.settings),same=next.modelSelection?.instanceId===model.selection.instanceId;
   next.modelSelection={...model.selection,...(same?{options:next.modelSelection?.options?.filter(saved=>model.options.some(option=>option.id===saved.id&&(option.type==='boolean'?typeof saved.value==='boolean':option.options.some(choice=>choice.id===saved.value))))}:{})};
   const mode=next.runtimeMode??'full-access';
   if(!this.noteSend&&!model.runtimeModes.includes(mode)){
@@ -93,7 +93,7 @@ export class ComposerModelPicker extends Component {
  }
  private async commit(next:ComposerSettings){
   if(this.pending||this.closed)return;const active=this.menuTrigger?.getAttribute('aria-label')??this.anchor.ownerDocument.activeElement?.getAttribute('aria-label');this.pending=true;this.render();
-  try{await this.apply(next);this.settings=copy({...next,modelSelection:next.modelSelection??this.noteSend?.defaultSelection});}catch(error){new Notice(error instanceof Error?error.message:String(error));}
+  try{await this.apply(next);this.settings=copy({...next,modelSelection:next.modelSelection??this.noteSend?.defaultSelection});}catch(error){new Notice(errorText(error));}
   finally{this.pending=false;if(!this.closed){this.render();this.position();if(active)Array.from(this.el.querySelectorAll<HTMLButtonElement>('button')).find(button=>button.getAttribute('aria-label')===active&&!button.disabled)?.focus();}}
  }
  private renderOptions(){
@@ -123,8 +123,7 @@ export class ComposerModelPicker extends Component {
   }
   if(this.noteSend){
    if(this.settings.modelSelection){
-    const reset=()=>{void this.commit({});};
-    this.button(this.footer,'Use destination default',reset,'t3-model-picker-segment').setText('Use destination default');
+    this.button(this.footer,'Use destination default',()=>{void this.commit({});},'t3-model-picker-segment').setText('Use destination default');
    }
    return;
   }

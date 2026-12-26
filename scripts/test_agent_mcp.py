@@ -97,6 +97,7 @@ class AgentMcpTests(unittest.TestCase):
         fallback = send.call_args_list[1].args[1]
         self.assertEqual(fallback['kind'], 'prepare-note-edit')
         self.assertNotEqual(fallback['id'], request)
+        self.assertEqual([(call.kwargs['client_id'], call.kwargs['vault_id']) for call in send.call_args_list], [('phone', 'vault-id')] * 2)
         self.assertEqual((result['content'], result['hash'], result['activeReplyIds'], result['id']), ('text', 'h', ['reply'], request))
         for refusal in [dict(id=request, ok=False, error='The note is unavailable on this client. Check the exact path.'), dict(id=request, ok=False, pending=True, error=mcp.OLD_KIND), None]:
             with self.subTest(refusal=refusal), patch.object(mcp, 'send_command', return_value=refusal) as send:
@@ -111,9 +112,6 @@ class AgentMcpTests(unittest.TestCase):
         with patch.object(mcp, 'send_command', side_effect=unconfirmed):
             result = json.loads(mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')['content'][0]['text'])
         self.assertEqual((result['id'], result['pending']), (request, True))
-        with patch.object(mcp, 'send_command', side_effect=old) as send:
-            mcp.call_tool('read_note', dict(vault='Lab', requestId=request, notePath='A.md'), '/test')
-        self.assertEqual([(call.kwargs['client_id'], call.kwargs['vault_id']) for call in send.call_args_list], [('phone', 'vault-id')] * 2)
         with self.assertRaisesRegex(ValueError, 'requestId must be a UUID'):
             mcp.call_tool('read_note', dict(vault='Lab', requestId='read-1', notePath='A.md'), '/test')
 
@@ -139,11 +137,7 @@ class AgentMcpTests(unittest.TestCase):
             self.assertEqual(result.stderr, '')
             replies = sorted((json.loads(line) for line in result.stdout.splitlines()), key=lambda reply: reply['id'])
             self.assertEqual([reply['id'] for reply in replies], [1, 2, 3, 4, 5])
-            self.assertIn('prepare_note_edit', replies[0]['result']['instructions'])
-            self.assertIn('submit_note_edit', [item['name'] for item in replies[1]['result']['tools']])
-            self.assertIn('stream_thread', [item['name'] for item in replies[1]['result']['tools']])
-            self.assertIn('thread_streams', [item['name'] for item in replies[1]['result']['tools']])
-            self.assertIn('read_note', [item['name'] for item in replies[1]['result']['tools']])
+            self.assertEqual(replies[1]['result']['tools'], mcp.TOOLS)
             self.assertEqual(replies[0]['result']['instructions'], (destination / 'SKILL.md').read_text())
             self.assertEqual(replies[2]['result']['contents'][0]['text'], (destination / 'SKILL.md').read_text())
             self.assertTrue(replies[3]['result']['isError'])

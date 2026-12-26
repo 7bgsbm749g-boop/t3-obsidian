@@ -338,7 +338,7 @@ def snippets(path, words):
     return [dict(line=number, text=text) for _, number, text in sorted(best, key=lambda line: line[1])]
 
 
-def search(vaults, query, folder=''):
+def search(vaults, query, folder):
     """Search titles, folders and text. Notes with every word come first."""
     words = [word.strip(PUNCTUATION) or word for word in folded(query).split()]
     # Emoji can mark a note, for example a finished task; other symbols are noise.

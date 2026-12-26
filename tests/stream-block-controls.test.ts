@@ -73,23 +73,6 @@ test('stream fold keys are read from a cached title element and follow its attri
   }finally{h.dispose();}
 });
 
-test('a finished reply keeps its close button while a live reply quotes its heading',()=>{
-  const {body:history,key}=historyFixture(),id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',live='live-thread:turn:active';
-  const document=history+'\n\n'+responseAnchor(id),{view,cm}=heightFixture(document);
-  view.editor.getValue=()=>cm.state.doc.toString();
-  const adapter=new NativeResponseView(view,document,record=>{throw Error(record.reason);},async()=>document);
-  const fold=(name:string,foldKey:string)=>widget(name).replace(`data-t3-fold="${name}:complete"`,`data-t3-fold="${foldKey}"`);
-  const quoted=renderInlineInput(history).split('\n').map(line=>'> '+line).join('\n');
-  for(const body of ['> Working',quoted,'````md\n'+history+'\n````']){
-    adapter.setResponses([{id,body:`> [!t3-progress]+ **Live** <span class="send-to-t3-fold-key" data-t3-fold="${live}"></span>\n>\n${body}`}]);
-    assert.ok(cm.state.doc.toString().includes(body.slice(0,40)));
-    const h=setup(fold('finished',key)+fold('running',live),{view,adapter});
-    try{assert.equal((h.close('finished') as HTMLElement).hidden,false);assert.equal((h.close('running') as HTMLElement).hidden,true);}
-    finally{h.dispose();}
-  }
-  adapter.dispose();
-});
-
 const live='live-thread:turn:active',liveId='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const fold=(name:string,foldKey:string)=>widget(name).replace(`data-t3-fold="${name}:complete"`,`data-t3-fold="${foldKey}"`);
 function note(document:string,body:string){
@@ -99,6 +82,19 @@ function note(document:string,body:string){
   adapter.setResponses([{id:liveId,body}]);return {view,cm,adapter};
 }
 const running=(text:string)=>`> [!t3-progress]+ **Live** <span class="send-to-t3-fold-key" data-t3-fold="${live}"></span>\n>\n${text}`;
+
+test('a finished reply keeps its close button while a live reply quotes its heading',()=>{
+  const {body:history,key}=historyFixture(),n=note(history+'\n\n'+responseAnchor(liveId),running('> Working'));
+  const quoted=renderInlineInput(history).split('\n').map(line=>'> '+line).join('\n');
+  for(const body of ['> Working',quoted,'````md\n'+history+'\n````']){
+    n.adapter.setResponses([{id:liveId,body:running(body)}]);
+    assert.ok(n.cm.state.doc.toString().includes(body.slice(0,40)));
+    const h=setup(fold('finished',key)+fold('running',live),n);
+    try{assert.equal((h.close('finished') as HTMLElement).hidden,false);assert.equal((h.close('running') as HTMLElement).hidden,true);}
+    finally{h.dispose();}
+  }
+  n.adapter.dispose();
+});
 
 test('a reply that is attached a second time shows no close button until that copy is saved',()=>{
   const {body:history,key}=historyFixture(),n=note(history+'\n\n'+responseAnchor(liveId),history),h=setup(fold('saved',key)+fold('attached',key),n);

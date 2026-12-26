@@ -1,9 +1,8 @@
 import {moveSmartNotes} from '../src/notes/smart-send';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
-import {webcrypto,randomUUID} from 'node:crypto';
+import {loadPlugin} from './plugin-fixture';
+import {randomUUID} from 'node:crypto';
 import {applyThreadItem} from '../src/conversations/inline-thread';
 import {findRunImport} from '../src/conversations/run-import-receipt';
 import {responseAnchor} from '../src/responses/native-response-projection';
@@ -20,8 +19,7 @@ async function fixture(){
   const api={Plugin:Base,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};
   const source={threadId:randomUUID(),projectId:randomUUID(),environmentId:'synthetic-machine'},messageId=randomUUID(),file={path:'Import.md'};
   let document='Synthetic note.\n';const registered:any[]=[],waits:string[]=[];
-  const module={exports:{} as any};
-  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(id:string)=>{assert.equal(id,'obsidian');return api;},crypto:webcrypto,URL,URLSearchParams,TextEncoder,TextDecoder,console,setTimeout,clearTimeout,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
+  const module=await loadPlugin(api,{URLSearchParams,setTimeout,clearTimeout});
   const plugin=new module.exports.default();
   plugin.app={loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},workspace:{getLeavesOfType:()=>[]},vault:{getFileByPath:(path:string)=>path===file.path?file:undefined,getMarkdownFiles:()=>assert.fail('Vault enumeration is retired'),read:async()=>document,process:async(_file:any,change:(value:string)=>string)=>document=change(document)}};
   plugin.settings={vaultId:randomUUID(),inlineStreaming:{enabled:true},responseBindings:{},noteThreads:[]};
@@ -37,19 +35,19 @@ async function fixture(){
 }
 
 test('picker registration reuses its catalog and reads the complete selected answer once',async()=>{
- const h=await fixture(),paths:string[]=[];let closes=0;
+ const h=await fixture(),paths:string[]=[];
  const canonical={snapshotSequence:5,nextOrdinal:null,hasMoreHistory:true,thread:{id:h.source.threadId,projectId:h.source.projectId,title:'Selected'},runs:[{id:'selected-run',ordinal:1,userMessageId:h.messageId,status:'completed',requestedAt:'2026-10-20T00:00:00Z'}],messages:[{id:h.messageId,role:'user',runId:'selected-run',text:'Fresh canonical prompt',streaming:false,createdAt:'2026-10-20T00:00:00Z'},{id:'answer',role:'assistant',runId:'selected-run',text:'Complete selected answer',streaming:false,createdAt:'2026-10-20T00:01:00Z'}],turnItems:[]};
- h.plugin.inlineThreadAccess=async()=>({origin:'https://synthetic',api:async(path:string)=>{paths.push(path);return {snapshotSequence:canonical.snapshotSequence,hasMoreHistory:false,projection:canonical};},close:()=>{closes++;}});
+ h.plugin.inlineThreadAccess=async()=>({origin:'https://synthetic',api:async(path:string)=>{paths.push(path);return {snapshotSequence:canonical.snapshotSequence,hasMoreHistory:false,projection:canonical};}});
  const catalog=[{messageId:h.messageId,turnId:'selected-run',turn:{turnId:'selected-run',messageId:h.messageId,state:'completed'},status:'Completed',prompt:'Cached prompt',createdAt:'2026-10-20T00:00:00Z'}];
  const history=await h.readHistory({id:h.source.projectId},h.source.threadId,h.messageId,catalog);
- assert.equal(paths.length,1);assert.ok(paths[0].includes('importRuns=true'));assert.equal(closes,1);assert.equal(history.run.turnId,'selected-run');assert.equal(history.state.messages.find((message:any)=>message.id===h.messageId).text,'Fresh canonical prompt');assert.equal(history.state.messages.find((message:any)=>message.id==='answer').text,'Complete selected answer');
+ assert.equal(paths.length,1);assert.ok(paths[0].includes('importRuns=true'));assert.equal(history.run.turnId,'selected-run');assert.equal(history.state.messages.find((message:any)=>message.id===h.messageId).text,'Fresh canonical prompt');assert.equal(history.state.messages.find((message:any)=>message.id==='answer').text,'Complete selected answer');
 });
 
 test('a stale picker root cannot import another canonical source prompt',async()=>{
- const h=await fixture();let closes=0;
- h.plugin.inlineThreadAccess=async()=>({origin:'https://synthetic',api:async()=>({snapshotSequence:5,hasMoreHistory:false,projection:{thread:{id:h.source.threadId,projectId:h.source.projectId,title:'Selected'},runs:[{id:'selected-run',ordinal:1,userMessageId:'different',status:'completed',requestedAt:'2026-10-20T00:00:00Z'}],messages:[{id:'different',role:'user',runId:'selected-run',text:'Another root',streaming:false}],turnItems:[]}}),close:()=>{closes++;}});
+ const h=await fixture();
+ h.plugin.inlineThreadAccess=async()=>({origin:'https://synthetic',api:async()=>({snapshotSequence:5,hasMoreHistory:false,projection:{thread:{id:h.source.threadId,projectId:h.source.projectId,title:'Selected'},runs:[{id:'selected-run',ordinal:1,userMessageId:'different',status:'completed',requestedAt:'2026-10-20T00:00:00Z'}],messages:[{id:'different',role:'user',runId:'selected-run',text:'Another root',streaming:false}],turnItems:[]}})});
  const catalog=[{messageId:h.messageId,turnId:'selected-run',turn:{turnId:'selected-run',messageId:h.messageId,state:'completed'},status:'Completed',prompt:'Cached prompt',createdAt:'2026-10-20T00:00:00Z'}];
- await assert.rejects(h.readHistory({id:h.source.projectId},h.source.threadId,h.messageId,catalog),/no longer belongs/);assert.equal(closes,1);assert.equal(h.registered.length,0);
+ await assert.rejects(h.readHistory({id:h.source.projectId},h.source.threadId,h.messageId,catalog),/no longer belongs/);assert.equal(h.registered.length,0);
 });
 
 test('a completed import cannot report success before its checked save finishes',async()=>{

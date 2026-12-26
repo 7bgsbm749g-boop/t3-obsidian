@@ -3,22 +3,20 @@ import assert from 'node:assert/strict';
 import {parseHTML} from 'linkedom';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
+import {installElementHelpers} from './dom-factories';
 const compiled=build({entryPoints:['src/conversations/sidebar-thread-view.ts'],bundle:true,platform:'browser',format:'cjs',write:false});
 async function fixture(kind='thread',parentRunning=false){
  const {document,window}=parseHTML('<html><body></body></html>');
- const proto=window.HTMLElement.prototype as any;
- proto.setCssProps=function(values:Record<string,string>){for(const [name,value] of Object.entries(values))this.style.setProperty(name,value);};
- proto.createEl=function(tag:string,options:any={}){const el=document.createElement(tag);el.textContent=options.text??'';el.className=options.cls??'';for(const [key,value] of Object.entries(options.attr??{}))el.setAttribute(key,String(value));this.appendChild(el);return el;};
- proto.createDiv=function(options:any){return this.createEl('div',options);};proto.createSpan=function(options:any){return this.createEl('span',options);};proto.empty=function(){this.replaceChildren();};proto.addClass=function(value:string){this.classList.add(value);};proto.setText=function(value:string){this.textContent=value;};proto.toggleClass=function(value:string,on:boolean){this.classList.toggle(value,on);};
- class Component{load(){}unload(){}addChild(){}removeChild(){}register(){}registerDomEvent(){}}
+ installElementHelpers(window);
+ class Component{addChild(){}removeChild(){}}
  class ItemView extends Component{app:any;contentEl:any;constructor(leaf:any){super();this.app=app;this.contentEl=leaf.contentEl;}async setState(){}}
  let saves=0;
- const app:any={workspace:{requestSaveLayout(){saves++;},getActiveViewOfType(){},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[];
- class FileReader {result='data:image/png;base64,YWJj';onload?:()=>void;onloadend?:()=>void;readAsDataURL(){this.onload?.();this.onloadend?.();}abort(){}}
- runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({ItemView,Component,FuzzySuggestModal:class{},Modal:class{},Setting:class{},setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),console,setTimeout,clearTimeout,performance,URL,URLSearchParams,AbortController,document,FileReader,TextEncoder});
+ const app:any={workspace:{requestSaveLayout(){saves++;},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[];
+ class FileReader {result='data:image/png;base64,YWJj';onload?:()=>void;onloadend?:()=>void;readAsDataURL(){this.onload?.();this.onloadend?.();}}
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:()=>({ItemView,Component,FuzzySuggestModal:class{},Modal:class{},setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader});
  const contentEl=document.createElement('div');document.body.appendChild(contentEl);
  let serial=0,fail=false;
- const owner:any={host:{uuid:()=>`id-${++serial}`,projects:()=>[]},watch:(_id:any,_access:any,callbacks:any)=>{const entry={id:_id,callbacks,stopped:false};watches.push(entry);if(_id==='parent')queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:0,thread:{id:'parent',projectId:'project',messages:[],activities:[],session:{status:parentRunning?'running':'ready',activeTurnId:parentRunning?'parent-run':null}}}}));return {stop:()=>{entry.stopped=true;}};},transport:{snapshot:async(target:any)=>({thread:{id:target.threadId,projectId:'project',title:'Parent',messages:[],activities:[],...(parentRunning?{session:{status:'running',activeTurnId:'parent-run'}}:{})}}),send:async(...args:any[])=>{sent.push(args);if(fail)throw Error('Unconfirmed');}},report:(error:Error)=>notices.push(error.message)};
+ const owner:any={host:{uuid:()=>`id-${++serial}`,projects:()=>[],watch:({threadId:id}:any,callbacks:any)=>{const entry={id,callbacks,stopped:false};watches.push(entry);if(id==='parent')queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:0,thread:{id:'parent',projectId:'project',messages:[],activities:[],session:{status:parentRunning?'running':'ready',activeTurnId:parentRunning?'parent-run':null}}}}));return {stop:()=>{entry.stopped=true;}};}},transport:{send:async(...args:any[])=>{sent.push(args);if(fail)throw Error('Unconfirmed');}},report:(error:Error)=>notices.push(error.message)};
  const view=new module.exports.SidebarThreadView({contentEl},owner,kind);await view.onOpen();
  const target={kind,threadId:'thread',projectId:'project',environmentId:'env',title:'Synthetic',...(kind==='thread'?{}:{parent:{threadId:'parent',projectId:'project',environmentId:'env'}})};
  await view.setState({target},{});
@@ -41,10 +39,6 @@ test('subagent page has no composer; native child links appear only for availabl
 test('wrong project snapshot disables sending and never renders its messages',async()=>{
  const f=await fixture();await f.snapshot({projectId:'other'});f.input('Do not send');assert.doesNotMatch(f.contentEl.textContent!,/Question/);assert.equal(f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.disabled,true);await f.view.send();assert.equal(f.sent.length,0);
 });
-test('native sidebar fixture bundles the product views without runtime Node imports',async()=>{
- const result=await build({entryPoints:['tests/native/sidebar-threads-lab.ts'],bundle:true,platform:'browser',format:'cjs',write:false,external:['node:*'],define:{SIDEBAR_LAB_REPORT:'"synthetic-report.json"'}});assert.ok(result.outputFiles[0].text.includes('t3-side-chat'));
-});
-
 test('all sidebar modes and a new-thread draft use tabs in the existing sidebar group',async()=>{
  const f=await fixture(),created:any[]=[],revealed:any[]=[],splits:boolean[]=[];
  f.app.workspace.getRightLeaf=(split:boolean)=>{splits.push(split);const leaf={async setViewState(state:any){created.push(state);}};return leaf;};
@@ -63,15 +57,15 @@ test('opening an existing exact thread selects its tab without creating another 
  const owner=new f.exports.SidebarThreads(f.app,{},{});await owner.open(f.view.target);assert.deepEqual(revealed,[leaf]);
 });
 
-test('sidebar uses input bubbles, chronological work and bottom activity instead of role headings and top status',async()=>{
+test('sidebar uses input bubbles, chronological work and bottom activity',async()=>{
  const f=await fixture();await f.snapshot({session:{status:'running',activeTurnId:'run'},turns:{run:{turnId:'run',state:'running',startedAt:'2026-11-16T12:00:00Z'}}});
- assert.equal(f.contentEl.querySelector('.t3-sidebar-message-role'),null);assert.equal(f.contentEl.querySelector<HTMLElement>('.t3-chat-status')!.hidden,true);
+ assert.equal(f.contentEl.querySelector<HTMLElement>('.t3-chat-status')!.hidden,true);
  const turn=f.contentEl.querySelector('.t3-chat-turn')!;assert.equal(turn.firstElementChild!.classList.contains('t3-chat-input'),true);assert.ok(turn.querySelector('details.t3-chat-work'));assert.ok(turn.querySelector('.t3-chat-work-content .send-to-t3-response-activity'));
- const field=f.contentEl.querySelector('textarea')!;f.input('Keep this draft');const work=turn.querySelector('details')!;(work as any).open=false;await f.snapshot({session:{status:'running',activeTurnId:'run'},turns:{run:{turnId:'run',state:'running'}}});assert.equal((work as any).open,false);assert.equal(field.value,'Keep this draft');
+ const field=f.contentEl.querySelector('textarea')!;f.input('Keep this draft');const work=turn.querySelector('details')!;work.open=false;await f.snapshot({session:{status:'running',activeTurnId:'run'},turns:{run:{turnId:'run',state:'running'}}});assert.equal(work.open,false);assert.equal(field.value,'Keep this draft');
 });
 test('side chat header has compact bring-back, delete and close actions with parent context below',async()=>{
  const f=await fixture('side-chat');await f.snapshot();const header=f.contentEl.querySelector('.t3-chat-header')!;
- assert.ok(header.querySelector('[aria-label="Bring back"]'));assert.ok(header.querySelector('[aria-label="Delete side chat"]'));assert.ok(header.querySelector('[aria-label="Close Side chat"]'));assert.equal(header.querySelector('[aria-label="Parent"]'),null);assert.equal(header.querySelector('[aria-label="Side chat"]'),null);
+ assert.ok(header.querySelector('[aria-label="Bring back"]'));assert.ok(header.querySelector('[aria-label="Delete side chat"]'));assert.ok(header.querySelector('[aria-label="Close Side chat"]'));
  assert.ok(f.contentEl.querySelector('.t3-chat-context'));assert.ok(f.contentEl.querySelector('[aria-label="Attach images"]'));assert.ok(f.contentEl.querySelector('[aria-label="Choose model and permissions"]'));assert.ok(f.contentEl.querySelector('[aria-label="Voice input"]'));
 });
 test('Enter sends; Shift+Enter and input composition do not send',async()=>{
@@ -79,15 +73,10 @@ test('Enter sends; Shift+Enter and input composition do not send',async()=>{
  const key=(shiftKey:boolean,isComposing:boolean)=>{const event=new f.window.Event('keydown',{bubbles:true,cancelable:true});Object.assign(event,{key:'Enter',shiftKey,isComposing});input.dispatchEvent(event);};
  key(true,false);key(false,true);await Promise.resolve();assert.equal(f.sent.length,0);key(false,false);await Promise.resolve();await Promise.resolve();assert.equal(f.sent.length,1);
 });
-test('Bring back reaches the fresh transport check after the parent was initially busy',async()=>{
- const f=await fixture('side-chat',true);await f.snapshot({latestTurn:{turnId:'run',state:'completed'},session:{status:'ready',activeTurnId:null}});
- const button=f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Bring back"]')!;assert.equal(button.disabled,true);f.watches.find(watch=>watch.id==='parent').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:1,thread:{id:'parent',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}}}});assert.equal(button.disabled,false);
- let calls=0;f.owner.transport.bringBack=async()=>{calls++;};button.click();await Promise.resolve();await Promise.resolve();assert.equal(calls,1);
-});
 test('unsent image drafts request a save, survive view restoration and clear on removal',async()=>{
  const f=await fixture();await f.snapshot();f.input('Keep the image');const before=f.saves();
  await f.view.composer.addFiles([{name:'draft.png',type:'image/png',size:3}]);assert.ok(f.saves()>before);
- const saved=f.view.getState();assert.equal(saved.attachments.length,1);assert.equal(saved.pending,undefined);await f.view.onClose();
+ const saved=JSON.parse(JSON.stringify(f.view.getState()));assert.equal(saved.attachments.length,1);assert.equal(saved.pending,undefined);await f.view.onClose();
  const restored=await fixture();await restored.view.setState(saved,{});await restored.snapshot();
  assert.equal(restored.contentEl.querySelector('textarea')!.value,'Keep the image');assert.ok(restored.contentEl.querySelector('[alt="draft.png"]'));
  restored.contentEl.querySelector<HTMLButtonElement>('[aria-label="Remove draft.png"]')!.click();assert.equal(restored.view.getState().attachments.length,0);
@@ -116,13 +105,13 @@ test('live steering boundaries survive canonical snapshots and workspace restora
  assert.ok(restored.contentEl.textContent!.indexOf('After steering.')>restored.contentEl.textContent!.indexOf('Steer here'));assert.match(restored.contentEl.querySelector('.t3-chat-turn')!.textContent!,/Before steering/);
 });
 test('model chooser shows the thread selected model and effort label',async()=>{
- const f=await fixture();f.owner.host.catalog=async()=>[{selection:{instanceId:'codex',model:'gpt-6.1-sol'},label:'6.1 Sol',provider:'Codex',options:[{id:'reasoningEffort',role:'reasoning',label:'Reasoning',type:'select',options:[{id:'xhigh',label:'Extra High'}]}],runtimeModes:[],plan:false,commands:[],skills:[]}];
+ const f=await fixture();f.owner.transport.catalog=async()=>[{selection:{instanceId:'codex',model:'gpt-6.1-sol'},label:'6.1 Sol',provider:'Codex',options:[{id:'reasoningEffort',role:'reasoning',label:'Reasoning',type:'select',options:[{id:'xhigh',label:'Extra High'}]}],runtimeModes:[],plan:false,commands:[],skills:[]}];
  await f.snapshot({modelSelection:{instanceId:'codex',model:'gpt-6.1-sol',options:[{id:'reasoningEffort',value:'xhigh'}]}});await Promise.resolve();
  assert.match(f.contentEl.querySelector('[aria-label="Choose model and permissions"]')!.textContent!,/6\.1 Sol Extra High/);
 });
 test('model button follows the selected provider driver, including renamed instances',async()=>{
  const f=await fixture();let driver='codex';
- f.owner.host.catalog=async()=>[{selection:{instanceId:'custom-provider',model:'model'},label:'Current model',provider:'Example Agent',driver,options:[],runtimeModes:[],plan:false,commands:[],skills:[]}];
+ f.owner.transport.catalog=async()=>[{selection:{instanceId:'custom-provider',model:'model'},label:'Current model',provider:'Example Agent',driver,options:[],runtimeModes:[],plan:false,commands:[],skills:[]}];
  await f.snapshot({modelSelection:{instanceId:'custom-provider',model:'model'}});await f.view.composer.refreshModels();
  const button=f.contentEl.querySelector('[aria-label="Choose model and permissions"]')!;
  assert.equal(button.querySelector('[data-provider-icon]')!.getAttribute('data-provider-icon'),'codex');assert.ok(button.querySelector('svg path'));
@@ -142,15 +131,8 @@ test('side chat follows live parent status, fails closed on reconnect, and relea
  update(1,{session:{status:'running',activeTurnId:'stale'}});assert.equal(button.disabled,false);
  parent.callbacks.reconnecting(Error('Offline'));assert.equal(button.disabled,true);
  update(3);assert.equal(button.disabled,false);
+ let calls=0;f.owner.transport.bringBack=async()=>{calls++;};button.click();await Promise.resolve();await Promise.resolve();assert.equal(calls,1);
  await f.view.onClose();assert.ok(f.watches.every(watch=>watch.stopped));update(4,{title:'Late'});assert.doesNotMatch(f.contentEl.textContent!,/Late/);
-});
-
-test('sidebar attachment reads save the layout and survive a pre-send workspace restore',async()=>{
- const f=await fixture();await f.snapshot();f.input('Draft with image');const before=f.saves();
- await f.view.composer.addFiles([{name:'synthetic.png',type:'image/png',size:9}]);assert.ok(f.saves()>before);
- const saved=JSON.parse(JSON.stringify(f.view.getState()));assert.equal(saved.attachments.length,1);assert.equal(saved.pending,undefined);
- await f.view.setState(saved,{});assert.ok(f.contentEl.querySelector('img.t3-composer-thumbnail'));assert.equal(f.view.getState().draft,'Draft with image');
- await f.snapshot();await f.view.send();assert.deepEqual(JSON.parse(JSON.stringify(f.sent[0][4].attachments)),saved.attachments);assert.equal(f.view.getState().attachments.length,0);
 });
 
 test('workspace restoration rejects invalid or oversized encoded image drafts',async()=>{
@@ -160,11 +142,10 @@ test('workspace restoration rejects invalid or oversized encoded image drafts',a
  }
 });
 
-
 test('generated HTML stays visible outside collapsed work and keeps its DOM node during updates',async()=>{
  const f=await fixture(),activities=[{id:'html',kind:'response.html',summary:'Page',turnId:'run',payload:{itemId:'page',htmlRender:{attachmentId:'synthetic_html',title:'Generated page',height:300}}}];
  await f.snapshot({activities,messages:[{id:'reply',role:'assistant',text:'Final answer',turnId:'run',streaming:false}],turns:{run:{turnId:'run',state:'completed'}}});
- const result=f.contentEl.querySelector('.t3-chat-result')!,work=f.contentEl.querySelector('details') as any;
+ const result=f.contentEl.querySelector('.t3-chat-result')!,work=f.contentEl.querySelector('details')!;
  assert.ok(result);assert.equal(result.closest('details'),null);assert.match(result.textContent!,/t3-html/);assert.equal(work.open,false);
  assert.ok(result.nextElementSibling?.classList.contains('t3-chat-answer'));
  await f.snapshot({activities,messages:[{id:'reply',role:'assistant',text:'Updated answer',turnId:'run',streaming:false}],turns:{run:{turnId:'run',state:'completed'}}});

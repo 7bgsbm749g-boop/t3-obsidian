@@ -7,7 +7,7 @@ const PAGE_EVENTS=32,UPLOAD_PAGES=4,UPLOAD_INTERVAL_MS=5000;
 interface Page {path:string;events:DiagnosticEvent[];revision:number}
 interface Pending {page:string;revision:number}
 interface Counts {events:number;pages:number}
-export interface DiagnosticLogTarget {environmentId:string;workspaceRoot:string;directory:string}
+interface DiagnosticLogTarget {environmentId:string;workspaceRoot:string;directory:string}
 /** Unlimited retained history on disk; fixed-size pages, never a full-history
  * read/rewrite. T3's existing file RPCs materialize ordinary JSONL automatically. */
 export class DiagnosticArchive {
@@ -115,6 +115,6 @@ export class DiagnosticArchive {
     if(this.manifestDirty){await files.write(target.directory+'/log.json',JSON.stringify({...this.status(),fileError:'',updatedAt:new Date(this.now()).toISOString()},null,2)+'\n');this.manifestDirty=false;}
     this.remoteError='';
   }
-  status(){return {format:'jsonl',retention:'until-user-deletes',...this.target,storedEvents:this.counts.events,storedPages:this.counts.pages,localError:this.localError,fileError:this.remoteError,pendingWrites:this.writes.size};}
+  status(){return {format:'jsonl',...this.target,storedEvents:this.counts.events,storedPages:this.counts.pages,localError:this.localError,fileError:this.remoteError,pendingWrites:this.writes.size};}
   async close(){this.stopped=true;await this.settle();await this.uploading?.catch(()=>{});if(this.opening)(await this.opening).close();}
 }

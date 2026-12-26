@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {AgentSetup,agentLaunchArguments,parseVaultFolders,type AgentProvider} from '../src/agents/setup';
+import {AgentSetup,parseVaultFolders,type AgentProvider} from '../src/agents/setup';
+import {agentLaunchArguments} from '../src/agents/adapters';
 import {contentHash} from '../src/responses/completion';
 import {T3RpcError} from '../src/connection/t3-rpc';
 import {connectAgentFiles,connectCommandFiles} from '../src/notes/connect-command-files';
@@ -21,7 +22,7 @@ function lab(selected=provider){
 }
 test('one setup installs verified source and preserves unrelated instances, credentials and options',async()=>{
   const h=lab(),before=structuredClone(h.config.settings.providerInstances);assert.equal((await h.setup.inspect()).providers[0].id,provider.id);
-  const result=await h.setup.install(provider,'python3');assert.equal(result.installed,true);assert.equal(h.patches.length,1);
+  const result=await h.setup.install(provider,'python3');assert.equal(h.patches.length,1);
   const after=h.config.settings.providerInstances;assert.deepEqual(after.other,before.other);assert.deepEqual(after[provider.id].environment,before[provider.id].environment);
   assert.equal(after[provider.id].config.homePath,'/custom/home');assert.ok(after[provider.id].config.launchArgs.startsWith('--strict-config -c '));
   assert.equal(h.files.get(result.bundle+'/SKILL.md'),'# skill');assert.equal((await h.setup.status(provider)).lastConnected,undefined);
@@ -51,7 +52,7 @@ test('prepared receipts recover a settings write whose acknowledgement was lost'
 test('a temporary provider-health refresh cannot turn a verified settings save into a failed install',async()=>{
   const h=lab(),call=h.rpc.call;
   h.rpc.call=async(method,payload)=>{const result=await call(method,payload);if(method==='server.updateSettings')h.config.providers[0].installed=false;return result;};
-  assert.equal((await h.setup.install(provider,'python3')).installed,true);
+  await h.setup.install(provider,'python3');
   assert.equal(JSON.parse(h.files.get('.t3-obsidian/agent-tools/installations/'+provider.id+'.json')!).status,'installed');
 });
 test('Claude setup keeps custom settings and refuses conflicting MCP configuration',async()=>{
@@ -89,7 +90,7 @@ test('default instances without the removed legacy providers map can be configur
 });
 test('numeric UUID instance identities and all supported adapters are detected without enabling other agents',async()=>{
   const h=lab();h.config.providers=[...['codex','claudeAgent','cursor','opencode','grok'].map((driver,index)=>({driver,instanceId:'1abc-'+index,enabled:true,installed:true,displayName:driver})),{driver:'cursor',instanceId:'disabled',enabled:false,installed:true}];
-  const state=await h.setup.inspect();assert.equal(state.providers.length,4);assert.deepEqual(state.unsupported.map(value=>value.driver),['grok']);assert.equal(h.patches.length,0);
+  const state=await h.setup.inspect();assert.equal(state.providers.length,4);assert.deepEqual(state.unsupported.map(value=>value.name),['grok']);assert.equal(h.patches.length,0);
 });
 test('Cursor gets its own MCP plugin while OpenCode merges an additional config layer',async()=>{
   for(const driver of ['cursor','opencode'] as const){

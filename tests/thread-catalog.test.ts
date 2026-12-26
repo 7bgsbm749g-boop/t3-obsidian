@@ -51,7 +51,7 @@ test('opaque cache identities survive metadata refresh and change after access r
 test('discovery metadata is shared only by the same authenticated transport and identity',async()=>{
  const paths:string[]=[],url='https://catalog.example',session={token:'synthetic-first',url,environmentId:'machine',expiresAt:Date.now()+600_000};
  const fetcher=async(target:RequestInfo|URL)=>{const path=new URL(String(target)).pathname;paths.push(path);return new Response(JSON.stringify(path.endsWith('/environment')?{environmentId:'machine',label:'Fixture',orchestrationProtocolVersion:2}:shell));};
- const connection={transport:'direct' as const,host:'direct',executable:'',url,environmentId:'machine'};
+ const connection={transport:'direct' as const,host:'direct',url,environmentId:'machine'};
  const discovery=await environmentApi(connection,session,fetcher);await discovery('/api/orchestration/shell');
  const selected=await environmentApi(connection,session,fetcher);assert.equal((await readImportThreads({origin:url,api:selected},'project')).length,1);
  assert.equal(paths.filter(path=>path.endsWith('/shell')).length,1,'a second pane reuses completed discovery metadata');
@@ -60,13 +60,13 @@ test('discovery metadata is shared only by the same authenticated transport and 
 test('a denied authoritative read invalidates cached choices for that credential',async()=>{
  const url='https://catalog-denied.example',session={token:'synthetic',url,environmentId:'machine',expiresAt:Date.now()+600_000};let denied=false;
  const fetcher=async(target:RequestInfo|URL)=>new Response(JSON.stringify(String(target).endsWith('/environment')?{environmentId:'machine',label:'Fixture',orchestrationProtocolVersion:2}:shell),{status:denied?403:200});
- const api=await environmentApi({transport:'direct',host:'direct',executable:'',url,environmentId:'machine'},session,fetcher);await api('/api/orchestration/shell');assert.ok(api.cachedImportThreads?.('project'));
+ const api=await environmentApi({transport:'direct',host:'direct',url,environmentId:'machine'},session,fetcher);await api('/api/orchestration/shell');assert.ok(api.cachedImportThreads?.('project'));
  denied=true;await assert.rejects(api('/api/orchestration/shell'),/access denied/);assert.equal(api.cachedImportThreads?.('project'),undefined);
 });
 test('native thread watchers publish changed rows and stop after the picker closes',async()=>{
  const url='https://catalog-watch.example',session={token:'synthetic',url,environmentId:'machine',expiresAt:Date.now()+600_000};let rows=shell.threads;
  const fetcher=async(target:RequestInfo|URL)=>new Response(JSON.stringify(String(target).endsWith('/environment')?{environmentId:'machine',label:'Fixture',orchestrationProtocolVersion:2}:{threads:rows}));
- const api=await environmentApi({transport:'direct',host:'direct',executable:'',url,environmentId:'machine'},session,fetcher);await api('/api/orchestration/shell');
+ const api=await environmentApi({transport:'direct',host:'direct',url,environmentId:'machine'},session,fetcher);await api('/api/orchestration/shell');
  let updates=0;const stop=api.watchImportThreads!('project',()=>{updates++;});await api('/api/orchestration/shell');assert.equal(updates,0);
  rows=[...rows,{id:'new',projectId:'project',title:'New',updatedAt:'2026-01-02',privateBody:'Discard'}];await api('/api/orchestration/shell');assert.equal(updates,1);
  stop();rows=rows.slice(1);await api('/api/orchestration/shell');assert.equal(updates,1);
@@ -78,7 +78,7 @@ for(const path of [FULL_THREAD_LIST,RECENT_THREAD_LIST])test(`a thread list that
   if(String(target).endsWith('/environment'))return new Response(JSON.stringify({environmentId:'machine',label:'Fixture',orchestrationProtocolVersion:2,capabilities:{shellThreadFamilies:true,shellOlderSettled:true}}));
   assert.equal(String(target),url+path);reads++;return new Response(new ReadableStream<Uint8Array>({start(controller){body=controller;}}));
  };
- const api=await environmentApi({transport:'direct',host:'direct',executable:'',url,environmentId:'machine'},session,fetcher),settle=()=>new Promise(resolve=>setImmediate(resolve)),bytes=new TextEncoder().encode(JSON.stringify(shell));
+ const api=await environmentApi({transport:'direct',host:'direct',url,environmentId:'machine'},session,fetcher),settle=()=>new Promise(resolve=>setImmediate(resolve)),bytes=new TextEncoder().encode(JSON.stringify(shell));
  let ended=false;const slow=api(path).finally(()=>{ended=true;});await settle();
  for(let at=0;at<bytes.length;at+=Math.ceil(bytes.length/4)){context.mock.timers.tick(59_000);await settle();assert.equal(ended,false);body.enqueue(bytes.slice(at,at+Math.ceil(bytes.length/4)));await settle();}
  body.close();assert.deepEqual(await slow,shell,'A slow connection keeps its time');
@@ -88,7 +88,7 @@ for(const path of [FULL_THREAD_LIST,RECENT_THREAD_LIST])test(`a thread list that
 test('application cancellation aborts a background catalog fetch',async()=>{
  const url='https://catalog-cancel.example',session={token:'synthetic',url,environmentId:'machine',expiresAt:Date.now()+600_000};let requestSignal:AbortSignal|undefined;
  const fetcher=async(target:RequestInfo|URL,options?:RequestInit)=>{if(String(target).endsWith('/environment'))return new Response(JSON.stringify({environmentId:'machine',label:'Fixture',orchestrationProtocolVersion:2}));requestSignal=options?.signal??undefined;return new Promise<Response>(()=>{});};
- const api=await environmentApi({transport:'direct',host:'direct',executable:'',url,environmentId:'machine'},session,fetcher),controller=new AbortController(),work=api.prepareImportCatalog!(controller.signal);
+ const api=await environmentApi({transport:'direct',host:'direct',url,environmentId:'machine'},session,fetcher),controller=new AbortController(),work=api.prepareImportCatalog!(controller.signal);
  await Promise.resolve();await Promise.resolve();controller.abort(Error('Plugin stopped'));await assert.rejects(work,/Plugin stopped/);assert.equal(requestSignal?.aborted,true);
 });
 
@@ -118,7 +118,7 @@ for(const recent of [true,false])test(recent?'background discovery reads recent 
   const {pathname,search}=new URL(String(target));if(!pathname.endsWith('/environment'))requests.push(pathname+search);
   return new Response(JSON.stringify(pathname.endsWith('/environment')?{environmentId:'machine',label:'Fixture',orchestrationProtocolVersion:2,...(recent?{capabilities:{shellThreadFamilies:true,shellOlderSettled:true}}:{})}:search?{threads:[shell.threads[2]],olderSettled:{counts:[]}}:shell));
  };
- const connection={transport:'direct' as const,host:'direct',executable:'',url,environmentId:'machine'},api=await environmentApi(connection,session,fetcher);
+ const connection={transport:'direct' as const,host:'direct',url,environmentId:'machine'},api=await environmentApi(connection,session,fetcher);
  await api(RECENT_THREAD_LIST);
  assert.deepEqual(requests,[recent?RECENT_THREAD_LIST:'/api/orchestration/shell']);assert.equal(api.missingImportThreads!(),recent);
  assert.deepEqual((await readImportThreads({origin:url,api},'another')).map(row=>row.id),['other']);

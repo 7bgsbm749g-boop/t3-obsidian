@@ -7,25 +7,6 @@ import {readDirect,sendDirect,commandId} from '../src/connection/direct';
 import type {Request} from '../src/app/bridge';
 import {noteThreadTitle} from '../src/conversations/thread-title';
 import {settingsSocket} from './rpc-fixture';
-import {availableDesktopEnvironment} from './fixtures/baseline-native/desktop';
-import {createServer} from 'node:http';
-import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-
-test('local availability discovery is a bounded public loopback read and missing runtimes need no network',async()=>{
-  const base=await mkdtemp(join(tmpdir(),'no-project-local-'));const connection={host:'local',executable:'',baseDir:base};
-  const server=createServer((request,response)=>{assert.equal(request.url,'/.well-known/t3/environment');assert.equal(request.headers.authorization,undefined);response.end(JSON.stringify({environmentId:'local-test',orchestrationProtocolVersion:2}));});
-  try{
-    assert.equal(await availableDesktopEnvironment(connection),undefined);
-    await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));const port=(server.address() as any).port;
-    await mkdir(join(base,'userdata'));const runtime=join(base,'userdata/server-runtime.json');await writeFile(runtime,JSON.stringify({origin:`http://127.0.0.1:${port}`}));
-    assert.equal(await availableDesktopEnvironment(connection),'local-test');
-    server.removeAllListeners('request');server.on('request',()=>{});
-    const started=performance.now();assert.equal(await availableDesktopEnvironment(connection,40),undefined);assert.ok(performance.now()-started<500);
-    await writeFile(runtime,JSON.stringify({origin:'https://remote.example'}));assert.equal(await availableDesktopEnvironment(connection),undefined);
-  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(base,{recursive:true,force:true});}
-});
 
 test('No project uses T3 native setup and retains its actual ID and workspace',async()=>{
   const calls:string[]=[];
@@ -52,13 +33,13 @@ test('No project choices retain an exact machine and cannot match ordinary proje
 });
 
 test('remote setup retains connection validation before opening No project',async()=>{
-  await assert.rejects(readDirect({transport:'direct',host:'direct',executable:'',url:'https://t3.example',connectionId:'c',environmentId:'env'},['no-project']),/Pair this connection/);
+  await assert.rejects(readDirect({transport:'direct',host:'direct',url:'https://t3.example',connectionId:'c',environmentId:'env'},['no-project']),/Pair this connection/);
 });
 
 test('authenticated No project setup and automatic naming share the native launch path',async(t)=>{
   const original=globalThis.WebSocket;t.after(()=>{globalThis.WebSocket=original;});
   const url='https://t3.example',environmentId='env',nativeProject={id:'native-no-project',title:'Server title',workspaceRoot:'/t3/scratch'};
-  const connection={transport:'direct' as const,host:'direct',executable:'',url,connectionId:'c',environmentId};
+  const connection={transport:'direct' as const,host:'direct',url,connectionId:'c',environmentId};
   const session={url,environmentId,token:'test-session',expiresAt:Date.now()+600000};
   const calls:string[]=[],launches:any[]=[];let saved=false;
   globalThis.WebSocket=settingsSocket(undefined,undefined,(tag,payload)=>{

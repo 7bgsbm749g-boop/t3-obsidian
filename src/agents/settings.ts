@@ -2,12 +2,11 @@ import {Notice,Setting} from 'obsidian';
 import {scheduleTimeout,cancelTimeout} from '../shared/clock';
 import {toError} from '../shared/values';
 import {AgentFleet,fleetSummary,type FleetHost} from './fleet';
-export type AgentToolsHost=FleetHost;
 /** Status reads run in the background. Only explicit buttons change setup. */
 export class AgentToolsSettings {
   private fleet:AgentFleet;private busy=false;private again=false;private checking=false;private element?:HTMLElement;
   private expanded=new Set<string>();private drafts=new Map<string,{base:readonly string[];text:string}>();private stale=false;private editors=new Set<unknown>();private saving=new Set<string>();private notified='';private timer?:ReturnType<typeof scheduleTimeout>;private lastScan=0;
-  constructor(host:AgentToolsHost){this.fleet=new AgentFleet(host);}
+  constructor(host:FleetHost){this.fleet=new AgentFleet(host);}
   dispose(){if(this.timer!==undefined)cancelTimeout(this.timer);this.element=undefined;}
   private refresh(){if(this.element?.isConnected)this.render(this.element);}
   private refreshLater(){if(this.typing())this.stale=true;else this.refresh();}
@@ -83,7 +82,7 @@ export class AgentToolsSettings {
       const details=this.details(el,'Computers and agents');
       for(const machine of machines){
         new Setting(details).setName(machine.name).setDesc(machine.error??(machine.targets.length?`${machine.targets.filter(target=>target.installed&&!target.custom).length} of ${machine.targets.length} configured`:'No enabled, installed agents found.'));
-        for(const target of machine.targets)details.createEl('p',{text:`${target.provider.name}: ${target.error??(target.available===false?'Disabled or unavailable; Remove agent tools can remove the retained setup.':target.custom?'Existing custom setup kept; connection not verified.':target.needsUpdate?'Update available':target.installed?'Configured'+(target.lastConnected?' · An agent has loaded the tools.':' · Start a new session to load the tools.'):'Needs setup')}`,cls:target.error?'t3-error':undefined});
+        for(const target of machine.targets)details.createEl('p',{text:`${target.provider.name}: ${target.error??(target.available===false?'Disabled or unavailable; Remove agent tools can remove the retained setup.':target.custom?'Existing custom setup kept; connection not verified.':target.needsUpdate?'Update available':target.installed?'Configured'+(target.lastConnected?' · An agent has loaded the tools.':' · Start a new session to load the tools.'):'Needs setup')}`});
         for(const target of machine.unsupported)details.createEl('p',{text:`${target.name}: automatic setup is not available for this harness yet.`,cls:'t3-agent-warning'});
       }
       details.createEl('p',{text:'The tools use Python 3.10 or later on the T3 computer. Custom or conflicting settings need review and are never replaced.'});

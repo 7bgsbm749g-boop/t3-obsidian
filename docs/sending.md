@@ -1,0 +1,82 @@
+# Sending from a note
+
+**Send to agent** sends the note or selection at once, to the note's previous thread
+or, without one, to a new thread in its linked project or No project. Control, or
+**choose destination**, opens a small panel with the project and thread. **Ask
+agent…** and the floating icon open the composer.
+
+## Composer
+
+The composer captures the note or selection as context.
+
+- Leave the question empty to send the note or selection. Type a question to ask
+  about it.
+- The thread button starts at the previous thread of the note, or at New thread. A
+  selected thread changes the destination; it does not send. In 1:1 mode, the linked
+  thread is fixed.
+- The first switch chooses between **Editor stream**, which adds a reply block, and
+  **Inline agent**, which types Markdown at the caret or replaces the selection.
+  Inline agent stays open and shows the activity. It stops when the editor text
+  changes in another way.
+- The format switch changes the final answer between Quoted Markdown and Raw
+  Markdown. It needs the editor stream.
+- The model button shows the models and options of the selected machine. A choice
+  applies to this send. **Use destination default** resets it. The permissions of the
+  destination do not change.
+
+Enter sends and Shift+Enter adds a line. The draft stays after a failed send and
+when a picker closes. A change of the project clears the thread, the model and the
+file and skill references. **New project** asks for its machine first; the project is
+created when you send.
+
+Type `@` for files of the workspace, `$` for enabled skills, and `/` for provider
+commands and skills. `/model` opens the model picker; `/plan` and `/default` switch
+modes when the provider supports them. Provider commands work at the start of a
+message. Enter or Tab selects a suggestion and never sends it; Escape closes the
+list. File and skill references travel as structured context, also on a retry. A new
+project has no file search.
+
+Codex `/feedback` needs an existing thread and uploads feedback after an explicit
+send. It refuses file and skill references.
+
+## Send feedback
+
+A **Preparing send…** notice shows from the submission until the preparation ends,
+fails or is cancelled. The pending reply box appears when the destination is known,
+before the content is prepared. For a previous or running thread, it appears before
+the thread check. Without the editor stream there is no box.
+
+The box uses the normal response renderer. It lives in a CodeMirror decoration or a
+temporary Reading view element, so it never enters the editor text, the saved note,
+the undo history, Sync or the prompt. The real response block replaces it. A failure,
+a cancellation, an empty input and an unload remove it.
+
+## Position of the reply
+
+The cursor position is captured when Send starts, before all other work. A reply
+starts there if it is between two Markdown blocks. Inside a paragraph, the reply goes
+after the complete paragraph. Lists, quotes, tables, code blocks, frontmatter and
+other responses stay whole, and blank lines separate the reply. A later cursor
+movement has no effect. Unrelated edits move the position; an edit at the position
+itself stops the send.
+
+The position is mapped through the response projection to the saved note, so live
+output above the cursor cannot shift it. A cursor inside a response maps to its end.
+An import captures the cursor when the picker opens. A reply to a selection goes
+below the selection. Without an active cursor, for agent commands and for another
+destination note, the reply goes to the end of the note. An explicit destination
+section wins over the cursor.
+
+## Sending into a running response
+
+Before a new stream is added, every send compares the machine, project, thread and
+active turn with the responses in the destination note. A match is steered in place
+and keeps its streaming and format choices. Mirrored notes use their own matching
+streams. A completed response and an explicit new thread get a new block. After a
+reload, an attached response without proof of its turn must reconnect before another
+send. Several matching streams ask for a choice.
+
+When the **You** row appears, the sent text moves out of the note body in the same
+editor update. Only unchanged, newly sent text is removed. A failed or unconfirmed
+send, changed text, earlier context and generated replies stay. A typed question has
+no text in the note to remove.

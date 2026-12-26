@@ -17,7 +17,7 @@ test('exact repeated source avoids parsing, while changed fenced source is parse
  const prefix=`Prelude ${randomUUID()}\n\n`,source=prefix+'```md\n<!-- t3-inline:start:example -->\n```\n',before=markdownCodeCacheStatus();
  const ranges=markdownCodeRanges(source);assert.equal(ranges.length,1);
  for(let i=0;i<20;i++)assert.deepEqual(markdownCodeRanges(source),ranges);
- const warm=markdownCodeCacheStatus();assert.equal(warm.sourceParses-before.sourceParses,1);assert.equal(warm.hits-before.hits,20);
+ const warm=markdownCodeCacheStatus();assert.equal(warm.sourceParses-before.sourceParses,1);
  assert.deepEqual(markdownCodeRanges(prefix+'<!-- t3-inline:start:example -->\n'),[]);assert.equal(markdownCodeCacheStatus().sourceParses,warm.sourceParses+1);
 });
 

@@ -25,5 +25,4 @@ export class UpdateBanner {
     if(state.message!==title.textContent){const status=doc.win.createDiv();status.className='t3-update-banner-message';status.setAttribute('role','status');status.textContent=state.message;element.append(status);}
     this.container.prepend(element);this.element=element;
   }
-  dispose(){this.render(null);}
 }

@@ -1,14 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {webcrypto} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
-import {machineRoute,pickNoProjectRoute} from '../src/projects/no-project-machine';
+import {loadPlugin} from './plugin-fixture';
+import {machineRoute,pickNoProjectRoute as pick} from '../src/projects/no-project-machine';
 
 const connect={id:'connect',name:'VPS',url:'https://relay.invalid',environmentId:'vps',managed:true};
 const local={id:'local',name:'VPS',url:'http://127.0.0.1:3773',environmentId:'vps'};
 const laptop={id:'laptop',name:'Laptop',url:'https://laptop.invalid',environmentId:'laptop',managed:true};
-const pick=pickNoProjectRoute;
 
 test('No project uses this computer’s machine first, as T3 does',()=>{
   assert.equal(pick([laptop,connect,local],'laptop',{connectionId:'laptop',environmentId:'laptop'}),'connect');
@@ -35,11 +32,10 @@ test('a machine is reached through its first route in Connection settings order'
 
 async function plugin(paired:object[],routeOrder:string[]=[]){
   class Base{}
-  const module={exports:{} as any};
-  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(id:string)=>{assert.equal(id,'obsidian');return {Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:false},Notice:class{}};},crypto:webcrypto,URL,TextEncoder,TextDecoder,console,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
+  const module=await loadPlugin({Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:false},Notice:class{}});
   const value=new module.exports.default(),saved:any[]=[];
   value.app={vault:{adapter:{}}};value.saveDeviceState=async()=>{saved.push(value.noProjectChoice);};
-  value.settings={paired,folderLinks:[],directProjects:[],projects:[]};value.routeOrder=routeOrder;
+  value.settings={paired,folderLinks:[],directProjects:[]};value.routeOrder=routeOrder;
   return {value,saved};
 }
 const project=(connectionId:string,id='project')=>({id,title:'Project',workspaceRoot:'/work',connectionId});
@@ -81,7 +77,7 @@ test('a send never moves from a disconnected vault machine to another machine',a
 test('the No project machine is fixed when the composer opens, and is saved only when the user chooses it',async()=>{
   const {value,saved}=await plugin([laptop,connect]);
   value.noteThread=()=>undefined;
-  const composer=value.destinationContext(undefined);
+  const composer=value.destinationContext({path:'Note.md'});
   const key=composer.getDefaultProjectKey();
   assert.equal(key,'thread:no-project:laptop');
   assert.equal(composer.getProjectChoices().map((choice:{key:string})=>choice.key).filter((k:string)=>k.startsWith('thread:no-project')).join(),'thread:no-project:laptop,thread:no-project:connect');
@@ -95,7 +91,7 @@ test('the No project machine is fixed when the composer opens, and is saved only
   assert.equal(saved.length,0,'Opening the composer saves no machine choice');
   // A composer opened on the vault's machine keeps it when Sync changes the vault machine.
   value.settings.vaultHost={connectionId:'laptop',environmentId:'laptop',workspaceRoot:'/vault'};
-  const vaultKey=value.destinationContext(undefined).getDefaultProjectKey();
+  const vaultKey=value.destinationContext({path:'Note.md'}).getDefaultProjectKey();
   value.settings.vaultHost={connectionId:'connect',environmentId:'vps',workspaceRoot:'/vault'};
   assert.equal(value.noProjectRoute(vaultKey),'laptop');
   // A sole machine used without the picker is not saved as a choice.

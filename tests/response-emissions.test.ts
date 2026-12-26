@@ -157,7 +157,7 @@ test('Tasks stays at timeline depth and does not swallow adjacent prose',()=>{
  assert.equal(state.messages.find(message=>message.id==='prose')?.text,'Checking.');
 });
 
-test('v2 compaction keeps token counts and completed timing while live time is client-local',()=>{
+test('v2 compaction keeps token counts and completed timing',()=>{
  const state=fixture([{id:'compact',type:'compaction',status:'completed',startedAt:at(1),completedAt:at(5),beforeTokenCount:128000,afterTokenCount:32000}]);
  const body=responseEmissions(state,['run'],text=>text)[0].body;
  assert.match(body,/Context compacted 128K → 32K tokens/);

@@ -12,7 +12,7 @@ On the connected local T3 machine the stable directory is:
 
 Each dated subdirectory contains JSONL segments, one JSON event per line. `log.json`
 identifies the format, directory, stored event count and file-write errors. Agent
-files can be read while Obsidian is closed. The existing checked `client-status`
+files can be read while Obsidian is closed. The checked `client-status`
 command also returns `diagnosticLog` with the exact machine, workspace and directory.
 Agents should inspect the newest relevant segments when asked about an issue;
 do not ask the user to export or copy logs. Use bounded reads/tails when examining
@@ -36,8 +36,8 @@ In **T3 Code → Advanced → Troubleshooting**, **Diagnostic log files → Show
 shows the directory and any write error. Connection, Response and Streaming memory
 logging are per-device switches. Leave Follow off unless scroll behavior matters.
 Turning a switch off stops new collection in that category and preserves history.
-The former Export command now opens the log location; its ID remains compatible.
-The read-only command API still provides a recent preview for older tools.
+**View diagnostic log files** in the command palette shows the same location. The
+read-only command API gives a recent preview.
 
 With Connection logging on, a failed thread visibility check records the
 machine ID and whether setup or the settings update failed. A setup failure also
@@ -62,12 +62,9 @@ Lengths count UTF-16 code units, not allocated bytes. Shared counters can overla
 Chromium `performance.memory` reports **renderer JS heap** used/total/limit bytes,
 which can be coarse or shared across contexts. Missing or denied APIs report
 `unsupported`. Main-process RSS, renderer/GPU/utility RSS and whole-cgroup charges
-are separate metrics. External read-only captures should include the complete
-Electron family, each PID's start identity and actual cgroup, and relevant cgroup
-ancestors. Never add overlapping cgroup charges. Mark policy transitions such as
-user-requested uncapped shared apps; `max` is not itself a fault.
+are separate metrics.
 
 UTC and monotonic timestamps, plugin version, device/session IDs, binding/thread
 IDs and counters allow correlation without message text or credentials. A short
 sample does not prove a leak or the cause of a memory failure. A crash can lose the
-last in-flight local write. Desktop proof does not establish native mobile behavior.
+last in-flight local write.

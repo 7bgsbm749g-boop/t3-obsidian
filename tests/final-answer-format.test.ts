@@ -5,15 +5,14 @@ import {unified} from 'unified';
 import remarkParse from 'remark-parse';
 import {renderInlineTurn,initialRegion,type InlineThreadState} from '../src/conversations/inline-thread';
 import {finalAnswerFormat,type IntermediateMode} from '../src/responses/response-presentation';
-import {validateResponseRequest,responseRequestHash,type ResponseRequest} from '../src/responses/response-model';
-import {rewriteReplyReferences} from '../src/responses/reply-assets';
+import {validateResponseRequest,type ResponseRequest} from '../src/responses/response-model';
 
 const state:InlineThreadState={messages:[
   {id:'progress',role:'assistant',turnId:'turn',text:'Checking the result.\n\nA second paragraph.',streaming:false,createdAt:'2026-10-02T10:00:00Z'},
   {id:'final',role:'assistant',turnId:'turn',text:'Final answer.\n\n- First\n  - Nested\n\n    indented code\n\n| File | Image |\n| --- | --- |\n| [report](/tmp/report.txt) | ![plot](/tmp/plot.png) |\n\n<placeholder>\n\n```md\n![example](/tmp/example.png)\n```',streaming:false,createdAt:'2026-10-02T10:01:00Z'},
   {id:'recovered',role:'assistant',turnId:'turn',text:'Recovered progress.',streaming:false,createdAt:'2026-10-02T10:00:30Z'},
 ],activities:[],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'final',completedAt:'2026-10-02T10:02:00Z'}};
-const render=(value=state,mode:IntermediateMode='keep',phase:'complete'|'running'|'error'='complete',conversation?:any)=>renderInlineTurn(value,'turn','thread',phase,mode,'environment',conversation,undefined,undefined,{startedAt:'2026-10-02T10:00:00Z'},'raw-markdown');
+const render=(value:InlineThreadState,mode:IntermediateMode,phase:'complete'|'running'|'error'='complete')=>renderInlineTurn(value,'turn','thread',phase,mode,'environment',undefined,undefined,undefined,{startedAt:'2026-10-02T10:00:00Z'},'raw-markdown');
 
 for(const mode of ['remove','keep','collapse'] as const)test(`raw final preserves Markdown and ${mode} progress independently`,()=>{
   const text=render(state,mode);
@@ -56,21 +55,11 @@ test('earlier final joins collapsed history while expanded raw history and quest
   }
 });
 
-test('raw final imports files and images in place with table escaping and code examples untouched',async()=>{
-  const sources:string[]=[];
-  const rewritten=await rewriteReplyReferences(state.messages[1].text,async reference=>{sources.push(reference.source);return `${reference.image?'!':''}[[Attachments/${reference.source.split('/').at(-1)}|${reference.label}]]`;});
-  const text=render({...state,messages:state.messages.map(message=>message.id==='final'?{...message,text:rewritten}:message)},'collapse');
-  assert.deepEqual(sources,['/tmp/report.txt','/tmp/plot.png']);
-  assert.match(text,/\| \[\[Attachments\/report.txt\\\|report\]\] \| !\[\[Attachments\/plot.png\\\|plot\]\] \|/);
-  assert.match(text,/!\[example\]\(\/tmp\/example.png\)/);assert.match(text,/\nFinal answer\.\n/);
-});
-
-test('legacy requests keep exact bytes and hashes; raw jobs require the new writer version',()=>{
+test('legacy requests keep exact bytes; raw jobs require the new writer version',()=>{
   const request:ResponseRequest={version:2,id:randomUUID(),initialOwner:randomUUID(),vaultId:'vault',host:{environmentId:'host',workspaceRoot:'/vault',directory:'.obsidian/t3-code/inline/v1'},notePath:'Note.md',threadId:randomUUID(),messageId:randomUUID(),projectId:'project',threadEnvironmentId:'host',initialHash:initialRegion(randomUUID()).bodyHash,createdAt:'2026-10-02T10:00:00Z'};
-  const bytes=JSON.stringify(request),hash=responseRequestHash(request);
+  const bytes=JSON.stringify(request);
   assert.equal(finalAnswerFormat(undefined),'formatted');assert.equal(finalAnswerFormat('unknown'),'formatted');
-  validateResponseRequest(request);finalAnswerFormat(request.finalAnswerFormat);
-  assert.equal(JSON.stringify(request),bytes);assert.equal(responseRequestHash(request),hash);
+  validateResponseRequest(request);assert.equal(JSON.stringify(request),bytes);
   assert.throws(()=>validateResponseRequest({...request,finalAnswerFormat:'raw-markdown'}),/updated response writer/);
   assert.throws(()=>validateResponseRequest({...request,version:3,finalAnswerFormat:'invalid'}),/final answer format/);
   assert.equal(validateResponseRequest({...request,version:3,finalAnswerFormat:'raw-markdown'}).finalAnswerFormat,'raw-markdown');

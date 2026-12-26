@@ -1,11 +1,12 @@
 import {commandId} from '../connection/direct';
 import {inlineTurnMessages,turnForMessage,turnPhase,type InlineThreadState,type InlineTurn} from './inline-thread';
+import {turnById} from './inline-delegation';
 import {responseHtmlResults,type HtmlResultReference} from '../responses/html-results';
 import {visibleInlineInput} from '../responses/input-presentation';
-import type {ResponseRecord} from '../responses/response-record';
-import type {ResponseState} from '../responses/response-model';
 import {localSavePendingMessage,type LocalSavePendingReason} from '../responses/local-response-save';
 import {isRunInput} from './run-input';
+import type {ThreadTarget} from './thread-target';
+import {errorText} from '../shared/values';
 
 export interface RunImportResult {duplicate:boolean;following:boolean;saveState:'saved'|'pending'|'streaming';pendingReason?:LocalSavePendingReason}
 export function runImportResultMessage(result:RunImportResult){
@@ -13,15 +14,6 @@ export function runImportResultMessage(result:RunImportResult){
     result.saveState==='pending'?`Response is not saved yet. ${localSavePendingMessage(result.pendingReason??'saving')}`:
       result.duplicate?'Existing response reattached; waiting for T3 to finish.':'Response attached; catching up with T3.';
   return message+(result.following?' Later responses are also attached, including completed runs.':'');
-}
-
-export interface ImportRecord {request:ResponseRecord['request'];state?:Pick<ResponseState,'status'|'notePath'|'finalSaved'|'messageId'|'turnId'|'turnIds'|'bindingCheckpoint'>&{steering?:Array<{messageId:string}>;questionFollows?:Array<{requestId:string;input?:{messageId:string}}>}}
-/** Read-only import evidence excludes prose, save documents and steering text. */
-export function compactImportRecord(record:ResponseRecord):ImportRecord {
-  const state=record.state,checkpoint=state?.bindingCheckpoint;
-  return {request:record.request,...(state?{state:{status:state.status,notePath:state.notePath,finalSaved:state.finalSaved,messageId:state.messageId,turnId:state.turnId,turnIds:state.turnIds,
-    ...(checkpoint?{bindingCheckpoint:{protocolVersion:checkpoint.protocolVersion,sequence:checkpoint.sequence,bindings:checkpoint.bindings,starts:checkpoint.starts,turns:checkpoint.turns}}:{}),
-    steering:state.steering?.map(input=>({messageId:input.messageId})),questionFollows:state.questionFollows?.map(input=>({requestId:input.requestId,...(input.input?{input:{messageId:input.input.messageId}}:{})}))}}:{})};
 }
 
 export interface ImportRun {
@@ -59,7 +51,7 @@ export function importRuns(state:InlineThreadState):ImportRun[]{
       if(phase==='running'&&!active)run.unavailable='T3 has no completion record for this older response. Its current state cannot be verified.';
       else {
         run.status=phase==='complete'?'Completed':phase==='error'?'Failed':phase==='interrupted'?'Interrupted':'Running';
-        const known=state.turns?.[turnId]??(state.latestTurn?.turnId===turnId?state.latestTurn:undefined);
+        const known=turnById(state,turnId);
         run.turn={...known,turnId,messageId:message.id,requestedAt:createdAt,state:known?.state??(phase==='complete'?'completed':phase==='error'?'error':phase==='interrupted'?'interrupted':'running')};
       }
     }
@@ -68,10 +60,10 @@ export function importRuns(state:InlineThreadState):ImportRun[]{
   }).reverse();
 }
 const IMPORT_NAMESPACE='80c8acde-423d-5c56-86b2-0111455e1959';
-export function importBindingId(source:{environmentId:string;projectId:string;threadId:string},messageId:string,notePath:string){
+export function importBindingId(source:ThreadTarget,messageId:string,notePath:string){
   return commandId(IMPORT_NAMESPACE,JSON.stringify([source.environmentId,source.projectId,source.threadId,messageId,notePath]));
 }
-export function importFollowId(source:{environmentId:string;projectId:string;threadId:string},notePath:string){
+export function importFollowId(source:ThreadTarget,notePath:string){
   return commandId(IMPORT_NAMESPACE,JSON.stringify(['follow',source.environmentId,source.projectId,source.threadId,notePath]));
 }
 
@@ -79,13 +71,13 @@ export function importFollowId(source:{environmentId:string;projectId:string;thr
  * selected run. Stop at a pending save or error; earlier imports can be retried
  * safely through their ordinary duplicate receipts. */
 export async function attachAllImportRuns(runs:ImportRun[],follow:boolean,attach:(run:ImportRun,follow:boolean)=>Promise<RunImportResult>):Promise<RunImportResult>{
-  const ordered=runs.filter(availableImportRun).slice().reverse();
+  const ordered=runs.filter(availableImportRun).reverse();
   if(!ordered.length)throw Error('No available runs to import.');
   let duplicate=true,streaming=false,following=false,processed=0;
   for(const run of ordered){
     let result:RunImportResult;
     try{result=await attach(run,follow&&processed===ordered.length-1);}
-    catch(error){throw Error(`${processed} of ${ordered.length} runs processed. ${error instanceof Error?error.message:String(error)} Retry All runs to resume without duplicates.`);}
+    catch(error){throw Error(`${processed} of ${ordered.length} runs processed. ${errorText(error)} Retry All runs to resume without duplicates.`);}
     processed++;duplicate&&=result.duplicate;streaming||=result.saveState==='streaming';following||=result.following;
     if(result.saveState==='pending')throw Error(`${processed} of ${ordered.length} runs processed. ${runImportResultMessage(result)} Retry All runs after the save issue is resolved.`);
   }

@@ -2,7 +2,7 @@ import type {MarkdownView} from 'obsidian';
 
 /** Canonical text and its checked storage baseline, rather than the editor's
  * transient response projection or compact tool placeholders. */
-export interface NativeDocumentState {
+interface NativeDocumentState {
   read():string;
   baseline():string|undefined;
   adopt(text:string):boolean;
