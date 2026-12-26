@@ -126,7 +126,7 @@ test('a provider-assigned turn is matched to its dispatched user message by requ
   assert.equal(turnForMessage(state,'other-message'),undefined);
   assert.equal(turnForMessage({...state,latestTurn:{turnId:'other-turn',state:'completed',requestedAt:'2026-09-26T14:06:07.000Z'}},'our-message'),'provider-turn');
   assert.equal(turnForMessage({...state,bindings:{},turns:{},latestTurn:{turnId:'other-turn',state:'completed',requestedAt:'2026-09-26T14:06:07.000Z'}},'our-message'),undefined);
-  assert.equal(renderInlineTurn(state,'provider-turn','thread','complete'),'> Answer\n');
+  assert.equal(renderInlineTurn(state,'provider-turn','thread','complete'),'Answer\n');
 });
 
 test('repeated snapshots retain inferred binding evidence instead of restamping global watermarks',()=>{
@@ -146,24 +146,23 @@ test('streamed numbered Markdown is marker-safe across trailing newlines',()=>{
   const id='numbered',region=initialRegion(id),source='Question\n'+region.text+'Following paragraph';
   const state={messages:[{id:'answer',role:'assistant',turnId:'turn',text:'1. First line.\n2. Second line.\n',streaming:true}],activities:[]};
   const rendered=renderInlineTurn(state,'turn','thread');
-  assert.equal(rendered,'**T3 · Working for** <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>\n\n> <span class="send-to-t3-stream-tail">1. First line.&#10;2. Second line.&#10;</span>\n\n\n'+responseActivityRow()+'\n');
+  assert.equal(rendered,'**T3 · Working for** <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>\n\n<span class="send-to-t3-stream-tail">1. First line.&#10;2. Second line.&#10;</span>\n\n\n'+responseActivityRow()+'\n');
   const updated=withBody(source,id,rendered);
   assert.equal(regionBody(updated,id)?.body,rendered);
 });
 
-test('completed turn keeps only its final message and separates the quote from the end marker',()=>{
+test('completed turn keeps only its final message and separates it from the end marker',()=>{
   const state={messages:[
     {id:'progress',role:'assistant',turnId:'turn',text:'I will inspect the note.',streaming:false},
     {id:'final',role:'assistant',turnId:'turn',text:'Final paragraph.\n\nSecond paragraph.\n\n',streaming:false},
     {id:'other',role:'assistant',turnId:'turn',text:'Older update delivered out of order.',streaming:false},
   ],activities:[{id:'tool',kind:'tool.started',summary:'Ran command started',turnId:'turn'}],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'final'}} as any;
   assert.match(renderInlineTurn(state,'turn','thread'),/I will inspect the note/);
-  assert.equal(renderInlineTurn(state,'turn','thread','complete'),'> Final paragraph.\n>\n> Second paragraph.\n');
+  assert.equal(renderInlineTurn(state,'turn','thread','complete'),'Final paragraph.\n\nSecond paragraph.\n');
   assert.doesNotMatch(renderInlineTurn(state,'turn','thread','complete'),/T3|progress|Ran command/);
   const region=initialRegion('final'),source='Question'+region.text;
   const updated=withBody(source,'final',renderInlineTurn(state,'turn','thread','complete'));
-  assert.match(updated,/> Second paragraph\.\n\n<!-- t3-inline:end:final -->\n\n$/);
-  assert.doesNotMatch(updated,/>\s*\n<!-- t3-inline:end:final -->/);
+  assert.match(updated,/Second paragraph\.\n\n<!-- t3-inline:end:final -->\n\n$/);
 });
 
 test('live assistant events retain the final message ID through run updates',()=>{
@@ -173,10 +172,10 @@ test('live assistant events retain the final message ID through run updates',()=
   assert.equal(running.latestTurn?.assistantMessageId,'final');
   assert.equal(running.latestTurn?.requestedAt,'now');
   const complete=applyThreadItem(running,{kind:'event',event:{sequence:3,type:'thread.run-updated',payload:{id:'turn',ordinal:1,status:'completed',requestedAt:'now'}}}).state;
-  assert.equal(renderInlineTurn(complete,'turn','thread','complete'),'> Answer\n');
+  assert.equal(renderInlineTurn(complete,'turn','thread','complete'),'Answer\n');
 });
 
-const renderAnswer=(answer:string)=>renderInlineTurn({messages:[{id:'answer',role:'assistant',turnId:'turn',text:answer,streaming:false}],activities:[],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'answer'}} as any,'turn','thread','complete');
+const renderAnswer=(answer:string)=>renderInlineTurn({messages:[{id:'answer',role:'assistant',turnId:'turn',text:answer,streaming:false}],activities:[],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'answer'}} as any,'turn','thread','complete','remove',undefined,undefined,undefined,undefined,undefined,'formatted');
 
 test('tables and code fences leave the quote while surrounding prose stays quoted',()=>{
   const answer='Before the table.\n\n| Name | Value |\n| --- | --- |\n| A | 1 |\n\nBetween blocks.\n\n```ts\nconst value = 1;\n```\n\nAfter the code.';
@@ -192,14 +191,14 @@ test('a growing table stays literal until a block boundary, then renders without
   const state={messages:[{id:'answer',role:'assistant',turnId:'turn',text:'Intro\n\n| Name | Value |',streaming:true}],activities:[]} as any;
   assert.match(renderInlineTurn(state,'turn','thread'),/stream-tail">\| Name \| Value \|<\/span>/);
   state.messages[0].text+='\n| --- | --- |\n| A | 1 |\n\n';
-  assert.match(renderInlineTurn(state,'turn','thread'),/> Intro\n\n\| Name \| Value \|\n\| --- \| --- \|\n\| A \| 1 \|\n\n\n<span class="send-to-t3-response-activity"/);
+  assert.match(renderInlineTurn(state,'turn','thread'),/Intro\n\n\| Name \| Value \|\n\| --- \| --- \|\n\| A \| 1 \|\n\n\n<span class="send-to-t3-response-activity"/);
 });
 
 test('an unfinished code fence stays literal and formats once the block is complete',()=>{
   const state={messages:[{id:'answer',role:'assistant',turnId:'turn',text:'Intro\n\n```ts\nconst value = 1;',streaming:true}],activities:[]} as any;
   assert.match(renderInlineTurn(state,'turn','thread'),/stream-tail">```ts&#10;const value = 1;<\/span>/);
   state.messages[0].text+='\n```\n\nDone.';
-  assert.match(renderInlineTurn(state,'turn','thread'),/```ts\nconst value = 1;\n```\n>\n> <span class="send-to-t3-stream-tail">Done\.<\/span>/);
+  assert.match(renderInlineTurn(state,'turn','thread'),/```ts\nconst value = 1;\n```\n\n<span class="send-to-t3-stream-tail">Done\.<\/span>/);
 });
 
 test('pipes inside fences, escaped pipes, and prose do not create tables',()=>{
@@ -222,9 +221,9 @@ test('keeping intermediate responses retains only assistant prose for the select
     {id:'empty',role:'assistant',turnId:'turn',text:'',streaming:false},
     {id:'final',role:'assistant',turnId:'turn',text:'Final answer.',streaming:false},
   ],activities:[{id:'tool',kind:'tool.started',summary:'Tool details',turnId:'turn'}],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'final'}};
-  assert.equal(renderInlineTurn(state,'turn','thread','complete','keep'),'> I will inspect it.\n>\n> Final answer.\n');
-  assert.equal(renderInlineTurn(state,'turn','thread','complete','remove'),'> Final answer.\n');
-  assert.equal(renderInlineTurn(state,'turn','thread','complete'),'> Final answer.\n');
+  assert.equal(renderInlineTurn(state,'turn','thread','complete','keep'),'I will inspect it.\n\nFinal answer.\n');
+  assert.equal(renderInlineTurn(state,'turn','thread','complete','remove'),'Final answer.\n');
+  assert.equal(renderInlineTurn(state,'turn','thread','complete'),'Final answer.\n');
   assert.equal(renderInlineTurn(state,'turn','thread','running','keep'),renderInlineTurn(state,'turn','thread','running','remove'));
 });
 
@@ -235,12 +234,12 @@ test('initial question stays first through streaming, final-only completion, err
   assert.deepEqual(failedInlineIds(initial.text),[],'quoted user text cannot impersonate status');
   const state={messages:[{id:'progress',role:'assistant' as const,text:'Progress.',turnId:'turn',streaming:false},{id:'final',role:'assistant' as const,text:'Final.',turnId:'turn',streaming:false}],activities:[],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'final'}};
   const final=renderInlineTurn(state,'turn','thread','complete','remove',undefined,undefined,input);
-  assert.match(final,/^> \[!t3-steering\] You[\s\S]*> Final\./);
+  assert.match(final,/^> \[!t3-steering\] You[\s\S]*\n\nFinal\./);
   assert.doesNotMatch(final,/Progress\.|T3 · Working/);
   const error=renderInlineTurn(state,'turn','thread','error','remove',undefined,undefined,input);
   assert.deepEqual(failedInlineIds(initial.text.replace(regionBody(initial.text,id)!.body,error)),[id]);
   const steered=renderInlineTurn(state,'turn','thread','complete','remove',undefined,{messages:state.messages,steering:[{messageId:'steer',text:'More detail.',before:[state.messages[0]],confirmed:true}]},input);
-  assert.match(steered,/> Why\?[\s\S]*> Progress\.[\s\S]*> More detail\.[\s\S]*> Final\./);
+  assert.match(steered,/> Why\?[\s\S]*Progress\.[\s\S]*> More detail\.[\s\S]*Final\./);
 });
 
 test('canonical thread names label active replies and disappear on completion',()=>{
@@ -253,8 +252,8 @@ test('canonical thread names label active replies and disappear on completion',(
   assert.equal(renderInlineTurn(state,'turn','thread','complete'),'');
   state.messages=[{id:'final',role:'assistant',text:'Final answer.',turnId:'turn',streaming:false}];
   for(const mode of ['remove','keep'] as const){
-    assert.equal(renderInlineTurn(state,'turn','thread','complete',mode),'> Final answer.\n');
-    assert.equal(renderInlineTurn(state,'turn','thread','complete',mode,undefined,undefined,{messageId:'question',text:'Question?'},'Prepared title'),'> [!t3-steering] You\n> Question?\n\n> Final answer.\n');
+    assert.equal(renderInlineTurn(state,'turn','thread','complete',mode),'Final answer.\n');
+    assert.equal(renderInlineTurn(state,'turn','thread','complete',mode,undefined,undefined,{messageId:'question',text:'Question?'},'Prepared title'),'> [!t3-steering] You\n> Question?\n\nFinal answer.\n');
   }
   const updated=applyThreadItem(state,{kind:'snapshot',snapshot:{thread:{title:'Beta',messages:[],activities:[]}}}).state;
   assert.match(renderInlineTurn(updated,'turn','thread'),/^\*\*Beta · Working/);

@@ -15,6 +15,7 @@ const compactionTokens=(count:number)=>{
   }
   return String(Math.round(count));
 };
+const quoteLines=(lines:string[])=>lines.map(line=>line?`> ${line}`:'>').join('\n');
 // Blank lines alone let consecutive Markdown quotes merge. A zero-size HTML
 // block makes each native callout a separate block, including inside progress.
 const separateCallout=(body:string)=>`<!-- t3-display-block -->\n\n${body}\n\n<!-- t3-display-block -->`;
@@ -69,7 +70,7 @@ export function responseEmissions(state:InlineThreadState,turns:string[],markdow
         body=children.map(child=>renderSubagent(child,source,{id:activity.id,outcome:typeof p.outcome==='string'?p.outcome:'unknown',createdAt:activity.createdAt})).join('');
       }else{
         const text=typeof p.text==='string'?p.text:activity.summary;if(!text.trim())continue;
-        body=p.error?renderProviderError(activity.id,text,activity.createdAt):separateCallout(`> [!t3-notification] Notice\n>\n${markdown(text)}`);
+        body=p.error?renderProviderError(activity.id,text,activity.createdAt):separateCallout(`> [!t3-notification] Notice\n>\n${quoteLines(markdown(text).split('\n'))}`);
       }
     }else continue;
     result.push({id:activity.id,turnId:activity.turnId,createdAt:activity.createdAt,sequence:activity.sequence??0,body,active,kind:activity.kind});
