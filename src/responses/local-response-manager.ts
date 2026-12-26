@@ -26,7 +26,7 @@ export interface LocalFinalNoteIO {
   missing?(path:string):Promise<boolean>;
   compareAndSet(path:string,before:string,after:string,guard?:()=>boolean,checkBinding?:()=>Promise<boolean>):Promise<boolean>;
 }
-type Runtime={request:ResponseRequest;record:ResponseRecord;preview:DirectInlinePreview;update?:DirectInlineUpdate;restoring?:boolean;retained?:Promise<void>;work?:Promise<void>;stopped?:boolean;stopBody?:string;stopAcknowledged?:boolean;done?:boolean;saved?:boolean;detached?:boolean;pendingSave?:LocalSavePendingReason;watchWanted?:boolean;attemptRevision?:number;diagnosticState?:string};
+type Runtime={request:ResponseRequest;record:ResponseRecord;preview:DirectInlinePreview;update?:DirectInlineUpdate;restoring?:boolean;restore?:Promise<void>;retained?:Promise<void>;work?:Promise<void>;stopped?:boolean;stopBody?:string;stopAcknowledged?:boolean;done?:boolean;saved?:boolean;detached?:boolean;pendingSave?:LocalSavePendingReason;watchWanted?:boolean;attemptRevision?:number;diagnosticState?:string};
 type NoteCache={document:string;bindings:ResponseRequest[];references:Map<string,ResponseRequest|undefined>};
 type RecoveryNote={requests:ResponseRequest[];version:number;pending:boolean;retryAt:number};
 /** A saved anchor and its synced settings record are enough to reconnect.
@@ -50,6 +50,7 @@ export class LocalResponseManager {
   private finalQueues=new Map<string,Set<Runtime>>();
   private finalWorkers=new Map<string,Promise<void>>();
   private finalWaiters=new Map<Runtime,()=>void>();
+  private stateWaiters=new Map<Runtime,Set<()=>void>>();
   private noteVersions=new Map<string,number>();
   private noteWrites=new Map<string,Promise<unknown>>();
   constructor(private vaultId:string,private io:DeviceResponseIO,private notes:LocalFinalNoteIO,private now=()=>Date.now(),private makePreview=(record:ResponseRecord,access:()=>ReturnType<DeviceResponseIO['access']>,receive:(update:DirectInlineUpdate)=>void,connection:(issue?:ResponseConnectionIssue)=>void)=>new DirectInlinePreview(record,access,receive,this.sources.forSource(JSON.stringify([record.request.threadEnvironmentId,record.request.projectId,record.request.threadId]),this.io.knownCompleted?.(record.request),()=>this.explicitMessages.get(record.request.id)===(record.request.localMessageId??record.request.messageId)?3:this.io.isVisible?.(record.request.notePath)?2:this.io.isOpen(record.request.notePath)?1:0),undefined,connection)){this.sources=io.threadSources??new SharedThreadStreams();this.stoppedIds=new Set(io.loadStops?.());}
@@ -103,7 +104,7 @@ export class LocalResponseManager {
     // This identity was created for this send and has never been dispatched.
     // Saved/replayed/imported identities retain the full receipt recovery path.
     if(this.freshRegistrations.get(request.id)===localFinalIdentity(request)){runtime.restoring=false;return runtime;}
-    void Promise.all([this.io.loadLocalFinal?.(request),this.io.loadLocalCompletion?.(request)]).then(async([update,receipt])=>{
+    const restore=Promise.all([this.io.loadLocalFinal?.(request),this.io.loadLocalCompletion?.(request)]).then(async([update,receipt])=>{
       if(receipt&&!receipt.saved&&!receipt.removed){
         // Earlier versions persisted an editor's temporary absence as a final
         // removal. It cannot prove deletion. A checked save still requires the
@@ -115,7 +116,8 @@ export class LocalResponseManager {
       if(!update||this.closed||runtime.done||runtime.stopped)return;
       if(!runtime.update){runtime.update={...update,request:runtime.record.request};runtime.record.state={...runtime.record.state!,...update.resume,body:update.body,bindingCheckpoint:update.checkpoint};runtime.preview.update(runtime.record);this.io.receiveDirect?.(runtime.update);}
       runtime.preview.restore(update.resume);
-    }).catch(()=>{}).finally(()=>{runtime.restoring=false;if(runtime.watchWanted)this.watch(runtime);this.finish(runtime);});
+    }).catch(()=>{}).finally(()=>{runtime.restoring=false;if(runtime.restore===restore)runtime.restore=undefined;if(runtime.watchWanted)this.watch(runtime);this.finish(runtime);});
+    runtime.restore=restore;
     return runtime;
   }
   async register(request:ResponseRequest,explicitLocation=false,importedSnapshot?:ThreadSnapshot,unsentMessageId?:string,options:{freshIdentity?:boolean;explicitSend?:boolean;pendingThreadCreation?:boolean}={}){
@@ -143,7 +145,7 @@ export class LocalResponseManager {
     }
     if(this.closed||this.stoppedIds.has(request.id))throw Error('This response was stopped before registration completed.');
     this.documents.set(request.notePath,[{document:after,bindings:localResponseBindings(after,this.stored()),references:new Map(responseIds(after).map(id=>[id,storedBindingIndex(this.stored()).get(id)]))}]);
-    const runtime=this.adopt(request);if(importedSnapshot)runtime.preview.seedImport(importedSnapshot);this.watch(runtime);this.sources.priorityChanged();
+    const runtime=this.adopt(request);runtime.attemptRevision=undefined;if(importedSnapshot)runtime.preview.seedImport(importedSnapshot);this.watch(runtime);this.sources.priorityChanged();
     }catch(error){this.explicitMessages.delete(request.id);this.attempted(request.id);throw error;}finally{this.freshRegistrations.delete(request.id);}
   }
   attempted(id:string){
@@ -260,7 +262,24 @@ export class LocalResponseManager {
     }
     this.resume();
   }
-  private detach(runtime:Runtime){if(runtime.done||runtime.stopped)return;runtime.detached=true;runtime.pendingSave='note-changed';runtime.preview.suspend();this.reportState(runtime);}
+  private wakeState(runtime?:Runtime){
+    if(runtime){const waiters=this.stateWaiters.get(runtime);if(!waiters)return;this.stateWaiters.delete(runtime);for(const wake of waiters)wake();return;}
+    for(const waiters of this.stateWaiters.values())for(const wake of waiters)wake();
+    this.stateWaiters.clear();
+  }
+  private awaitState(runtime:Runtime,work:Promise<unknown>):Promise<void>{
+    return new Promise<void>(resolve=>{
+      let settled=false;
+      const done=()=>{
+        if(settled)return;settled=true;
+        const set=this.stateWaiters.get(runtime);set?.delete(done);if(set&&!set.size)this.stateWaiters.delete(runtime);
+        resolve();
+      };
+      const set=this.stateWaiters.get(runtime)??new Set<()=>void>();set.add(done);this.stateWaiters.set(runtime,set);
+      void work.finally(done);
+    });
+  }
+  private detach(runtime:Runtime){if(runtime.done||runtime.stopped)return;runtime.detached=true;runtime.pendingSave='note-changed';runtime.preview.suspend();this.wakeState(runtime);this.reportState(runtime);}
   private saveResult(runtime?:Runtime):LocalResponseSaveResult {
     if(this.closed||!runtime)return {saved:false,reason:'plugin-unavailable'};
     if(runtime.saved)return {saved:true};
@@ -271,12 +290,24 @@ export class LocalResponseManager {
     if(!runtime.update?.completionVerified)return {saved:false,reason:'verification'};
     return {saved:false,reason:runtime.pendingSave??'saving'};
   }
-  /** A blocked save reports its state; active saves retain their checked write. */
+  /** A blocked save reports its state; active restore, verification, and checked
+   * writes settle before reporting. */
   async waitForSave(id:string):Promise<LocalResponseSaveResult>{
     for(;;){
-      const runtime=this.jobs.get(id);if(runtime)this.finish(runtime);
+      const runtime=this.jobs.get(id);
+      if(runtime?.restore&&!this.closed&&!runtime.done&&!runtime.stopped&&!runtime.detached){
+        await this.awaitState(runtime,runtime.restore);
+        continue;
+      }
+      if(runtime)this.finish(runtime);
       const result=this.saveResult(runtime);
-      if(result.saved||!runtime||runtime.done||runtime.stopped||this.closed||result.reason!=='saving')return result;
+      if(result.saved||!runtime||runtime.done||runtime.stopped||this.closed)return result;
+      if(result.reason==='verification'){
+        const pending=runtime.preview.pendingVerification?.();
+        if(pending){await this.awaitState(runtime,pending);continue;}
+        return result;
+      }
+      if(result.reason!=='saving')return result;
       // A checked save already owns its completion promise. Wake when that
       // operation finishes instead of delaying completion through a timer.
       if(runtime.work)await runtime.work;else return result;
@@ -375,7 +406,7 @@ export class LocalResponseManager {
     const save=this.saveResult(runtime);
     return {version:1,bindingId:id,commandId:'',epoch:1,revision:1,hostRecorded:!!runtime.stopAcknowledged,runTerminal:!!runtime.update?.completionVerified&&['complete','interrupted'].includes(runtime.update.phase??''),finalSaved:runtime.saved===true,finalWriterPending:!!runtime.update?.completionVerified&&!runtime.update.questionsPending&&!runtime.done,...(!save.saved&&!runtime.done?{pendingSaveReason:save.reason}:{})};
   }
-  stopLocally(id:string){this.explicitMessages.delete(id);this.freshRegistrations.delete(id);this.unsentMessages.delete(id);this.pendingThreadCreation.delete(id);this.stoppedIds.add(id);const runtime=this.jobs.get(id);if(runtime){runtime.stopped=true;runtime.preview.dispose();}}
+  stopLocally(id:string){this.explicitMessages.delete(id);this.freshRegistrations.delete(id);this.unsentMessages.delete(id);this.pendingThreadCreation.delete(id);this.stoppedIds.add(id);const runtime=this.jobs.get(id);if(runtime){runtime.stopped=true;runtime.preview.dispose();this.wakeState(runtime);}}
   async stop(id:string,body?:string){
     const runtime=this.jobs.get(id);if(!runtime)throw Error('The response is not loaded.');
     const turnId=runtime.update?.turnId;this.stopLocally(id);
@@ -509,5 +540,5 @@ export class LocalResponseManager {
   deleted(path:string){for(const [notePath,note] of this.recoveryNotes)if(notePath===path||notePath.startsWith(path+'/')){note.version++;note.pending=false;}for(const runtime of this.jobs.values())if(runtime.request.notePath===path||runtime.request.notePath.startsWith(path+'/'))this.stopLocally(runtime.request.id);}
   responses(){return [...this.jobs.values()].filter(runtime=>!runtime.stopped&&!runtime.detached&&(!runtime.done||runtime.update?.completionVerified&&runtime.update.phase==='complete')).map(runtime=>({id:runtime.request.id,notePath:runtime.request.notePath,completionId:JSON.stringify([runtime.update?.messageId??runtime.request.localMessageId??runtime.request.messageId,runtime.update?.turnId??'']),completion:completionSource(runtime.request,runtime.update?.turnId?runtime.update.checkpoint?.turns?.[runtime.update.turnId]??(runtime.request.importTurn?.turnId===runtime.update.turnId?runtime.request.importTurn:undefined):undefined),active:!runtime.update?.completionVerified&&runtime.update?.phase!=='error',input:!!runtime.update?.questionsPending||!runtime.update?.completionVerified&&!!runtime.update?.questionActivities?.length,complete:!!runtime.update?.completionVerified&&!runtime.update.questionsPending&&runtime.update.phase==='complete'}));}
   health(){return {...this.sources.status(),attachments:this.jobs.size,saveQueued:[...this.finalQueues.values()].reduce((n,queue)=>n+queue.size,0),saveWorkers:this.finalWorkers.size,pending:[...this.jobs.values()].filter(runtime=>!runtime.done).map(runtime=>({bindingId:runtime.request.id,reason:this.saveResult(runtime)})).slice(0,64)};}
-  dispose(){this.closed=true;if(!this.io.threadSources)this.sources.dispose();for(const resolve of this.finalWaiters.values())resolve();this.finalWaiters.clear();for(const runtime of this.jobs.values())runtime.preview.dispose();this.jobs.clear();this.unsentMessages.clear();this.pendingThreadCreation.clear();this.explicitMessages.clear();this.freshRegistrations.clear();}
+  dispose(){this.closed=true;if(!this.io.threadSources)this.sources.dispose();for(const resolve of this.finalWaiters.values())resolve();this.finalWaiters.clear();this.wakeState();for(const runtime of this.jobs.values())runtime.preview.dispose();this.jobs.clear();this.unsentMessages.clear();this.pendingThreadCreation.clear();this.explicitMessages.clear();this.freshRegistrations.clear();}
 }

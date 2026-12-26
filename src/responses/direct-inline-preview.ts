@@ -53,6 +53,10 @@ export class DirectInlinePreview {
   private nextInterruptionVerification=0;
   private connectionIssue?:ResponseConnectionIssue;
   private importedRead=false;
+  private importRead?:Promise<void>;
+  private initialImportSnapshot?:Promise<void>;
+  private settleInitialImportSnapshot?:()=>void;
+  private pendingWaiters=new Set<()=>void>();
   private unsentMessageId?:string;
   private recoveryVersion=0;
   private nextImportedRead=0;
@@ -101,8 +105,22 @@ export class DirectInlinePreview {
   }
   seedImport(snapshot:ThreadSnapshot){
     const request=this.record.request,turn=request.importTurn;
-    if(!this.stopped&&turn?.state==='completed'&&snapshot.thread.id===request.threadId&&snapshot.thread.projectId===request.projectId&&snapshot.thread.turns?.[turn.turnId]?.messageId===request.messageId&&snapshot.thread.turns[turn.turnId]?.state==='completed'&&(snapshot.snapshotSequence??-1)>=this.minimumSequence)this.importedSnapshot=snapshot;
+    if(!this.stopped&&turn?.state==='completed'&&snapshot.thread.id===request.threadId&&snapshot.thread.projectId===request.projectId&&snapshot.thread.turns?.[turn.turnId]?.messageId===request.messageId&&snapshot.thread.turns[turn.turnId]?.state==='completed'&&(snapshot.snapshotSequence??-1)>=this.minimumSequence){
+      this.importedSnapshot=snapshot;
+      this.nextImportedRead=0;this.nextVerification=0;this.nextInterruptionVerification=0;
+      if(this.connectionIssue){this.connectionIssue=undefined;this.connectionChanged?.();}
+    }
   }
+  pendingVerification():Promise<void>|undefined {
+    const work=this.importRead??this.initialImportSnapshot??this.verification??this.interruptionVerification;
+    if(!work)return;
+    return new Promise<void>(resolve=>{
+      const done=()=>{this.pendingWaiters.delete(done);resolve();};
+      this.pendingWaiters.add(done);
+      void work.finally(done);
+    });
+  }
+  private wakePending(){for(const wake of this.pendingWaiters)wake();this.pendingWaiters.clear();}
   tick(open:boolean){
     if(this.stopped||this.connectionIssue?.kind==='sign-in-required')return;
     const record=this.record;
@@ -112,7 +130,7 @@ export class DirectInlinePreview {
       if(this.clock.now()<this.nextImportedRead)return;
       const generation=++this.generation,abort=new AbortController(),request=record.request;
       this.monitor={stop:()=>abort.abort()};
-      void this.access().then(async access=>{
+      const work=this.access().then(async access=>{
         const seeded=this.importedSnapshot;this.importedSnapshot=undefined;
         let result=seeded?{snapshot:seeded,state:snapshotState(seeded)}:await readImportRun(access,request.threadId,request.projectId,request.importTurn!.turnId,{signal:abort.signal,firstPageOnly:true});
         if(this.stopped||generation!==this.generation)return;
@@ -134,16 +152,26 @@ export class DirectInlinePreview {
         if(this.stopped||generation!==this.generation)return;
         this.monitor=undefined;this.importedRead=false;this.nextImportedRead=this.clock.now()+1000;
         this.connectionFailed(error,'import-read');
+      }).finally(()=>{
+        if(this.importRead===work)this.importRead=undefined;
       });
+      this.importRead=work;
       return;
     }
     this.watchLive();
   }
   private watchLive(generation=++this.generation){
     const record=this.record;
+    let settle:(()=>void)|undefined;
+    if(record.request.importTurn?.state==='interrupted'&&this.state.sequence===undefined){
+      const wait=new Promise<void>(resolve=>{
+        settle=()=>{if(this.initialImportSnapshot===wait){this.initialImportSnapshot=undefined;this.settleInitialImportSnapshot=undefined;}resolve();};
+      });
+      this.initialImportSnapshot=wait;this.settleInitialImportSnapshot=settle;
+    }
     this.monitor=this.watch(record.request.threadId,this.access,{
-      item:item=>{if(!this.stopped&&this.generation===generation)this.item(item);},
-      reconnecting:error=>{if(!this.stopped&&this.generation===generation)this.connectionFailed(error,'stream-or-snapshot');},
+      item:item=>{if(!this.stopped&&this.generation===generation){const awaiting=!!this.initialImportSnapshot&&item.kind==='snapshot';this.item(item,awaiting);if(awaiting)settle?.();}},
+      reconnecting:error=>{if(!this.stopped&&this.generation===generation){this.connectionFailed(error,'stream-or-snapshot');settle?.();}},
     },undefined,()=>({messageIds:[...(this.messageId()===this.unsentMessageId?[]:[this.messageId()]),...this.record.state?.steering?.map(input=>input.messageId)??[],...this.follows?.filter(item=>!item.dismissed).map(item=>`async-answer:${item.requestId}`)??[]],turnIds:this.turnIds,recoveryVersion:String(this.recoveryVersion)}),{afterSequence:()=>this.state.sequence??0,pollImmediately:true,pollSnapshots:()=>this.state.protocolVersion!==2,diagnostics:()=>this.diagnosticContext()});
   }
   private messageId(){return this.record.state?.messageId??this.record.request.messageId;}
@@ -267,6 +295,6 @@ export class DirectInlinePreview {
     this.verification=work;
   }
   reconnect(open:boolean){if(this.stopped)return;logEvent('stream.direct.reset',{...this.diagnosticContext(),cause:'requested-reconnect',open});this.suspend();this.connectionIssue=undefined;this.connectionChanged?.();this.tick(open);}
-  suspend(){this.generation++;this.monitor?.stop();this.monitor=undefined;this.importedRead=false;this.importedSnapshot=undefined;this.nextImportedRead=0;this.verification=undefined;this.interruptionVerification=undefined;this.nextInterruptionVerification=0;this.nextVerification=0;if(this.pending!==undefined)this.clock.cancel(this.pending);this.pending=undefined;this.lastRender=-Infinity;}
+  suspend(){this.generation++;this.monitor?.stop();this.monitor=undefined;this.importedRead=false;this.importRead=undefined;this.importedSnapshot=undefined;this.nextImportedRead=0;this.verification=undefined;this.interruptionVerification=undefined;this.nextInterruptionVerification=0;this.nextVerification=0;this.settleInitialImportSnapshot?.();this.wakePending();if(this.pending!==undefined)this.clock.cancel(this.pending);this.pending=undefined;this.lastRender=-Infinity;}
   dispose(){streamMemory.sample('end',()=>({bindingId:this.record.request.id,threadId:this.record.request.threadId,messageCount:this.state.messages.length,activityCount:this.state.activities.length}));this.stopped=true;this.suspend();this.state={messages:[],activities:[]};this.prose=[];this.turnIds=[];this.follows=[];this.incoming=[];this.verifiedInterruptions.clear();this.record={...this.record,request:{...this.record.request,localResume:undefined},state:undefined};streamMemory.sample('dispose',()=>({bindingId:this.record.request.id,messageCount:0,activityCount:0}));}
 }

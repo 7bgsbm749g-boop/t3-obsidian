@@ -15,6 +15,8 @@ import type {ResponseRequest} from '../src/responses/response-model';
 import type {DirectInlineUpdate} from '../src/responses/direct-inline-preview';
 import {loadSmartSend,rememberNoteEdits,rememberResponse,prepareSmartSend} from '../src/notes/smart-send';
 import {SharedThreadStreams} from '../src/conversations/shared-thread-stream';
+import {readThreadSnapshot} from '../src/connection/wire-types';
+import {normalizeV2Snapshot} from '../src/connection/orchestration-v2';
 
 function request():ResponseRequest{return {version:4,localOnly:true,nativeProjection:true,responseContainer:true,independent:true,id:randomUUID(),initialOwner:randomUUID(),vaultId:'vault',host:{environmentId:'env',workspaceRoot:'/synthetic',directory:'.obsidian/t3-code/inline/v1'},notePath:'Test.md',threadId:randomUUID(),projectId:randomUUID(),messageId:randomUUID(),threadEnvironmentId:'env',initialHash:contentHash(''),createdAt:'2026-10-14T00:00:00Z'};}
 function fixture(binding=request(),initial?:string,records:ResponseBindingData={},stops?:string[]){
@@ -759,5 +761,138 @@ test('saved or uncertain registrations never enable pending-creation suppression
    await manager.register(h.binding,false,undefined,unsent,{explicitSend:true});
    assert.ok(hints.every(id=>id===undefined));
   }finally{manager.dispose();h.manager.dispose();}
+ }
+});
+
+test('waitForSave settles through async restore, import hydration, verification, and checked save',async()=>{
+ const binding:ResponseRequest={...request(),importTurn:{turnId:'turn-1',messageId:'prompt-1',state:'completed',requestedAt:'2026-10-14T00:00:00Z',completedAt:'2026-10-14T00:01:00Z'}};
+ binding.messageId='prompt-1';
+ const h=fixture(binding);
+ let releaseRestore!:()=>void;
+ h.io.loadLocalCompletion=()=>new Promise<undefined>(resolve=>{releaseRestore=()=>resolve(undefined);});
+ let releaseHistory!:(value:unknown)=>void;
+ let releaseVerify!:(value:unknown)=>void;
+ const fullProjection={
+  snapshotSequence:10,
+  hasMoreHistory:false,
+  projection:{
+   thread:{id:binding.threadId,projectId:binding.projectId,title:'Imported'},
+   runs:[{id:'turn-1',ordinal:1,userMessageId:'prompt-1',status:'completed',requestedAt:'2026-10-14T00:00:00Z',completedAt:'2026-10-14T00:01:00Z'}],
+   messages:[
+    {id:'prompt-1',role:'user',runId:'turn-1',text:'Prompt',streaming:false,createdAt:'2026-10-14T00:00:00Z'},
+    {id:'answer-1',role:'assistant',runId:'turn-1',text:'Verified answer',streaming:false,createdAt:'2026-10-14T00:01:00Z'},
+   ],
+   turnItems:[{id:'item-1',threadId:binding.threadId,runId:'turn-1',messageId:'answer-1',type:'assistant_message',text:'Verified answer',streaming:false,status:'completed',ordinal:2,updatedAt:'2026-10-14T00:01:00Z'}],
+  },
+ };
+ const partialSeed=readThreadSnapshot(normalizeV2Snapshot({...fullProjection,hasMoreHistory:true}));
+ h.io.access=async()=>({
+  origin:'https://synthetic.invalid',
+  api:async(path:string)=>{
+   if(path.includes('importRunId=turn-1'))return new Promise(resolve=>{releaseHistory=resolve;});
+   if(path==='/api/orchestration/turn-item')return new Promise(resolve=>{releaseVerify=resolve;});
+   throw Error(`Unexpected path: ${path}`);
+  },
+ });
+ const manager=new LocalResponseManager('vault',h.io,h.notes);
+ try{
+  await manager.register(binding,false,partialSeed);
+  let resolved=false;
+  const wait=manager.waitForSave(binding.id).then(result=>{resolved=true;return result;});
+  await drain();assert.equal(resolved,false,'must wait while restore is active');
+  releaseRestore();await drain();assert.equal(resolved,false,'must wait while full import history is loading');
+  releaseHistory(fullProjection);await drain();assert.equal(resolved,false,'must wait while completion verification is active');
+  releaseVerify({id:'item-1',threadId:binding.threadId,runId:'turn-1',messageId:'answer-1',type:'assistant_message',text:'Verified answer',streaming:false,status:'completed',updatedAt:'2026-10-14T00:01:00Z'});
+  assert.deepEqual(await wait,{saved:true});
+  assert.equal(h.writes(),1);
+  assert.match(h.read(),/Verified answer/);
+  assert.doesNotMatch(h.read(),/:::send-to-t3-response/);
+ }finally{manager.dispose();h.manager.dispose();}
+});
+
+test('waitForSave wakes promptly on verification failure, Stop, or disposal without hanging',async()=>{
+ for(const mode of ['verify-error','stop','dispose'] as const){
+  const binding:ResponseRequest={...request(),importTurn:{turnId:'turn-1',messageId:'prompt-1',state:'completed',requestedAt:'2026-10-14T00:00:00Z',completedAt:'2026-10-14T00:01:00Z'}};
+  binding.messageId='prompt-1';
+  const h=fixture(binding);
+  const fullProjection={
+   snapshotSequence:10,
+   hasMoreHistory:false,
+   projection:{
+    thread:{id:binding.threadId,projectId:binding.projectId,title:'Imported'},
+    runs:[{id:'turn-1',ordinal:1,userMessageId:'prompt-1',status:'completed',requestedAt:'2026-10-14T00:00:00Z',completedAt:'2026-10-14T00:01:00Z'}],
+    messages:[
+     {id:'prompt-1',role:'user',runId:'turn-1',text:'Prompt',streaming:false,createdAt:'2026-10-14T00:00:00Z'},
+     {id:'answer-1',role:'assistant',runId:'turn-1',text:'Unverified answer',streaming:false,createdAt:'2026-10-14T00:01:00Z'},
+    ],
+    turnItems:[{id:'item-1',threadId:binding.threadId,runId:'turn-1',messageId:'answer-1',type:'assistant_message',text:'Unverified answer',streaming:false,status:'completed',ordinal:2,updatedAt:'2026-10-14T00:01:00Z'}],
+   },
+  };
+  let started=false;
+  h.io.access=async()=>({
+   origin:'https://synthetic.invalid',
+   api:async(path:string)=>{
+    if(path.includes('importRunId=turn-1'))return fullProjection;
+    if(path==='/api/orchestration/turn-item'){
+     started=true;
+     if(mode==='verify-error')throw Error('Connection refused');
+     return new Promise(()=>{});
+    }
+    throw Error(`Unexpected path: ${path}`);
+   },
+  });
+  const manager=new LocalResponseManager('vault',h.io,h.notes);
+  try{
+   await manager.register(binding,false,readThreadSnapshot(normalizeV2Snapshot({...fullProjection,hasMoreHistory:true})));
+   const wait=manager.waitForSave(binding.id);
+   if(mode!=='verify-error'){
+    for(let n=0;n<20&&!started;n++)await drain();
+    assert.equal(started,true);
+    if(mode==='stop')manager.stopLocally(binding.id);
+    else manager.dispose();
+   }
+   const result=await wait;
+   assert.deepEqual(result,{saved:false,reason:mode==='verify-error'?'verification':mode==='stop'?'stopped':'plugin-unavailable'});
+   assert.equal(h.writes(),0);
+  }finally{manager.dispose();h.manager.dispose();}
+ }
+});
+
+test('waitForSave waits for interrupted import verification and reports stream failure without hanging',async()=>{
+ for(const fail of [false,true]){
+  const binding:ResponseRequest={...request(),importTurn:{turnId:'turn-1',messageId:'prompt-1',state:'interrupted',requestedAt:'2026-10-14T00:00:00Z'}};
+  binding.messageId='prompt-1';
+  const h=fixture(binding);
+  const snapshot=readThreadSnapshot(normalizeV2Snapshot({
+   snapshotSequence:10,
+   hasMoreHistory:false,
+   projection:{
+    thread:{id:binding.threadId,projectId:binding.projectId,title:'Interrupted'},
+    runs:[{id:'turn-1',ordinal:1,userMessageId:'prompt-1',status:'interrupted',requestedAt:'2026-10-14T00:00:00Z'}],
+    messages:[
+     {id:'prompt-1',role:'user',runId:'turn-1',text:'Prompt',streaming:false,createdAt:'2026-10-14T00:00:00Z'},
+     {id:'answer-1',role:'assistant',runId:'turn-1',text:'Partial interrupted output',streaming:false,createdAt:'2026-10-14T00:00:30Z'},
+    ],
+    turnItems:[],
+   },
+  }));
+  h.io.threadSources=new SharedThreadStreams((_id,_access,callbacks)=>{
+   queueMicrotask(()=>{if(fail)callbacks.reconnecting(Error('Offline'));else callbacks.item({kind:'snapshot',snapshot});});
+   return {stop(){}};
+  });
+  h.io.access=async()=>({origin:'https://synthetic.invalid',api:async()=>({snapshotSequence:10,hasMoreHistory:false,projection:{thread:{id:binding.threadId,projectId:binding.projectId,title:'Interrupted'},runs:[{id:'turn-1',ordinal:1,userMessageId:'prompt-1',status:'interrupted',requestedAt:'2026-10-14T00:00:00Z'}],messages:[{id:'prompt-1',role:'user',runId:'turn-1',text:'Prompt',streaming:false,createdAt:'2026-10-14T00:00:00Z'},{id:'answer-1',role:'assistant',runId:'turn-1',text:'Partial interrupted output',streaming:false,createdAt:'2026-10-14T00:00:30Z'}],turnItems:[]}})});
+  const manager=new LocalResponseManager('vault',h.io,h.notes);
+  try{
+   await manager.register(binding);
+   const result=await manager.waitForSave(binding.id);
+   if(fail){
+    assert.deepEqual(result,{saved:false,reason:'verification'});
+    assert.equal(h.writes(),0);
+   }else{
+    assert.deepEqual(result,{saved:true});
+    assert.equal(h.writes(),1);
+    assert.match(h.read(),/Partial interrupted output/);
+   }
+  }finally{manager.dispose();h.io.threadSources.dispose();h.manager.dispose();}
  }
 });

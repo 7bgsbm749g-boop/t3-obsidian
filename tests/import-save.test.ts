@@ -8,7 +8,12 @@ import {findRunImport} from '../src/conversations/run-import-receipt';
 import {responseAnchor} from '../src/responses/native-response-projection';
 import {localResponseRange} from '../src/responses/local-response-binding';
 import {updateResponseBindingData} from '../src/responses/response-binding-data';
-import {runImportResultMessage} from '../src/conversations/run-import';
+import {attachAllImportRuns,runImportResultMessage} from '../src/conversations/run-import';
+import {readImportRuns} from '../src/conversations/import-source';
+import {displayCommand,type ThreadDisplay} from '../src/conversations/thread-display';
+import {t3Api} from '../src/connection/t3-api';
+import {DeviceResponseManager} from '../src/responses/device-local-responses';
+import {responseBindingRequests} from '../src/responses/response-binding-data';
 import type {LocalResponseSaveResult} from '../src/responses/local-response-save';
 
 type SaveOutcome=LocalResponseSaveResult|((id:string)=>LocalResponseSaveResult|Promise<LocalResponseSaveResult>);
@@ -82,4 +87,188 @@ test('history and attachment failures preserve the previous thread',async()=>{
     await assert.rejects(h.import(),stage==='history'?/History unavailable/:/Registration failed/);
     assert.deepEqual(h.plugin.settings.noteThreads,[previous]);assert.equal(h.plugin.busy,false);
   }
+});
+
+async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:string)=>boolean}={}){
+  class Base{}
+  const api={Plugin:Base,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};
+  const source={threadId:randomUUID(),projectId:randomUUID(),environmentId:'synthetic-machine'},file={path:'Existing.md'};
+  const existingHeader='# Existing note\n\nKeep this existing text.\n';
+  let document=existingHeader;
+  const module=await loadPlugin(api,{URLSearchParams,setTimeout,clearTimeout});
+  const plugin=new module.exports.default();
+  plugin.app={
+    loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},
+    workspace:{getLeavesOfType:()=>[]},
+    vault:{
+      getFileByPath:(path:string)=>path===file.path?file:undefined,
+      getMarkdownFiles:()=>assert.fail('Vault enumeration is retired'),
+      read:async()=>document,
+      process:async(_file:any,change:(value:string)=>string)=>{document=change(document);return document;},
+      adapter:{exists:async(path:string)=>path===file.path},
+    },
+  };
+  plugin.settings={vaultId:randomUUID(),inlineStreaming:{enabled:true},responseBindings:{},noteThreads:[]};
+  plugin.save=async()=>{};
+  plugin.connection=()=>({environmentId:source.environmentId});
+  plugin.localResponseTarget=async()=>({environmentId:source.environmentId,workspaceRoot:'/synthetic',directory:'.obsidian/inline'});
+
+  const at=(minutes:number)=>new Date(Date.UTC(2026,9,20,10,minutes)).toISOString();
+  const thread={id:source.threadId,projectId:source.projectId,title:'Multi-run thread'};
+  const runs=Array.from({length:count},(_,index)=>{
+    const n=index+1;
+    return {
+      n,
+      runId:`run-${n}`,
+      messageId:`prompt-${n}`,
+      answerId:`answer-${n}`,
+      itemId:`item-answer-${n}`,
+      prompt:`Prompt ${n}`,
+      answer:`Verified final answer ${n}.`,
+      requestedAt:at(n*2),
+      completedAt:at(n*2+1),
+    };
+  });
+  const makeProjection=(subset:typeof runs)=>({
+    thread,
+    runs:subset.map(r=>({id:r.runId,ordinal:r.n,userMessageId:r.messageId,status:'completed',requestedAt:r.requestedAt,completedAt:r.completedAt})),
+    messages:subset.flatMap(r=>[
+      {id:r.messageId,role:'user',runId:r.runId,text:r.prompt,streaming:false,createdAt:r.requestedAt},
+      {id:r.answerId,role:'assistant',runId:r.runId,text:r.answer,streaming:false,createdAt:r.completedAt},
+    ]),
+    turnItems:subset.map(r=>({id:r.itemId,threadId:source.threadId,runId:r.runId,messageId:r.answerId,type:'assistant_message',text:r.answer,streaming:false,status:'completed',ordinal:r.n*2,updatedAt:r.completedAt})),
+    visibleTurnItems:[],
+  });
+  const requests:string[]=[];
+  const httpApi=t3Api(async(path)=>{
+    requests.push(path);
+    if(path.includes('/bounded?')){
+      const latest=runs.at(-1)!;
+      return {snapshotSequence:20,hasMoreHistory:runs.length>1,historyCursor:runs.length>1?'older-runs':null,turnItemsOmitLocalVisible:true,projection:makeProjection([latest])};
+    }
+    if(path.includes('/history?')){
+      const older=runs.slice(0,-1);
+      return {
+        snapshotSequence:20,
+        hasMoreHistory:false,
+        nextCursor:null,
+        items:older.flatMap(r=>[
+          {sourceThreadId:source.threadId,item:{id:`item-${r.messageId}`,type:'user_message',messageId:r.messageId,runId:r.runId,text:r.prompt,streaming:false,ordinal:r.n*2-1,startedAt:r.requestedAt}},
+          {sourceThreadId:source.threadId,item:{id:r.itemId,type:'assistant_message',messageId:r.answerId,runId:r.runId,text:r.answer,streaming:false,status:'completed',ordinal:r.n*2,startedAt:r.completedAt,updatedAt:r.completedAt}},
+        ]),
+      };
+    }
+    throw Error(`Unexpected path: ${path}`);
+  },'https://synthetic.invalid');
+  const access={
+    origin:'https://synthetic.invalid',
+    api:Object.assign(async(path:string,payload?:unknown,requestOptions?:any)=>{
+      if(path==='/api/orchestration/turn-item'){
+        requests.push(path);
+        const body=payload as {itemId:string};
+        if(options.failTurnItemOn?.(body.itemId))throw Error('Temporary T3 verification failure');
+        const target=runs.find(r=>r.itemId===body.itemId);
+        if(!target)throw Error(`Unknown turn item ${body.itemId}`);
+        return {id:target.itemId,threadId:source.threadId,runId:target.runId,messageId:target.answerId,type:'assistant_message',text:target.answer,streaming:false,status:'completed',updatedAt:target.completedAt};
+      }
+      return httpApi(path,payload,requestOptions);
+    },httpApi),
+  };
+  plugin.inlineThreadAccess=async()=>access;
+
+  const displays:ThreadDisplay[]=[],commands:any[]=[];
+  const fullState=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{thread:{
+    id:source.threadId,projectId:source.projectId,title:thread.title,
+    messages:runs.flatMap(r=>[
+      {id:r.messageId,role:'user',text:r.prompt,createdAt:r.requestedAt,turnId:r.runId,streaming:false},
+      {id:r.answerId,role:'assistant',text:r.answer,createdAt:r.completedAt,turnId:r.runId,streaming:false},
+    ]),
+    activities:[],
+  }}}).state;
+  plugin.executeAgentCommand=async(command:any)=>{
+    commands.push(command);
+    return displayCommand(displays,command,{
+      readThread:async()=>fullState,
+      validateDestination:async()=>{},
+      responseBindings:async()=>[],
+      prepareDisplay:async()=>{throw Error('unexpected');},
+      attachDisplay:async()=>{},
+      save:async()=>{},
+    },0);
+  };
+
+  // Real DeviceResponseManager -> LocalResponseManager -> DirectInlinePreview,
+  // with async restore IO simulating IndexedDB latency.
+  const deviceInline=new DeviceResponseManager(plugin.settings.vaultId,{
+    localBindings:()=>responseBindingRequests(plugin.settings.responseBindings),
+    saveLocalBinding:async request=>{plugin.settings.responseBindings=updateResponseBindingData(plugin.settings.responseBindings,request,'synthetic');},
+    loadLocalFinal:async()=>{await new Promise(resolve=>setTimeout(resolve,5));return undefined;},
+    loadLocalCompletion:async()=>{await new Promise(resolve=>setTimeout(resolve,5));return undefined;},
+    openedNotes:()=>[{path:file.path,document}],
+    isOpen:path=>path===file.path,
+    readNote:async path=>path===file.path?document:undefined,
+    updateNote:async(path,change)=>{if(path!==file.path)return;document=change(document);return document;},
+    access:async()=>access,
+    localFinalNotes:{
+      read:async path=>path===file.path?document:undefined,
+      missing:async path=>path!==file.path,
+      compareAndSet:async(path,before,after,guard)=>{if(path!==file.path||document!==before||guard?.()===false)return false;document=after;return true;},
+    },
+  });
+  plugin.deviceInline=deviceInline;
+
+  const importAll=async(follow=true)=>{
+    const catalog=await readImportRuns(access,source.threadId,source.projectId);
+    return attachAllImportRuns(catalog,follow,(run,shouldFollow)=>plugin.attachImportRun(file.path,{id:source.projectId},source.threadId,run.messageId,shouldFollow,undefined,catalog));
+  };
+  return {plugin,deviceInline,source,runs,displays,commands,requests,existingHeader,read:()=>document,importAll};
+}
+
+test('All runs waits for restore, full hydration, and verification across every run and registers follow',async()=>{
+  const h=await realAllRunsFixture(6);
+  try{
+    const result=await h.importAll(true);
+    assert.deepEqual(result,{duplicate:false,following:true,saveState:'saved'});
+    const note=h.read();
+    assert.ok(note.startsWith(h.existingHeader),'existing note text must be preserved ahead of imported runs');
+    assert.doesNotMatch(note,/:::send-to-t3-response/,'all imported anchors must be replaced by verified final prose');
+    let previousOffset=h.existingHeader.length-1;
+    for(const run of h.runs){
+      const offset=note.indexOf(run.answer);
+      assert.ok(offset>previousOffset,`run ${run.n} answer must appear in chronological order`);
+      previousOffset=offset;
+      assert.ok(findRunImport(note,h.source,run.messageId),`run ${run.n} receipt must be preserved`);
+    }
+    assert.equal(h.displays.length,1,'followImportedThread must register a stream subscription after the final run');
+    assert.deepEqual(h.displays[0].boundary,h.runs.map(r=>r.messageId));
+    assert.equal(h.commands.at(-1)?.kind,'stream-thread');
+    assert.equal(h.commands.at(-1)?.afterMessageId,h.runs.at(-1)!.messageId);
+
+    // Repeating All runs is a clean duplicate no-op without modifying the note.
+    const beforeRepeat=h.read();
+    const repeat=await h.importAll(true);
+    assert.deepEqual(repeat,{duplicate:true,following:true,saveState:'saved'});
+    assert.equal(h.read(),beforeRepeat);
+  }finally{h.deviceInline.dispose();}
+});
+
+test('All runs reports a genuine verification failure without hanging and resumes cleanly on retry',async()=>{
+  let failRun2=true;
+  const h=await realAllRunsFixture(4,{failTurnItemOn:itemId=>failRun2&&itemId==='item-answer-2'});
+  try{
+    await assert.rejects(h.importAll(true),/2 of 4 runs processed.*Waiting to verify the final response with T3/);
+    assert.match(h.read(),/Verified final answer 1\./);
+    assert.doesNotMatch(h.read(),/Verified final answer 2\./);
+    assert.equal(h.displays.length,0,'follow must not start while earlier runs are still pending');
+
+    failRun2=false;
+    const resumed=await h.importAll(true);
+    assert.deepEqual(resumed,{duplicate:false,following:true,saveState:'saved'});
+    const note=h.read();
+    assert.ok(note.startsWith(h.existingHeader));
+    assert.doesNotMatch(note,/:::send-to-t3-response/);
+    for(const run of h.runs)assert.match(note,new RegExp(run.answer.replace('.','\\.')));
+    assert.equal(h.displays.length,1);
+    assert.deepEqual(h.displays[0].boundary,h.runs.map(r=>r.messageId));
+  }finally{h.deviceInline.dispose();}
 });

@@ -1716,7 +1716,7 @@ export default class SendToT3 extends Plugin {
     const binding=previous&&localResponseBindings(document,responseBindingRequests(this.settings.responseBindings??{})).find(request=>request.id===previous.bindingId&&request.vaultId===this.settings.vaultId);
     const duplicate=!!previous,pending=!previous||!!responseFrame(document,previous.bindingId);
     let bindingId=binding?.id;
-    if(binding)await this.deviceInline.register({...binding,notePath});
+    if(binding)await this.deviceInline.register({...binding,notePath},history.snapshot);
     if(pending&&!binding){
       const id=previous?.bindingId??importBindingId(history.source,messageId,notePath),host=await this.localResponseTarget({project,connection:this.connection(project)});
       const policy=resolveJobOptions(this.settings.inlineStreaming).inline;
