@@ -80,39 +80,61 @@ Personal-vault delivery runs only when the user explicitly asks to try changes.
 It is not a prerequisite or side effect of a PR, merge, GitHub release or agent
 test. Obsidian directory submission or review also needs separate instructions.
 
-## Automatic post-merge version assignment
+## Publish a release
 
-Each push to `main` and each merged PR starts
-[Assign merged PR versions](../.github/workflows/pr-versions.yml). It uses standard
-runners and the repository's `GITHUB_TOKEN`, and always runs the code of `main`. It
-reads the numeric tags and the version claims of open PRs, and assigns an unused
-number. It writes `manifest.json`, `package.json`, `package-lock.json`,
-`versions.json` and the PR's receipt in `pr-versions.json` in one Git commit. It
-advances main without force, so a concurrent source change cannot be overwritten. A
-confirmed non-fast-forward rejection causes a fresh read and a bounded retry; an
-unknown write outcome stops the run.
+A merge into `main` publishes nothing. Merge all PRs that belong together, then
+start [Publish release](../.github/workflows/publish-release.yml) once: choose
+**Run workflow** on its page under Actions, or run
 
-`pr-versions.json` is generated history. Preserve its receipts and its cutover time;
-PRs that were merged before the cutover keep their versions. Each run handles all
-merged PRs without a receipt in merge order, so delayed runs and missed events lose
-nothing, and a rerun does not consume another number.
+```sh
+gh workflow run publish-release.yml --ref main
+```
 
-Before the next version, the workflow dispatches the release of the previous
-completed assignment at its tag. If a tag build is already active at that commit, it
-is used again. If an assignment fails, inspect the run and run `pr-versions.yml` on
-`main` again. Do not bump PR branches by hand, force an uncertain write, or bypass
-repository rules that block the metadata update.
+The release contains everything that was merged since the last one. To see what is
+waiting, compare the last release tag with `main`:
+`git log --first-parent 0.0.BUILD..origin/main`.
 
-## GitHub owns releases
+The run reads the version files and the existing tags, and writes the next unused
+number to `manifest.json`, `package.json`, `package-lock.json` and `versions.json` in
+one commit. It advances `main` without force, so a merge that arrives during the run
+is not overwritten: the run reads `main` again and includes it. Then it tags that
+commit and starts the build of the tag.
 
-The [release workflow](../.github/workflows/release-provenance.yml) installs
+A second run does not use another number. It does nothing when no change was merged
+after the published release, and it continues an interrupted release with the version
+that is already on `main`. Do not change versions by hand, and do not move a tag.
+
+The [release build](../.github/workflows/release-provenance.yml) installs
 dependencies, lints, builds, attests `main.js`, `manifest.json` and `styles.css`,
-then publishes a regular release titled `t3-obsidian VERSION`. The tag must match
-the source version. Releases are published one at a time, and existing tags and
-assets cannot be overwritten. A tag created with `GITHUB_TOKEN` does not start a push
-workflow, so the assignment workflow dispatches each build itself.
+then publishes a regular release titled `t3-obsidian VERSION`. Its notes are your
+own text if you [wrote it](#write-the-release-notes), else a list of the merged PRs.
+The tag must match the source version. Releases are published one at a time, and
+existing tags and assets cannot be overwritten. A tag created with `GITHUB_TOKEN`
+does not start a workflow, so the first run starts the build itself.
 
 To retry a tagged release, dispatch the workflow at that same numeric tag, for
 example `gh workflow run release-provenance.yml --ref 0.0.BUILD` with the actual
 version substituted. A dispatch at a branch fails the numeric-tag check. See the
 [alpha version policy](versioning.md).
+
+### Write the release notes
+
+The notes are a generated list of the merged PRs. To use your own text for the next
+release, save it as a draft release before you start the run:
+
+1. Open the [prepared form](https://github.com/7bgsbm749g-boop/t3-obsidian/releases/new?tag=next&title=Next+release&prerelease=1).
+2. Write the notes. **Generate release notes** inserts the generated list as a start.
+3. Choose **Save draft**, not **Publish release**: only the run adds the plugin files.
+
+From a file, the same draft is
+`gh release create next --draft --prerelease --title 'Next release' --notes-file FILE`.
+
+The next release takes over this draft with its text unchanged, and replaces its tag
+and title with the version. You can edit the draft until the build publishes it. The
+run prints which notes it uses. It ignores a draft without text, and it stops before
+it assigns a version if several drafts have text. If a run fails, the draft stays for
+the next one.
+
+You can also edit the notes of a published release on GitHub; no run overwrites them.
+The update banner in Obsidian reads the notes when it appears, so a banner that is
+already open keeps the old text.
