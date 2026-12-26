@@ -106,12 +106,35 @@ that is already on `main`. Do not change versions by hand, and do not move a tag
 
 The [release build](../.github/workflows/release-provenance.yml) installs
 dependencies, lints, builds, attests `main.js`, `manifest.json` and `styles.css`,
-then publishes a regular release titled `t3-obsidian VERSION` with a list of the
-merged PRs. The tag must match the source version. Releases are published one at a
-time, and existing tags and assets cannot be overwritten. A tag created with
-`GITHUB_TOKEN` does not start a workflow, so the first run starts the build itself.
+then publishes a regular release titled `t3-obsidian VERSION`. Its notes are your
+own text if you [wrote it](#write-the-release-notes), else a list of the merged PRs.
+The tag must match the source version. Releases are published one at a time, and
+existing tags and assets cannot be overwritten. A tag created with `GITHUB_TOKEN`
+does not start a workflow, so the first run starts the build itself.
 
 To retry a tagged release, dispatch the workflow at that same numeric tag, for
 example `gh workflow run release-provenance.yml --ref 0.0.BUILD` with the actual
 version substituted. A dispatch at a branch fails the numeric-tag check. See the
 [alpha version policy](versioning.md).
+
+### Write the release notes
+
+The notes are a generated list of the merged PRs. To use your own text for the next
+release, save it as a draft release before you start the run:
+
+1. Open the [prepared form](https://github.com/7bgsbm749g-boop/t3-obsidian/releases/new?tag=next&title=Next+release&prerelease=1).
+2. Write the notes. **Generate release notes** inserts the generated list as a start.
+3. Choose **Save draft**, not **Publish release**: only the run adds the plugin files.
+
+From a file, the same draft is
+`gh release create next --draft --prerelease --title 'Next release' --notes-file FILE`.
+
+The next release takes over this draft with its text unchanged, and replaces its tag
+and title with the version. You can edit the draft until the build publishes it. The
+run prints which notes it uses. It ignores a draft without text, and it stops before
+it assigns a version if several drafts have text. If a run fails, the draft stays for
+the next one.
+
+You can also edit the notes of a published release on GitHub; no run overwrites them.
+The update banner in Obsidian reads the notes when it appears, so a banner that is
+already open keeps the old text.

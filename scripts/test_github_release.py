@@ -164,7 +164,7 @@ class TaggedPublicationTests(unittest.TestCase):
                 release.find_release('owner/repo', '0.0.999')
 
     def test_new_release_uploads_a_draft_before_publication(self):
-        with patch.object(release, 'tag_commit', return_value='a' * 40), patch.object(release, 'find_release', side_effect=[None, self.draft()]), patch.object(release, 'api', return_value={'tag_name': '0.0.998'}), patch.object(release, 'command') as command:
+        with patch.object(release, 'tag_commit', return_value='a' * 40), patch.object(release, 'find_release', side_effect=[None, self.draft()]), patch.object(release, 'api', side_effect=[[], {'tag_name': '0.0.998'}]), patch.object(release, 'command') as command:
             release.publish('owner/repo', '0.0.999', 'a' * 40)
             create, publish = [call.args for call in command.call_args_list]
             self.assertEqual(create[:4], ('gh', 'release', 'create', '0.0.999'))
@@ -173,7 +173,31 @@ class TaggedPublicationTests(unittest.TestCase):
             self.assertIn('--verify-tag', create)
             self.assertEqual(create[create.index('--target') + 1], 'a' * 40)
             self.assertEqual(create[-3:], tuple(release.ASSETS.values()))
+            self.assertIn('--generate-notes', create)
             self.assertIn('--draft=false', publish)
+
+    def test_written_draft_becomes_the_release_and_keeps_its_text(self):
+        written = {'id': 7, 'tag_name': 'next', 'draft': True, 'author': {'login': 'owner'}, 'body': 'Written notes', 'assets': []}
+        adopted = {**written, 'tag_name': '0.0.999'}
+        with patch.object(release, 'tag_commit', return_value='a' * 40), patch.object(release, 'find_release', side_effect=[None, self.draft()]), patch.object(release, 'api', side_effect=[[written], adopted, {'tag_name': '0.0.998'}]) as api, patch.object(release, 'command') as command:
+            release.publish('owner/repo', '0.0.999', 'a' * 40)
+        change = api.call_args_list[1]
+        self.assertEqual((change.args[0], change.kwargs['method']), ('repos/owner/repo/releases/7', 'PATCH'))
+        self.assertEqual(change.kwargs['payload'], {'tag_name': '0.0.999', 'target_commitish': 'a' * 40})
+        upload, publish = [call.args for call in command.call_args_list]
+        self.assertEqual(upload, ('gh', 'release', 'upload', '0.0.999', '--repo', 'owner/repo', *release.ASSETS.values()))
+        self.assertEqual(publish[:4], ('gh', 'release', 'edit', '0.0.999'))
+        self.assertEqual(publish[publish.index('--title') + 1], 't3-obsidian 0.0.999')
+        self.assertFalse([value for value in publish if 'notes' in value])
+
+    def test_only_a_draft_that_a_person_wrote_replaces_the_generated_notes(self):
+        written = {'draft': True, 'author': {'login': 'owner'}, 'body': 'Written notes', 'html_url': 'https://example.invalid/1'}
+        others = [{**written, 'draft': False}, {**written, 'body': ' \n'}, {**written, 'body': None},
+                  {**written, 'author': {'login': 'github-actions[bot]'}}]
+        with patch.object(release, 'api', return_value=others):
+            self.assertIsNone(release.written_notes('owner/repo'))
+        with patch.object(release, 'api', return_value=[*others, written]):
+            self.assertIs(release.written_notes('owner/repo'), written)
 
     def test_draft_retry_uploads_only_missing_bytes_then_publishes(self):
         complete = self.draft()
@@ -231,6 +255,7 @@ class FakeGitHub:
         self.tags = {'0.0.999': self.tagged, '0.0.377-alpha': self.tagged}
         self.dispatched = []
         self.published = {'0.0.999'}
+        self.drafts = []
         self.versions_committed = 0
         self.before_update = self.after_update = lambda: None
 
@@ -279,7 +304,7 @@ class FakeGitHub:
             selected = path.removeprefix('releases/tags/')
             return {'draft': False} if selected in self.published else None
         if path.startswith('releases?'):
-            return []
+            return self.drafts
         if path == 'git/refs':
             self.tags[payload['ref'].removeprefix('refs/tags/')] = payload['sha']
             return {}
@@ -356,6 +381,16 @@ class StagedReleaseTests(unittest.TestCase):
         self.github.tags['0.0.1004'] = self.github.tagged
         release.start('owner/repo')
         self.assertEqual(self.github.dispatched, ['0.0.1005'])
+
+    def test_several_written_drafts_stop_the_run_before_a_version_is_assigned(self):
+        draft = {'draft': True, 'tag_name': 'next', 'author': {'login': 'owner'}, 'body': 'Written notes'}
+        self.github.drafts = [{**draft, 'html_url': 'https://example.invalid/1'}, {**draft, 'html_url': 'https://example.invalid/2'}]
+        with self.assertRaisesRegex(ValueError, 'invalid/1, https://example.invalid/2'):
+            release.start('owner/repo')
+        self.assertEqual((self.github.dispatched, self.github.versions_committed), ([], 0))
+        self.github.drafts.pop()
+        release.start('owner/repo')
+        self.assertEqual(self.github.dispatched, ['0.0.1000'])
 
     def test_release_starts_only_from_main(self):
         with patch.dict(os.environ, {'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_REF': 'refs/heads/feature'}), \

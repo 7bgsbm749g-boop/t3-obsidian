@@ -111,6 +111,18 @@ def find_release(repo: str, selected: str):
     raise ValueError('Release lookup exceeded 5,000 entries; refusing to create a duplicate draft.')
 
 
+def written_notes(repo: str) -> dict | None:
+    """Find the draft release whose text replaces the generated notes."""
+    # The build creates its own drafts with generated notes. After a failed
+    # upload one can remain, and its text belongs to that version only.
+    drafts = [row for row in pages(f'repos/{repo}/releases')
+              if row['draft'] and row['author']['login'] != 'github-actions[bot]' and (row['body'] or '').strip()]
+    if len(drafts) > 1:
+        raise ValueError('Several draft releases have notes. Keep one and delete the others: '
+                         + ', '.join(row['html_url'] for row in drafts))
+    return drafts[0] if drafts else None
+
+
 def next_version(repo: str, values: dict) -> str:
     used = [metadata_version(values), *values['versions.json'], *(row['name'] for row in pages(f'repos/{repo}/tags'))]
     return bump(max((value for value in used if NUMERIC_VERSION.fullmatch(value)),
@@ -132,6 +144,8 @@ def commit_version(repo: str, source: str, values: dict, selected: str) -> str:
 
 def start(repo: str) -> None:
     """Release everything on main under one new version."""
+    notes = written_notes(repo)
+    print('Release notes: ' + (notes['html_url'] if notes else 'generated list of the merged PRs'))
     for attempt in range(5):
         source = api(f'repos/{repo}/git/ref/heads/main')['object']['sha']
         values = {name: remote_json(repo, source, name) for name in VERSION_FILES}
@@ -186,6 +200,9 @@ def publish(repo: str, selected: str, source: str) -> None:
     if tag_commit(repo, selected) != source:
         raise ValueError('The remote release tag no longer matches this build.')
     release = find_release(repo, selected)
+    if release is None and (notes := written_notes(repo)) is not None:
+        release = api(f'repos/{repo}/releases/{notes["id"]}', method='PATCH',
+                      payload={'tag_name': selected, 'target_commitish': source})
     if release is None:
         command('gh', 'release', 'create', selected, '--repo', repo, '--verify-tag', '--target', source,
                 '--title', 't3-obsidian ' + selected, '--notes', 'Source commit: ' + source,
@@ -213,8 +230,8 @@ def publish(repo: str, selected: str, source: str) -> None:
         latest = api(f'repos/{repo}/releases/latest', missing=True)
         newer = (latest is None or not NUMERIC_VERSION.fullmatch(latest['tag_name'])
                  or int(selected.rsplit('.', 1)[1]) > int(latest['tag_name'].rsplit('.', 1)[1]))
-        command('gh', 'release', 'edit', selected, '--repo', repo, '--draft=false',
-                '--prerelease=false', '--latest=' + str(newer).lower())
+        command('gh', 'release', 'edit', selected, '--repo', repo, '--title', 't3-obsidian ' + selected,
+                '--draft=false', '--prerelease=false', '--latest=' + str(newer).lower())
     print('Published and verified: ' + release['html_url'])
 
 

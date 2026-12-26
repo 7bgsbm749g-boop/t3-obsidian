@@ -111,6 +111,11 @@ the user to pick a version. If a run fails, inspect it and start it again; it
 continues with the same version when the source did not change. See
 [Review and release checks](docs/review-and-release.md#publish-a-release).
 
+The notes are a generated list of the merged PRs unless a draft release has text;
+then the next release uses that text unchanged. When the user gives you notes, save
+them as that [draft](docs/review-and-release.md#write-the-release-notes) before you
+start the release. Never change or delete a draft that the user wrote.
+
 Personal-vault delivery is separate from development validation, PRs, merges
 and GitHub releases. Deliver only when the user explicitly asks to try a build.
 It is for the user's personal testing, never a substitute for agent validation
