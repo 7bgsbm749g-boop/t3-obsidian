@@ -13,7 +13,8 @@ export interface CodebaseIO {
   timings?:Array<{operation:string;milliseconds:number}>;
   dispose?():void|Promise<void>;
   catalog?(environmentId:string):Promise<CodebaseScope[]>;
-  workspaces?(scope:CodebaseScope,refresh?:boolean):Promise<CodebaseScope[]>;
+  /** With `since`, only a list that was requested at or after that time counts. */
+  workspaces?(scope:CodebaseScope,since?:number):Promise<CodebaseScope[]>;
   list(scope:CodebaseScope,directory:string):Promise<{entries:CodebaseEntry[];truncated:boolean}>;
   search(scope:CodebaseScope,name:string):Promise<CodebaseEntry[]>;
   read(scope:CodebaseScope,path:string):Promise<string>;

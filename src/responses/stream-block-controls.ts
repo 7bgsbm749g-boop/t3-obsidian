@@ -120,8 +120,8 @@ export function installStreamBlockControls(app:App,root:Document,icon:(element:H
       // This is only a visibility hint. Use the compact native document for
       // it; the click handler above rechecks canonical saved bytes before any
       // destructive action. Layout must not repeatedly parse hidden output.
-      const response=id&&view?nativeResponses(app).view(view)?.responseForFold(id):undefined;
-      let ready=false;try{const found=id&&view&&!reading&&view.getMode()==='source'?indexFor(view).get(id):undefined;ready=!!found?.complete&&!found.tracked;}catch{/* An unparseable saved block exposes no destructive action. */}
+      const replies=id&&view?nativeResponses(app).view(view)?.liveReplies(id)??[]:[],response=replies.length===1?replies[0]:undefined;
+      let ready=false;try{const found=id&&view&&!reading&&view.getMode()==='source'?indexFor(view).get(id):undefined;ready=!replies.length&&!!found?.complete&&!found.tracked;}catch{/* An unparseable saved block exposes no destructive action. */}
       const needsSignIn=!!response&&nativeResponses(app).connectionIssue(response)?.kind==='sign-in-required';
       controls.signIn.hidden=!needsSignIn;actions.classList.toggle('send-to-t3-stream-auth-required',needsSignIn);
       controls.close.hidden=!ready||reading||needsSignIn;

@@ -30,6 +30,15 @@ export function abortableRead<T>(work:Promise<T>,signal?:AbortSignal):Promise<T>
   });
 }
 
+/** Run work with a time limit. Work that ignores its signal is left behind. */
+export async function withDeadline<T>(milliseconds:number,expired:()=>Error,run:(signal:AbortSignal)=>Promise<T>,parent?:AbortSignal):Promise<T>{
+  const controller=new AbortController(),cancel=()=>controller.abort(parent?.reason);
+  if(parent?.aborted)cancel();else parent?.addEventListener('abort',cancel,{once:true});
+  const timer=scheduleTimeout(()=>controller.abort(expired()),milliseconds);
+  try{requestAborted(controller.signal);return await abortableRead(Promise.resolve().then(()=>{requestAborted(controller.signal);return run(controller.signal);}),controller.signal);}
+  finally{cancelTimeout(timer);parent?.removeEventListener('abort',cancel);}
+}
+
 /** All wire mutations use v2 RPC (projects have their own HTTP API). The old
  * path is an internal routing key for durable plugin commands, never sent. */
 export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory,validUntil=Infinity,sharedUnary?:T3UnaryRpcOwner,exactThreads=false):T3Api {
@@ -37,7 +46,7 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
   const rowAccess={origin,api:Object.assign((path:string,payload?:unknown,options?:T3RequestOptions)=>raw(path,payload,options),{acquireUnaryRpc:(signal?:AbortSignal)=>unary.acquire(signal)})};
   const outputs=new Map<string,WireTurnItem>();
   const outputSizes=new Map<string,number>();let outputCharacters=0;
-  const senderTitles=new Map<string,string|undefined>();let senderRefresh=-Infinity;
+  const senderTitles=new Map<string,{title?:string;absentUntil?:number}>();let senderRefresh=-Infinity;
   const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   async function mutate(options:T3RequestOptions|undefined,run:(rpc:T3RpcConnection,submit:T3RpcConnection['call'])=>Promise<unknown>){
     const signal=options?.signal;
@@ -108,25 +117,26 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
   async function senderMessages(snapshot:WireSnapshot,refresh=true,signal?:AbortSignal){
     const messages=snapshot.projection.messages;
     const ids=[...new Set<string>(messages.filter(m=>m.createdBy==='agent'&&uuid.test(m.senderThreadId??'')).map(m=>m.senderThreadId!))].slice(-256);
-    const age=Date.now()-senderRefresh;
-    if(refresh&&ids.length&&(age>=30_000||age>=1000&&ids.some(id=>!senderTitles.has(id)))){
-      senderRefresh=Date.now();
+    // Each read of an archived sender costs one request for its whole family.
+    const now=Date.now(),age=now-senderRefresh,asked=ids.filter(id=>(senderTitles.get(id)?.absentUntil??0)<=now);
+    if(refresh&&asked.length&&(age>=30_000||age>=1000&&asked.some(id=>!senderTitles.has(id)))){
+      senderRefresh=now;const refused=new Set<string>();
       try{
         // Exact rows resolve sender IDs without reading other conversations.
         // Servers without them resolve the same IDs from the whole list.
-        const shell:unknown=await abortableRead(exactThreads?readThreadRows(rowAccess,ids,signal).then(threads=>({threads})):raw(FULL_THREAD_LIST,undefined,{signal}),signal);
+        const shell:unknown=await abortableRead(exactThreads?readThreadRows(rowAccess,asked,signal,id=>refused.add(id)).then(threads=>({threads})):raw(FULL_THREAD_LIST,undefined,{signal}),signal);
         if(isRecord(shell)&&Array.isArray(shell.threads)){
           const threads=readThreadList({threads:[...(shell.threads as unknown[]),...(Array.isArray(shell.archivedThreads)?shell.archivedThreads as unknown[]:[])]});
-          for(const id of ids){
-            const title=threads.find(t=>t.id===id)?.title;
+          for(const id of asked){
+            const known=senderTitles.get(id),sender=threads.find(t=>t.id===id),title=sender?.title;
             senderTitles.delete(id);
-            senderTitles.set(id,typeof title==='string'&&title.trim()&&title.length<=160?title:undefined);
+            senderTitles.set(id,refused.has(id)?known??{}:!sender?{absentUntil:now+300_000}:typeof title==='string'&&title.trim()&&title.length<=160?{title}:{});
           }
           while(senderTitles.size>256)senderTitles.delete(senderTitles.keys().next().value!);
         }
       }catch{requestAborted(signal);/* Missing sender metadata must not block reply recovery. */}
     }
-    return messages.map(m=>m.createdBy==='agent'&&uuid.test(m.senderThreadId??'')?{...m,senderThreadTitle:senderTitles.get(m.senderThreadId!)??m.senderThreadTitle}:m);
+    return messages.map(m=>m.createdBy==='agent'&&uuid.test(m.senderThreadId??'')?{...m,senderThreadTitle:senderTitles.get(m.senderThreadId!)?.title??m.senderThreadTitle}:m);
   }
   async function hydrate(snapshot:WireSnapshot|import('./wire-readers').MetadataSnapshot,deferred?:T3RequestOptions['deferHistoricalDetails'],signal?:AbortSignal){
     if(!('projection' in snapshot)||!snapshot.projection)return snapshot;

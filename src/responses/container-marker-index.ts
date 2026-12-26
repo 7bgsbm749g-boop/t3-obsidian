@@ -3,7 +3,7 @@ import * as lezerCommon from '@lezer/common';
 import * as lezerMarkdown from '@lezer/markdown';
 import type {ChangeDesc,Text} from '@codemirror/state';
 import type {TreeFragment,ChangedRange,Tree} from '@lezer/common';
-import type {ResponseBoundary} from './response-container';
+import {htmlCodeRanges,type ResponseBoundary} from './response-container';
 
 // This private incremental parser does not install a language or change the
 // native editor grammar. Like the canonical code-range query, it recognizes
@@ -40,15 +40,10 @@ function escaped(doc:Text,position:number){
 }
 function boundaries(doc:Text,candidates:readonly Candidate[],tree?:Tree):ResponseBoundary[]{
   if(!tree)return [];
-  const html=new Map<string,Candidate>(),protectedHtml:Span[]=[],result:ResponseBoundary[]=[],sections:Array<ResponseBoundary|undefined>=[];
+  const result:ResponseBoundary[]=[],sections:Array<ResponseBoundary|undefined>=[];
+  const protectedHtml=htmlCodeRanges(candidates.filter(token=>token.text.startsWith('<')),(from,to)=>to<=doc.lineAt(from).to,from=>escaped(doc,from)||codeAt(tree,from));
   for(const token of candidates){
-    const tag=/^<(\/)?(pre|code)\b/i.exec(token.text);if(!tag||codeAt(tree,token.from))continue;
-    const name=tag[2].toLowerCase();
-    if(!tag[1]){if(!html.has(name))html.set(name,token);}
-    else{const opening=html.get(name);if(opening){protectedHtml.push({from:opening.from,to:token.to});html.delete(name);}}
-  }
-  for(const token of candidates){
-    if(!token.text.startsWith(':::')||codeAt(tree,token.from)||protectedHtml.some(range=>token.from>=range.from&&token.from<range.to)||escaped(doc,token.from))continue;
+    if(!token.text.startsWith(':::')||codeAt(tree,token.from)||protectedHtml.some(([from,to])=>token.from>=from&&token.from<to)||escaped(doc,token.from))continue;
     if(token.text===':::/send-to-t3-response'){
       const opening=sections.pop();if(opening)result.push({...opening,kind:'end',...token});
     }else{

@@ -1,6 +1,7 @@
 import {editorCM} from '../shared/native-editor';
 import type {MarkdownView} from 'obsidian';
 import type {ResponseProjection} from './native-response-projection';
+import {ownFoldKey} from './stream-block';
 import {ResponseHeightGuard} from './response-height';
 import type {ChangeDesc} from '@codemirror/state';
 import {logEvent} from '../app/diagnostics';
@@ -83,12 +84,20 @@ export class ResponseScroll {
   }
   private mode(){return this.view.getMode()+':'+!!this.view.contentEl?.querySelector('.markdown-source-view.is-live-preview');}
   private scroller(){return this.view.getMode()==='preview'?this.view.contentEl?.querySelector<HTMLElement>('.markdown-preview-view'):editorCM(this.view.editor)?.scrollDOM;}
+  private ranges(key:string){
+    const {display,ranges}=this.projection();
+    return ranges.filter(range=>{
+      // The reply starts below the line of its own start marker.
+      let from=display.indexOf('\n',range.displayFrom);while(from>=0&&display[from]==='\n')from++;
+      return from>=0&&ownFoldKey(display.slice(from,range.displayTo))===key;
+    });
+  }
   private range(key:string){
     if(!key.endsWith(':active'))return;
-    const projection=this.projection(),matches=projection.ranges.filter(range=>projection.display.slice(range.displayFrom,range.displayTo).includes(`data-t3-fold="${key}"`));
+    const matches=this.ranges(key);
     return matches.length===1&&matches[0].followable!==false?matches[0]:undefined;
   }
-  private rangeLossReason(following:{id:string;key:string}){const projection=this.projection(),matches=projection.ranges.filter(range=>projection.display.slice(range.displayFrom,range.displayTo).includes(`data-t3-fold="${following.key}"`));return !matches.length?'response-missing':matches.length>1?'response-ambiguous':matches[0].id!==following.id?'response-identity-changed':'response-not-followable';}
+  private rangeLossReason(following:{id:string;key:string}){const matches=this.ranges(following.key);return !matches.length?'response-missing':matches.length>1?'response-ambiguous':matches[0].id!==following.id?'response-identity-changed':'response-not-followable';}
   private reportFollow(to:typeof this.diagnosticState,reason:string,choice=this.state.following){
     if(this.diagnosticState===to)return;const from=this.diagnosticState;this.diagnosticState=to;
     logEvent('response.follow.changed',{controllerId:this.diagnosticId,bindingId:choice?.id,foldKey:choice?.key,from,to,reason,retained:!!this.state.following,mode:this.view.getMode(),visibility:this.view.contentEl?.ownerDocument.visibilityState});

@@ -1,4 +1,5 @@
 import {toError} from '../shared/values';
+import {SharedRefresh} from '../shared/shared-refresh';
 import {ItemView,Notice,setIcon,type WorkspaceLeaf} from 'obsidian';
 import {folderKey} from './codebase-cache';
 import {codebaseRootLabels,scopeKey,type CodebaseScope} from './codebase-core';
@@ -16,7 +17,7 @@ export class CodebaseView extends ItemView {
   private empty?:HTMLElement;
   private selected?:Row;
   private closed=false;
-  private refreshing?:Promise<void>;
+  private refreshes=new SharedRefresh();
   readonly timings:Array<{operation:string;milliseconds:number}>=[];
   get rowCount(){return this.rows.size;}
   private timing(operation:'render'|'reveal',milliseconds:number){this.timings.push({operation,milliseconds});if(this.timings.filter(value=>value.operation===operation).length>100)this.timings.splice(this.timings.findIndex(value=>value.operation===operation),1);}
@@ -52,5 +53,5 @@ export class CodebaseView extends ItemView {
   private visibleRows(){return Array.from(this.tree!.querySelectorAll<HTMLElement>('[role="treeitem"]')).filter(el=>{const row=this.elements.get(el);return row&&this.visibleRow(row);});}
   private keydown(event:KeyboardEvent,row:Row){const visible=this.visibleRows(),index=visible.indexOf(row.self);let target:HTMLElement|undefined;if(event.key==='ArrowDown')target=visible[index+1];else if(event.key==='ArrowUp')target=visible[index-1];else if(event.key==='Home')target=visible[0];else if(event.key==='End')target=visible.at(-1);else if(event.key==='ArrowRight'&&row.folder){if(!this.expanded.has(folderKey(row.scope,row.path)))this.toggle(row,true);else if(this.elements.get(visible[index+1])?.parent===row)target=visible[index+1];}else if(event.key==='ArrowLeft'){if(row.folder&&this.expanded.has(folderKey(row.scope,row.path)))this.toggle(row,false);else target=row.parent?.self;}else if(event.key==='Enter'||event.key===' '){row.self.click();}else return;event.preventDefault();if(target){const next=this.elements.get(target);if(next)this.select(next);target.focus();}}
   private visibleRow(row:Row){let parent=row.parent;while(parent){if(!this.expanded.has(folderKey(parent.scope,parent.path)))return false;parent=parent.parent;}return true;}
-  refresh(force=false):Promise<void>{if(this.closed)return Promise.resolve();if(this.refreshing)return this.refreshing;this.render();const work=(async()=>{const attempted=new Set<string>();while(!this.closed){const jobs:Promise<void>[]=[];for(const row of this.rows.values())if(row.folder&&this.visibleRow(row)&&this.expanded.has(folderKey(row.scope,row.path))&&!attempted.has(row.key)){attempted.add(row.key);jobs.push(this.bridge.browse.load(row.scope,row.path,force));if(!row.path&&!row.scope.threadId)jobs.push(this.bridge.browse.loadWorkspaces(row.scope,force));}if(!jobs.length)break;await Promise.all(jobs);if(!this.closed)this.render();}})();this.refreshing=work;void work.finally(()=>{if(this.refreshing===work)this.refreshing=undefined;}).catch(()=>{});return work;}
+  refresh(force=false):Promise<void>{if(this.closed)return Promise.resolve();const since=force?Date.now():undefined;return this.refreshes.run(force,async()=>{if(this.closed)return;this.render();const attempted=new Set<string>();while(!this.closed){const jobs:Promise<void>[]=[];for(const row of this.rows.values())if(row.folder&&this.visibleRow(row)&&this.expanded.has(folderKey(row.scope,row.path))&&!attempted.has(row.key)){attempted.add(row.key);jobs.push(this.bridge.browse.load(row.scope,row.path,force));if(!row.path&&!row.scope.threadId)jobs.push(this.bridge.browse.loadWorkspaces(row.scope,since));}if(!jobs.length)break;await Promise.all(jobs);if(!this.closed)this.render();}});}
 }

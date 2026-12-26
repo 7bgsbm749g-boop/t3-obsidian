@@ -349,3 +349,10 @@ for(const kind of ['mention','skill'])for(const target of ['new','existing'])tes
  await assert.rejects(target==='new'?host.sendToNew(prompt,'project',()=>options):host.sendChat(prompt,'project',()=>options,undefined,{threadId:'existing-thread',projectKey:'project',label:'Existing'}),target==='new'?/Start a Codex thread first/:/do not support file or skill references/);
  assert.equal(h.plugin.settings.pending,undefined);assert.equal(options.context.records.length,1);
 });
+
+test('a renewed session of one machine keeps the retry pause of the others',async()=>{
+ const {plugin}=await fixture();plugin.pairedSessions={};
+ for(const machine of ['renewed','offline'])plugin.commandRetries.failed(machine);
+ plugin.replacePairedSession('connection',{environmentId:'renewed'});
+ assert.deepEqual(['renewed','offline'].map(machine=>plugin.commandRetries.ready(machine)),[true,false]);
+});

@@ -107,11 +107,38 @@ test('a worktree stays in the catalog with its last location when its thread lea
 });
 test('a worktree of a thread that ran unseen is found after a pause and by an explicit refresh',async()=>{
  const h=settledFixture(),project={environmentId:'env',projectId:'project',root:'/project',title:'Project'},full=()=>h.paths.filter(path=>path===FULL_THREAD_LIST).length;
- const has=async(refresh?:boolean)=>(await h.io.workspaces!(project,refresh)).some(value=>value.threadId==='child');
+ const has=async(since?:number)=>(await h.io.workspaces!(project,since)).some(value=>value.threadId==='child');
  try{
   assert.equal(await has(),false);h.finish(h.child);h.advance(15_000);assert.equal(await has(),false);assert.equal(full(),1);
-  h.advance(1);assert.deepEqual(await Promise.all(Array.from({length:4},()=>has(true))),[true,true,true,true]);assert.equal(full(),2,'One refresh of many projects reads one full list');
+  h.advance(1);const requested=h.now();assert.deepEqual(await Promise.all(Array.from({length:4},()=>has(requested))),[true,true,true,true]);
+  h.advance(20_000);assert.equal(await has(requested),true);assert.equal(full(),2,'One refresh of many projects reads one full list, however long the refresh takes');
   h.finish();h.advance(76_000);assert.deepEqual(await Promise.all([has(),has()]),[false,false],'A pause reads the full list again');assert.equal(full(),3);
+ }finally{h.io.dispose!();}
+});
+test('an explicit refresh removes the worktree of a thread that was archived a moment ago',async()=>{
+ const h=settledFixture(),project={environmentId:'env',projectId:'project',root:'/project',title:'Project'},has=async(since?:number)=>(await h.io.workspaces!(project,since)).some(value=>value.threadId==='child');
+ h.duration(()=>400);
+ try{
+  h.recent.threads.push(h.child);assert.equal(await has(),true);
+  h.recent.threads.pop();assert.equal(await has(h.now()),false,'A full list that ended just before the request does not count');
+  h.advance(1_000);assert.equal(await has(),false,'The short list from before the refresh does not bring it back');
+  h.advance(15_000);assert.equal(await has(),false);assert.equal(h.paths.filter(path=>path===FULL_THREAD_LIST).length,2);
+ }finally{h.io.dispose!();}
+});
+test('an explicit refresh of a machine without the recent form reads its list again',async()=>{
+ let archived=false,time=0,lists=0;const project={environmentId:'env',projectId:'project',root:'/project',title:'Project'};
+ const io=codebaseTransport(async()=>({origin:'https://synthetic',api:async()=>{lists++;time+=400;return {projects:[{id:'project',title:'Project',workspaceRoot:'/project'}],threads:archived?[]:[{id:'child',projectId:'project',title:'Child',worktreePath:'/trees/child'}]};}}),{now:()=>time});
+ try{
+  assert.equal((await io.workspaces!(project)).length,1);archived=true;assert.equal((await io.workspaces!(project)).length,1);assert.equal(lists,1);
+  const requested=time;assert.deepEqual(await Promise.all([io.workspaces!(project,requested),io.workspaces!(project,requested)]),[[],[]]);assert.equal(lists,2);
+ }finally{io.dispose!();}
+});
+test('files that are saved together share one check that starts after their requests',async()=>{
+ const h=settledFixture(),project={environmentId:'env',projectId:'project',root:'/project',title:'Project'},recent=()=>h.paths.filter(path=>path===RECENT_THREAD_LIST).length;
+ try{
+  await h.io.list(project,'');assert.equal(recent(),1);
+  await Promise.all(Array.from({length:8},(_,index)=>h.io.write(project,`file${index}.md`,'edit')));assert.equal(recent(),3,'The first save reads at once, the others wait for one later read');
+  await h.io.write(project,'file.md','edit');assert.equal(recent(),4,'Each later save reads again');
  }finally{h.io.dispose!();}
 });
 for(const [name,tick] of [['an open',15_000],['a throttled background',60_000]] as const)test(`${name} Codebase view reads the full list only when it is five minutes old`,async()=>{

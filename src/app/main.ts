@@ -271,7 +271,7 @@ export default class SendToT3 extends Plugin {
   private sendPairings=new Map<string,{preparing:AbortController}>();
   private sendAuthority(session:PairedSession|undefined){return JSON.stringify([session?.accountId,[...new Set(session?.permissions)].sort()]);}
   private replacePairedSession(id:string,session:PairedSession){
-    this.commandRetries.clear();
+    this.commandRetries.retry(session.environmentId);
     const pairing=this.sendPairings.get(id);
     const previous=this.pairedSessions[id];
     this.pairedSessions[id]=session;
