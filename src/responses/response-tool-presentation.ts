@@ -2,6 +2,7 @@ import {markdownFlowContext} from '../notes/markdown-flow';
 import {finishedStreamBlocks} from './stream-block';
 import {contentHash} from './completion';
 import {escapedAt,inRanges,markdownCodeRanges} from './reply-html';
+import {reconcileResponseDOM} from './response-dom';
 
 type CachedPresentation={collapsed?:ToolPresentation;expanded?:ToolPresentation;characters:number};
 const presentationCache=new Map<string,CachedPresentation>();
@@ -214,15 +215,20 @@ export function recoverToolGroups(display:string,presentation:ToolPresentation){
 export function mountToolGroups(details:HTMLDetailsElement,resolve:(ref:string)=>string|undefined|Promise<string|undefined>,render:(canonical:string,target:HTMLElement)=>void|Promise<void>,failure?:(error:unknown)=>void){
  let disposed=false,pending=false,loadedRef:string|undefined;
  const alive=(ref:string)=>!disposed&&details.isConnected&&details.getAttribute('data-t3-tool-ref')===ref;
+ const setAttr=(name:string,value:string)=>{if(typeof details.setAttribute==='function')details.setAttribute(name,value);};
+ const removeAttr=(name:string)=>{if(typeof details.removeAttribute==='function')details.removeAttribute(name);};
  const toggle=async()=>{
   const ref=details.getAttribute('data-t3-tool-ref')??'',history=details.getAttribute('class')==='send-to-t3-response-history';
-  if(!details.open||pending||loadedRef===ref||!alive(ref))return;pending=true;
+  if(!details.open||pending||loadedRef===ref||!alive(ref))return;pending=true;setAttr('data-t3-tool-loading','true');
   try{
    const original=await resolve(ref);if(!alive(ref)||!details.open)return;if(!original||contentHash(original)!==ref||!history&&groupAt(original,0)?.to!==original.length)throw Error('The retained tool details are unavailable.');
    const temporary=details.ownerDocument.win.createDiv();await render(history?historyToolBody(original):original,temporary);if(!alive(ref)||!details.open)return;
    const content=history?temporary:temporary.querySelector('.send-to-t3-tool-group-content'),target=details.querySelector('.send-to-t3-tool-group-content');if(!content||!target)throw Error('Cannot render the retained tool details.');
-   target.replaceChildren(...Array.from(content.childNodes));loadedRef=ref;
-  }catch(error){if(alive(ref))failure?.(error);}finally{pending=false;if(alive(details.getAttribute('data-t3-tool-ref')??'')&&details.open&&ref!==details.getAttribute('data-t3-tool-ref'))void toggle();}
+   if(history&&typeof content.setAttribute==='function')content.setAttribute('class',target.getAttribute('class')??'send-to-t3-tool-group-content');
+   if(target.childNodes.length&&typeof target.isEqualNode==='function')reconcileResponseDOM(target,content);
+   else target.replaceChildren(...Array.from(content.childNodes));
+   loadedRef=ref;setAttr('data-t3-tool-settled',ref);
+  }catch(error){if(alive(ref)){setAttr('data-t3-tool-settled',ref);failure?.(error);}}finally{pending=false;removeAttr('data-t3-tool-loading');if(alive(details.getAttribute('data-t3-tool-ref')??'')&&details.open&&ref!==details.getAttribute('data-t3-tool-ref'))void toggle();}
  };
  const onToggle=()=>{void toggle();};
  // Retained open nodes do not emit toggle when their canonical content changes.
@@ -230,5 +236,5 @@ export function mountToolGroups(details:HTMLDetailsElement,resolve:(ref:string)=
  const Observer=details.ownerDocument.defaultView?.MutationObserver,observer=Observer&&new Observer(onToggle);
  observer?.observe(details,{attributes:true,attributeFilter:['data-t3-tool-ref']});
  details.addEventListener('toggle',onToggle);if(details.open)onToggle();
- return ()=>{disposed=true;observer?.disconnect();details.removeEventListener('toggle',onToggle);};
+ return ()=>{disposed=true;removeAttr('data-t3-tool-loading');observer?.disconnect();details.removeEventListener('toggle',onToggle);};
 }

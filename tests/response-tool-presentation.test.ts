@@ -1,4 +1,6 @@
 import {installDomFactories} from './dom-factories';
+import {parseHTML} from 'linkedom';
+import {reconcileResponseDOM} from '../src/responses/response-dom';
 import {streamBlocks} from '../src/responses/stream-block';
 import {historyFixture} from './fixtures/stream-history';
 import {containerBody} from '../src/responses/response-container';
@@ -164,4 +166,43 @@ test('an open retained batch reloads a changed reference without another user to
  assert.equal(h.details.open,true);assert.equal(reads,2);assert.equal(h.target.children[0].textContent,next);
  changed();await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,2);
  dispose();assert.equal(disconnected,true);
+});
+
+test('an open tool group stays populated across reconcileResponseDOM and patches new tool rows in place',async()=>{
+ const first=renderResponseToolGroup(group('live',1)),next=renderResponseToolGroup({...group('live',2),tools:[{...tool('0'),status:'completed',label:'Ran first'},{...tool('1'),status:'inProgress',label:'Running second'}]});
+ const before=presentToolGroups(first),after=presentToolGroups(next);
+ const {document,window}=parseHTML(`<html><body><div id="host">${before.display}</div></body></html>`);
+ const win={createDiv:()=>document.createElement('div')};
+ (document as any).win=win;
+ let notifyObserver:(()=>void)|undefined;
+ class Observer {constructor(callback:()=>void){notifyObserver=callback;}observe(){}disconnect(){notifyObserver=undefined;}}
+ (window as any).MutationObserver=Observer;
+ const host=document.getElementById('host')!,details=host.querySelector('details')! as unknown as HTMLDetailsElement;
+ details.setAttribute('open','');(details as any).open=true;
+ const dispose=mountToolGroups(details,ref=>ref===before.groups[0].ref?first:ref===after.groups[0].ref?next:undefined,(canonical,target)=>{target.innerHTML=canonical;});
+ await new Promise(resolve=>setImmediate(resolve));
+ const firstRow=details.querySelector('.send-to-t3-tool')!;
+ const iconHolder=firstRow.querySelector('[data-t3-tool-icon]')!;
+ const hydratedSvg=document.createElement('svg');iconHolder.appendChild(hydratedSvg);
+ assert.equal(details.getAttribute('data-t3-tool-settled'),before.groups[0].ref);
+
+ // Incoming streaming update carries a newer ref with an empty placeholder shell.
+ const incoming=document.createElement('div');incoming.innerHTML=after.display;
+ reconcileResponseDOM(host,incoming);
+ assert.equal(host.querySelector('details'),details,'details element stays mounted');
+ assert.equal(details.getAttribute('data-t3-tool-ref'),after.groups[0].ref);
+ assert.equal(details.querySelector('.send-to-t3-tool'),firstRow,'existing tool row stays visible before async reload finishes');
+ assert.equal(details.querySelector('.send-to-t3-tool-group-content')!.childNodes.length,1);
+
+ // MutationObserver triggers mountToolGroups reload, which patches in place.
+ notifyObserver?.();
+ await new Promise(resolve=>setImmediate(resolve));
+ const rows=Array.from(details.querySelectorAll('.send-to-t3-tool'));
+ assert.equal(rows.length,2);
+ assert.equal(rows[0],firstRow,'existing tool row DOM node is patched in place');
+ assert.equal(rows[0].querySelector('svg'),hydratedSvg,'hydrated tool icon survives in-place patch');
+ assert.match(rows[1].textContent!,/Running second/);
+ assert.equal(details.hasAttribute('data-t3-tool-loading'),false);
+ assert.equal(details.getAttribute('data-t3-tool-settled'),after.groups[0].ref);
+ dispose();
 });
