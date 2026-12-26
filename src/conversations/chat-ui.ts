@@ -112,71 +112,79 @@ export class NoteSendDestination extends NoteTabPanel {
 
 type Destination='default'|'new'|'existing';
 
+export interface InlineNoteSpan {value:string;noteStart:number;noteEnd:number}
+
 export function inlineNotePrefix(noteContent:string):string {
-  if(!noteContent)return '';
-  if(noteContent.endsWith('\n\n'))return noteContent;
-  return noteContent+(noteContent.endsWith('\n')?'\n':'\n\n');
+  const normalized=noteContent.replace(/\r\n?/g,'\n');
+  if(!normalized)return '';
+  if(normalized.endsWith('\n\n'))return normalized;
+  return normalized+(normalized.endsWith('\n')?'\n':'\n\n');
 }
 
-export function composeInlineNote(noteContent:string,userDraft:string):{value:string;prefix:string} {
+export function composeInlineNote(noteContent:string,userDraft:string):InlineNoteSpan&{prefix:string} {
   const prefix=inlineNotePrefix(noteContent);
-  return {value:prefix+userDraft,prefix};
+  const draft=userDraft.replace(/\r\n?/g,'\n');
+  return {value:prefix+draft,prefix,noteStart:0,noteEnd:prefix.length};
 }
 
-export function extractInlineUserDraft(current:string,insertedPrefix:string,savedUserDraft:string):string {
-  if(!insertedPrefix)return current;
-  if(current.startsWith(insertedPrefix))return current.slice(insertedPrefix.length);
-  const exact=current.indexOf(insertedPrefix);
-  if(exact>0){
-    const before=current.slice(0,exact).replace(/\n+$/,'');
-    const after=current.slice(exact+insertedPrefix.length);
-    return [before,after].filter(Boolean).join('\n\n');
-  }
-  const noteBody=insertedPrefix.replace(/\n+$/,'');
-  if(noteBody){
-    const bodyIdx=current.indexOf(noteBody);
-    const prevChar=bodyIdx>0?current[bodyIdx-1]:undefined;
-    const nextChar=bodyIdx>=0?current[bodyIdx+noteBody.length]:undefined;
-    if(bodyIdx>=0&&(prevChar===undefined||prevChar==='\n')&&(nextChar===undefined||nextChar==='\n')){
-      const before=current.slice(0,bodyIdx).replace(/\n+$/,'');
-      const after=current.slice(bodyIdx+noteBody.length).replace(/^\n{1,2}/,'');
-      return [before,after].filter(Boolean).join('\n\n');
+export function updateInlineNoteSpan(span:InlineNoteSpan,nextValue:string,cursor?:number):InlineNoteSpan {
+  const prev=span.value,normalized=nextValue.replace(/\r\n?/g,'\n');
+  if(normalized===prev)return span;
+  let {noteStart,noteEnd}=span;
+  if(noteStart>=noteEnd)return {value:normalized,noteStart:0,noteEnd:0};
+  const minLen=Math.min(prev.length,normalized.length);
+  let prefixLen=0;
+  while(prefixLen<minLen&&prev[prefixLen]===normalized[prefixLen])prefixLen++;
+  let suffixLen=0;
+  const maxSuffix=minLen-prefixLen;
+  while(suffixLen<maxSuffix&&prev[prev.length-1-suffixLen]===normalized[normalized.length-1-suffixLen])suffixLen++;
+  let delStart=prefixLen,delEnd=prev.length-suffixLen;
+  const insLen=normalized.length-prefixLen-suffixLen;
+  if(cursor!==undefined&&delStart===delEnd&&insLen>0){
+    const anchor=cursor-insLen;
+    if(anchor>=0&&anchor<delStart&&prev.slice(0,anchor)===normalized.slice(0,anchor)&&prev.slice(anchor)===normalized.slice(anchor+insLen)){
+      delStart=delEnd=anchor;
+    }
+  }else if(cursor!==undefined&&insLen===0&&delEnd>delStart){
+    const delLen=delEnd-delStart;
+    if(cursor>=0&&cursor<delStart&&prev.slice(0,cursor)===normalized.slice(0,cursor)&&prev.slice(cursor+delLen)===normalized.slice(cursor)){
+      delStart=cursor;delEnd=cursor+delLen;
     }
   }
-  let common=0;
-  const limit=Math.min(insertedPrefix.length,current.length);
-  while(common<limit&&insertedPrefix[common]===current[common])common++;
-  const sep=insertedPrefix.slice(noteBody.length)||'\n\n';
-  const lastLineStart=noteBody.lastIndexOf('\n')+1;
-  if(common>lastLineStart||(lastLineStart>0&&common>=lastLineStart)){
-    const end=current.indexOf(sep,common);
-    if(end>=0)return current.slice(end+sep.length);
+  const delta=insLen-(delEnd-delStart);
+  if(delStart<=noteStart&&delEnd>=noteEnd){
+    noteStart=0;noteEnd=0;
+  }else if(delEnd<=noteStart){
+    noteStart+=delta;noteEnd+=delta;
+  }else if(delStart>=noteEnd){
+    // Edit strictly after the inserted note span.
+  }else if(delStart<noteStart&&delEnd<noteEnd){
+    noteStart=delStart+insLen;
+    noteEnd=noteStart+(noteEnd-delEnd);
+  }else if(delStart>noteStart&&delEnd>=noteEnd){
+    const remaining=prev.slice(noteStart,delStart);
+    if((insLen>0||delEnd-delStart>1&&delStart-noteStart===1)&&!remaining.includes('\n')&&prev[delStart]!=='\n'){
+      noteStart=0;noteEnd=0;
+    }else{
+      noteEnd=delStart;
+    }
+  }else{
+    noteEnd+=delta;
   }
-  if(noteBody){
-    const candidates:number[]=[];
-    let pos=insertedPrefix.indexOf('\n',common);
-    while(pos>=0&&pos<=lastLineStart&&candidates.length<20){
-      candidates.push(pos);
-      pos=insertedPrefix.indexOf('\n',pos+1);
-    }
-    const tail:number[]=[];
-    let back=lastLineStart;
-    while(back>=common&&tail.length<5){
-      tail.push(back);
-      if(back===0)break;
-      const prev=noteBody.lastIndexOf('\n',back-2);
-      back=prev<0?0:prev+1;
-    }
-    for(const index of tail.reverse())if(!candidates.includes(index))candidates.push(index);
-    for(const start of candidates){
-      if(start<common||start>lastLineStart)continue;
-      const anchor=insertedPrefix.slice(start);
-      if(anchor.length<sep.length+1)continue;
-      const found=current.indexOf(anchor,common);
-      if(found>=0)return current.slice(found+anchor.length);
-    }
-  }
-  return savedUserDraft;
+  return {value:normalized,noteStart,noteEnd};
+}
+
+export function extractInlineUserDraft(span:InlineNoteSpan):string {
+  if(span.noteStart>=span.noteEnd)return span.value;
+  const before=span.value.slice(0,span.noteStart).replace(/\n+$/,'');
+  const after=span.value.slice(span.noteEnd).replace(/^\n+/,'');
+  if(!before)return after;
+  if(!after)return before;
+  return `${before}\n\n${after}`;
+}
+
+export function inlineNoteDispatchPrompt(prompt:string):string {
+  return /^\s*\/[^\s/]+(?:\s|$)/.test(prompt)?`Note contents:\n\n${prompt}`:prompt;
 }
 
 /** One draft and one submit action for notes, selections, questions and steering. */
@@ -186,8 +194,7 @@ export class SendComposer extends NoteTabPanel {
   private opened=false;
   private choosing=false;
   private inlineNote=false;
-  private insertedNotePrefix='';
-  private savedUserDraft='';
+  private inlineSpan?:InlineNoteSpan;
   private loadingNote=false;
   private noteToggleRevision=0;
   private disposeRequests?:()=>void;
@@ -239,25 +246,31 @@ export class SendComposer extends NoteTabPanel {
   }
   private resolvedOptions(){
     const command=!this.inlineNote?this.prompt.trimStart().match(/^\/(\S+)/)?.[1]?.toLowerCase():undefined;
-    return resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},{...this.overrides,...(this.inlineNote?{inlineNote:true}:{}),modelSelection:this.overrides.modelSelection??this.defaultSelection,...(command&&this.selectedModel()?.commands.some(item=>item.name.replace(/^\//,'').toLowerCase()===command)?{providerCommand:command}:{})});
+    return resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},{...this.overrides,...(this.inlineNote?{inlineNote:true,inlineUserPrompt:this.userDraft()}:{}),modelSelection:this.overrides.modelSelection??this.defaultSelection,...(command&&this.selectedModel()?.commands.some(item=>item.name.replace(/^\//,'').toLowerCase()===command)?{providerCommand:command}:{})});
   }
   private userDraft():string {
-    if(!this.inlineNote)return this.prompt;
-    return extractInlineUserDraft(this.prompt,this.insertedNotePrefix,this.savedUserDraft);
+    if(!this.inlineNote||!this.inlineSpan)return this.prompt;
+    return extractInlineUserDraft(this.inlineSpan);
+  }
+  private syncInlineSpan(){
+    if(!this.field||!this.inlineNote||!this.inlineSpan)return;
+    const cursor=this.field.selectionStart===this.field.selectionEnd?this.field.selectionStart??undefined:undefined;
+    this.inlineSpan=updateInlineNoteSpan(this.inlineSpan,this.field.value,cursor);
+    this.prompt=this.inlineSpan.value;
   }
   private capture(){
     if(this.field){
       this.prompt=this.field.value;
       if(this.suggestions)this.overrides.context=this.suggestions.context();
-      if(this.inlineNote)this.savedUserDraft=this.userDraft();
-      this.host.draftChanged?.(this.inlineNote?this.savedUserDraft:this.prompt);
+      if(this.inlineNote)this.syncInlineSpan();
+      this.host.draftChanged?.(this.userDraft());
     }
   }
   private exitInlineNote(focus=true,refresh=true){
     if(!this.inlineNote)return;
-    const current=this.field?this.field.value:this.prompt;
-    const restored=extractInlineUserDraft(current,this.insertedNotePrefix,this.savedUserDraft);
-    this.inlineNote=false;this.insertedNotePrefix='';this.savedUserDraft=restored;this.prompt=restored;
+    this.syncInlineSpan();
+    const restored=this.userDraft();
+    this.inlineNote=false;this.inlineSpan=undefined;this.prompt=restored;
     if(this.field){
       this.field.value=restored;
       if(this.suggestions)this.overrides.context=this.suggestions.context();
@@ -271,21 +284,19 @@ export class SendComposer extends NoteTabPanel {
     if(this.inlineNote){this.exitInlineNote();return;}
     if(!this.host.getNoteContent)return;
     this.capture();
-    this.savedUserDraft=this.prompt;
     const revision=this.revision,toggle=++this.noteToggleRevision;
     this.loadingNote=true;this.refreshAvailability?.();
     try{
       const content=await this.host.getNoteContent();
       if(!this.opened||revision!==this.revision||toggle!==this.noteToggleRevision||this.choosing||this.host.busy||!this.canAttachNote())return;
       const latestUser=this.field?this.field.value:this.prompt;
-      this.savedUserDraft=latestUser;
-      const {value,prefix}=composeInlineNote(content,latestUser);
-      this.inlineNote=true;this.insertedNotePrefix=prefix;this.prompt=value;
+      const span=composeInlineNote(content,latestUser);
+      this.inlineNote=true;this.inlineSpan=span;this.prompt=span.value;
       if(this.field){
-        this.field.value=value;
+        this.field.value=span.value;
         if(this.suggestions)this.overrides.context=this.suggestions.context();
         this.field.focus();
-        this.field.setSelectionRange?.(value.length,value.length);
+        this.field.setSelectionRange?.(span.value.length,span.value.length);
       }
     }catch(error){
       if(this.opened&&revision===this.revision)new Notice(`T3 Code: ${errorText(error)}`);
@@ -374,7 +385,7 @@ export class SendComposer extends NoteTabPanel {
     this.refreshAvailability=()=>{
       const disabled=Boolean(this.host.busy||this.choosing),inline=resolved().inline,continuing=Boolean(this.target==='default'&&this.destination?.responseId);
       const attachable=this.canAttachNote();
-      if(!attachable&&(this.inlineNote||this.loadingNote)){this.noteToggleRevision++;this.loadingNote=false;if(this.inlineNote)this.exitInlineNote(false,false);}
+      if(!this.choosing&&!attachable&&(this.inlineNote||this.loadingNote)){this.noteToggleRevision++;this.loadingNote=false;if(this.inlineNote)this.exitInlineNote(false,false);}
       if(noteToggle&&noteIcon&&noteLabel){
         noteToggle.disabled=disabled||this.loadingNote||!attachable;
         noteToggle.dataset.inlineNote=String(this.inlineNote);
@@ -453,7 +464,7 @@ export class SendComposer extends NoteTabPanel {
     finally{this.choosing=false;this.refreshAvailability?.();}
   }
   onClose(){this.noteToggleRevision++;this.loadingNote=false;this.disposeRequests?.();this.disposeRequests=undefined;this.modelPicker?.close(false);this.picker?.abort();this.capture();this.suggestions?.dispose();this.suggestions=undefined;this.opened=false;this.unwatchBusy?.();this.unwatchBusy=undefined;this.cancelCheck();}
-  private clearMessage(){this.prompt='';this.inlineNote=false;this.insertedNotePrefix='';this.savedUserDraft='';if(this.field)this.field.value='';this.host.draftChanged?.('');}
+  private clearMessage(){this.prompt='';this.inlineNote=false;this.inlineSpan=undefined;if(this.field)this.field.value='';this.host.draftChanged?.('');}
   private async choose(){
     if(this.choosing||this.loadingNote||this.host.busy||!this.opened)return;
     this.capture();if(!this.prompt.trim())return;
@@ -472,10 +483,15 @@ export class SendComposer extends NoteTabPanel {
       const destination=target==='default'?await this.ready:this.destination;
       if(!this.opened||revision!==this.revision)return;
       if(target!=='new'&&(!destination||destination.unavailable))throw Error(destination?.detail??'Choose an available thread.');
+      const runningDestination=target!=='new'&&Boolean(destination?.responseId||destination?.status&&['Active','Running'].includes(destination.status));
+      if(this.inlineNote&&(runningDestination||this.host.composerActivity?.()?.running)){
+        throw Error('Steering a running thread cannot send inline note contents. Choose New thread or confirm your message before sending.');
+      }
       const keepOpen=!resolve().inline.enabled;
       if(!keepOpen)this.close();
-      if(target==='new')await this.host.sendToNew(this.prompt,this.projectKey,resolve);
-      else await this.host.sendChat(this.prompt,this.projectKey,resolve,{...destination!,preparation:undefined});
+      const prompt=this.inlineNote?inlineNoteDispatchPrompt(this.prompt):this.prompt;
+      if(target==='new')await this.host.sendToNew(prompt,this.projectKey,resolve);
+      else await this.host.sendChat(prompt,this.projectKey,resolve,{...destination!,preparation:undefined});
       this.clearMessage();
       if(keepOpen){
         const accepted=this.host.acceptedDestination?.();

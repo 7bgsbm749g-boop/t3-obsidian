@@ -1443,7 +1443,8 @@ export default class SendToT3 extends Plugin {
       if(options?.providerCommand)return newThread?base.sendToNew(text,key,()=>options):base.sendChat(text,key,()=>options,destination);
       if(options?.inline.enabled!==false){
         const selected=context?.canonicalAnchor?.text??selection;
-        return this.sendResolvedChat(selected?'Selected text:\n'+selected+'\n\n'+text:text,{path:file.path},context?{...context,initialQuestion:text}:undefined,route);
+        const initialQuestion=options?.inlineNote?options.inlineUserPrompt:text;
+        return this.sendResolvedChat(selected?'Selected text:\n'+selected+'\n\n'+text:text,{path:file.path},context?{...context,initialQuestion}:undefined,route);
       }
       if(!context||(context.view as MarkdownView).getMode?.()==='preview')throw Error('Open the note in editing view to use Inline agent.');
       const range={document:context.editor.getValue(),from:context.editor.posToOffset(context.editor.getCursor('from')),to:context.editor.posToOffset(context.editor.getCursor('to'))};
@@ -1787,7 +1788,8 @@ export default class SendToT3 extends Plugin {
     const selected=selection.trim();
     let context:EditorChatContext|undefined;
     if(view?.file?.path===file.path&&editor){
-      context={...captured,editor,view,...(prompt.trim()?{initialQuestion:prompt}:{})};
+      const initialQuestion=route?.options?.inlineNote?route.options.inlineUserPrompt:(prompt.trim()?prompt:undefined);
+      context={...captured,editor,view,...(initialQuestion?{initialQuestion}:{})};
       if(!selected)context.insertion??=captureCursorInsertion(editor.getValue(),editor.posToOffset(editor.getCursor()));
       if(selected&&!context.anchor){
         if(editor.getSelection()!==selection)throw Error('The selected text changed. Select it again before sending.');

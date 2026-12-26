@@ -310,17 +310,109 @@ test('switching between attachment and inline-note modes repeatedly preserves us
  h.modal.close();
 });
 
-test('extractInlineUserDraft preserves user text when editing inside or around the inserted note',async()=>{
+test('inline-note span tracking preserves newly typed user text across all edits without falling back to stale drafts',async()=>{
  const h=await fixture();
- const {composeInlineNote,extractInlineUserDraft}=h.exports;
- const {prefix}=composeInlineNote('# Heading\n\nLine 1\nLine 2','Ask');
- assert.equal(extractInlineUserDraft(prefix+'Ask more',prefix,'Ask'),'Ask more');
- assert.equal(extractInlineUserDraft('Above\n\n'+prefix+'Below',prefix,'Ask'),'Above\n\nBelow');
- assert.equal(extractInlineUserDraft('# Edited Heading\n\nLine 1\nLine 2\n\nAsk more',prefix,'Ask'),'Ask more');
- assert.equal(extractInlineUserDraft('# Heading\n\nLine 1\nLine 2 edited\n\nAsk more',prefix,'Ask'),'Ask more');
- assert.equal(extractInlineUserDraft('# Heading\n\nLine 1\nLine 2',prefix,''),'');
- assert.equal(extractInlineUserDraft('Completely unrelated replacement',prefix,'Saved ask'),'Saved ask');
+ const {composeInlineNote,updateInlineNoteSpan,extractInlineUserDraft}=h.exports;
+
+ // 1. Shortening the note + typing a new question
+ let span=composeInlineNote('# Heading\n\nLine 1\nLine 2','Old ask');
+ span=updateInlineNoteSpan(span,'# Heading\n\nLine 1\n\nOld ask');
+ span=updateInlineNoteSpan(span,'# Heading\n\nLine 1\n\nNew question');
+ assert.equal(extractInlineUserDraft(span),'New question');
+
+ // 2. Select-all + replace (both unrelated text and text sharing leading characters with the note)
+ span=composeInlineNote('# Heading\n\nLine 1\nLine 2','Saved ask');
+ span=updateInlineNoteSpan(span,'Completely unrelated replacement');
+ assert.equal(extractInlineUserDraft(span),'Completely unrelated replacement');
+ span=composeInlineNote('# Heading\n\nLine 1\nLine 2','Saved ask');
+ span=updateInlineNoteSpan(span,'# Brand new question');
+ assert.equal(extractInlineUserDraft(span),'# Brand new question');
+ span=composeInlineNote('Note','Old ask');
+ span=updateInlineNoteSpan(span,'N');
+ span=updateInlineNoteSpan(span,'New question');
+ assert.equal(extractInlineUserDraft(span),'New question');
+
+ // 3. Clearing the field (and typing fresh text afterwards)
+ span=composeInlineNote('# Heading\n\nLine 1\nLine 2','Saved ask');
+ span=updateInlineNoteSpan(span,'');
+ assert.equal(extractInlineUserDraft(span),'');
+ span=updateInlineNoteSpan(span,'Fresh ask after clear');
+ assert.equal(extractInlineUserDraft(span),'Fresh ask after clear');
+
+ // 4. Deleting blank lines after a 1-line note + typing
+ span=composeInlineNote('Single line note','');
+ span=updateInlineNoteSpan(span,'Single line note');
+ span=updateInlineNoteSpan(span,'Single line note\nFollow up');
+ assert.equal(extractInlineUserDraft(span),'Follow up');
+
+ // 5. Typing above + editing inside the note
+ span=composeInlineNote('# Heading\n\nLine 1\nLine 2','Ask');
+ span=updateInlineNoteSpan(span,'Above\n\n# Heading\n\nLine 1\nLine 2\n\nAsk');
+ span=updateInlineNoteSpan(span,'Above\n\n# Edited Heading\n\nLine 1\nLine 2\n\nAsk');
+ span=updateInlineNoteSpan(span,'Above\n\n# Edited Heading\n\nLine 1\nLine 2 edited\n\nAsk');
+ span=updateInlineNoteSpan(span,'Above\n\n# Edited Heading\n\nLine 1\nLine 2 edited\n\nAsk more');
+ assert.equal(extractInlineUserDraft(span),'Above\n\nAsk more');
+
+ // 6. Two-paragraph ask
+ span=composeInlineNote('# Heading\n\nLine 1\nLine 2','');
+ span=updateInlineNoteSpan(span,'# Heading\n\nLine 1\nLine 2\n\nParagraph one.\n\nParagraph two.');
+ assert.equal(extractInlineUserDraft(span),'Paragraph one.\n\nParagraph two.');
+ span=updateInlineNoteSpan(span,'# Heading\n\nParagraph one.\n\nParagraph two.');
+ assert.equal(extractInlineUserDraft(span),'Paragraph one.\n\nParagraph two.');
  h.modal.close();
+});
+
+test('composer preserves edited user drafts on switch back, Inline agent switch, and draft persistence',async()=>{
+ const cases:[string,string,string,string[],string][]=[
+  ['shortening note + new question','# Heading\n\nLine 1\nLine 2','Old ask',['# Heading\n\nLine 1\n\nOld ask','# Heading\n\nLine 1\n\nFresh question'],'Fresh question'],
+  ['select-all + replace','# Heading\n\nLine 1\nLine 2','Stale ask',['Completely unrelated replacement'],'Completely unrelated replacement'],
+  ['clearing field','# Heading\n\nLine 1\nLine 2','Stale ask',[''],''],
+  ['deleting blank lines after 1-line note + typing','One line note','',['One line note','One line note\nTyped question'],'Typed question'],
+  ['typing above + editing inside','# Heading\n\nLine 1\nLine 2','Ask',['Intro\n\n# Heading\n\nLine 1\nLine 2\n\nAsk','Intro\n\n# Heading edited\n\nLine 1\nLine 2\n\nAsk','Intro\n\n# Heading edited\n\nLine 1\nLine 2\n\nAsk updated'],'Intro\n\nAsk updated'],
+  ['two-paragraph ask','# Heading\n\nLine 1','',['# Heading\n\nLine 1\n\nFirst para.\n\nSecond para.'],'First para.\n\nSecond para.'],
+ ];
+ for(const [label,note,initial,edits,expected] of cases){
+  const drafts:string[]=[];
+  const h=await fixture({noteContent:note,drafts});
+  if(initial)h.type(initial);
+  h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+  for(const edit of edits)h.type(edit);
+  assert.equal(drafts.at(-1),expected,`draftChanged failed for: ${label}`);
+  h.button('Send note as attachment').click();
+  assert.equal(h.modal.field.value,expected,`toggle back failed for: ${label}`);
+  assert.equal(drafts.at(-1),expected,`toggle back draftChanged failed for: ${label}`);
+  h.modal.close();
+ }
+ // Also verify Inline agent mode switch preserves newly typed text after select-all + replace.
+ const drafts:string[]=[];
+ const h=await fixture({noteContent:'# Heading\n\nBody',drafts});
+ h.type('Stale ask');
+ h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+ h.type('Brand new inline instruction');
+ h.button('Composer mode').click();
+ assert.equal(h.modal.field.value,'Brand new inline instruction');
+ assert.equal(drafts.at(-1),'Brand new inline instruction');
+ h.modal.close();
+});
+
+test('inline-note mode normalizes CRLF and CR note content so toggle back keeps typed text',async()=>{
+ for(const [label,note,expectedPrefix] of [
+  ['CRLF','# Heading\r\n\r\nLine 1\r\nLine 2\r\n','# Heading\n\nLine 1\nLine 2\n\n'],
+  ['CR','Line 1\rLine 2','Line 1\nLine 2\n\n'],
+ ] as const){
+  const drafts:string[]=[];
+  const h=await fixture({noteContent:note,drafts});
+  h.type('Initial ask');
+  h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.modal.field.value,expectedPrefix+'Initial ask',`${label} should normalize line endings`);
+  assert.equal(h.modal.field.value.includes('\r'),false);
+  // Simulate browser textarea normalizing line endings and user typing below.
+  h.type(expectedPrefix+'Initial ask + added');
+  assert.equal(drafts.at(-1),'Initial ask + added');
+  h.button('Send note as attachment').click();
+  assert.equal(h.modal.field.value,'Initial ask + added',`${label} toggle back should keep typed text`);
+  h.modal.close();
+ }
 });
 
 test('sending in inline-note mode sets inlineNote true, avoids slash-command misrouting, and clears draft on success',async()=>{
@@ -329,12 +421,56 @@ test('sending in inline-note mode sets inlineNote true, avoids slash-command mis
  await h.modal.modelReady;
  h.type('Explain this note');
  h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+ // Failed send must not duplicate the neutral prefix in the composer field.
+ h.setFail(true);
  await h.modal.choose();
- assert.equal(h.sent.length,1);
- assert.equal(h.sent[0].text,'/compact is documented here.\n\nExplain this note');
- assert.equal(h.sent[0].options.inlineNote,true);
- assert.equal(h.sent[0].options.providerCommand,undefined);
+ assert.equal(h.modal.opened,true);
+ assert.equal(h.modal.field.value,'/compact is documented here.\n\nExplain this note');
+ assert.equal(h.sent[0].text,'Note contents:\n\n/compact is documented here.\n\nExplain this note');
+ h.setFail(false);
+ await h.modal.choose();
+ assert.equal(h.sent.length,2);
+ assert.equal(h.sent[1].text,'Note contents:\n\n/compact is documented here.\n\nExplain this note');
+ assert.equal(h.sent[1].options.inlineNote,true);
+ assert.equal(h.sent[1].options.inlineUserPrompt,'Explain this note');
+ assert.equal(h.sent[1].options.providerCommand,undefined);
  assert.equal(drafts.at(-1),'');
+
+ // Leading whitespace before /word is also guarded; normal notes and paths are sent unchanged.
+ assert.equal(h.exports.inlineNoteDispatchPrompt('  \n/compact note'),'Note contents:\n\n  \n/compact note');
+ assert.equal(h.exports.inlineNoteDispatchPrompt('# Regular heading\n\n/compact'),'# Regular heading\n\n/compact');
+ assert.equal(h.exports.inlineNoteDispatchPrompt('/path/to/file\n\nAsk'),'/path/to/file\n\nAsk');
+});
+
+test('sending inline-note while previous thread check resolves to Running aborts cleanly without dropping the note',async()=>{
+ for(const resolved of [
+  {...continuation,status:'Running'},
+  {...continuation,responseId:'active-response'},
+ ]){
+  const drafts:string[]=[];
+  const h=await fixture({remembered:true,noteContent:'# Important Note\n\nBody',drafts});
+  h.type('User ask');
+  const toggle=h.button('Insert note contents into composer');
+  toggle.click();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.modal.field.value,'# Important Note\n\nBody\n\nUser ask');
+  assert.equal(h.checks.length,1);
+  // Press Send while the destination thread check is still pending.
+  const sending=h.modal.choose();
+  assert.equal(h.sent.length,0);
+  // Destination resolves as Running / active response mid-send.
+  h.checks[0].resolve(resolved);
+  await sending;
+  assert.equal(h.sent.length,0,'must not silently drop the note and dispatch only the user draft');
+  assert.equal(h.modal.opened,true,'composer must stay open so the user can confirm or switch threads');
+  assert.equal(h.notices.length,1);
+  assert.match(h.notices[0],/Steering a running thread cannot send inline note contents/);
+  assert.equal(h.modal.field.value,'User ask');
+  assert.equal(toggle.disabled,true);
+  assert.equal(toggle.dataset.inlineNote,'false');
+  assert.deepEqual(h.previews,['show','clear']);
+  assert.deepEqual(h.preparing,['show','clear']);
+  h.modal.close();
+ }
 });
 
 test('failed send in inline-note mode reopens with inline-note state intact',async()=>{

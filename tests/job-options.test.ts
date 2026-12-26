@@ -20,8 +20,11 @@ test('model selections are frozen with the resolved job without mutating the com
 
 test('inlineNote option is preserved only when enabled',()=>{
  assert.equal(resolveJobOptions({enabled:true}).inlineNote,undefined);
- assert.equal(resolveJobOptions({enabled:true},{inlineNote:false}).inlineNote,undefined);
+ assert.equal(resolveJobOptions({enabled:true},{inlineNote:false,inlineUserPrompt:'Ask'}).inlineNote,undefined);
+ assert.equal(resolveJobOptions({enabled:true},{inlineNote:false,inlineUserPrompt:'Ask'}).inlineUserPrompt,undefined);
  assert.equal(resolveJobOptions({enabled:true},{inlineNote:true}).inlineNote,true);
+ assert.equal(resolveJobOptions({enabled:true},{inlineNote:true,inlineUserPrompt:'   '}).inlineUserPrompt,undefined);
+ assert.equal(resolveJobOptions({enabled:true},{inlineNote:true,inlineUserPrompt:'Ask'}).inlineUserPrompt,'Ask');
 });
 
 test('composer catalogs mark unavailable models so sends can expose only available models and advertised options',async()=>{

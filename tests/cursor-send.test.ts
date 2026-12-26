@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {parseHTML} from 'linkedom';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
@@ -380,4 +381,94 @@ test('noteComposerHost exposes canonical note content only for whole-note compos
  assert.equal(discarded.length,1);
  assert.equal(await discarded[0].kept.then((v:any)=>v?.file),undefined);
  assert.equal(storage['send-to-t3-code-chat-draft-v1'],'');
+});
+
+for(const userAsk of ['Summarize this',''])test(`openAsk in inline-note mode dispatches note+ask but echoes ${userAsk?'only the user ask':'no You quote'} in the reply block`,async()=>{
+ const {document,window}=parseHTML('<html><body></body></html>');
+ const proto=window.HTMLElement.prototype as any;
+ proto.createEl=function(tag:string,o:any={}){const el=document.createElement(tag);el.textContent=o.text??'';el.className=o.cls??'';for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};
+ proto.createSvg=function(tag:string,o:any={}){const el=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};
+ proto.createDiv=function(o:any){return this.createEl('div',o);};
+ proto.createSpan=function(o:any){return this.createEl('span',o);};
+ proto.empty=function(){this.replaceChildren();};
+ proto.setText=function(t:string){this.textContent=t;};
+ proto.setRangeText=function(text:string,start:number,end:number){this.value=this.value.slice(0,start)+text+this.value.slice(end);};
+ proto.setCssProps=function(props:Record<string,string>){for(const [name,value] of Object.entries(props))this.style.setProperty(name,value);};
+ window.SVGElement.prototype.createSvg=proto.createSvg;
+ class Base{}
+ class Plugin extends Base{async loadData(){return null;}}
+ class Modal{
+  titleEl=document.createElement('h2');contentEl=document.createElement('div');modalEl=document.createElement('div');
+  constructor(public app:any){this.modalEl.className='modal';this.contentEl.className='modal-content';this.modalEl.append(this.titleEl,this.contentEl);}
+  open(){document.body.append(this.modalEl);(this as any).onOpen?.();}
+  close(){this.modalEl.remove();(this as any).onClose?.();}
+  onOpen(){}onClose(){}setPlaceholder(){}
+ }
+ class Component{load(){}unload(){}registerDomEvent(){}}
+ const notices:string[]=[];
+ class Notice{constructor(text:string){notices.push(text);}}
+ const api={Plugin,MarkdownView:Base,Modal,FuzzySuggestModal:Modal,Component,ItemView:Base,PluginSettingTab:Base,Notice,Platform:{isMobile:false,isMacOS:false},setIcon:(el:any,icon:string)=>{el.setAttribute('data-icon',icon);}};
+ const hostWindow={document,HTMLElement:window.HTMLElement,Event:window.Event,addEventListener:()=>{},removeEventListener:()=>{},setInterval,clearInterval};
+ const module={exports:{} as any};
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?api:require(id),document,window:hostWindow,HTMLElement:window.HTMLElement,Event:window.Event,process,Buffer,Uint8Array,console,TextEncoder,TextDecoder,crypto:webcrypto,URL,URLSearchParams,setTimeout,clearTimeout,setInterval,clearInterval,performance,AbortController,DOMException,structuredClone});
+
+ const noteText='# Secret Note\n\nBody paragraph that must not echo.';
+ let value=noteText;
+ const cursor=noteText.length,file={path:'Note.md',name:'Note.md',extension:'md'};
+ const editor={getValue:()=>value,getCursor:()=>cursor,getSelection:()=>'',posToOffset:(p:number)=>p,offsetToPos:(o:number)=>o,replaceRange:(text:string,from:number,to=from)=>{value=value.slice(0,from)+text+value.slice(to);}};
+ const view={file,editor,getViewData:()=>value,setViewData:(text:string)=>{value=text;},getMode:()=>'source',requestSave:()=>{},save:async()=>{}};
+ const storage:Record<string,unknown>={};
+ const app={loadLocalStorage:(key:string)=>storage[key],saveLocalStorage:(key:string,v:unknown)=>{storage[key]=v;},workspace:{getActiveFile:()=>file,getActiveViewOfType:()=>view,getLeavesOfType:()=>[{view}]},vault:{adapter:{getFullPath:(path:string)=>'/vault/'+path},getName:()=>'Synthetic',getFileByPath:()=>file,read:async()=>value}};
+ const plugin=new module.exports.default();
+ const manager=new module.exports.InlineChatManager(app,'jobs');
+ manager.prepare=async()=>{};
+ plugin.app=app;
+ plugin.inlineChat=manager;
+ plugin.sendPreviews={preparing:()=>()=>{},begin:()=>()=>{},hide:()=>{}};
+ plugin.settings={pending:[],directProjects:[],paired:[{id:'conn',environmentId:'env-1',url:'https://synthetic.example'}],noteThreads:[],folderLinks:[],vaultLocations:[],inlineStreaming:{enabled:true,keepIntermediate:false},threadTitleGeneration:'note-name'};
+ plugin.preUploadNote=()=>{};
+ plugin.destinationContext=()=>({getNotePath:()=>file.path,getDefaultProjectKey:()=>'project',getProjectName:()=>'Project',getTargetDescription:()=>'Project',getProjectChoices:()=>[],getDefaultThread:()=>undefined,getModels:async()=>({selection:{instanceId:'p',model:'m'},models:[]})});
+ plugin.chatTarget=async()=>({project:{id:'p',title:'P',workspaceRoot:'/',connectionId:'conn'},link:{id:'link'}});
+ plugin.projectReadinessError=()=>undefined;
+ plugin.connection=()=>({transport:'direct',host:'direct',url:'https://synthetic.example',connectionId:'conn',environmentId:'env-1'});
+ plugin.assertNoteMode=async()=>{};
+ plugin.sessionFor=async()=>({token:'tok',expiresAt:Date.now()+600_000,environmentId:'env-1'});
+ plugin.vaultConnection=()=>undefined;
+ plugin.requestTitle=async()=>'Note';
+ plugin.prepareImages=async(markdown:string)=>({markdown,attachments:[]});
+ plugin.prepareNoteSteering=async()=>{};
+ plugin.save=async()=>{};
+ const dispatched:any[]=[];
+ plugin.dispatch=async(request:any)=>{dispatched.push(request);return 'thread-1';};
+
+ plugin.openAsk(file,'',{editor,view});
+ const composer=plugin.composerPanel;
+ await composer.modelReady;
+ const toggle=Array.from(composer.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')==='Insert note contents into composer')!;
+ assert.ok(toggle);
+ toggle.click();
+ await new Promise(resolve=>setImmediate(resolve));
+ if(userAsk){
+  composer.field.value+=userAsk;
+  composer.field.dispatchEvent(new window.Event('input'));
+ }
+ await composer.choose();
+
+ assert.equal(dispatched.length,1);
+ assert.ok(dispatched[0].prompt.includes(noteText),'dispatched prompt must include note contents');
+ if(userAsk)assert.ok(dispatched[0].prompt.includes(userAsk),'dispatched prompt must include user ask');
+ assert.equal(dispatched[0].attachments,undefined);
+ const startIdx=value.indexOf('<!-- t3-inline:start:');
+ const endIdx=value.indexOf('<!-- t3-inline:end:');
+ assert.ok(startIdx>=0&&endIdx>startIdx,'reply block must be reserved in the note');
+ const replyBlock=value.slice(startIdx,endIdx);
+ assert.equal(replyBlock.includes('Secret Note'),false,'reply block must never echo the note heading');
+ assert.equal(replyBlock.includes('Body paragraph that must not echo.'),false,'reply block must never echo the note body');
+ if(userAsk){
+  assert.ok(replyBlock.includes('[!t3-steering] You'),'reply block should show the You quote for a non-empty ask');
+  assert.ok(replyBlock.includes(userAsk),'reply block must contain the user ask');
+ }else{
+  assert.equal(replyBlock.includes('[!t3-steering] You'),false,'empty user ask must omit the You quote like whole-note sends');
+ }
+ manager.dispose();
 });
