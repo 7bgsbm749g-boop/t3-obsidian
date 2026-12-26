@@ -18,7 +18,7 @@ export function loadInboxViewState(value:unknown):InboxViewState {
   return {enabled:raw?.enabled===true,collapsed:Array.isArray(raw?.collapsed)?SHELVES.filter(section=>raw.collapsed?.includes(section)):[...SHELVES]};
 }
 interface InboxHost {notes():InboxNote[];change(note:InboxNote,action:InboxAction):Promise<void>;state():InboxViewState;saveState(state:InboxViewState):void}
-interface Explorer {drag:NoteInboxDrag;root:HTMLElement;tree:HTMLElement;toolbar:HTMLElement;tab:HTMLElement;restoreFiles:()=>void;view:NativeExplorerTree;button:HTMLButtonElement;projection?:NativeInboxTree;headers:Map<Shelf,HTMLElement>;rowActions:Map<HTMLElement,RowActions>;spacer?:HTMLElement;frame?:number;observer:MutationObserver}
+interface Explorer {drag:NoteInboxDrag;root:HTMLElement;tree:HTMLElement;toolbar:HTMLElement;tab:HTMLElement;restoreFiles:()=>void;view:NativeExplorerTree;button:HTMLButtonElement;projection?:NativeInboxTree;headers:Map<Shelf,HTMLElement>;rowActions:Map<HTMLElement,RowActions>;pressed?:HTMLElement;pressTimer?:number;disposePress:()=>void;spacer?:HTMLElement;frame?:number;observer:MutationObserver}
 /** The existing file explorer renders the notes and handles their interactions.
  * Only its native virtual children are filtered and grouped for this mode. */
 export class NoteInboxView {
@@ -63,7 +63,25 @@ export class NoteInboxView {
     const observer=new MutationObserver(()=>this.schedule()),restoreFiles=()=>{const state=this.host.state();if(state.enabled){this.host.saveState({...state,enabled:false});this.refresh();}},drag=new NoteInboxDrag(root,tree,{enabled:()=>this.host.state().enabled,notes:()=>this.host.notes(),selected:path=>{
       const item=view.fileItems[path],selected=[...view.tree.selectedDoms];
       return selected.includes(item)?selected.flatMap(item=>item.file&&this.host.notes().some(note=>note.path===item.file?.path)?[item.file.path]:[]):[path];
-    },change:async(note,action)=>{await this.host.change(note,action);this.refresh();},error:error=>this.report(error)}),explorer:Explorer={drag,root,tree,toolbar,tab,restoreFiles,view,button,headers:new Map(),rowActions:new Map(),observer};
+    },change:async(note,action)=>{await this.host.change(note,action);this.refresh();},error:error=>this.report(error)}),doc=root.ownerDocument,explorer:Explorer={drag,root,tree,toolbar,tab,restoreFiles,view,button,headers:new Map(),rowActions:new Map(),disposePress:()=>{},observer};
+    const onPointerDown=(event:PointerEvent)=>{
+      const raw=event.target as (HTMLElement&{parentElement?:HTMLElement|null})|null;
+      const target=typeof raw?.closest==='function'?raw:raw?.parentElement;
+      const actions=target?.closest<HTMLElement>('.t3-note-inbox-row-actions');
+      this.clearPress(explorer);
+      if(actions&&event.pointerType!=='touch')explorer.pressed=actions;
+    };
+    const onPointerUp=()=>{if(explorer.pressed&&explorer.pressTimer===undefined)explorer.pressTimer=window.setTimeout(()=>this.clearPress(explorer),0);};
+    const onPointerCancel=()=>{this.clearPress(explorer);};
+    const suppressRowClick=(event:MouseEvent&{pointerType?:string})=>{
+      const pressed=explorer.pressed;
+      if(!pressed||event.pointerType==='touch'||event.detail===0||(!!event.target&&pressed.contains(event.target as Node)))return;
+      this.clearPress(explorer);event.preventDefault();event.stopPropagation();
+    };
+    tree.addEventListener('pointerdown',onPointerDown,true);
+    for(const name of ['click','auxclick'] as const)tree.addEventListener(name,suppressRowClick,true);
+    doc.addEventListener('pointerup',onPointerUp,true);doc.addEventListener('pointercancel',onPointerCancel,true);
+    explorer.disposePress=()=>{this.clearPress(explorer);tree.removeEventListener('pointerdown',onPointerDown,true);for(const name of ['click','auxclick'] as const)tree.removeEventListener(name,suppressRowClick,true);doc.removeEventListener('pointerup',onPointerUp,true);doc.removeEventListener('pointercancel',onPointerCancel,true);};
     tab.addEventListener('click',restoreFiles);
     button.addEventListener('click',()=>{const state=this.host.state();this.host.saveState({...state,enabled:!tab.classList.contains('is-active')||!state.enabled});this.refresh();void this.app.workspace.revealLeaf(leaf).then(()=>this.refresh()).catch(error=>this.report(error));});
     observer.observe(tree,{childList:true,subtree:true,attributes:true,attributeFilter:['data-path']});
@@ -76,7 +94,9 @@ export class NoteInboxView {
   }
   private attribute(element:HTMLElement,name:string,value:string){if(element.getAttribute(name)!==value)element.setAttribute(name,value);}
   private unproject(explorer:Explorer){try{explorer.projection?.dispose();}finally{this.clearRowActions(explorer);explorer.projection=undefined;explorer.headers.clear();explorer.spacer=undefined;if(explorer.frame!==undefined)window.cancelAnimationFrame(explorer.frame);explorer.frame=undefined;}}
+  private clearPress(explorer:Explorer){if(explorer.pressTimer!==undefined)window.clearTimeout(explorer.pressTimer);explorer.pressTimer=undefined;explorer.pressed=undefined;}
   private clearRowActions(explorer:Explorer){
+    this.clearPress(explorer);
     for(const entry of explorer.rowActions.values())entry.el.remove();
     explorer.rowActions.clear();
     for(const stale of Array.from(explorer.tree.querySelectorAll('.t3-note-inbox-row-actions')))stale.remove();
@@ -99,23 +119,19 @@ export class NoteInboxView {
       if(existing){existing.el.remove();explorer.rowActions.delete(row);}
       for(const stale of Array.from(row.querySelectorAll('.t3-note-inbox-row-actions')))stale.remove();
       const el=row.ownerDocument.win.createDiv({cls:'t3-note-inbox-row-actions'});
-      let pointerDown=false;
-      el.addEventListener('pointerdown',event=>{pointerDown=event.pointerType!=='touch';});
-      for(const name of ['pointercancel','pointerleave'] as const)el.addEventListener(name,()=>{pointerDown=false;});
+      const allowClick=(event:MouseEvent&{pointerType?:string})=>event.pointerType!=='touch'&&(!(event.detail>0)||explorer.pressed===el);
       el.addEventListener('mousedown',event=>{event.preventDefault();});
-      el.addEventListener('click',event=>{pointerDown=false;event.stopPropagation();});
-      for(const name of ['auxclick','dragstart'] as const)el.addEventListener(name,event=>{event.preventDefault();event.stopPropagation();});
+      el.addEventListener('click',event=>{const allowed=allowClick(event);this.clearPress(explorer);if(allowed)event.stopPropagation();});
+      for(const name of ['auxclick','dragstart'] as const)el.addEventListener(name,event=>{if(name==='auxclick')this.clearPress(explorer);event.preventDefault();event.stopPropagation();});
       const entry:RowActions={el,path:note.path,mode,busy,note,buttons:[]};
       const addButton=(icon:string,label:string,disabled:boolean,action:(button:HTMLButtonElement)=>void)=>{
         const button=el.createEl('button',{cls:'clickable-icon t3-note-inbox-row-action',attr:{type:'button','aria-label':label,draggable:'false'}});
         button.disabled=disabled;
         setIcon(button,icon);
         button.addEventListener('click',event=>{
-          const allowed=event.pointerType!=='touch'&&(!(event.detail>0)||pointerDown);
-          pointerDown=false;
-          event.stopPropagation();
-          if(!allowed||button.disabled)return;
-          action(button);
+          if(!allowClick(event))return;
+          this.clearPress(explorer);event.stopPropagation();
+          if(!button.disabled)action(button);
         });
         entry.buttons.push(button);
       };
@@ -186,6 +202,6 @@ export class NoteInboxView {
       for(const [label,delay] of SNOOZE_PRESETS)menu.addItem(item=>item.setTitle(label).setIcon('alarm-clock').setDisabled(busy).onClick(()=>this.change(note,{kind:'snoozed',until:Date.now()+delay})));
     }
   }
-  private remove(explorer:Explorer){explorer.drag.dispose();explorer.observer.disconnect();explorer.tab.removeEventListener('click',explorer.restoreFiles);if(explorer.frame!==undefined)window.cancelAnimationFrame(explorer.frame);try{explorer.projection?.dispose();}finally{this.clearRowActions(explorer);explorer.root.classList.remove('t3-note-inbox-mode');explorer.button.remove();}}
+  private remove(explorer:Explorer){explorer.drag.dispose();explorer.disposePress();explorer.observer.disconnect();explorer.tab.removeEventListener('click',explorer.restoreFiles);if(explorer.frame!==undefined)window.cancelAnimationFrame(explorer.frame);try{explorer.projection?.dispose();}finally{this.clearRowActions(explorer);explorer.root.classList.remove('t3-note-inbox-mode');explorer.button.remove();}}
   dispose(){if(this.stopped)return;this.stopped=true;if(this.wake)window.clearTimeout(this.wake);this.app.workspace.offref(this.menuEvent);for(const explorer of this.explorers.values())this.remove(explorer);this.explorers.clear();}
 }

@@ -243,29 +243,76 @@ test('hover row action styles gate hover reveal behind @media (hover: hover) and
  assert.match(css,/\.t3-note-inbox-row-action:disabled\s*\{[^}]*pointer-events\s*:\s*none/);
 });
 
-test('hover row actions ignore synthetic touch clicks while allowing mouse and keyboard clicks',async(t)=>{
+test('hover row actions let touch taps open the note while allowing mouse and keyboard clicks',async(t)=>{
  const f=await fixture();t.after(()=>f.controller.dispose());f.toggle();
- const [settle,snooze]=Array.from(f.rows.get('Docs/Regular.md').title.querySelectorAll('.t3-note-inbox-row-actions button')) as HTMLButtonElement[];
+ const overlay=f.rows.get('Docs/Regular.md').title.querySelector('.t3-note-inbox-row-actions') as HTMLElement;
+ const [settle,snooze]=Array.from(overlay.querySelectorAll('button')) as HTMLButtonElement[];
 
  settle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1}));
  snooze.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1}));
  await Promise.resolve();
  assert.equal(f.changes.length,0,'synthetic touch click without mouse pointerdown must not settle');
  assert.equal(f.openedMenus.length,0,'synthetic touch click without mouse pointerdown must not open snooze menu');
- assert.deepEqual(f.opened,[]);
+ assert.deepEqual(f.opened,['Docs/Regular.md','Docs/Regular.md'],'synthetic touch clicks on buttons must bubble and open the note');
 
  settle.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'touch'}));
  settle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'touch'}));
+ overlay.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'touch'}));
+ overlay.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'touch'}));
  await Promise.resolve();
  assert.equal(f.changes.length,0,'touch pointerdown + click must not settle');
+ assert.deepEqual(f.opened,['Docs/Regular.md','Docs/Regular.md','Docs/Regular.md','Docs/Regular.md'],'touch clicks on button and overlay must bubble and open the note');
 
  settle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:0}));
  await Promise.resolve();
  assert.equal(f.changes.length,1,'keyboard Enter/Space click (detail 0) still triggers settle');
+ assert.equal(f.opened.length,4,'keyboard click on action button must not open the note');
 
  snooze.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+ overlay.dispatchEvent(new f.window.Event('pointerleave',{bubbles:false}));
  snooze.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'mouse'}));
- assert.equal(f.openedMenus.length,1,'mouse pointerdown + click opens snooze menu');
+ assert.equal(f.openedMenus.length,1,'mouse pointerdown + pointerleave + click still opens snooze menu');
+ assert.equal(f.opened.length,4,'mouse click on action button must not open the note');
+});
+
+test('hover row actions suppress slide-off click and auxclick on row title without breaking normal clicks',async(t)=>{
+ const f=await fixture();t.after(()=>f.controller.dispose());f.toggle();
+ f.document.querySelector<HTMLButtonElement>('[data-t3-inbox-shelf="working"]')!.click();
+ const regularTitle=f.rows.get('Docs/Regular.md').title as HTMLElement;
+ const [settle]=Array.from(regularTitle.querySelectorAll('.t3-note-inbox-row-actions button')) as HTMLButtonElement[];
+ const workingTitle=f.rows.get('Docs/Working.md').title as HTMLElement;
+ const [disabledSettle]=Array.from(workingTitle.querySelectorAll('.t3-note-inbox-row-actions button')) as HTMLButtonElement[];
+
+ const auxHits:string[]=[];
+ regularTitle.addEventListener('auxclick',()=>auxHits.push('Docs/Regular.md'));
+ workingTitle.addEventListener('auxclick',()=>auxHits.push('Docs/Working.md'));
+
+ for(const [button,title] of [[settle,regularTitle],[disabledSettle,workingTitle]] as const){
+  button.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+  title.dispatchEvent(Object.assign(new f.window.Event('pointerup',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+  const click=Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'mouse'});
+  title.dispatchEvent(click);
+  assert.equal(click.defaultPrevented,true,'slide-off click on row title must be suppressed');
+
+  button.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+  title.dispatchEvent(Object.assign(new f.window.Event('pointerup',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+  const aux=Object.assign(new f.window.Event('auxclick',{bubbles:true,cancelable:true}),{button:1,pointerType:'mouse'});
+  title.dispatchEvent(aux);
+  assert.equal(aux.defaultPrevented,true,'slide-off auxclick on row title must be suppressed');
+ }
+ assert.deepEqual(f.opened,[],'slide-off clicks from enabled or disabled hover buttons must not open the note');
+ assert.deepEqual(auxHits,[],'slide-off auxclicks from enabled or disabled hover buttons must not reach row title');
+ assert.equal(f.changes.length,0,'slide-off releases must not trigger hover actions');
+
+ regularTitle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'mouse'}));
+ workingTitle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'mouse'}));
+ assert.deepEqual(f.opened,['Docs/Regular.md','Docs/Working.md'],'subsequent normal clicks on row titles still open notes');
+
+ settle.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+ f.document.body.dispatchEvent(Object.assign(new f.window.Event('pointerup',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+ await new Promise(resolve=>setTimeout(resolve,0));
+ regularTitle.click();
+ assert.deepEqual(f.opened,['Docs/Regular.md','Docs/Working.md','Docs/Regular.md'],'releasing pointer outside the tree clears suppression on the next tick');
 });
 
 test('hover row actions prevent drag on mousedown while bubbling mousedown/pointerdown to window and stopping auxclick',async(t)=>{
