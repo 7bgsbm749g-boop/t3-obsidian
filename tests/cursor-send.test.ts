@@ -342,3 +342,42 @@ test('a renewed session of one machine keeps the retry pause of the others',asyn
  plugin.replacePairedSession('connection',{environmentId:'renewed'});
  assert.deepEqual(['renewed','offline'].map(machine=>plugin.commandRetries.ready(machine)),[true,false]);
 });
+
+test('noteComposerHost exposes canonical note content only for whole-note composers and inlineNote sends skip attachment and discard early uploads',async()=>{
+ const h=await fixture();
+ h.plugin.destinationContext=()=>({});h.plugin.withSendAvailability=(host:any)=>host;
+ const wholeHost=h.plugin.noteComposerHost(h.file,'',{view:h.view,editor:h.editor});
+ assert.equal(typeof wholeHost.getNoteContent,'function');
+ assert.equal(await wholeHost.getNoteContent(),h.value());
+ h.select(0,'First paragraph.'.length);
+ const selectionHost=h.plugin.noteComposerHost(h.file,'First paragraph.',{view:h.view,editor:h.editor});
+ assert.equal(selectionHost.getNoteContent,undefined);
+
+ // Verify sendChat with inlineNote: true skips noteAttachment, discards any pre-uploaded attachment, and clears saved draft.
+ let attachmentReads=0;const discarded:any[]=[],dispatched:any[]=[];const storage:Record<string,unknown>={'send-to-t3-code-chat-draft-v1':'User question'};
+ (h.app as any).loadLocalStorage=(key:string)=>storage[key];
+ (h.app as any).saveLocalStorage=(key:string,value:unknown)=>{storage[key]=value;};
+ h.plugin.noteAttachment=async()=>{attachmentReads++;return {type:'file',id:'note-1',name:'Note.md',mimeType:'text/markdown',sizeBytes:10,text:'Note',notePath:h.file.path};};
+ h.plugin.discardUnusedUpload=(early:any,kept:any)=>{discarded.push({early,kept});};
+ const early=Promise.resolve({environmentId:'env-1',origin:'https://synthetic.example',file:{type:'file',id:'note-1',name:'Note.md',mimeType:'text/markdown',sizeBytes:10,text:'Note',notePath:h.file.path}});
+ h.plugin.earlyNoteUploads.set(h.file.path,early);
+ h.plugin.settings={...h.plugin.settings,pending:[],directProjects:[],paired:[{id:'conn',environmentId:'env-1',url:'https://synthetic.example'}],noteThreads:[],folderLinks:[],vaultLocations:[],inlineStreaming:{enabled:true,keepIntermediate:false},threadTitleGeneration:'note-name'};
+ h.plugin.chatTarget=async()=>({project:{id:'p',title:'P',workspaceRoot:'/',connectionId:'conn'},link:{id:'link'}});
+ h.plugin.projectReadinessError=()=>undefined;
+ h.plugin.connection=()=>({transport:'direct',host:'direct',url:'https://synthetic.example',connectionId:'conn',environmentId:'env-1'});
+ h.plugin.assertNoteMode=async()=>{};
+ h.plugin.sessionFor=async()=>({token:'tok',expiresAt:Date.now()+600_000,environmentId:'env-1'});
+ h.plugin.vaultConnection=()=>undefined;
+ h.plugin.requestTitle=async()=>'Note';
+ h.plugin.prepareImages=async(markdown:string)=>({markdown,attachments:[]});
+ h.plugin.prepareNoteSteering=async()=>{};
+ h.plugin.save=async()=>{};
+ h.plugin.dispatch=async(request:any)=>{dispatched.push(request);return 'thread-1';};
+ await h.plugin.sendChat('Inline note body\n\nUser question',{path:h.file.path},{jobOptions:{version:1,inlineNote:true,inline:{enabled:true,intermediateMode:'collapse',finalAnswerFormat:'formatted'}}});
+ assert.equal(attachmentReads,0);
+ assert.equal(dispatched.length,1);
+ assert.equal(dispatched[0].attachments,undefined);
+ assert.equal(discarded.length,1);
+ assert.equal(await discarded[0].kept.then((v:any)=>v?.file),undefined);
+ assert.equal(storage['send-to-t3-code-chat-draft-v1'],'');
+});

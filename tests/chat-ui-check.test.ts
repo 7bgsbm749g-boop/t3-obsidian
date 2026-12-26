@@ -6,8 +6,8 @@ import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 const compiled=build({stdin:{contents:"export * from './src/conversations/chat-ui'; export {ProjectCreationCancelled} from './src/projects/project-create-ui';",resolveDir:process.cwd(),sourcefile:'chat-ui-fixture.ts'},bundle:true,platform:'node',format:'cjs',write:false});
-interface FixtureOptions {automatic?:boolean;remembered?:boolean;steering?:boolean;busy?:boolean;restriction?:string}
-async function fixture({automatic=false,remembered=false,steering=false,busy=false,restriction=''}:FixtureOptions={}){
+interface FixtureOptions {automatic?:boolean;remembered?:boolean;steering?:boolean;busy?:boolean;restriction?:string;noteContent?:string|(()=>Promise<string>);drafts?:string[];contextLabel?:string}
+async function fixture({automatic=false,remembered=false,steering=false,busy=false,restriction='',noteContent,drafts,contextLabel}:FixtureOptions={}){
  const {document,window}=parseHTML('<html><body></body></html>'),modals:any[]=[],notices:string[]=[],sent:any[]=[],checks:any[]=[],previews:string[]=[],preparing:string[]=[];
  const proto=window.HTMLElement.prototype as any;
  proto.createEl=function(tag:string,o:any={}){const el=document.createElement(tag);el.textContent=o.text??'';el.className=o.cls??'';for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};proto.createSvg=function(tag:string,o:any={}){const el=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};proto.createDiv=function(o:any){return this.createEl('div',o);};proto.createSpan=function(o:any){return this.createEl('span',o);};proto.empty=function(){this.replaceChildren();};proto.setText=function(t:string){this.textContent=t;};proto.setRangeText=function(text:string,start:number,end:number){this.value=this.value.slice(0,start)+text+this.value.slice(end);};
@@ -21,7 +21,7 @@ async function fixture({automatic=false,remembered=false,steering=false,busy=fal
  proto.setCssProps=function(props:Record<string,string>){for(const [name,value] of Object.entries(props))this.style.setProperty(name,value);};
  const module={exports:{} as any};runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Modal,FuzzySuggestModal:Modal,Component,Platform:{isMacOS:false},setIcon:(el:any,icon:string)=>{el.setAttribute('data-icon',icon);},Notice:class{constructor(t:string){notices.push(t);}}}:require(id),document,window,HTMLElement:window.HTMLElement,Event:window.Event,setTimeout,clearTimeout,performance,AbortController,DOMException,URL,URLSearchParams,Buffer,structuredClone,crypto:globalThis.crypto});
  const listeners=new Set<()=>void>();let pick:any,fail=false;
- const host:any={steering,get busy(){return busy;},onBusyChange:(f:any)=>{listeners.add(f);return ()=>listeners.delete(f);},getThreadChoiceRestriction:()=>restriction||undefined,getNotePath:()=> 'Synthetic.md',getDefaultProjectKey:()=> 'project',getProjectName:(key:string)=>key??'Synthetic',getTargetDescription:()=> 'Synthetic',getProjectChoices:()=>[{key:'other',label:'Other'}],getDefaultThread:()=>remembered?'previous':undefined,getAlternativeProjectKey:()=> 'project',getDefaultDestination:(key:string,signal:AbortSignal)=>new Promise(resolve=>{checks.push({key,signal,resolve});}),beginPreparing:()=>{preparing.push('show');return ()=>preparing.push('clear');},beginSend:()=>{previews.push('show');return ()=>previews.push('clear');},getInlineDefaults:()=>({enabled:true}),composerActivity:()=>undefined,chooseExisting:async(_key:any,choose:any,back:any)=>{pick={choose,back};},getModels:async()=>({selection:{instanceId:'provider',model:'model'},models:[{selection:{instanceId:'provider',model:'model'},label:'Model',provider:'Provider',driver:'codex',options:[{id:'reasoning',label:'Reasoning',type:'select',options:[{id:'low',label:'Low',isDefault:true},{id:'high',label:'High'}]}],commands:[{name:'compact',description:'Compact context'}],skills:[{name:'review',path:'/skills/review/SKILL.md',description:'Review the changes'}]}]}),sendChat:async(text:string,key:string,resolve:any,destination:any)=>{sent.push({text,key,destination,options:resolve(),target:'existing'});if(fail)throw Error('Synthetic failure');},sendToNew:async(text:string,key:string,resolve:any)=>{sent.push({text,key,options:resolve(),target:'new'});if(fail)throw Error('Synthetic failure');}};
+ const host:any={steering,...(contextLabel?{contextLabel}:{}),...(drafts?{draftChanged:(text:string)=>{drafts.push(text);}}:{}),...(noteContent!==undefined?{getNoteContent:typeof noteContent==='function'?noteContent:async()=>noteContent}:{}),get busy(){return busy;},onBusyChange:(f:any)=>{listeners.add(f);return ()=>listeners.delete(f);},getThreadChoiceRestriction:()=>restriction||undefined,getNotePath:()=> 'Synthetic.md',getDefaultProjectKey:()=> 'project',getProjectName:(key:string)=>key??'Synthetic',getTargetDescription:()=> 'Synthetic',getProjectChoices:()=>[{key:'other',label:'Other'}],getDefaultThread:()=>remembered?'previous':undefined,getAlternativeProjectKey:()=> 'project',getDefaultDestination:(key:string,signal:AbortSignal)=>new Promise(resolve=>{checks.push({key,signal,resolve});}),beginPreparing:()=>{preparing.push('show');return ()=>preparing.push('clear');},beginSend:()=>{previews.push('show');return ()=>previews.push('clear');},getInlineDefaults:()=>({enabled:true}),composerActivity:()=>undefined,chooseExisting:async(_key:any,choose:any,back:any)=>{pick={choose,back};},getModels:async()=>({selection:{instanceId:'provider',model:'model'},models:[{selection:{instanceId:'provider',model:'model'},label:'Model',provider:'Provider',driver:'codex',options:[{id:'reasoning',label:'Reasoning',type:'select',options:[{id:'low',label:'Low',isDefault:true},{id:'high',label:'High'}]}],commands:[{name:'compact',description:'Compact context'}],skills:[{name:'review',path:'/skills/review/SKILL.md',description:'Review the changes'}]}]}),sendChat:async(text:string,key:string,resolve:any,destination:any)=>{sent.push({text,key,destination,options:resolve(),target:'existing'});if(fail)throw Error('Synthetic failure');},sendToNew:async(text:string,key:string,resolve:any)=>{sent.push({text,key,options:resolve(),target:'new'});if(fail)throw Error('Synthetic failure');}};
  window.SVGElement.prototype.createSvg=proto.createSvg;
  const app={workspace:{getLeavesOfType:()=>[],getActiveViewOfType:()=>undefined}};
  const opening=automatic?module.exports.openNoteSendFlow(app,host):Promise.resolve(new module.exports.SendComposer(app,host).open());await Promise.resolve();
@@ -262,4 +262,133 @@ test('cancelling the workspace picker reopens the same composer with its draft, 
 test('advertised commands retain command routing after whitespace accepted by the suggestion trigger',async()=>{
  const h=await fixture();await h.modal.modelReady;h.modal.models[0].commands.push({name:'feedback'});h.type(' \n /feedback A test report');await h.modal.choose();
  assert.equal(h.sent.length,1);assert.equal(h.sent[0].options.providerCommand,'feedback');h.modal.close();
+});
+
+test('attachment chip toggles note contents inline above user text and restores typed text on toggle back',async()=>{
+ const drafts:string[]=[];
+ const h=await fixture({noteContent:'# My Note\n\nParagraph one.',drafts});
+ const toggle=h.button('Insert note contents into composer');
+ assert.ok(toggle);assert.equal(toggle.tagName,'BUTTON');assert.equal(toggle.type,'button');
+ assert.equal(toggle.querySelector('.t3-send-source')?.textContent,'Synthetic.md');
+ assert.equal(toggle.querySelector('.t3-send-source-icon')?.getAttribute('data-icon'),'file-text');
+ let selection:[number,number]|undefined;
+ h.modal.field.setSelectionRange=(start:number,end:number)=>{selection=[start,end];};
+ h.type('Summarize this');
+ toggle.click();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.modal.field.value,'# My Note\n\nParagraph one.\n\nSummarize this');
+ assert.deepEqual(selection,[h.modal.field.value.length,h.modal.field.value.length]);
+ assert.equal(h.button('Send note as attachment'),toggle);
+ assert.equal(toggle.querySelector('.t3-send-source')?.textContent,'Send note as attachment');
+ assert.equal(toggle.querySelector('.t3-send-source-icon')?.getAttribute('data-icon'),'paperclip');
+ assert.equal(toggle.dataset.inlineNote,'true');
+ // Typing more below the note updates only the user draft, never leaking the note body.
+ h.type('# My Note\n\nParagraph one.\n\nSummarize this in 3 bullets');
+ assert.equal(drafts.at(-1),'Summarize this in 3 bullets');
+ assert.ok(drafts.every(entry=>!entry.includes('# My Note')));
+ // Clicking "Send note as attachment" restores user text including additions typed below.
+ toggle.click();
+ assert.equal(h.modal.field.value,'Summarize this in 3 bullets');
+ assert.equal(h.button('Insert note contents into composer'),toggle);
+ assert.equal(toggle.querySelector('.t3-send-source')?.textContent,'Synthetic.md');
+ assert.equal(toggle.querySelector('.t3-send-source-icon')?.getAttribute('data-icon'),'file-text');
+ assert.equal(toggle.dataset.inlineNote,'false');
+ assert.equal(drafts.at(-1),'Summarize this in 3 bullets');
+ h.modal.close();
+});
+
+test('switching between attachment and inline-note modes repeatedly preserves user text',async()=>{
+ const h=await fixture({noteContent:'Line A\nLine B\n'});
+ const toggle=h.button('Insert note contents into composer');
+ h.type('Initial ask');
+ for(let step=1;step<=3;step++){
+  toggle.click();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.modal.field.value,`Line A\nLine B\n\nInitial ask${' +'.repeat(step-1)}`);
+  h.type(h.modal.field.value+' +');
+  toggle.click();
+  assert.equal(h.modal.field.value,`Initial ask${' +'.repeat(step)}`);
+ }
+ h.modal.close();
+});
+
+test('extractInlineUserDraft preserves user text when editing inside or around the inserted note',async()=>{
+ const h=await fixture();
+ const {composeInlineNote,extractInlineUserDraft}=h.exports;
+ const {prefix}=composeInlineNote('# Heading\n\nLine 1\nLine 2','Ask');
+ assert.equal(extractInlineUserDraft(prefix+'Ask more',prefix,'Ask'),'Ask more');
+ assert.equal(extractInlineUserDraft('Above\n\n'+prefix+'Below',prefix,'Ask'),'Above\n\nBelow');
+ assert.equal(extractInlineUserDraft('# Edited Heading\n\nLine 1\nLine 2\n\nAsk more',prefix,'Ask'),'Ask more');
+ assert.equal(extractInlineUserDraft('# Heading\n\nLine 1\nLine 2 edited\n\nAsk more',prefix,'Ask'),'Ask more');
+ assert.equal(extractInlineUserDraft('# Heading\n\nLine 1\nLine 2',prefix,''),'');
+ assert.equal(extractInlineUserDraft('Completely unrelated replacement',prefix,'Saved ask'),'Saved ask');
+ h.modal.close();
+});
+
+test('sending in inline-note mode sets inlineNote true, avoids slash-command misrouting, and clears draft on success',async()=>{
+ const drafts:string[]=[];
+ const h=await fixture({noteContent:'/compact is documented here.',drafts});
+ await h.modal.modelReady;
+ h.type('Explain this note');
+ h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+ await h.modal.choose();
+ assert.equal(h.sent.length,1);
+ assert.equal(h.sent[0].text,'/compact is documented here.\n\nExplain this note');
+ assert.equal(h.sent[0].options.inlineNote,true);
+ assert.equal(h.sent[0].options.providerCommand,undefined);
+ assert.equal(drafts.at(-1),'');
+});
+
+test('failed send in inline-note mode reopens with inline-note state intact',async()=>{
+ const h=await fixture({noteContent:'# Draft Note'});
+ await h.modal.modelReady;
+ h.type('Question');
+ h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+ h.setFail(true);
+ await h.modal.choose();
+ assert.equal(h.modal.opened,true);
+ assert.equal(h.modal.field.value,'# Draft Note\n\nQuestion');
+ assert.equal(h.button('Send note as attachment').dataset.inlineNote,'true');
+ h.button('Send note as attachment').click();
+ assert.equal(h.modal.field.value,'Question');
+ h.modal.close();
+});
+
+test('switching to Inline agent mode reverts inline-note mode and disables the toggle without leaving note text',async()=>{
+ const drafts:string[]=[];
+ const h=await fixture({noteContent:'# Private Note\n\nSecret body',drafts});
+ h.type('Make the heading clearer');
+ const toggle=h.button('Insert note contents into composer');
+ toggle.click();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.modal.field.value,'# Private Note\n\nSecret body\n\nMake the heading clearer');
+ h.button('Composer mode').click();
+ assert.equal(h.modal.field.value,'Make the heading clearer');
+ assert.equal(toggle.disabled,true);
+ assert.equal(toggle.dataset.inlineNote,'false');
+ assert.equal(toggle.querySelector('.t3-send-source')?.textContent,'Synthetic.md');
+ assert.equal(drafts.at(-1),'Make the heading clearer');
+ // Clicking disabled toggle does nothing; sending in Inline agent mode never sets inlineNote.
+ toggle.click();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.modal.field.value,'Make the heading clearer');
+ await h.modal.choose();
+ assert.equal(h.sent[0].text,'Make the heading clearer');
+ assert.equal(h.sent[0].options.inline.enabled,false);
+ assert.equal(h.sent[0].options.inlineNote,undefined);
+ h.modal.close();
+});
+
+test('selection mode keeps a static chip and steering a running thread disables the inline-note toggle',async()=>{
+ const selectionComposer=await fixture({contextLabel:'Selection · Synthetic.md'});
+ assert.equal(selectionComposer.modal.contentEl.querySelector('.t3-send-source-toggle'),null);
+ assert.equal(selectionComposer.modal.contentEl.querySelector('.t3-send-source')?.textContent,'Selection · Synthetic.md');
+ selectionComposer.modal.close();
+
+ const steeringComposer=await fixture({steering:true,noteContent:'# Note'});
+ const toggle=steeringComposer.button('Insert note contents into composer');
+ assert.equal(toggle.disabled,true);
+ steeringComposer.checks[0].resolve({...continuation,responseId:'active-response',status:'Running'});
+ await steeringComposer.modal.ready;
+ assert.equal(toggle.disabled,true);
+ // Switching to New thread re-enables the toggle.
+ steeringComposer.modal.select('new');
+ assert.equal(steeringComposer.button('Insert note contents into composer').disabled,false);
+ steeringComposer.modal.close();
 });
