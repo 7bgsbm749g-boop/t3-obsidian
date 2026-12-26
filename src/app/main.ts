@@ -122,7 +122,7 @@ import {loadFolderLinks,upsertFolderLink,folderLinkForPath,sameWorkspacePath,typ
 import {loadFolderLinkChanges,mergeFolderLinkChanges,applyFolderLinkChanges,changedFolderLinks,mergeLegacyFolderLinks,type FolderLinkChange} from '../projects/folder-link-sync';
 import {installPaletteChat,type PaletteChatController} from '../conversations/palette-chat';
 import {SendGesture} from '../responses/send-gesture';
-import {NoteSendDestination,SendComposer,openChatFlow,openNoteSendFlow,type ChatHost,type ChatDestination,type SendPreparation} from '../conversations/chat-ui';
+import {NoteSendDestination,SendComposer,openChatFlow,openNoteSendFlow,type ChatHost,type ChatDestination,type PendingComposerQuestion,type SendPreparation} from '../conversations/chat-ui';
 import {assertThreadNoteMode,oneToOneNoteThreads,threadNoteMode,type ThreadNoteMode,type ModeThread} from '../conversations/thread-note-mode';
 import {lastUsedNoteThread,loadNoteThreads,mergeNoteThreads,mutateNoteThreads,previousNoteThreads,bindNoteThreadIds,resolveNoteThreadPaths,type NoteThread} from '../notes/note-threads';
 import {noteIndicators,type NoteIndicator} from '../responses/explorer-responses';
@@ -147,7 +147,7 @@ import {type ResponseRequest,type ResponseStorageTarget} from '../responses/resp
 import {type ResponseRecord} from '../responses/response-record';
 import {hiddenInlineMarkerExtension,hideResponseContainerBoundaries} from '../conversations/inline-markers';
 import {closeNoteTabPanel} from '../notes/note-tab-panel';
-import {QuestionModal,questionButton,questionEditorExtension,installQuestionLinks} from '../interaction/question-ui';
+import {questionButton,questionEditorExtension,installQuestionLinks} from '../interaction/question-ui';
 import {approvalButton,approvalEditorExtension} from '../interaction/approval-ui';
 import {settlementState,type ThreadSettlementJob} from '../conversations/thread-settlement';
 import {ThreadSettlementEvents} from '../conversations/thread-settlement-events';
@@ -308,7 +308,6 @@ export default class SendToT3 extends Plugin {
   private inlineChat?:InlineChatManager;
   private questions?:QuestionController;
   private approvals?:ApprovalController;
-  private questionModal?:QuestionModal;
   private questionPaths=new Set<string>();
   private changedPromptNotes=new Set<string>();
   private notePrompts=new Map<string,{questions:QuestionTarget[];approvals:ApprovalTarget[]}>();
@@ -563,7 +562,8 @@ export default class SendToT3 extends Plugin {
       threads:async choice=>{const project=this.projects().find(project=>projectKey(project)===choice.key);if(!project)throw Error('This project is no longer available.');return projectThreads(await runBridge(this.connection(project),['threads','--project',project.id]),project.id);},
       created:target=>{if(this.settings.hideObsidianThreads===true){this.threadVisibility?.queue({id:randomId(),threadId:target.threadId,projectId:target.projectId,environmentId:target.environmentId});void this.syncThreadVisibility(true);}},
       source:()=>this.sidebarNoteSource(),
-      renderRequests:(element,target,state)=>this.renderRunRequests(element,target,state),
+      questions:()=>this.questions,
+      renderRequests:(element,target,state,options)=>this.renderRunRequests(element,target,state,options?.includeQuestions!==false),
     } satisfies SidebarHost);
     this.sidebarThreads.install();
     this.deviceInline=new DeviceResponseManager(this.settings.vaultId,{
@@ -923,7 +923,27 @@ export default class SendToT3 extends Plugin {
   }
   private openQuestion(target:QuestionTarget,notePath=this.app.workspace.getActiveFile()?.path){
     if(!this.questions||this.questions.isDismissed(target))return;
-    this.questionModal?.close();this.questionModal=new QuestionModal(this.app,this.questions,target,notePath);this.questionModal.open();
+    const abstract=notePath?this.app.vault.getAbstractFileByPath(notePath):this.app.workspace.getActiveFile();
+    const file=abstract instanceof TFile?abstract:this.app.workspace.getActiveFile();
+    if(file){
+      this.openAsk(file,'',undefined,{target,notePath:notePath??file.path,closeOnFinish:true});
+      return;
+    }
+    const controller=this.questions;
+    const host:ChatHost={
+      getNotePath:()=>notePath??'',
+      getProjectName:()=>'T3 Code',
+      getTargetDescription:()=>'',
+      getProjectChoices:()=>[],
+      getDefaultThread:()=>undefined,
+      sendChat:async()=>{},
+      sendToNew:async()=>{},
+      pendingQuestion:()=>!controller.isDismissed(target)&&controller.view(target).status!=='resolved'?{controller,target,notePath,closeOnFinish:true}:undefined,
+      onQuestionChange:listener=>controller.subscribe(listener),
+    };
+    this.composerPanel?.close();
+    this.composerPanel=new SendComposer(this.app,host,'');
+    this.composerPanel.open();
   }
   private promptNotePaths(){return [...this.questionPaths,...this.app.workspace.getLeavesOfType('markdown').map(leaf=>(leaf.view as MarkdownView).file?.path).filter((path):path is string=>!!path)];}
   private cleaningDismissedQuestions=false;
@@ -1401,10 +1421,10 @@ export default class SendToT3 extends Plugin {
     try{await work;}finally{notice?.hide();if(this.smartRecovering.get(path)?.work===work)this.smartRecovering.delete(path);}
   }
 
-  private renderRunRequests(element:HTMLElement,target:SidebarTarget,state:InlineThreadState){
+  private renderRunRequests(element:HTMLElement,target:SidebarTarget,state:InlineThreadState,includeQuestions=true){
         const disposers:Array<()=>void>=[];
         this.questions?.observe(target.environmentId,target.threadId,state.activities,state.sequence);
-        for(const request of pendingQuestions(state.activities))if(this.questions){const identity={environmentId:target.environmentId,threadId:target.threadId,requestId:request.requestId},row=element.createDiv({cls:'t3-chat-request'});row.createDiv({text:request.questions.map(question=>question.question).join(' ')});const control=questionButton(this.questions,identity,value=>this.openQuestion(value),element.ownerDocument);row.appendChild(control.button);disposers.push(control.unsubscribe);}
+        if(includeQuestions)for(const request of pendingQuestions(state.activities))if(this.questions){const identity={environmentId:target.environmentId,threadId:target.threadId,requestId:request.requestId},row=element.createDiv({cls:'t3-chat-request'});row.createDiv({text:request.questions.map(question=>question.question).join(' ')});const control=questionButton(this.questions,identity,value=>this.openQuestion(value),element.ownerDocument);row.appendChild(control.button);disposers.push(control.unsubscribe);}
         for(const request of pendingApprovals(state.activities))if(this.approvals){const identity={environmentId:target.environmentId,threadId:target.threadId,requestId:request.requestId},row=element.createDiv({cls:'t3-chat-request'});row.createDiv({text:request.summary});for(const option of request.options){const control=approvalButton(this.approvals,identity,option.decision,element.ownerDocument);row.appendChild(control.button);disposers.push(control.unsubscribe);}}
         return ()=>{for(const dispose of disposers)dispose();};
   }
@@ -1429,7 +1449,30 @@ export default class SendToT3 extends Plugin {
     this.registerEvent(this.app.workspace.on('layout-change',refresh));
     this.register(()=>{for(const button of buttons.values())button.remove();});
   }
-  private openAsk(file:TFile,selection='',captured?:EditorChatContext){
+  private activeNoteQuestion(file:TFile,focusedQuestion?:{target:QuestionTarget;notePath?:string;closeOnFinish?:boolean}):PendingComposerQuestion|undefined {
+    const controller=this.questions;
+    if(!controller)return;
+    if(focusedQuestion){
+      return !controller.isDismissed(focusedQuestion.target)&&controller.view(focusedQuestion.target).status!=='resolved'
+        ?{controller,target:focusedQuestion.target,notePath:focusedQuestion.notePath??file.path,closeOnFinish:focusedQuestion.closeOnFinish}
+        :undefined;
+    }
+    const entry=this.agentEdits.get(file);
+    if(entry?.target&&entry.edit.activity.running){
+      const state=entry.edit.requestState();
+      controller.observe(entry.target.environmentId,entry.target.threadId,state.activities,state.sequence);
+      const pending=pendingQuestions(state.activities).map(request=>({environmentId:entry.target!.environmentId,threadId:entry.target!.threadId,requestId:request.requestId})).find(identity=>!controller.isDismissed(identity)&&controller.view(identity).status!=='resolved');
+      if(pending)return {controller,target:pending,notePath:file.path};
+    }
+    const view=this.noteView(file.path);
+    const noteText=view?.editor?.getValue?.();
+    if(noteText){
+      const pending=questionTargets(noteText).find(identity=>!controller.isDismissed(identity)&&controller.view(identity).status!=='resolved');
+      if(pending)return {controller,target:pending,notePath:file.path};
+    }
+    return;
+  }
+  private openAsk(file:TFile,selection='',captured?:EditorChatContext,focusedQuestion?:{target:QuestionTarget;notePath?:string;closeOnFinish?:boolean}){
     const context=this.captureChatContext(file,selection,captured),base=this.noteComposerHost(file,selection,context);
     const send=async(text:string,key:string|undefined,options:ResolvedJobOptions|undefined,destination?:ChatDestination,newThread=false)=>{
       if(!text.trim())throw Error('Enter a message before sending.');
@@ -1463,7 +1506,9 @@ export default class SendToT3 extends Plugin {
     };
     const startsInEditorStream=!this.agentEdits.get(file)?.edit.activity.running;
     const host=this.withSendAvailability({...base,getInlineDefaults:()=>({...this.settings.inlineStreaming,enabled:startsInEditorStream}),
-      renderInlineRequests:element=>{const entry=this.agentEdits.get(file);return entry?.target&&entry.edit.activity.running?this.renderRunRequests(element,entry.target,entry.edit.requestState()):undefined;},
+      pendingQuestion:()=>this.activeNoteQuestion(file,focusedQuestion),
+      onQuestionChange:listener=>this.questions?this.questions.subscribe(listener):()=>{},
+      renderInlineRequests:element=>{const entry=this.agentEdits.get(file);return entry?.target&&entry.edit.activity.running?this.renderRunRequests(element,entry.target,entry.edit.requestState(),false):undefined;},
       composerActivity:()=>this.agentEdits.get(file)?.edit.activity,
       acceptedDestination:()=>{const run=this.agentEdits.get(file)?.target,previous=run&&this.previousNoteThread(file.path,run.threadId);return run&&previous?{threadId:run.threadId,projectKey:projectKey(this.projectForNoteThread(previous)),label:run.title}:undefined;},
       sendChat:(text,key,resolve,destination)=>send(text,key,resolve?.(),destination),
@@ -3464,7 +3509,7 @@ export default class SendToT3 extends Plugin {
       throw new RequestDeliveryError(`${message(error)} ${uncertain?'T3 did not confirm delivery. Check the thread before sending again.':'No message was sent or queued.'}`,true,uncertain);
     }finally{if(request.hideObsidianThread)void this.syncThreadVisibility(true);}
   }
-  onunload(){for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questionModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
+  onunload(){for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
   async setThreadHiding(enabled:boolean){
     this.settings.hideObsidianThreads=enabled;
     this.settingsTab?.refreshThreadVisibilityStatus();

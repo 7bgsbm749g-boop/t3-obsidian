@@ -1,34 +1,54 @@
-import {Component,Notice,setIcon} from 'obsidian';
+import {Component,Notice,setIcon,type App} from 'obsidian';
 import type {OutgoingAttachment,OutgoingContext} from '../connection/send-contracts';
 import {composerModel,composerModelLabel,type ComposerModel,type ComposerSettings} from './composer-models';
 import {ComposerModelPicker} from './composer-model-picker';
 import {clockForDocument,type TimerHandle} from '../shared/clock';
 import {renderProviderIcon} from './provider-icons';
 import {errorText} from '../shared/values';
+import {ComposerQuestionPanel,type ComposerQuestionOptions} from '../interaction/composer-question-panel';
+import type {QuestionController} from '../interaction/question-controller';
+import type {QuestionTarget} from '../interaction/questions';
 
-interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>}
+interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>;app?:App}
 interface SpeechResult {results:ArrayLike<ArrayLike<{transcript:string}>>}
 interface Speech {interimResults:boolean;onresult:((event:SpeechResult)=>void)|null;onend:(()=>void)|null;onerror:(()=>void)|null;start():void;abort():void}
 export class ChatComposer extends Component {
  readonly input:HTMLTextAreaElement;private submit:HTMLButtonElement;private modelButton:HTMLButtonElement;private mic:HTMLButtonElement;private attach:HTMLButtonElement;private chips:HTMLElement;private suggestions:HTMLElement;private fileInput:HTMLInputElement;
+ private drawerSlot:HTMLElement;private questionFooter:HTMLElement;private questionPanel:ComposerQuestionPanel;
  private picker?:ComposerModelPicker;private opening=false;private catalog:ComposerModel[]=[];private settings:ComposerSettings={};private running=false;private busy=false;private available=false;private recognition?:Speech;private timer?:TimerHandle;private dead=false;private readers=new Set<FileReader>();private locked=false;private search=0;private references=new Map<string,Record<string,unknown>>();private candidates:string[]=[];private selection=0;private token?:RegExpMatchArray;
  attachments:OutgoingAttachment[]=[];
  private resizer?:ResizeObserver;
  constructor(readonly el:HTMLElement,private host:ComposerHost,draft:string){
-  super();el.addClass('t3-chat-composer');this.chips=el.createDiv({cls:'t3-composer-attachments'});this.suggestions=el.createDiv({cls:'t3-composer-suggestions',attr:{role:'listbox','aria-label':'Prompt suggestions'}});this.suggestions.hidden=true;
-  this.input=el.createEl('textarea',{cls:'t3-composer-input',attr:{'aria-label':'Message T3',placeholder:'Ask anything. @ files, $ skills, / commands',rows:'2'}});this.input.value=draft;
-  const controls=el.createDiv({cls:'t3-composer-controls'});this.attach=this.icon(controls,'paperclip','Attach images',()=>this.fileInput.click());
+  super();el.classList.add('t3-chat-composer');
+  this.drawerSlot=el.createDiv({cls:'t3-composer-drawer-slot'});
+  const surface=el.createDiv({cls:'t3-chat-composer-surface'});
+  this.chips=surface.createDiv({cls:'t3-composer-attachments'});this.suggestions=surface.createDiv({cls:'t3-composer-suggestions',attr:{role:'listbox','aria-label':'Prompt suggestions'}});this.suggestions.hidden=true;
+  this.input=surface.createEl('textarea',{cls:'t3-composer-input',attr:{'aria-label':'Message T3',placeholder:'Ask anything. @ files, $ skills, / commands',rows:'2'}});this.input.value=draft;
+  const controls=surface.createDiv({cls:'t3-composer-controls'});this.attach=this.icon(controls,'paperclip','Attach images',()=>this.fileInput.click());
   const spacer=controls.createSpan({cls:'t3-composer-spacer'});spacer.setAttribute('aria-hidden','true');
   this.modelButton=controls.createEl('button',{cls:'clickable-icon t3-composer-model',attr:{type:'button','aria-label':'Choose model and permissions'}});this.modelButton.addEventListener('click',()=>{void this.openSettings();});
-  this.mic=this.icon(controls,'mic','Voice input',()=>this.speech());this.submit=this.icon(controls,'arrow-up','Send message',()=>{void (this.running&&!this.hasInput()?this.host.stop():this.host.send()).catch(error=>this.failure(error));});this.submit.addClass('t3-composer-submit');
-  this.fileInput=el.createEl('input',{attr:{type:'file',accept:'image/png,image/jpeg,image/gif,image/webp',multiple:'','aria-label':'Choose images'}});this.fileInput.hidden=true;this.fileInput.addEventListener('change',()=>{void this.addFiles(Array.from(this.fileInput.files??[]));this.fileInput.value='';});
-  this.input.addEventListener('input',()=>{this.host.changed(this.input.value);this.resizeInput();this.controls();this.suggest();});
+  this.mic=this.icon(controls,'mic','Voice input',()=>this.speech());this.submit=this.icon(controls,'arrow-up','Send message',()=>{void (this.running&&!this.hasInput()?this.host.stop():this.host.send()).catch(error=>this.failure(error));});this.submit.classList.add('t3-composer-submit');
+  this.questionFooter=controls.createDiv({cls:'t3-question-footer'});
+  this.questionPanel=new ComposerQuestionPanel({drawerSlot:this.drawerSlot,footerSlot:this.questionFooter,input:this.input,app:this.host.app,onStateChange:()=>{this.hideSuggestions();this.resizeInput();this.controls();}});
+  this.fileInput=surface.createEl('input',{attr:{type:'file',accept:'image/png,image/jpeg,image/gif,image/webp',multiple:'','aria-label':'Choose images'}});this.fileInput.hidden=true;this.fileInput.addEventListener('change',()=>{void this.addFiles(Array.from(this.fileInput.files??[]));this.fileInput.value='';});
+  this.input.addEventListener('input',()=>{
+   if(this.questionPanel.handleInput()){this.resizeInput();return;}
+   this.host.changed(this.input.value);this.resizeInput();this.controls();this.suggest();
+  });
   this.input.addEventListener('keydown',event=>{
+   if(this.questionPanel.handleInputKeydown(event))return;
    if(event.isComposing)return;
    if(this.candidates.length&&!this.suggestions.hidden){if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();this.selection=(this.selection+(event.key==='ArrowDown'?1:this.candidates.length-1))%this.candidates.length;this.drawSuggestions();return;}if(event.key==='Escape'){this.hideSuggestions();return;}if(event.key==='Enter'){event.preventDefault();this.insertCandidate(this.candidates[this.selection]);return;}}
    if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();if(!this.busy&&this.available&&this.hasInput())void this.host.send().catch(error=>this.failure(error));}
   });
-  el.addEventListener('dragover',event=>{if(event.dataTransfer?.types.includes('Files'))event.preventDefault();});el.addEventListener('drop',event=>{if(event.dataTransfer?.files.length){event.preventDefault();void this.addFiles(Array.from(event.dataTransfer.files));}});
+  el.addEventListener('dragover',event=>{if(!this.questionPanel.isActive&&event.dataTransfer?.types.includes('Files'))event.preventDefault();});el.addEventListener('drop',event=>{if(!this.questionPanel.isActive&&event.dataTransfer?.files.length){event.preventDefault();void this.addFiles(Array.from(event.dataTransfer.files));}});
+  this.controls();
+ }
+ get hasPendingQuestion(){return this.questionPanel.isActive;}
+ setPendingQuestion(controller?:QuestionController,target?:QuestionTarget,options?:ComposerQuestionOptions){
+  if(this.dead)return;
+  if(controller&&target)this.closePicker();
+  this.questionPanel.setTarget(controller,target,options);
   this.controls();
  }
  onload(){
@@ -43,8 +63,8 @@ export class ChatComposer extends Component {
  async refreshModels(refresh=false){this.catalog=await this.host.models(refresh);if(!this.dead)this.controls();}
  private closePicker(){this.picker?.close();this.picker=undefined;}
  private async openSettings(){
-  if(this.picker){this.closePicker();return;}if(this.opening)return;this.opening=true;
-  try{await this.refreshModels(true);if(this.dead||this.locked||this.busy||!this.available)return;if(!this.catalog.length)throw Error('No models are available on this machine. Check T3 provider settings.');
+  if(this.picker){this.closePicker();return;}if(this.opening||this.questionPanel.isActive)return;this.opening=true;
+  try{await this.refreshModels(true);if(this.dead||this.locked||this.busy||!this.available||this.questionPanel.isActive)return;if(!this.catalog.length)throw Error('No models are available on this machine. Check T3 provider settings.');
    this.picker=new ComposerModelPicker(this.modelButton,this.catalog,this.settings,async value=>{await this.host.configure(value);if(this.dead)return;this.settings=value;this.controls();},()=>{this.picker=undefined;});this.picker.open();
   }catch(error){this.failure(error);}finally{this.opening=false;}
  }
@@ -52,11 +72,17 @@ export class ChatComposer extends Component {
  private speech(){
   if(this.recognition){this.recognition.abort();this.recognition=undefined;this.controls();return;}
   const Speech=this.speechConstructor();if(!Speech)return;const recognition=this.recognition=new Speech();recognition.interimResults=false;
-  recognition.onresult=event=>{const text=Array.from(event.results).map(result=>result[0]?.transcript??'').join(' ');this.input.value+=(this.input.value?' ':'')+text;this.host.changed(this.input.value);this.resizeInput();this.controls();};
+  recognition.onresult=event=>{const text=Array.from(event.results).map(result=>result[0]?.transcript??'').join(' ');this.input.value+=(this.input.value?' ':'')+text;if(!this.questionPanel.handleInput())this.host.changed(this.input.value);this.resizeInput();this.controls();};
   recognition.onend=()=>{this.recognition=undefined;this.controls();};recognition.onerror=()=>{this.recognition=undefined;this.controls();this.failure(Error('Voice input is unavailable. Check microphone access on this device.'));};
   try{recognition.start();this.controls();}catch(error){this.recognition=undefined;this.controls();this.failure(error);}
  }
  private controls(){
+  const answering=this.questionPanel.isActive;
+  this.el.classList.toggle('t3-has-question-drawer',answering);
+  this.chips.hidden=answering;
+  this.attach.hidden=answering;this.modelButton.hidden=answering;this.mic.hidden=answering;this.submit.hidden=answering;
+  if(answering)return;
+  this.input.disabled=false;
   this.input.readOnly=this.busy||this.locked;
   this.submit.disabled=this.busy||!this.available||!this.running&&!this.hasInput();this.attach.disabled=this.busy||this.locked||!this.available;this.modelButton.disabled=this.busy||this.locked||!this.available;
   this.mic.disabled=this.busy||this.locked||!this.available||!this.speechConstructor();this.mic.title=this.speechConstructor()?'Voice input':'Voice input is not available on this device';
@@ -69,7 +95,7 @@ export class ChatComposer extends Component {
  private hasInput(){return !!this.input.value.trim()||this.attachments.length>0;}
  async addFiles(files:File[]){
   try{
-   if(this.busy||this.locked||this.dead)return;if(this.attachments.length+files.length>4)throw Error('Attach up to four images.');
+   if(this.busy||this.locked||this.dead||this.questionPanel.isActive)return;if(this.attachments.length+files.length>4)throw Error('Attach up to four images.');
    if(files.some(file=>!['image/png','image/jpeg','image/gif','image/webp'].includes(file.type)))throw Error('Choose PNG, JPEG, GIF, or WebP images.');
    if([...this.attachments.map(file=>file.sizeBytes??0),...files.map(file=>file.size)].reduce((a,b)=>a+b,0)>10*1024*1024)throw Error('Keep attached images below 10 MiB in total.');
    const prepared:OutgoingAttachment[]=[];for(const file of files){const dataUrl=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();this.readers.add(reader);reader.onloadend=()=>this.readers.delete(reader);reader.onabort=()=>reject(Error('Image loading cancelled.'));reader.onload=()=>typeof reader.result==='string'?resolve(reader.result):reject(Error('Cannot decode this image.'));reader.onerror=()=>reject(Error('Cannot read this image.'));reader.readAsDataURL(file);});prepared.push({id:this.host.uuid(),name:file.name,mimeType:file.type,sizeBytes:file.size,dataUrl,type:'image'});}
@@ -83,6 +109,7 @@ export class ChatComposer extends Component {
  clear(){this.input.value='';this.attachments=[];this.references.clear();this.host.changed('');this.resizeInput();this.drawAttachments();this.hideSuggestions();this.controls();}
  private hideSuggestions(){this.search++;this.suggestions.hidden=true;this.candidates=[];}
  private suggest(){
+  if(this.questionPanel.isActive){this.hideSuggestions();return;}
   const token=this.input.value.slice(0,this.input.selectionStart??this.input.value.length).match(/(?:^|\s)([@$/])([^\s]*)$/);this.token=token??undefined;if(!token){this.hideSuggestions();return;}
   const clock=clockForDocument(this.el.ownerDocument);clock.clearTimeout(this.timer);const search=++this.search;
   this.timer=clock.setTimeout(()=>{void (async()=>{
@@ -93,5 +120,5 @@ export class ChatComposer extends Component {
  }
  private drawSuggestions(){this.suggestions.empty();this.suggestions.hidden=!this.candidates.length;for(const [index,text] of this.candidates.entries()){const button=this.suggestions.createEl('button',{cls:'suggestion-item',text:(this.token?.[1]??'')+text,attr:{type:'button',role:'option','aria-selected':String(index===this.selection)}});button.addEventListener('mousedown',event=>{event.preventDefault();this.insertCandidate(text);});}}
  private insertCandidate(text:string){const token=this.token;if(!token)return;if(token[1]==='@'||token[1]==='$'){const id=this.host.uuid();if(this.references.size<100)this.references.set(id,{version:1,contextId:id,label:text.slice(0,200),kind:token[1]==='@'?'mention':'skill',...(token[1]==='@'?{path:text}:{name:text})});}const end=this.input.selectionStart??this.input.value.length,start=end-token[2].length;this.input.setRangeText(text+' ',start,end,'end');this.host.changed(this.input.value);this.resizeInput();this.hideSuggestions();this.input.focus();this.controls();}
- onunload(){this.dead=true;this.closePicker();this.resizer?.disconnect();for(const reader of this.readers)reader.abort();this.readers.clear();this.recognition?.abort();clockForDocument(this.el.ownerDocument).clearTimeout(this.timer);this.search++;}
+ onunload(){this.dead=true;this.questionPanel.dispose();this.closePicker();this.resizer?.disconnect();for(const reader of this.readers)reader.abort();this.readers.clear();this.recognition?.abort();clockForDocument(this.el.ownerDocument).clearTimeout(this.timer);this.search++;}
 }

@@ -1,7 +1,7 @@
 import type {ComposerActivity} from './inline-agent-edit';
 import type {ThreadSummary} from './thread-target';
 import {resolveJobOptions,type JobOverrides,type ResolvedJobOptions,type InlineDefaults} from './job-options';
-import {App, FuzzySuggestModal, Menu, Notice, setIcon} from 'obsidian';
+import {App, FuzzySuggestModal, Menu, Notice, setIcon, type MarkdownView} from 'obsidian';
 import {composerModel,composerModelLabel,type ComposerModel} from './composer-models';
 import {ComposerModelPicker} from './composer-model-picker';
 import {ComposerSuggestions} from './composer-suggestions';
@@ -12,6 +12,16 @@ import {RequestDeliveryError} from '../app/bridge';
 import {ProjectCreationCancelled} from '../projects/project-create-ui';
 import {abortableRead,cancelledRequest} from '../connection/t3-api';
 import {errorText} from '../shared/values';
+import {ComposerQuestionPanel} from '../interaction/composer-question-panel';
+import type {QuestionController} from '../interaction/question-controller';
+import type {QuestionTarget} from '../interaction/questions';
+
+export interface PendingComposerQuestion {
+  controller:QuestionController;
+  target:QuestionTarget;
+  notePath?:string;
+  closeOnFinish?:boolean;
+}
 
 /** Display/preparation evidence only. Dispatch always reads authoritative control. */
 export interface SendPreparation {connectionId?:string;environmentId?:string;thread:Pick<ThreadSummary,'id'|'projectId'|'title'|'archivedAt'|'deletedAt'>}
@@ -28,6 +38,8 @@ export interface ChatDestination {
 export interface ChatHost {
   acceptedDestination?():ChatDestination|undefined;
   renderInlineRequests?(element:HTMLElement):(()=>void)|undefined;
+  pendingQuestion?():PendingComposerQuestion|undefined;
+  onQuestionChange?(listener:()=>void):()=>void;
   composerActivity?():ComposerActivity|undefined;
   draftChanged?(text:string):void;
   contextLabel?:string;
@@ -119,6 +131,8 @@ export class SendComposer extends NoteTabPanel {
   private choosing=false;
   private disposeRequests?:()=>void;
   private unwatchBusy?:()=>void;
+  private unwatchQuestions?:()=>void;
+  private questionPanel?:ComposerQuestionPanel;
   private refreshAvailability?:()=>void;
   private overrides:JobOverrides={};
   private field?:HTMLTextAreaElement;
@@ -158,7 +172,10 @@ export class SendComposer extends NoteTabPanel {
     const command=this.prompt.trimStart().match(/^\/(\S+)/)?.[1]?.toLowerCase();
     return resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},{...this.overrides,modelSelection:this.overrides.modelSelection??this.defaultSelection,...(command&&this.selectedModel()?.commands.some(item=>item.name.replace(/^\//,'').toLowerCase()===command)?{providerCommand:command}:{})});
   }
-  private capture(){if(this.field){this.prompt=this.field.value;if(this.suggestions)this.overrides.context=this.suggestions.context();this.host.draftChanged?.(this.prompt);}}
+  private capture(){
+    if(this.questionPanel?.isActive){this.questionPanel.flushDrafts();return;}
+    if(this.field){this.prompt=this.field.value;if(this.suggestions)this.overrides.context=this.suggestions.context();this.host.draftChanged?.(this.prompt);}
+  }
   private async changeProject(key:string){
     if(!this.opened||this.choosing||this.host.busy)return;
     this.capture();this.choosing=true;this.refreshAvailability?.();
@@ -174,10 +191,13 @@ export class SendComposer extends NoteTabPanel {
   }
   onOpen(){
     this.modelPicker?.close(false);
-    this.capture();this.suggestions?.dispose();this.suggestions=undefined;this.opened=true;const revision=++this.revision;
-    this.titleEl.setText('Send composer');this.titleEl.hidden=true;this.modalEl.classList.add('t3-send-panel');this.contentEl.empty();
+    this.capture();this.questionPanel?.dispose();this.questionPanel=undefined;this.suggestions?.dispose();this.suggestions=undefined;this.opened=true;const revision=++this.revision;
+    this.titleEl.setText('Send composer');this.titleEl.hidden=true;this.modalEl.classList.add('t3-send-panel');this.modalEl.classList.remove('t3-has-question-drawer');this.contentEl.empty();
     this.titleEl.id||=`t3-send-title-${crypto.randomUUID()}`;this.modalEl.setAttribute('aria-labelledby',this.titleEl.id);this.modalEl.removeAttribute('aria-label');
+    const drawerSlot=this.contentEl.createDiv({cls:'t3-composer-drawer-slot'});
     const composer=this.contentEl.createDiv({cls:'t3-send-composer'});
+    const closeComposer=this.button(composer,'Close composer','x',()=>{this.close();},'t3-send-close');
+    closeComposer.hidden=true;
     const context=composer.createDiv({cls:'t3-send-context'});
     setIcon(context.createSpan(),'file-text');context.createSpan({text:this.host.contextLabel??this.host.getNotePath().split('/').at(-1)??'Note',cls:'t3-send-source'});
     const project=this.button(context,'Change project','folder',()=>{
@@ -187,8 +207,14 @@ export class SendComposer extends NoteTabPanel {
     const promptName=composer.createSpan({text:'Ask about this note or selection',attr:{id:`t3-send-prompt-${crypto.randomUUID()}`,hidden:''}});
     this.field=composer.createEl('textarea',{cls:'t3-send-input',attr:{'aria-labelledby':promptName.id,placeholder:'Ask anything. @ files, $ skills, / commands',rows:'2'}});this.field.value=this.prompt;
     this.suggestions=new ComposerSuggestions(this.field,composer,{action:name=>{if(name==='model')void this.chooseModel(model);else{this.overrides.interactionMode=name==='plan'?'plan':'default';this.refreshAvailability?.();new Notice(name==='plan'?'Plan mode enabled':'Normal mode enabled');}},model:async()=>{await this.modelReady;return this.selectedModel();},files:query=>this.host.searchFiles?.(query,this.projectKey,this.target==='new'?undefined:this.destination)??Promise.resolve([]),changed:()=>{this.overrides.context=this.suggestions?.context();this.capture();this.refreshAvailability?.();}},this.overrides.context);
-    this.field.addEventListener('input',()=>{this.capture();this.refreshAvailability?.();});
-    this.field.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();void this.choose();}});
+    this.field.addEventListener('input',()=>{
+      if(this.questionPanel?.handleInput())return;
+      this.capture();this.refreshAvailability?.();
+    });
+    this.field.addEventListener('keydown',event=>{
+      if(this.questionPanel?.handleInputKeydown(event))return;
+      if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();void this.choose();}
+    });
     const activity=composer.createDiv({cls:'t3-composer-activity'});
     const runStatus=activity.createDiv({cls:'t3-composer-status',attr:{role:'status'}});
     this.disposeRequests?.();this.disposeRequests=undefined;
@@ -214,8 +240,20 @@ export class SendComposer extends NoteTabPanel {
     },'t3-send-thread');
     thread.empty();const threadIcon=thread.createSpan({cls:'t3-send-thread-icon'});setIcon(threadIcon,'message-circle');const threadLabel=thread.createSpan();setIcon(thread.createSpan(),'chevron-down');
     const send=this.button(actions,'Send message','arrow-up',()=>{void this.choose();},'t3-send-submit');
-    const detail=this.contentEl.createDiv({cls:'t3-send-detail',attr:{role:'status','aria-live':'polite'}});
-    const busyDetail=this.contentEl.createDiv({cls:'t3-send-detail',text:'Another send is in progress. This composer will become available when it finishes.',attr:{role:'status'}});
+    const questionFooter=controls.createDiv({cls:'t3-question-footer'});
+    const detail=composer.createDiv({cls:'t3-send-detail',attr:{role:'status','aria-live':'polite'}});
+    const busyDetail=composer.createDiv({cls:'t3-send-detail',text:'Another send is in progress. This composer will become available when it finishes.',attr:{role:'status'}});
+    this.questionPanel=new ComposerQuestionPanel({
+      drawerSlot,
+      footerSlot:questionFooter,
+      input:this.field,
+      app:this.app,
+      onStateChange:()=>{if(this.opened&&revision===this.revision)this.refreshAvailability?.();},
+      onFinished:()=>{
+        if(!this.opened||revision!==this.revision)return;
+        this.refreshAvailability?.();
+      },
+    });
     const restriction=this.host.getThreadChoiceRestriction?.();
     this.ready=Promise.resolve(this.destination);
     if(this.target==='default'&&this.host.getDefaultDestination){
@@ -228,9 +266,25 @@ export class SendComposer extends NoteTabPanel {
       });
     }
     this.refreshAvailability=()=>{
+      const pending=this.host.pendingQuestion?.();
+      if(pending){
+        const onFinished=pending.closeOnFinish?()=>{if(this.opened&&revision===this.revision)this.closePreservingScroll();}:undefined;
+        this.questionPanel?.setTarget(pending.controller,pending.target,{notePath:pending.notePath,autoRefresh:true,onFinished});
+      }else{
+        this.questionPanel?.setTarget();
+      }
+      const answering=Boolean(this.questionPanel?.isActive);
+      this.modalEl.classList.toggle('t3-has-question-drawer',answering);
+      closeComposer.hidden=!answering;
+      context.hidden=answering;
+      options.hidden=answering;
+      actions.hidden=answering;
+      this.suggestions?.setSuppressed(answering);
+      if(answering)this.modelPicker?.close(false);
+
       const disabled=Boolean(this.host.busy||this.choosing),inline=resolved().inline,continuing=Boolean(this.target==='default'&&this.destination?.responseId);
       const run=this.host.composerActivity?.();
-      activity.hidden=!run;runStatus.setText(run?.status??'');const log=run?.lines.join('\n')??'';if(events.textContent!==log){events.setText(log);events.scrollTop=events.scrollHeight;}
+      activity.hidden=!run||answering;runStatus.setText(run?.status??'');const log=run?.lines.join('\n')??'';if(events.textContent!==log){events.setText(log);events.scrollTop=events.scrollHeight;}
       if(requestKey!==(run?.requestKey??'')){this.disposeRequests?.();requests.empty();this.disposeRequests=this.host.renderInlineRequests?.(requests);requestKey=run?.requestKey??'';}
       const selection=this.overrides.modelSelection??this.defaultSelection;
       modelLabel.setText(selection?composerModelLabel(selection,this.models):this.modelError?'Model unavailable':'Loading model…');
@@ -247,10 +301,22 @@ export class SendComposer extends NoteTabPanel {
       thread.title=this.target==='new'?'Send to a new thread':this.destination?.unavailable?this.destination.detail??'Thread unavailable':[threadLabel.textContent,status].filter(Boolean).join(' · ');thread.setAttribute('aria-description',status??'');
       send.disabled=disabled||!this.prompt.trim()||!run?.running&&this.target!=='new'&&Boolean(this.destination?.unavailable);
       const label=run?.running?'Steer run':'Send message';send.setAttribute('aria-label',label);send.title=label;
-      this.field!.readOnly=disabled;busyDetail.hidden=!this.host.busy;
-      detail.setText(restriction??(this.destination?.unavailable?this.destination.detail??'Thread unavailable':''));detail.hidden=!detail.textContent;
+      if(!answering){
+        this.field!.disabled=false;
+        this.field!.readOnly=disabled;
+      }
+      busyDetail.hidden=answering||!this.host.busy;
+      detail.setText(answering?'':(restriction??(this.destination?.unavailable?this.destination.detail??'Thread unavailable':'')));detail.hidden=!detail.textContent;
     };
-    this.unwatchBusy?.();this.unwatchBusy=this.host.onBusyChange?.(()=>{if(this.opened&&revision===this.revision)this.refreshAvailability?.();});this.refreshAvailability();this.modelReady=this.loadModels(revision);this.field.focus();
+    this.unwatchBusy?.();this.unwatchBusy=this.host.onBusyChange?.(()=>{if(this.opened&&revision===this.revision)this.refreshAvailability?.();});
+    this.unwatchQuestions?.();this.unwatchQuestions=this.host.onQuestionChange?.(()=>{if(this.opened&&revision===this.revision)this.refreshAvailability?.();});
+    this.refreshAvailability();this.modelReady=this.loadModels(revision);this.field.focus();
+  }
+  private closePreservingScroll(){
+    const editors=this.app.workspace?.getLeavesOfType('markdown').map(leaf=>(leaf.view as MarkdownView).editor).filter(Boolean)??[];
+    const positions=editors.map(editor=>({editor,scroll:editor.getScrollInfo?.()}));
+    this.close();
+    for(const {editor,scroll} of positions)if(scroll)editor.scrollTo(scroll.left,scroll.top);
   }
   private select(target:Destination,destination?:ChatDestination){
     if(!this.opened||this.choosing||this.host.busy)return;
@@ -298,7 +364,7 @@ export class SendComposer extends NoteTabPanel {
     catch(error){new Notice(`T3 Code: ${errorText(error)}`);}
     finally{this.choosing=false;this.refreshAvailability?.();}
   }
-  onClose(){this.disposeRequests?.();this.disposeRequests=undefined;this.modelPicker?.close(false);this.picker?.abort();this.capture();this.suggestions?.dispose();this.suggestions=undefined;this.opened=false;this.unwatchBusy?.();this.unwatchBusy=undefined;this.cancelCheck();}
+  onClose(){this.disposeRequests?.();this.disposeRequests=undefined;this.modelPicker?.close(false);this.picker?.abort();this.capture();this.questionPanel?.dispose();this.questionPanel=undefined;this.suggestions?.dispose();this.suggestions=undefined;this.opened=false;this.modalEl.classList.remove('t3-has-question-drawer');this.unwatchBusy?.();this.unwatchBusy=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.cancelCheck();}
   private clearMessage(){this.prompt='';if(this.field)this.field.value='';this.host.draftChanged?.('');}
   private async choose(){
     if(this.choosing||this.host.busy||!this.opened)return;

@@ -32,16 +32,18 @@ function composerSuggestions(trigger:ComposerTrigger,text:string,model:ComposerM
 
 export class ComposerSuggestions {
   private menu:HTMLElement;private sequence=0;private index=0;private items:ComposerSuggestion[]=[];private trigger?:ComposerTrigger;
-  private records:Record<string,unknown>[];private listId:string;
+  private records:Record<string,unknown>[];private listId:string;private suppressed=false;
   constructor(private input:HTMLTextAreaElement,parent:HTMLElement,private host:{model():Promise<ComposerModel|undefined>;files(query:string):Promise<string[]>;changed():void;action(name:string):void},context?:OutgoingContext){
     this.records=structuredClone(context?.records??[]);this.listId='t3-composer-menu-'+(++menuId);
     this.menu=parent.createDiv({cls:'t3-send-suggestions',attr:{id:this.listId,role:'listbox','aria-label':'Prompt suggestions'}});this.menu.hidden=true;
     input.setAttribute('role','combobox');input.setAttribute('aria-autocomplete','list');input.setAttribute('aria-controls',this.listId);input.setAttribute('aria-expanded','false');
     input.addEventListener('input',this.refresh);input.addEventListener('click',this.refresh);input.addEventListener('keydown',this.keydown);input.addEventListener('blur',this.blur);
   }
+  setSuppressed(value:boolean){this.suppressed=value;if(value)this.hide();}
   private blur=()=>this.hide();
-  private refresh=()=>{void this.search();};
+  private refresh=()=>{if(this.suppressed){this.hide();return;}void this.search();};
   private async search(){
+    if(this.suppressed){this.hide();return;}
     const trigger=composerTrigger(this.input.value,this.input.selectionStart??this.input.value.length);this.trigger=trigger;
     if(!trigger){this.hide();return;}
     this.menu.setAttribute('aria-label',trigger.prefix==='@'?'Files and folders':trigger.prefix==='$'?'Skills':'Commands');
