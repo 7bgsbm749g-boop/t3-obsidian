@@ -214,5 +214,159 @@ class TaggedPublicationTests(unittest.TestCase):
             self.assertIn('--latest=false', command.call_args.args)
 
 
+class FakeGitHub:
+    """A main branch with merged changes after the tagged version 0.0.999."""
+
+    def __init__(self):
+        values = {'manifest.json': {'version': '0.0.999', 'minAppVersion': '1.13.0', 'name': 'Synthetic'},
+                  'package.json': {'version': '0.0.999', 'dependencies': {'keep': '1'}},
+                  'package-lock.json': {'version': '0.0.999', 'packages': {'': {'version': '0.0.999'}, 'keep': {'version': '1'}}},
+                  'versions.json': {'0.0.999': '1.13.0'}}
+        self.files = {}
+        self.parents = {}
+        self.trees = {}
+        self.tagged = self.commit(values, [])
+        self.head = self.commit({**values, 'src/first.ts': 'First merge'}, [self.tagged])
+        self.head = self.commit({**self.files[self.head], 'src/second.ts': 'Second merge'}, [self.head])
+        self.tags = {'0.0.999': self.tagged, '0.0.377-alpha': self.tagged}
+        self.dispatched = []
+        self.published = {'0.0.999'}
+        self.versions_committed = 0
+        self.before_update = self.after_update = lambda: None
+
+    def commit(self, values, parents):
+        key = hashlib.sha1(str(len(self.files)).encode()).hexdigest()
+        self.files[key], self.parents[key] = copy.deepcopy(values), parents
+        return key
+
+    def merge(self, name):
+        self.head = self.commit({**self.files[self.head], name: 'Later merge'}, [self.head])
+
+    def api(self, path, *, missing=False, payload=None, method=None):
+        path = path.removeprefix('repos/owner/repo/')
+        if path == 'git/ref/heads/main':
+            return {'object': {'sha': self.head}}
+        if path.startswith('contents/'):
+            name, source = path.removeprefix('contents/').split('?ref=')
+            raw = json.dumps(self.files[source][name]).encode()
+            return {'type': 'file', 'encoding': 'base64', 'size': len(raw), 'content': base64.b64encode(raw).decode()}
+        if path.startswith('git/ref/tags/'):
+            source = self.tags.get(path.removeprefix('git/ref/tags/'))
+            return source and {'object': {'type': 'commit', 'sha': source}}
+        if path.startswith('tags?'):
+            return [{'name': name} for name in self.tags]
+        if path.startswith('git/commits/'):
+            return {'tree': {'sha': path.removeprefix('git/commits/')}}
+        if path == 'git/trees':
+            key = 'tree-' + str(len(self.trees))
+            self.trees[key] = {**self.files[payload['base_tree']],
+                               **{row['path']: json.loads(row['content']) for row in payload['tree']}}
+            return {'sha': key}
+        if path == 'git/commits':
+            return {'sha': self.commit(self.trees[payload['tree']], payload['parents'])}
+        if path == 'git/refs/heads/main':
+            assert method == 'PATCH' and payload['force'] is False
+            self.before_update()
+            if self.parents[payload['sha']] != [self.head]:
+                raise RuntimeError('Update is not a fast forward (HTTP 422)')
+            self.head = payload['sha']
+            self.versions_committed += 1
+            self.after_update()
+            return {}
+        if path == 'releases/latest':
+            return {'tag_name': max(self.published)}
+        if path.startswith('releases/tags/'):
+            selected = path.removeprefix('releases/tags/')
+            return {'draft': False} if selected in self.published else None
+        if path.startswith('releases?'):
+            return []
+        if path == 'git/refs':
+            self.tags[payload['ref'].removeprefix('refs/tags/')] = payload['sha']
+            return {}
+        if path.startswith('actions/') and payload is None:
+            return {'workflow_runs': []}
+        if path.endswith('/dispatches'):
+            self.dispatched.append(payload['ref'])
+            return None
+        raise AssertionError(path)
+
+
+class StagedReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.github = FakeGitHub()
+        api = patch.object(release, 'api', side_effect=self.github.api)
+        api.start()
+        self.addCleanup(api.stop)
+
+    def test_all_changes_since_the_last_release_get_one_version_and_one_build(self):
+        merged = self.github.head
+        release.start('owner/repo')
+        self.assertEqual(self.github.dispatched, ['0.0.1000'])
+        self.assertEqual(self.github.tags['0.0.1000'], self.github.head)
+        self.assertEqual(self.github.parents[self.github.head], [merged])
+        values = self.github.files[self.github.head]
+        self.assertEqual(release.metadata_version(values), '0.0.1000')
+        self.assertEqual(values['versions.json'], {'0.0.999': '1.13.0', '0.0.1000': '1.13.0'})
+        self.assertEqual(values['package.json']['dependencies'], {'keep': '1'})
+        self.assertEqual((values['src/first.ts'], values['src/second.ts']), ('First merge', 'Second merge'))
+
+    def test_nothing_is_released_when_main_has_no_later_change(self):
+        self.github.head = self.github.tagged
+        release.start('owner/repo')
+        self.assertEqual((self.github.dispatched, self.github.versions_committed), ([], 0))
+
+    def test_repeated_run_retries_the_unpublished_build_without_a_new_version(self):
+        release.start('owner/repo')
+        release.start('owner/repo')
+        self.assertEqual(self.github.dispatched, ['0.0.1000', '0.0.1000'])
+        self.assertEqual(self.github.versions_committed, 1)
+        self.github.published.add('0.0.1000')
+        release.start('owner/repo')
+        self.assertEqual(len(self.github.dispatched), 2)
+
+    def test_merge_during_the_run_is_kept_and_included(self):
+        def race():
+            self.github.before_update = lambda: None
+            self.github.merge('src/late.ts')
+        self.github.before_update = race
+        release.start('owner/repo')
+        self.assertEqual(self.github.dispatched, ['0.0.1000'])
+        self.assertEqual(self.github.files[self.github.tags['0.0.1000']]['src/late.ts'], 'Later merge')
+
+    def test_repeated_concurrent_merges_stop_without_a_release(self):
+        self.github.before_update = lambda: self.github.merge('src/late.ts')
+        with self.assertRaisesRegex(RuntimeError, 'not a fast forward'):
+            release.start('owner/repo')
+        self.assertEqual((self.github.dispatched, self.github.versions_committed), ([], 0))
+
+    def test_version_committed_by_an_interrupted_run_is_released_by_the_next_one(self):
+        def lost():
+            raise RuntimeError('Response lost after submission')
+        self.github.after_update = lost
+        with self.assertRaisesRegex(RuntimeError, 'Response lost'):
+            release.start('owner/repo')
+        self.assertEqual(self.github.dispatched, [])
+        self.github.merge('src/late.ts')
+        release.start('owner/repo')
+        self.assertEqual(self.github.dispatched, ['0.0.1000'])
+        self.assertEqual(self.github.versions_committed, 1)
+        self.assertEqual(self.github.tags['0.0.1000'], self.github.head)
+
+    def test_number_of_a_later_tag_is_never_used_again(self):
+        self.github.tags['0.0.1004'] = self.github.tagged
+        release.start('owner/repo')
+        self.assertEqual(self.github.dispatched, ['0.0.1005'])
+
+    def test_release_starts_only_from_main(self):
+        with patch.dict(os.environ, {'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_REF': 'refs/heads/feature'}), \
+                patch.object(sys, 'argv', ['github_release.py', 'start']), patch.object(release, 'start') as start:
+            with self.assertRaisesRegex(ValueError, 'from main'):
+                release.main()
+            start.assert_not_called()
+            os.environ['GITHUB_REF'] = 'refs/heads/main'
+            release.main()
+            start.assert_called_once_with('owner/repo')
+
+
 if __name__ == '__main__':
     unittest.main()

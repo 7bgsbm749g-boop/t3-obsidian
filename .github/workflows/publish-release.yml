@@ -1,0 +1,29 @@
+name: Publish release
+
+# Merging publishes nothing. This run gives everything on main since the last
+# release one version, tags it and starts the build of that tag.
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+
+concurrency:
+  group: main-version-metadata
+  cancel-in-progress: false
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Test release tooling
+        run: python3 -m unittest scripts.test_github_release scripts.test_release_policy
+      - name: Assign the version and start its build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/github_release.py start

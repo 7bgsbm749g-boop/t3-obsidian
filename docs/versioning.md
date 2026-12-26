@@ -14,5 +14,5 @@ published versions or let older `2.x` numbering replace the alpha sequence.
 
 Do not change the version on a development branch. A test build can add a feature
 label to the current number, but keep the label out of tracked metadata. GitHub
-assigns the next number after each merge. See
-[automatic version assignment](review-and-release.md#automatic-post-merge-version-assignment).
+assigns the next number when a release is started, not when a PR is merged. See
+[Publish a release](review-and-release.md#publish-a-release).
