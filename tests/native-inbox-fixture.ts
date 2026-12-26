@@ -42,6 +42,7 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
   const copied:Array<{from:string;to:string}>=[];
   const dragRegistrations:Array<{el:HTMLElement;fn:(event:any)=>unknown}>=[];
   const draggedFiles:Array<{path:string;file:TFile}>=[];
+  const draggedFileGroups:Array<{paths:string[];files:TFile[]}>=[];
   const onDragCalls:Array<{draggable:unknown}>=[];
   const workspaceEvents=new Map<string,Set<Function>>();
   let layoutReadyCallbacks:Array<()=>void>=[];
@@ -138,6 +139,12 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
       event.dataTransfer?.setData?.('text/plain',`obsidian://open?file=${encodeURIComponent(file.path)}`);
       return {type:'file',file};
     },
+    dragFiles:(event:any,files:TFile[])=>{
+      const list=Array.from(files);
+      draggedFileGroups.push({paths:list.map(file=>file.path),files:list});
+      event.dataTransfer?.setData?.('text/plain',list.map(file=>`obsidian://open?file=${encodeURIComponent(file.path)}`).join('\n'));
+      return {type:'files',files:list};
+    },
     onDrag:(_event:any,draggable:unknown)=>{
       onDragCalls.push({draggable});
     },
@@ -185,10 +192,16 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
     registerView:(type:string,factory:(leaf:any)=>any)=>{
       views.set(type,factory);
       if(app.workspace.layoutReady){
-        const pending=allLeaves.filter(leaf=>leaf.getViewState?.().type===type&&leaf.view?.getViewType?.()!==type);
+        const pending=allLeaves
+          .filter(leaf=>leaf.getViewState?.().type===type&&leaf.view?.getViewType?.()!==type)
+          .map(leaf=>({leaf,state:leaf.getViewState()}));
         if(pending.length){
+          for(const {leaf} of pending){
+            leaf.view={getViewType:()=>'empty'};
+            leaf.viewState={type:'empty'};
+          }
           void Promise.resolve().then(async()=>{
-            for(const leaf of pending)await leaf.setViewState(leaf.getViewState());
+            for(const {leaf,state} of pending)await leaf.setViewState(state);
           });
         }
       }
@@ -280,7 +293,7 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
     get controller(){return controller;},
     ui,app,document,window,tabs,fileTab,codebaseTab,fileExplorerRoot,
     icons,views,commands,opened,menus,changes,notices,filesByPath,
-    renamed,deleted,copied,dragRegistrations,draggedFiles,onDragCalls,
+    renamed,deleted,copied,dragRegistrations,draggedFiles,draggedFileGroups,onDragCalls,
     leaf,view,visiblePaths,indicators,reloadPlugin,
     revealed:()=>revealed,
     leftLeafCreates:()=>leftLeafCreates,

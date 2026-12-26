@@ -130,7 +130,6 @@ export class NoteInboxView extends ItemView {
         const to=visible.indexOf(path);
         if(to<0)return;
         const from=this.anchorPath?visible.indexOf(this.anchorPath):-1;
-        this.selectedPaths.clear();
         if(from<0){
           this.anchorPath=path;
           this.selectedPaths.add(path);
@@ -173,14 +172,33 @@ export class NoteInboxView extends ItemView {
     });
   }
   private openMenu(note:InboxNote,event:MouseEvent){
+    const paths=this.selectedPathsFor(note.path);
+    const fileManager=this.app.fileManager as (FileManager&{promptForFileRename?:(file:TFile)=>void})|undefined;
+    if(paths.length>1){
+      const notes=paths.map(path=>this.rows.get(path)?.note).filter((item):item is InboxNote=>!!item);
+      const files=paths.map(path=>this.app.vault.getAbstractFileByPath(path)).filter((item):item is TFile=>item instanceof TFile);
+      if(notes.length>1&&files.length>1){
+        const menu=new Menu();
+        this.owner.addMenuItems(menu,notes);
+        if(fileManager?.promptForDeletion){
+          menu.addSeparator();
+          menu.addItem(item=>item.setTitle('Delete').setIcon('trash-2').setWarning(true).onClick(()=>{
+            void (async()=>{for(const target of files)if(await fileManager.promptForDeletion(target)===false)break;})().catch(error=>this.owner.report(error));
+          }));
+        }
+        this.app.workspace.trigger('files-menu',menu,files,'file-explorer-context-menu',this.leaf);
+        menu.showAtMouseEvent(event);
+        return;
+      }
+    }
     const file=this.app.vault.getAbstractFileByPath(note.path);
     if(!(file instanceof TFile))return;
     const menu=new Menu();
     menu.addItem(item=>item.setTitle('Open in new tab').setIcon('file-plus').onClick(()=>{void this.openFile(note.path,'tab');}));
     menu.addItem(item=>item.setTitle('Open to the right').setIcon('separator-vertical').onClick(()=>{void this.openFile(note.path,'split');}));
+    menu.addSeparator();
     this.owner.addMenuItems(menu,note);
     menu.addSeparator();
-    const fileManager=this.app.fileManager as (FileManager&{promptForFileRename?:(file:TFile)=>void})|undefined;
     if(fileManager?.promptForFileRename)menu.addItem(item=>item.setTitle('Rename').setIcon('pencil').onClick(()=>{fileManager.promptForFileRename!(file);}));
     menu.addItem(item=>item.setTitle('Make a copy').setIcon('copy').onClick(()=>{void this.copyFile(file);}));
     if(fileManager?.promptForDeletion)menu.addItem(item=>item.setTitle('Delete').setIcon('trash-2').setWarning(true).onClick(()=>{void fileManager.promptForDeletion(file).catch(error=>this.owner.report(error));}));
@@ -348,17 +366,21 @@ export class NoteInboxController {
     const now=Date.now(),next=Math.min(...notes.flatMap(note=>note.until&&note.until>now?[note.until]:[]));
     if(Number.isFinite(next))this.wake=window.setTimeout(()=>this.refresh(),Math.min(2_147_483_647,Math.max(1,next-now+1)));
   }
-  private runChange(note:InboxNote,action:InboxAction){
-    void this.host.change(note,action).then(()=>this.refresh()).catch(error=>this.report(error));
+  private runChange(notes:InboxNote[],action:InboxAction){
+    void (async()=>{for(const note of notes)await this.host.change(note,action);})().then(()=>this.refresh(),error=>{this.refresh();this.report(error);});
   }
-  addMenuItems(menu:Menu,note:InboxNote){
-    menu.addSeparator();
-    menu.addItem(item=>item.setTitle(note.pinned?'Unpin note':'Pin note').setIcon(note.pinned?'pin-off':'pin').onClick(()=>this.runChange(note,{kind:'pin',value:!note.pinned})));
-    if(note.section==='settled'||note.section==='snoozed')menu.addItem(item=>item.setTitle(note.section==='settled'?'Reopen note':'Wake note').setIcon('undo-2').onClick(()=>this.runChange(note,{kind:'regular'})));
-    else {
-      const busy=!!note.indicator.active||!!note.indicator.input;
-      menu.addItem(item=>item.setTitle('Settle note').setIcon('check').setDisabled(busy).onClick(()=>this.runChange(note,{kind:'settled'})));
-      for(const [label,delay] of [['Snooze for 1 hour',60*60_000],['Snooze until tomorrow',24*60*60_000],['Snooze for 1 week',7*24*60*60_000]] as const)menu.addItem(item=>item.setTitle(label).setIcon('alarm-clock').setDisabled(busy).onClick(()=>this.runChange(note,{kind:'snoozed',until:Date.now()+delay})));
+  addMenuItems(menu:Menu,target:InboxNote|InboxNote[]){
+    const notes=Array.isArray(target)?target:[target],unit=notes.length>1?'notes':'note';
+    const allPinned=notes.every(note=>note.pinned);
+    const restorable=notes.filter(note=>note.section==='settled'||note.section==='snoozed');
+    const active=notes.filter(note=>note.section!=='settled'&&note.section!=='snoozed');
+    const eligible=active.filter(note=>!note.indicator.active&&!note.indicator.input);
+    menu.addItem(item=>item.setTitle(allPinned?`Unpin ${unit}`:`Pin ${unit}`).setIcon(allPinned?'pin-off':'pin').onClick(()=>this.runChange(notes,{kind:'pin',value:!allPinned})));
+    if(restorable.length)menu.addItem(item=>item.setTitle(restorable.every(note=>note.section==='snoozed')?`Wake ${unit}`:`Reopen ${unit}`).setIcon('undo-2').onClick(()=>this.runChange(restorable,{kind:'regular'})));
+    if(active.length){
+      const disabled=!eligible.length;
+      menu.addItem(item=>item.setTitle(`Settle ${unit}`).setIcon('check').setDisabled(disabled).onClick(()=>this.runChange(eligible,{kind:'settled'})));
+      for(const [label,delay] of [['Snooze for 1 hour',60*60_000],['Snooze until tomorrow',24*60*60_000],['Snooze for 1 week',7*24*60*60_000]] as const)menu.addItem(item=>item.setTitle(label).setIcon('alarm-clock').setDisabled(disabled).onClick(()=>this.runChange(eligible,{kind:'snoozed',until:Date.now()+delay})));
     }
   }
   report(error:unknown){new Notice(errorText(error));}

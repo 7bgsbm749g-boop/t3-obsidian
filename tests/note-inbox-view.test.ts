@@ -334,8 +334,14 @@ test('supports Alt-click toggle, Shift-click visible range excluding collapsed s
   assert.equal(row('Docs/Regular.md').classList.contains('is-selected'),true);
   assert.equal(row('Docs/Settled.md').classList.contains('is-selected'),true);
 
-  // Dragging any selected row moves all selected notes (and not collapsed notes) to Settled.
+  // Dragging any selected row calls dragManager.dragFiles with all selected TFiles and moves them to Settled.
   fireDrag('dragstart',row('Docs/Regular.md'));
+  assert.equal(f.draggedFiles.length,0,'multi-selection drag should use dragFiles instead of dragFile');
+  assert.equal(f.draggedFileGroups.length,1);
+  assert.deepEqual(f.draggedFileGroups[0].paths,['Docs/Pinned.md','Docs/Regular.md','Docs/Settled.md']);
+  assert.ok(f.draggedFileGroups[0].files[0]===f.filesByPath.get('Docs/Pinned.md'));
+  assert.ok(f.draggedFileGroups[0].files[1]===f.filesByPath.get('Docs/Regular.md'));
+  assert.ok(f.draggedFileGroups[0].files[2]===f.filesByPath.get('Docs/Settled.md'));
   fireDrag('drop',f.view().contentEl.querySelector<HTMLElement>('[data-t3-inbox-drop="settled"]')!);
   await new Promise(resolve=>setTimeout(resolve,0));
   assert.deepEqual(
@@ -350,6 +356,8 @@ test('supports Alt-click toggle, Shift-click visible range excluding collapsed s
   // Collapsing Settled prunes Settled from selectedPaths; dragging Pinned pins only remaining selected notes.
   f.view().contentEl.querySelector<HTMLButtonElement>('[data-t3-inbox-shelf="settled"]')!.click();
   fireDrag('dragstart',row('Docs/Pinned.md'));
+  assert.equal(f.draggedFileGroups.length,2);
+  assert.deepEqual(f.draggedFileGroups[1].paths,['Docs/Pinned.md','Docs/Regular.md']);
   fireDrag('drop',f.view().contentEl.querySelector<HTMLElement>('[data-t3-inbox-drop="pinned"]')!);
   await new Promise(resolve=>setTimeout(resolve,0));
   assert.deepEqual(
@@ -358,6 +366,92 @@ test('supports Alt-click toggle, Shift-click visible range excluding collapsed s
       {path:'Docs/Pinned.md',action:{kind:'pin',value:true}},
       {path:'Docs/Regular.md',action:{kind:'pin',value:true}},
     ],
+  );
+
+  // Shift-click adds the range to an existing Alt-click selection instead of clearing it.
+  for(const header of Array.from(f.view().contentEl.querySelectorAll<HTMLButtonElement>('.t3-note-inbox-heading'))){
+    if(header.getAttribute('aria-expanded')==='false')header.click();
+  }
+  click('Docs/Pinned.md');
+  click('Docs/Pinned.md',{altKey:true});
+  click('Docs/Snoozed.md',{altKey:true});
+  click('Docs/Settled.md',{shiftKey:true});
+  assert.equal(row('Docs/Pinned.md').classList.contains('is-selected'),true);
+  assert.equal(row('Docs/Snoozed.md').classList.contains('is-selected'),true);
+  assert.equal(row('Docs/Settled.md').classList.contains('is-selected'),true);
+  assert.equal(row('Docs/Regular.md').classList.contains('is-selected'),false);
+});
+
+test('context menu on multi-selected notes triggers files-menu and applies bulk settle, busy guard, and delete',async(t)=>{
+  const f=await fixture();t.after(()=>f.controller.dispose());
+  f.setNotes([
+    ...f.controller.host.notes(),
+    {path:'Docs/Unbound.md',ids:['Docs/Unbound.md'],activity:'a',updatedAt:1,section:'regular',pinned:false,indicator:{active:0,input:0,total:1,complete:1}},
+  ]);
+  f.controller.refresh();
+  for(const header of Array.from(f.view().contentEl.querySelectorAll<HTMLButtonElement>('.t3-note-inbox-heading')))header.click();
+
+  const fileMenuCalls:string[]=[];
+  const filesMenuCalls:Array<{files:any[];source:string;leaf:any}>=[];
+  f.app.workspace.on('file-menu',(_menu:any,file:any)=>{fileMenuCalls.push(file.path);});
+  f.app.workspace.on('files-menu',(_menu:any,files:any[],source:string,leaf:any)=>{filesMenuCalls.push({files,source,leaf});});
+
+  const row=(path:string)=>f.view().contentEl.querySelector<HTMLElement>(`.nav-file-title[data-path="${path}"]`)!;
+  const click=(path:string,mods:Record<string,boolean>={})=>{
+    row(path).dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),mods));
+  };
+  const openMenu=(path:string)=>{
+    row(path).dispatchEvent(new f.window.Event('contextmenu',{bubbles:true,cancelable:true}));
+    return f.menus.at(-1)!;
+  };
+
+  // Select 3 notes and right-click one of them.
+  click('Docs/Pinned.md',{altKey:true});
+  click('Docs/Regular.md',{altKey:true});
+  click('Docs/Unbound.md',{altKey:true});
+  const bulkMenu=openMenu('Docs/Regular.md');
+
+  assert.equal(fileMenuCalls.length,0,'bulk context menu must trigger files-menu, not file-menu');
+  assert.equal(filesMenuCalls.length,1);
+  assert.equal(filesMenuCalls[0].source,'file-explorer-context-menu');
+  assert.ok(filesMenuCalls[0].leaf===f.leaf());
+  assert.equal(filesMenuCalls[0].files.length,3);
+  assert.ok(filesMenuCalls[0].files[0]===f.filesByPath.get('Docs/Pinned.md'));
+  assert.ok(filesMenuCalls[0].files[1]===f.filesByPath.get('Docs/Regular.md'));
+  assert.ok(filesMenuCalls[0].files[2]===f.filesByPath.get('Docs/Unbound.md'));
+
+  const titles=bulkMenu.items.filter(item=>!item.separator).map(item=>item.title);
+  assert.ok(titles.includes('Pin notes'));
+  assert.ok(titles.includes('Settle notes'));
+  assert.ok(titles.includes('Delete'));
+  assert.equal(titles.includes('Rename'),false);
+  assert.equal(titles.includes('Make a copy'),false);
+
+  bulkMenu.items.find(item=>item.title==='Settle notes').click();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(
+    f.changes.map(entry=>({path:entry.note.path,kind:entry.action.kind})),
+    [
+      {path:'Docs/Pinned.md',kind:'settled'},
+      {path:'Docs/Regular.md',kind:'settled'},
+      {path:'Docs/Unbound.md',kind:'settled'},
+    ],
+  );
+
+  bulkMenu.items.find(item=>item.title==='Delete').click();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(f.deleted.map(file=>file.path),['Docs/Pinned.md','Docs/Regular.md','Docs/Unbound.md']);
+
+  // Mixed selection with a busy note skips the busy note on bulk Settle.
+  click('Docs/Regular.md');
+  click('Docs/Regular.md',{altKey:true});
+  click('Docs/Working.md',{altKey:true});
+  const mixedMenu=openMenu('Docs/Working.md');
+  mixedMenu.items.find(item=>item.title==='Settle notes').click();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(
+    f.changes.slice(3).map(entry=>({path:entry.note.path,kind:entry.action.kind})),
+    [{path:'Docs/Regular.md',kind:'settled'}],
   );
 });
 
