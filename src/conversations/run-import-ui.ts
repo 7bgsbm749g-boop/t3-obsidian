@@ -61,7 +61,7 @@ export class RunImportPicker extends FuzzySuggestModal<ImportRun>{
   }
   renderSuggestion(match:FuzzyMatch<ImportRun>,el:HTMLElement){
     const run=match.item;
-    if(run===this.all){el.addClass('send-to-t3-all-runs');const heading=el.createDiv({cls:'send-to-t3-run-heading'});setIcon(heading.createSpan({cls:'send-to-t3-import-icon'}),'list-checks');heading.createSpan({cls:'send-to-t3-run-name',text:'All runs'});el.createDiv({cls:'send-to-t3-import-meta',text:`Import all ${this.runs.filter(availableImportRun).length} available responses · oldest first`});el.addEventListener('pointerenter',()=>this.clear());return;}
+    if(run===this.all){el.addClass('send-to-t3-all-runs');const heading=el.createDiv({cls:'send-to-t3-run-heading'});setIcon(heading.createSpan({cls:'send-to-t3-import-icon'}),'list-checks');heading.createSpan({cls:'send-to-t3-run-name',text:'All runs'});el.createDiv({cls:'send-to-t3-import-meta',text:'Import all available responses · oldest first'});el.addEventListener('pointerenter',()=>this.clear());return;}
     el.dataset.t3ImportRun=run.messageId;el.addClass('send-to-t3-run-row');
     const heading=el.createDiv({cls:'send-to-t3-run-heading',attr:{title:run.status}}),icon=heading.createSpan({cls:'send-to-t3-run-status',attr:{'aria-hidden':'true'}});
     icon.dataset.status=run.status;
@@ -238,21 +238,21 @@ export class ImportRunModal extends Modal {
   constructor(app:App,private notePath:string,private thread:ThreadChoice,private run:ImportRun,private attach:(follow:boolean)=>Promise<RunImportResult>,private allCount?:number){super(app);}
   onOpen(){
     this.titleEl.setText(this.allCount?'Import all T3 runs into this note':'Import T3 run into this note');
-    this.contentEl.createEl('p',{text:this.allCount?`${this.thread.title} · ${this.allCount} responses`:`${this.thread.title} · ${this.run.status} · ${this.run.createdAt}`});
+    this.contentEl.createEl('p',{text:this.allCount?`${this.thread.title} · all available responses`:`${this.thread.title} · ${this.run.status} · ${this.run.createdAt}`});
     this.contentEl.createEl('p',{text:`Destination: ${this.notePath}`});
-    if(this.allCount)this.contentEl.createEl('p',{text:`Append all ${this.allCount} available responses to the end of this note, oldest first. Existing imports are not duplicated. New runs are included only if you turn on follow below.`});
+    if(this.allCount)this.contentEl.createEl('p',{text:'Append all available responses to the end of this note, oldest first. Existing imports are not duplicated. New runs are included only if you turn on follow below.'});
     else this.contentEl.createEl('pre',{text:this.run.prompt.slice(0,4000),cls:'send-to-t3-import-prompt'});
-    this.contentEl.createEl('p',{text:this.allCount?'Running responses catch up and stream until they finish. No new prompt is sent.':'Copy this response into the note. A running response catches up and streams until it finishes. No new prompt is sent.'});
+    this.contentEl.createEl('p',{text:this.allCount?'Unfinished responses catch up and stream until they finish. No new prompt is sent.':'Copy this response into the note. A running response catches up and streams until it finishes. No new prompt is sent.'});
     new Setting(this.contentEl).setName('Follow future runs in this thread').setDesc(this.allCount?'Also stream new responses after this import. Use “Manage T3 streams in this note…” to pause or remove this.':'Also import every response after the selected run, including responses that have already finished, then stream new responses. Earlier runs are not imported. Use “Manage T3 streams in this note…” to pause or remove this.').addToggle(toggle=>toggle.setValue(false).onChange(value=>{this.follow=value;}));
-    new Setting(this.contentEl).addButton(button=>button.setButtonText('Cancel').onClick(()=>this.close())).addButton(button=>button.setButtonText(this.allCount?`Import all ${this.allCount} runs`:'Import response').setCta().onClick(()=>{
+    new Setting(this.contentEl).addButton(button=>button.setButtonText('Cancel').onClick(()=>this.close())).addButton(button=>button.setButtonText(this.allCount?'Import all runs':'Import response').setCta().onClick(()=>{
       if(this.submitted)return;
       this.submitted=true;
       const follow=this.follow;
       button.setDisabled(true);
       this.close();
-      new Notice(this.allCount?`Importing ${this.allCount} T3 responses…`:'Importing T3 response…',2000);
+      new Notice(this.allCount?'Importing T3 responses…':'Importing T3 response…',2000);
       void (async()=>{
-        try{const result=await this.attach(follow);const text=this.allCount?`${result.duplicate?'All responses were already imported.':result.saveState==='saved'?`All ${this.allCount} responses imported and saved.`:`All ${this.allCount} responses attached; waiting for running responses to finish.`}${result.following?' Following future runs.':''}`:runImportResultMessage(result);new Notice(text,result.saveState==='pending'?10000:5000);}
+        try{const result=await this.attach(follow);const text=this.allCount?`${result.duplicate&&result.saveState==='saved'?'All responses were already imported.':result.saveState==='saved'?'All available responses imported and saved.':'Responses attached; waiting for unfinished responses to finish.'}${result.following?' Following future runs.':''}`:runImportResultMessage(result);new Notice(text,result.saveState==='pending'?10000:5000);}
         catch(error){new Notice(`Import T3 run: ${errorText(error)}`,10000);}
       })();
     }));

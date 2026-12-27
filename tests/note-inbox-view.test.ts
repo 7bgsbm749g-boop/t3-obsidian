@@ -104,3 +104,24 @@ test('busy and stale drags cannot settle notes; Escape and mode changes remove t
  fire('dragstart',f.rows.get('Docs/Working.md').title);fire('drop',f.document.querySelector('[data-t3-inbox-drop="settled"]'));await Promise.resolve();assert.equal(f.changes.length,0);
  fire('dragstart',f.rows.get('Docs/Regular.md').title);f.setNotes([]);f.controller.refresh();assert.equal(f.document.querySelector('[data-t3-inbox-drop]'),null);assert.equal(f.changes.length,0);
 });
+test('optimistic settle hides the row immediately before host persistence settles and snaps back on rejection',async(t)=>{
+ const f=await fixture();t.after(()=>f.controller.dispose());f.toggle();
+ assert.deepEqual(f.visibleFiles(),['Docs/Pinned.md','Docs/Regular.md']);
+ let rejectPending!:(error:Error)=>void;
+ const baseNotes=f.host.notes();
+ let optimistic:string|undefined;
+ f.host.notes=()=>baseNotes.map((note:any)=>note.path===optimistic?{...note,section:'settled'}:note);
+ f.host.change=(note:any,action:any)=>{
+  if(action.kind==='settled'){optimistic=note.path;f.controller.refresh();}
+  return new Promise<void>((_resolve,reject)=>{rejectPending=error=>{optimistic=undefined;f.controller.refresh();reject(error);};});
+ };
+ const items=f.menu('Docs/Regular.md');
+ items.find(item=>item.title==='Settle note').click();
+ assert.deepEqual(f.visibleFiles(),['Docs/Pinned.md'],'note leaves active section immediately before promise settles');
+ assert.equal(f.document.querySelector('[data-t3-inbox-shelf="settled"] .t3-note-inbox-count')!.textContent,'2');
+ rejectPending(Error('network failed'));
+ await Promise.resolve();await Promise.resolve();
+ assert.deepEqual(f.visibleFiles(),['Docs/Pinned.md','Docs/Regular.md'],'failed settle snaps row back into active section');
+ assert.equal(f.document.querySelector('[data-t3-inbox-shelf="settled"] .t3-note-inbox-count')!.textContent,'1');
+ assert.match(f.notices[0],/network failed/);
+});

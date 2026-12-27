@@ -1,9 +1,12 @@
+import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {parseHTML} from 'linkedom';
 import {unified} from 'unified';
 import remarkParse from 'remark-parse';
 import {responseActivityLabel,responseActivityRow} from '../src/responses/response-activity';
 import {applyThreadItem,initialRegion,renderInlineTurn,type InlineActivity,type InlineThreadState} from '../src/conversations/inline-thread';
+import {installResponsePresentation} from '../src/responses/response-presentation';
 import {stoppedResponseBody} from '../src/responses/response-stop';
 
 const activity=(id:string,kind='tool.started',payload:Record<string,any>={},turnId='turn',sequence=1):InlineActivity=>({id,kind,turnId,sequence,summary:'Tool',payload:{toolCallId:id,...payload}});
@@ -83,4 +86,46 @@ test('labels cannot inject HTML; Stop preserves examples and neighboring content
   assert.match(responseActivityRow('Running <script>'),/&lt;script&gt;/);
   const row=responseActivityRow('Reading file'),example='```html\n'+row+'\n```';
   assert.equal(stoppedResponseBody(example+'\n\n'+row+'\n\nUSER CONTENT'),example+'\n\n\nUSER CONTENT');
+});
+
+test('clickable activity indicator button resets native pill styling without priority overrides',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  assert.equal(css.includes('!important'),false);
+  const base=css.match(/button\.send-to-t3-response-activity\s*\{([^}]*)\}/)?.[1]??'';
+  assert.ok(base,'button.send-to-t3-response-activity rule exists');
+  for(const declaration of [
+    /display\s*:\s*inline-flex\b/,
+    /align-items\s*:\s*center\b/,
+    /background\s*:\s*transparent\b/,
+    /border\s*:\s*0\b/,
+    /border-radius\s*:\s*0\b/,
+    /padding\s*:\s*0\b/,
+    /box-shadow\s*:\s*none\b/,
+    /cursor\s*:\s*pointer\b/,
+  ])assert.match(base,declaration);
+  const interactive=css.match(/button\.send-to-t3-response-activity:hover[^{]*\{([^}]*)\}/)?.[1]??'';
+  assert.match(interactive,/background\s*:\s*transparent\b/);
+  assert.match(interactive,/box-shadow\s*:\s*none\b/);
+  assert.match(interactive,/color\s*:\s*var\(--text-normal\)/);
+  const focus=css.match(/button\.send-to-t3-response-activity:focus-visible\s*\{([^}]*)\}/)?.[1]??'';
+  assert.match(focus,/background\s*:\s*transparent\b/);
+  assert.match(focus,/box-shadow\s*:\s*none\b/);
+  assert.match(focus,/color\s*:\s*var\(--text-normal\)/);
+  assert.match(focus,/outline\s*:/);
+});
+
+test('clicking the activity indicator button opens its target tool group',()=>{
+  const {document,window}=parseHTML(`<!doctype html><html><body><div class="workspace-leaf-content"><details data-t3-tool-group="group-1"><summary>Ran cat</summary></details>${responseActivityRow('Running cat','terminal','group-1')}</div></body></html>`);
+  const root=document as unknown as Document&{win:any};root.win={createDiv:()=>root.createElement('div')};
+  const group=root.querySelector<HTMLDetailsElement>('details[data-t3-tool-group]')!;
+  let scrolled=false;group.scrollIntoView=()=>{scrolled=true;};
+  const savedElement=globalThis.Element;
+  (globalThis as any).Element=window.Element;
+  const dispose=installResponsePresentation(root);
+  try{
+    const label=root.querySelector('button.send-to-t3-response-activity > span:nth-child(2)')!;
+    label.dispatchEvent(new window.Event('click',{bubbles:true,cancelable:true}));
+    assert.equal(group.open,true);
+    assert.equal(scrolled,true);
+  }finally{dispose();globalThis.Element=savedElement;}
 });

@@ -138,7 +138,7 @@ test('collapsed generated history retains its exact header, final answer and can
 });
 
 test('a retained history expands through the supplied renderer without an extra output wrapper',async()=>{
- const {body}=historyFixture(),p=presentToolGroups(body),ref=p.groups[0].ref,h=dom(ref);h.details.attrs.class='send-to-t3-response-history';let rendered='';
+ const {body}=historyFixture(),p=presentToolGroups(body),ref=p.groups[0].ref,h=dom(ref);h.details.attrs.class='send-to-t3-response-history extra-class';let rendered='';
  const dispose=mountToolGroups(h.details as unknown as HTMLDetailsElement,key=>canonicalToolGroup(p,key),(text,target)=>{rendered=text;const content=new FakeElement('p');content.textContent=text;(target as unknown as FakeElement).append(content);});
  assert.equal(rendered,'');await h.details.toggle(true);assert.ok(rendered.includes('Checking.'));assert.equal(rendered.trim(),streamBlocks(body)[0].text.split('\n').slice(1).map(line=>line.replace(/^> ?/,'')).join('\n').trim());assert.equal(h.target.children[0].tag,'p');dispose();
 });

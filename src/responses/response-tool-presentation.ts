@@ -2,6 +2,7 @@ import {markdownFlowContext} from '../notes/markdown-flow';
 import {finishedStreamBlocks} from './stream-block';
 import {contentHash} from './completion';
 import {escapedAt,inRanges,markdownCodeRanges} from './reply-html';
+import {observeDocumentChanges,PROGRESS_FOLD,isProgressFold} from '../ui/dom-changes';
 
 type CachedPresentation={collapsed?:ToolPresentation;expanded?:ToolPresentation;characters:number};
 const presentationCache=new Map<string,CachedPresentation>();
@@ -209,20 +210,24 @@ export function recoverToolGroups(display:string,presentation:ToolPresentation){
  parts.push(display.slice(cursor));return parts.join('');
 }
 
+const HISTORY_DETAILS='details.send-to-t3-response-history[data-t3-tool-ref]';
+const isHistoryElement=(element:Element)=>element.classList?element.classList.contains('send-to-t3-response-history'):(element.getAttribute('class')?.split(/\s+/).includes('send-to-t3-response-history')??false);
+const isToolDetails=(element:Element)=>element.tagName==='DETAILS'&&element.hasAttribute('data-t3-tool-ref');
+
 /** Inject the existing sanitized Markdown renderer. Details are fetched and
  * rendered only when a group is expanded; cancelled/detached views stay inert. */
 export function mountToolGroups(details:HTMLDetailsElement,resolve:(ref:string)=>string|undefined|Promise<string|undefined>,render:(canonical:string,target:HTMLElement)=>void|Promise<void>,failure?:(error:unknown)=>void){
  let disposed=false,pending=false,loadedRef:string|undefined;
  const alive=(ref:string)=>!disposed&&details.isConnected&&details.getAttribute('data-t3-tool-ref')===ref;
  const toggle=async()=>{
-  const ref=details.getAttribute('data-t3-tool-ref')??'',history=details.getAttribute('class')==='send-to-t3-response-history';
-  if(!details.open||pending||loadedRef===ref||!alive(ref))return;pending=true;
+  const ref=details.getAttribute('data-t3-tool-ref')??'',history=isHistoryElement(details);
+  if(!ref||!details.open||pending||loadedRef===ref||!alive(ref))return;pending=true;
   try{
    const original=await resolve(ref);if(!alive(ref)||!details.open)return;if(!original||contentHash(original)!==ref||!history&&groupAt(original,0)?.to!==original.length)throw Error('The retained tool details are unavailable.');
    const temporary=details.ownerDocument.win.createDiv();await render(history?historyToolBody(original):original,temporary);if(!alive(ref)||!details.open)return;
    const content=history?temporary:temporary.querySelector('.send-to-t3-tool-group-content'),target=details.querySelector('.send-to-t3-tool-group-content');if(!content||!target)throw Error('Cannot render the retained tool details.');
    target.replaceChildren(...Array.from(content.childNodes));loadedRef=ref;
-  }catch(error){if(alive(ref))failure?.(error);}finally{pending=false;if(alive(details.getAttribute('data-t3-tool-ref')??'')&&details.open&&ref!==details.getAttribute('data-t3-tool-ref'))void toggle();}
+  }catch(error){if(alive(ref))failure?.(error);}finally{pending=false;const next=details.getAttribute('data-t3-tool-ref')??'';if(next&&next!==ref&&alive(next)&&details.open)void toggle();}
  };
  const onToggle=()=>{void toggle();};
  // Retained open nodes do not emit toggle when their canonical content changes.
@@ -231,4 +236,63 @@ export function mountToolGroups(details:HTMLDetailsElement,resolve:(ref:string)=
  observer?.observe(details,{attributes:true,attributeFilter:['data-t3-tool-ref']});
  details.addEventListener('toggle',onToggle);if(details.open)onToggle();
  return ()=>{disposed=true;observer?.disconnect();details.removeEventListener('toggle',onToggle);};
+}
+
+/** Mount compact tool groups on toggle and synchronize collapsed history
+ * placeholders with their outer progress fold lifecycle. */
+export function installToolGroupMounting(root:Document,host:{mount:(details:HTMLDetailsElement)=>()=>void;active?:()=>boolean}):()=>void{
+ const renderings=new Map<HTMLDetailsElement,{ref:string;dispose:()=>void}>();
+ const disposeDetails=(details:HTMLDetailsElement)=>{
+  const rendering=renderings.get(details);if(!rendering)return;
+  renderings.delete(details);rendering.dispose();
+ };
+ const disposeSubtree=(container:Element)=>{
+  for(const details of [...renderings.keys()])if(details===container||container.contains(details))disposeDetails(details);
+ };
+ const mountDetails=(details:HTMLDetailsElement)=>{
+  if(host.active&&!host.active())return;
+  const ref=details.getAttribute('data-t3-tool-ref');
+  if(!ref||!details.open||!details.isConnected)return;
+  const old=renderings.get(details);if(old?.ref===ref)return;
+  if(old)disposeDetails(details);
+  const dispose=host.mount(details);
+  renderings.set(details,{ref,dispose});
+ };
+ const syncHistory=(details:HTMLDetailsElement)=>{
+  if(!details.isConnected)return;
+  const fold=details.closest(PROGRESS_FOLD);if(!fold)return;
+  if(fold.classList.contains('is-collapsed')){
+   disposeSubtree(details);
+   if(details.open)details.open=false;
+   return;
+  }
+  if(host.active&&!host.active())return;
+  if(!details.open)details.open=true;
+  mountDetails(details);
+ };
+ const toggle=(event:Event)=>{
+  const details=event.target as HTMLDetailsElement;
+  if(!details?.matches?.('details[data-t3-tool-ref]')||!details.open)return;
+  if(isHistoryElement(details)){syncHistory(details);return;}
+  mountDetails(details);
+ };
+ root.addEventListener('toggle',toggle,true);
+ const stopChanges=observeDocumentChanges(root,batch=>{
+  if(batch.removed)for(const details of [...renderings.keys()])if(!details.isConnected)disposeDetails(details);
+  const candidates=new Set<HTMLDetailsElement>();
+  for(const details of batch.within(isToolDetails) as HTMLDetailsElement[]){
+   if(isHistoryElement(details))candidates.add(details);
+   else if(details.open)mountDetails(details);
+  }
+  for(const {target,attributeName} of batch.attributes()){
+   const element=target as Element;
+   if(attributeName==='class'&&isProgressFold(element))for(const details of Array.from(element.querySelectorAll<HTMLDetailsElement>(HISTORY_DETAILS)))candidates.add(details);
+  }
+  for(const details of candidates)syncHistory(details);
+ });
+ for(const details of Array.from(root.querySelectorAll<HTMLDetailsElement>(HISTORY_DETAILS)))syncHistory(details);
+ return ()=>{
+  root.removeEventListener('toggle',toggle,true);stopChanges();
+  for(const details of [...renderings.keys()])disposeDetails(details);
+ };
 }
