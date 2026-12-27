@@ -528,7 +528,42 @@ details.send-to-t3-tool > summary { display: flex; align-items: center; gap: .5e
 .t3-agent-config { min-height: 12em; }
 .t3-agent-vaults { min-height: 5em; }
 .send-to-t3-tool-source-icon { width: 16px; height: 16px; object-fit: contain; flex: 0 0 16px; }
-button.send-to-t3-response-activity { gap: .5em; max-width: 100%; height: auto; text-align: start; white-space: normal; box-shadow: none; }
+button.send-to-t3-response-activity {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: .5em;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-normal);
+  line-height: inherit;
+  text-align: start;
+  white-space: normal;
+  cursor: pointer;
+}
+button.send-to-t3-response-activity:hover,
+button.send-to-t3-response-activity:active {
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+}
+button.send-to-t3-response-activity:focus-visible {
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+}
 .send-to-t3-question-navigation { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5em; margin: .5em 0; }
 .send-to-t3-question-dialog fieldset[hidden] { display: none; }
 
@@ -557,7 +592,8 @@ button.send-to-t3-response-activity { gap: .5em; max-width: 100%; height: auto; 
    (pt-4 at 640px), footer px-2/pb-2, 32px primary action. Breakpoints
    use composer width (620/780), not the desktop window around a narrow leaf. */
 .modal.t3-send-panel { width: min(46rem, calc(100vw - 32px)); max-width: 46rem; padding: 0; border: 1px solid var(--background-modifier-border); border-radius: 16px; overflow: visible; background: var(--background-primary); container-type: inline-size; }
-.modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-gutter: var(--size-4-3); inset: auto var(--t3-send-gutter) calc(3.5rem + env(safe-area-inset-bottom, 0px)); width: calc(100% - 2 * var(--t3-send-gutter)); margin-inline: auto; }
+.modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-gutter: var(--size-4-3); --t3-send-bottom: calc(var(--size-4-4) + 2.5rem + var(--t3-composer-bottom-inset, var(--status-bar-height, 28px))); inset: auto var(--t3-send-gutter) var(--t3-send-bottom); width: calc(100% - 2 * var(--t3-send-gutter)); margin-inline: auto; }
+body.is-mobile .modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-bottom: calc(var(--size-4-2) + 3rem); }
 .t3-send-panel .modal-header, .t3-send-panel .modal-title { display: none; }
 .t3-send-panel .modal-content { margin: 0; padding: 0; overflow: visible; border-radius: inherit; }
 .t3-send-panel .modal-close-button { top: 8px; right: 8px; }
@@ -798,9 +834,10 @@ body .t3-note-inbox-explorer [hidden] { display:none; }
   box-sizing: border-box;
   max-height: min(31vh, 280px);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: var(--size-4-2) var(--size-4-3);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  overflow: auto;
+  gap: var(--size-4-1);
   padding: var(--size-4-2) var(--size-4-4);
   padding-top: max(var(--size-4-2), env(safe-area-inset-top));
   border: 1px solid var(--background-modifier-border);
@@ -811,23 +848,43 @@ body .t3-note-inbox-explorer [hidden] { display:none; }
   font-size: var(--font-ui-small);
   -webkit-app-region: no-drag;
 }
-.t3-update-banner-header { grid-column: 1 / -1; min-width: 0; padding-bottom: var(--size-4-1); }
+.t3-update-banner-header { min-width: 0; }
 .t3-update-banner-title { overflow-wrap: anywhere; }
-.t3-update-banner-message { grid-column: 1 / -1; overflow-wrap: anywhere; color: var(--text-muted); }
-.t3-update-banner-notes { grid-column: 1; grid-row: 2; min-height: 0; overflow: auto; overflow-wrap: anywhere; }
-.t3-update-banner-notes :is(h1, h2, h3, h4, h5, h6) { margin-block: 0 var(--size-4-1); }
-.t3-update-banner-notes :is(p, ul, ol) { margin-block: 0 var(--size-4-2); }
-.t3-update-banner-notes > :first-child { margin-top: 0; }
-.t3-update-banner-notes > :last-child { margin-bottom: 0; }
+.t3-update-banner-message { overflow-wrap: anywhere; color: var(--text-muted); }
+.t3-update-banner-notes { min-height: 1lh; overflow: auto; overflow-wrap: anywhere; --heading-spacing: 0; }
+.t3-update-banner .t3-update-banner-notes.markdown-rendered :is(h1, h2, h3, h4, h5, h6) { margin-block: 0 var(--size-4-1); margin-top: 0; }
+.t3-update-banner .t3-update-banner-notes.markdown-rendered :is(p, ul, ol) { margin-block: 0 var(--size-4-2); }
+.t3-update-banner .t3-update-banner-notes.markdown-rendered > :first-child { margin-top: 0; margin-block-start: 0; }
+.t3-update-banner .t3-update-banner-notes.markdown-rendered > :last-child { margin-bottom: 0; margin-block-end: 0; }
 .t3-update-banner-notes pre { white-space: pre-wrap; }
-.t3-update-banner-actions { grid-column: 2; grid-row: 2; align-self: end; display: flex; gap: var(--size-4-2); }
+.t3-update-banner-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; place-self: end; gap: var(--size-4-2); }
+.t3-update-wrap .t3-update-banner-notes,
+.t3-update-wrap .t3-update-banner-actions { grid-area: 2 / 1; }
+.t3-update-wrap .t3-update-banner-actions {
+  margin-inline-end: var(--size-4-3);
+  z-index: 1;
+}
+.t3-update-wrap .t3-update-banner-notes { overflow-anchor: none; }
+.t3-update-wrap .t3-update-banner-notes::before {
+  content: "";
+  float: inline-end;
+  width: calc(var(--t3-actions-width) + 2 * var(--size-4-3));
+  height: calc(100% + var(--t3-notes-scroll, 0px));
+  /* Account for wrapping before the grid has resolved the row height. */
+  min-height: var(--t3-actions-height);
+  shape-outside: inset(calc(100% - var(--t3-actions-height) - var(--size-4-1)) 0 0);
+  pointer-events: none;
+}
 
 .nav-files-container.t3-note-inbox-dragging { position:relative; }
 .t3-note-inbox-drop-target { position:absolute; top:var(--t3-inbox-drop-top); inset-inline:12px; height:32px; z-index:2; display:flex; align-items:center; padding:0 8px; border:1px solid var(--background-modifier-border); border-radius:var(--radius-m); background:var(--background-primary); color:var(--text-muted); font-size:var(--font-ui-smaller); }
 .t3-note-inbox-drop-target.is-over { color:var(--interactive-accent); border-color:var(--interactive-accent); background:var(--background-modifier-hover); }
 
-.t3-composer-launcher { position: absolute; z-index: 5; right: var(--size-4-4); bottom: calc(var(--size-4-4) + env(safe-area-inset-bottom, 0px)); border-radius: 50%; background: var(--background-primary); box-shadow: var(--shadow-s); }
+.t3-composer-launcher { --t3-launcher-bottom: calc(var(--size-4-4) + var(--t3-composer-bottom-inset, var(--status-bar-height, 28px))); position: absolute; z-index: 5; right: var(--size-4-4); bottom: var(--t3-launcher-bottom); border-radius: 50%; background: transparent; box-shadow: none; }
+@media (hover: hover) { .t3-composer-launcher:hover { background: var(--background-modifier-hover); box-shadow: none; } }
+.t3-composer-launcher:focus-visible { box-shadow: 0 0 0 2px var(--background-modifier-border-focus); }
 .send-to-t3-panel-host .t3-composer-launcher { z-index: 12; }
+body.is-mobile .t3-composer-launcher { --t3-launcher-bottom: var(--size-4-2); }
 .t3-composer-activity { max-height: min(28vh, 12rem); overflow: auto; margin: 0 var(--size-4-2); border-inline-start: 2px solid var(--interactive-accent); padding-inline-start: var(--size-4-2); }
 .t3-composer-status { font-size: var(--font-ui-small); font-weight: var(--font-semibold); }
 .t3-composer-events { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--font-ui-small); }

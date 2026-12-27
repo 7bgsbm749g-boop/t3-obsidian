@@ -291,7 +291,7 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
 
   return {
     get controller(){return controller;},
-    ui,app,document,window,tabs,fileTab,codebaseTab,fileExplorerRoot,
+    host,ui,app,document,window,tabs,fileTab,codebaseTab,fileExplorerRoot,
     icons,views,commands,opened,menus,changes,notices,filesByPath,
     renamed,deleted,copied,dragRegistrations,draggedFiles,draggedFileGroups,onDragCalls,
     leaf,view,visiblePaths,indicators,reloadPlugin,

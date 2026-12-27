@@ -230,8 +230,8 @@ export class NativeResponseManager {
     this.refresh();
   }
   view(view:MarkdownView){const adapter=this.views.get(view);return adapter&&!adapter.isDisposed()?adapter:undefined;}
-  toolGroup(element:HTMLElement,ref:string){for(const [view,adapter] of this.views)if(view.contentEl.contains(element))return adapter.toolGroup(ref);}
-  renderToolBody(element:HTMLElement,body:string){for(const [view,adapter] of this.views)if(view.contentEl.contains(element))return adapter.renderToolBody(body,element.getAttribute('data-t3-tool-ref')??undefined);return body;}
+  toolGroup(element:HTMLElement,ref:string){for(const [view,adapter] of this.views)if(!adapter.isDisposed()&&view.contentEl.contains(element))return adapter.toolGroup(ref);}
+  renderToolBody(element:HTMLElement,body:string){for(const [view,adapter] of this.views)if(!adapter.isDisposed()&&view.contentEl.contains(element))return adapter.renderToolBody(body,element.getAttribute('data-t3-tool-ref')??undefined);return body;}
   preview(view:MarkdownView,id:string,body:string){this.provisional.set(id,{path:view.file!.path,body});this.refresh();}
   stoppedBody(id:string){return this.localStops.get(id)?.body;}
   stop(id:string,path?:string,hidden=false,sourceView?:MarkdownView):Promise<void>|void{

@@ -487,3 +487,26 @@ test('folder indicators decorate inbox rows and converge without infinite refres
   await f.view().onClose();
   assert.equal(f.view().contentEl.children.length,0);
 });
+test('optimistic settle hides the row immediately before host persistence settles and snaps back on rejection',async(t)=>{
+  const f=await fixture();t.after(()=>f.controller.dispose());
+  assert.deepEqual(f.visiblePaths(),['Docs/Pinned.md','Docs/Regular.md']);
+  let rejectPending!:(error:Error)=>void;
+  const baseNotes=f.host.notes();
+  let optimistic:string|undefined;
+  f.host.notes=()=>baseNotes.map((note:any)=>note.path===optimistic?{...note,section:'settled'}:note);
+  f.host.change=(note:any,action:any)=>{
+    if(action.kind==='settled'){optimistic=note.path;f.controller.refresh();}
+    return new Promise<void>((_resolve,reject)=>{rejectPending=error=>{optimistic=undefined;f.controller.refresh();reject(error);};});
+  };
+  const row=f.view().contentEl.querySelector<HTMLElement>('.nav-file-title[data-path="Docs/Regular.md"]')!;
+  row.dispatchEvent(new f.window.Event('contextmenu',{bubbles:true,cancelable:true}));
+  const menu=f.menus.at(-1)!;
+  menu.items.find(item=>item.title==='Settle note').click();
+  assert.deepEqual(f.visiblePaths(),['Docs/Pinned.md'],'note leaves active section immediately before promise settles');
+  assert.equal(f.view().contentEl.querySelector('[data-t3-inbox-shelf="settled"] .t3-note-inbox-count')!.textContent,'2');
+  rejectPending(Error('network failed'));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(f.visiblePaths(),['Docs/Pinned.md','Docs/Regular.md'],'failed settle snaps row back into active section');
+  assert.equal(f.view().contentEl.querySelector('[data-t3-inbox-shelf="settled"] .t3-note-inbox-count')!.textContent,'1');
+  assert.match(f.notices[0],/network failed/);
+});

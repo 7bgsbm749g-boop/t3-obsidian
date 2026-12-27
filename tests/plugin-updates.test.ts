@@ -67,9 +67,40 @@ test('unload drops late checks and prevents further installs',async()=>{
  let resolve!:(value:typeof release)=>void;const rendered:unknown[]=[];let installed=0;const updates=new PluginUpdates({installed:async()=>{installed++;return '0.0.450';},running:()=>'0.0.450',latest:()=>new Promise(r=>resolve=r),install:async()=>assert.fail('disposed'),dismissed:()=>null,dismiss:()=>assert.fail('disposed'),render:s=>rendered.push(s),report:()=>assert.fail('disposed')});
  const work=updates.check();updates.dispose();resolve(release);await work;await updates.update();await updates.check(true);assert.deepEqual(rendered,[null]);assert.equal(installed,1);
 });
-test('busy banner rejects duplicate update clicks and dismiss until completion',async()=>{
- let finish!:()=>void,installs=0,dismissals=0;const updates=new PluginUpdates({installed:async()=> '0.0.450',running:()=>'0.0.450',latest:async()=>release,install:()=>{installs++;return new Promise<void>(r=>finish=r);},dismissed:()=>null,dismiss:()=>{dismissals++;},render:()=>{},report:()=>{}});
- await updates.check();const work=updates.update();await updates.update();updates.dismiss();assert.equal(installs,1);assert.equal(dismissals,0);finish();await work;
+test('update hides the banner immediately and blocks concurrent update, check, and dismiss until completion',async()=>{
+ let finish!:()=>void,checks=0,installs=0,dismissals=0;const rendered:(UpdateState|null)[]=[],notices:string[]=[];
+ const updates=new PluginUpdates({installed:async()=> '0.0.450',running:()=>'0.0.450',latest:async()=>{checks++;return release;},install:()=>{installs++;return new Promise<void>(r=>finish=r);},dismissed:()=>null,dismiss:()=>{dismissals++;},render:s=>rendered.push(s),report:m=>notices.push(m)});
+ await updates.check();assert.equal(rendered.length,1);assert.equal(rendered[0]?.release.version,release.version);
+ const work=updates.update();
+ assert.deepEqual(rendered,[rendered[0],null]);
+ await updates.update();assert.equal(await updates.check(),undefined);assert.equal(await updates.check(true),undefined);updates.dismiss();
+ assert.equal(installs,1);assert.equal(checks,1);assert.equal(dismissals,0);assert.equal(notices.length,0);assert.equal(rendered.length,2);
+ finish();await work;
+ assert.equal(rendered.length,2);assert.equal(rendered.at(-1),null);
+ await updates.update();updates.dismiss();assert.equal(installs,1);assert.equal(dismissals,0);
+ assert.equal(await updates.check(),release.version);assert.equal(checks,2);
+});
+test('update restores the banner with the error message on failure unless disposed',async()=>{
+ let reject!:((error:Error)=>void),dismissals=0;const rendered:(UpdateState|null)[]=[];
+ const updates=new PluginUpdates({installed:async()=> '0.0.450',running:()=>'0.0.450',latest:async()=>release,install:()=>new Promise<void>((_,r)=>{reject=r;}),dismissed:()=>null,dismiss:()=>{dismissals++;},render:s=>rendered.push(s),report:()=>{}});
+ await updates.check();const work=updates.update();assert.equal(rendered.at(-1),null);
+ reject(Error('download failed'));await work;
+ assert.equal(rendered.at(-1)?.release.version,release.version);assert.equal(rendered.at(-1)?.busy,false);assert.match(rendered.at(-1)!.message,/download failed/);
+ updates.dismiss();assert.equal(dismissals,1);assert.equal(rendered.at(-1),null);
+ await updates.check(true);const disposedWork=updates.update();assert.equal(rendered.at(-1),null);
+ updates.dispose();reject(Error('late failure'));await disposedWork;
+ assert.equal(rendered.at(-1),null);
+});
+test('an in-flight check finishing during install cannot restore the hidden banner or clear busy state',async()=>{
+ let resolveCheck!:(value:typeof release)=>void,finishInstall!:()=>void,checks=0,installs=0;const rendered:(UpdateState|null)[]=[];
+ const updates=new PluginUpdates({installed:async()=> '0.0.450',running:()=>'0.0.450',latest:()=>++checks===1?Promise.resolve(release):new Promise<typeof release>(r=>{resolveCheck=r;}),install:()=>{installs++;return new Promise<void>(r=>{finishInstall=r;});},dismissed:()=>null,dismiss:()=>{},render:s=>rendered.push(s),report:()=>{}});
+ await updates.check();const pendingCheck=updates.check();const pendingInstall=updates.update();
+ assert.equal(rendered.at(-1),null);
+ resolveCheck(release);await pendingCheck;
+ assert.equal(rendered.at(-1),null);
+ await updates.update();assert.equal(installs,1);
+ finishInstall();await pendingInstall;
+ assert.equal(rendered.at(-1),null);
 });
 test('announce requests another attempt only when the release could not be verified',async()=>{
  const f=controller();
