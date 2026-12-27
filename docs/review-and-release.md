@@ -92,7 +92,9 @@ gh workflow run publish-release.yml --ref main
 
 The release contains everything that was merged since the last one. To see what is
 waiting, compare the last release tag with `main`:
-`git log --first-parent 0.0.BUILD..origin/main`.
+`git log --first-parent LAST_TAG..origin/main`. Pass `-f bump=minor` to start the
+next `0.MINOR.0` series instead of a patch bump (graduating from `0.0.x` assigns
+`0.1.0` automatically).
 
 The run reads the version files and the existing tags, and writes the next unused
 number to `manifest.json`, `package.json`, `package-lock.json` and `versions.json` in
@@ -113,9 +115,9 @@ existing tags and assets cannot be overwritten. A tag created with `GITHUB_TOKEN
 does not start a workflow, so the first run starts the build itself.
 
 To retry a tagged release, dispatch the workflow at that same numeric tag, for
-example `gh workflow run release-provenance.yml --ref 0.0.BUILD` with the actual
+example `gh workflow run release-provenance.yml --ref 0.1.0` with the actual
 version substituted. A dispatch at a branch fails the numeric-tag check. See the
-[alpha version policy](versioning.md).
+[version policy](versioning.md).
 
 ### Write the release notes
 

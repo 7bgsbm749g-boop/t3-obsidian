@@ -28,12 +28,12 @@ test('sparse terminal results retain command data, concurrent identity and termi
 });
 test('history keeps completed tool results while the final prose remains outside the fold',()=>{
   const state:InlineThreadState={messages:[{id:'final',role:'assistant',turnId:'turn',text:'Final answer.',streaming:false}],activities:[a('tool',1,'tool.completed',{toolCallId:'cmd',status:'completed',data:{item:{command:'npm test',exitCode:0,aggregatedOutput:'passed'}}})],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'final'}};
-  const body=renderInlineTurn(state,'turn','thread','complete','collapse');assert.match(body,/> <details[^\n]+Ran npm/);assert.match(body,/\n\n> Final answer\./);assert.doesNotMatch(body,/passed/);
+  const body=renderInlineTurn(state,'turn','thread','complete','collapse');assert.match(body,/> <details[^\n]+Ran npm/);assert.match(body,/\n\nFinal answer\./);assert.doesNotMatch(body,/passed/);
 });
 test('unfinished Markdown stays literal until a complete block boundary and is formatted when sealed',()=>{
   const message={id:'text',role:'assistant',turnId:'turn',text:'Done.\n\n| A | B |\n| --',streaming:true};
   const state:InlineThreadState={messages:[message],activities:[],latestTurn:{turnId:'turn',state:'running'}};
-  const live=renderInlineTurn(state,'turn','thread','running','collapse');assert.match(live,/> > Done\./);assert.match(live,/stream-tail">\| A \| B \|&#10;\| --/);
+  const live=renderInlineTurn(state,'turn','thread','running','collapse');assert.match(live,/\n> Done\.\n/);assert.doesNotMatch(live,/> > Done\./);assert.match(live,/\n> <span class="send-to-t3-stream-tail">\| A \| B \|&#10;\| --/);
   message.text='Done.\n\n```ts\n\nconst a = 1;';const fence=renderInlineTurn(state,'turn','thread','running','collapse');assert.match(fence,/stream-tail">```ts&#10;&#10;const/);
   message.streaming=false;assert.doesNotMatch(renderInlineTurn(state,'turn','thread','running','collapse'),/stream-tail/);
 });

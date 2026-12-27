@@ -108,3 +108,30 @@ test('a subscription that attaches during the catalog read is not imported twice
  h.plugin.inlineThreadAccess=async()=>{const access=await read(),api=access.api;access.api=async(route:string)=>{const result=await api(route),entry=binding('second');h.plugin.settings.responseBindings[entry.request.id]=entry;return result;};return access;};
  await h.catchUp();assert.deepEqual(h.attached,['third']);
 });
+test('catch-up keeps a completed tool-only run as the last streamed boundary without falling back',async()=>{
+ const h=await pluginFixture();
+ const all=runs(['fourth','third','second','first']);
+ const projection={
+  thread:{id:source.threadId,projectId:source.projectId,title:'Canonical'},
+  runs:all.slice().reverse().map(run=>({id:run.turnId,ordinal:run.turn!.ordinal,userMessageId:run.messageId,status:'completed',requestedAt:at,completedAt:at})),
+  messages:all.slice().reverse().flatMap(run=>[
+   {id:run.messageId,role:'user',runId:run.turnId,text:run.prompt,streaming:false,createdAt:at},
+   ...(run.messageId==='third'?[]:[{id:'answer-'+run.messageId,role:'assistant',runId:run.turnId,text:'Answer '+run.prompt,streaming:false,createdAt:at}]),
+  ]),
+  turnItems:all.slice().reverse().map(run=>run.messageId==='third'
+   ? {id:'tool-'+run.messageId,threadId:source.threadId,runId:run.turnId,type:'tool',status:'completed',title:'Read file',ordinal:run.turn!.ordinal!,updatedAt:at}
+   : {id:'item-'+run.messageId,threadId:source.threadId,runId:run.turnId,messageId:'answer-'+run.messageId,type:'assistant_message',text:'Answer '+run.prompt,streaming:false,status:'completed',ordinal:run.turn!.ordinal!,updatedAt:at}),
+ };
+ h.plugin.inlineThreadAccess=async()=>({origin:'https://synthetic.invalid',api:async()=>({snapshotSequence:1,hasMoreHistory:false,projection})});
+ h.plugin.attachImportRun=async(_notePath:string,_project:any,_threadId:string,messageId:string,_follow:boolean,_insertion:any,index:any)=>{
+  assert.equal(index.length,4);
+  h.attached.push(messageId);const entry=binding(messageId);h.plugin.settings.responseBindings[entry.request.id]=entry;
+  return {duplicate:false,following:false,saveState:'saved'};
+ };
+ // Bound only to the completed tool-only run: must not fail with missing boundary.
+ h.plugin.settings.responseBindings=data(binding('third'));
+ await h.catchUp();assert.deepEqual(h.attached,['fourth']);assert.match(h.notices.at(-1)!,/1 response imported and saved/);
+ // Bound to both an earlier answered run and the completed tool-only run: must not fall back to the earlier run.
+ h.attached.length=0;h.plugin.settings.responseBindings=data(binding('first'),binding('third'));
+ await h.catchUp();assert.deepEqual(h.attached,['fourth']);
+});

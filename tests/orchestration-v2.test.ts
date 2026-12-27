@@ -8,6 +8,7 @@ import {applyThreadItem,restoreInlineBindings,inlineBindingCheckpoint,turnForMes
 import {pendingQuestions} from '../src/interaction/questions';
 import {pendingApprovals} from '../src/interaction/approvals';
 import {t3Api} from '../src/connection/t3-api';
+import {T3UnaryRpcOwner} from '../src/connection/t3-rpc';
 import {environmentApi} from '../src/connection/direct';
 import {settingsSocket} from './rpc-fixture';
 import {incomingLabel} from '../src/conversations/inline-steering';
@@ -290,6 +291,10 @@ test('control reads skip forty omitted tools, sender metadata and history but ke
  const api=t3Api(async path=>{calls.push(path);assert.equal(path,'/api/orchestration/threads/thread/bounded?compactTurnItems=1');return {...wire,hasMoreHistory:true,historyCursor:'older'};},'https://t3.example',()=>{throw Error('Control lookup must not open a tool socket');});
  const result=expectSnapshot(await api('/api/orchestration/threads/thread?controlOnly=true'));
  assert.deepEqual(calls,['/api/orchestration/threads/thread/bounded?compactTurnItems=1']);assert.equal(result.thread.session.activeTurnId,run.id);assert.equal(result.thread.hasPendingApprovals,true);assert.equal(result.thread.messages.length,0);assert.equal(result.thread.activities.length,1);
+ const liveBg=snapshot({turnItems:[...tools,{id:'bg',type:'background_task',runId:run.id,ordinal:42,status:'running',updatedAt:at}],runtimeRequests:[]});
+ const bgApi=t3Api(async()=>liveBg,'https://t3.example',()=>{throw Error('Control lookup must not open a tool socket');});
+ const bgResult=expectSnapshot(await bgApi('/api/orchestration/threads/thread?controlOnly=true'));
+ assert.equal(bgResult.thread.backgroundLiveness,true);assert.equal(bgResult.thread.activities.length,0);
 });
 
 test('control read forwards cancellation and refuses a late snapshot after abort',async()=>{
@@ -321,8 +326,136 @@ test('history recovery stops between pages on newer exact evidence and retains i
  }
 });
 
+test('omitted tool output hydration uses bounded concurrency instead of serializing one RPC per roundtrip',async()=>{
+  const items=Array.from({length:12},(_,i)=>({id:`tool-${i}`,type:'command_execution',runId:run.id,ordinal:i+1,status:'completed',outputOmitted:true,updatedAt:at}));
+  let inFlight=0,maxInFlight=0,batches=0;
+  const waiters:Array<()=>void>=[];
+  const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{
+    assert.equal(tag,'orchestration.getTurnItem');
+    inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);
+    return new Promise(resolve=>{
+      waiters.push(()=>{inFlight--;resolve({item:{...items.find(item=>item.id===payload.itemId),output:`out-${payload.itemId}`,outputOmitted:false}});});
+      if(waiters.length===4){batches++;const ready=waiters.splice(0);for(const done of ready)done();}
+    });
+  });
+  const api=t3Api(async path=>path.endsWith('/bounded?compactTurnItems=1')?snapshot({turnItems:items}):{ticket:'ticket'},'https://t3.example',url=>new Socket(url) as any);
+  try{
+    const result=expectSnapshot(await api('/api/orchestration/threads/thread?turnLimit=20'));
+    assert.equal(maxInFlight,4,'Hydration must overlap up to 4 concurrent RPCs');
+    assert.equal(batches,3,'12 omitted items should complete in 3 concurrent batches instead of 12 serial roundtrips');
+    assert.equal(result.thread.activities.length,12);
+    assert.equal(expectRecord(expectRecord(result.thread.activities[11].payload).data).output,'out-tool-11');
+  }finally{api.disposeUnaryRpc?.();}
+});
+
+test('concurrent thread hydration shares a pool-wide concurrency limit and leaves slots for dispatch',async()=>{
+  const owner=new T3UnaryRpcOwner();
+  const makeItems=(prefix:string)=>Array.from({length:12},(_,i)=>({id:`${prefix}-${i}`,type:'command_execution',runId:run.id,ordinal:i+1,status:'completed',outputOmitted:true,updatedAt:at}));
+  const itemsA=makeItems('a'),itemsB=makeItems('b');
+  const allItems=new Map([...itemsA,...itemsB].map(item=>[item.id,item]));
+  let inFlight=0,maxInFlight=0,dispatches=0,saturated!:()=>void;
+  const reachedCap=new Promise<void>(resolve=>{saturated=resolve;});
+  const pending:Array<()=>void>=[];
+  const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{
+    if(tag==='orchestration.dispatchCommand'){
+      assert.equal(payload.type,'run.interrupt');
+      dispatches++;
+      return {sequence:99};
+    }
+    assert.equal(tag,'orchestration.getTurnItem');
+    inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);
+    return new Promise(resolve=>{
+      pending.push(()=>{
+        inFlight--;
+        const item=allItems.get(payload.itemId)!;
+        resolve({item:{...item,output:`hydrated-${item.id}`,outputOmitted:false}});
+      });
+      if(pending.length===4)saturated();
+    });
+  });
+  const makeApi=(threadId:string,items:typeof itemsA)=>t3Api(async path=>{
+    if(path==='/api/auth/websocket-ticket')return {ticket:'ticket'};
+    return snapshot({thread:{id:threadId,projectId:'project',title:threadId,runtimeMode:'approval-required'},turnItems:items});
+  },'https://t3.example',url=>new Socket(url) as any,Infinity,owner);
+  const apiA=makeApi('thread-a',itemsA),apiB=makeApi('thread-b',itemsB);
+  try{
+    const readA=apiA('/api/orchestration/threads/thread-a?turnLimit=20');
+    const readB=apiB('/api/orchestration/threads/thread-b?turnLimit=20');
+    await reachedCap;
+    for(let i=0;i<10;i++)await Promise.resolve();
+    assert.equal(maxInFlight,4,'Shared pool must cap hydration across concurrent snapshots at 4');
+    // Interrupt/dispatch must succeed immediately while hydration is at its concurrency cap.
+    const interrupted=await apiA('/api/orchestration/dispatch',{type:'thread.turn.interrupt',commandId:'stop-1',threadId:'thread-a',turnId:run.id,createdAt:at});
+    assert.deepEqual(interrupted,{sequence:99});
+    assert.equal(dispatches,1);
+    while(pending.length){
+      const batch=pending.splice(0);
+      for(const done of batch)done();
+      for(let i=0;i<10;i++)await Promise.resolve();
+    }
+    const [resA,resB]=[expectSnapshot(await readA),expectSnapshot(await readB)];
+    assert.equal(maxInFlight,4,'Hydration concurrency across shared pool must never exceed 4');
+    assert.equal(resA.thread.activities.length,12);
+    assert.equal(resB.thread.activities.length,12);
+    for(let i=0;i<12;i++){
+      assert.equal(expectRecord(expectRecord(resA.thread.activities[i].payload).data).output,`hydrated-a-${i}`);
+      assert.equal(expectRecord(expectRecord(resB.thread.activities[i].payload).data).output,`hydrated-b-${i}`);
+    }
+  }finally{owner.dispose();}
+});
+
 for(const query of ['','?controlOnly=true','?turnLimit=20','?importRuns=true'])test('a thread answer with an empty projection returns its metadata'+(query&&' for '+query),async()=>{
   const body={snapshotSequence:7,projection:null,thread:{id:'thread',projectId:'project',messages:[],activities:[]}};
   const api=t3Api(async()=>structuredClone(body),'https://t3.example');
   assert.deepEqual(await api('/api/orchestration/threads/thread'+query),body);
+});
+
+test('seven concurrent non-hydration reads succeed alongside a hydrating snapshot with twelve omitted items',async()=>{
+  const owner=new T3UnaryRpcOwner();
+  const items=Array.from({length:12},(_,i)=>({id:`item-${i}`,type:'command_execution',runId:run.id,ordinal:i+1,status:'completed',outputOmitted:true,updatedAt:at}));
+  const byId=new Map(items.map(item=>[item.id,item]));
+  let hydrateInFlight=0,maxHydrate=0,assetInFlight=0,maxTotal=0;
+  let hydrateSaturated!:()=>void,assetsSaturated!:()=>void;
+  const hydrateReady=new Promise<void>(resolve=>{hydrateSaturated=resolve;});
+  const assetsReady=new Promise<void>(resolve=>{assetsSaturated=resolve;});
+  const hydratePending:Array<()=>void>=[],assetPending:Array<()=>void>=[];
+  const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{
+    if(tag==='assets.createUrl'){
+      assetInFlight++;maxTotal=Math.max(maxTotal,hydrateInFlight+assetInFlight);
+      return new Promise(resolve=>{
+        assetPending.push(()=>{assetInFlight--;resolve({relativeUrl:`/api/assets/${payload.resource.attachmentId}`,expiresAt:999});});
+        if(assetPending.length===7)assetsSaturated();
+      });
+    }
+    assert.equal(tag,'orchestration.getTurnItem');
+    hydrateInFlight++;maxHydrate=Math.max(maxHydrate,hydrateInFlight);maxTotal=Math.max(maxTotal,hydrateInFlight+assetInFlight);
+    return new Promise(resolve=>{
+      hydratePending.push(()=>{
+        hydrateInFlight--;
+        const item=byId.get(payload.itemId)!;
+        resolve({item:{...item,output:`hydrated-${item.id}`,outputOmitted:false}});
+      });
+      if(hydratePending.length===4)hydrateSaturated();
+    });
+  });
+  const api=t3Api(async path=>path==='/api/auth/websocket-ticket'?{ticket:'ticket'}:snapshot({turnItems:items}),'https://t3.example',url=>new Socket(url) as any,Infinity,owner);
+  try{
+    const hydrating=api('/api/orchestration/threads/thread?turnLimit=20');
+    await hydrateReady;
+    const reads=Array.from({length:7},(_,i)=>api('/api/assets/create-url',{resource:{_tag:'attachment',attachmentId:`chart-${i}`,mimeType:'text/html',disposition:'inline'}}));
+    const allReads=Promise.all(reads);
+    await Promise.race([assetsReady,allReads]);
+    assert.equal(maxHydrate,4,'Hydration must stay capped at 4 concurrent RPCs');
+    assert.equal(maxTotal,11,'All 4 hydration RPCs and 7 non-hydration reads must overlap without refusing any slot');
+    for(const done of assetPending.splice(0))done();
+    const urls=await allReads;
+    assert.deepEqual(urls.map((u:any)=>u.relativeUrl),Array.from({length:7},(_,i)=>`/api/assets/chart-${i}`));
+    while(hydratePending.length){
+      for(const done of hydratePending.splice(0))done();
+      for(let i=0;i<10;i++)await Promise.resolve();
+    }
+    const result=expectSnapshot(await hydrating);
+    assert.equal(result.thread.activities.length,12);
+    for(let i=0;i<12;i++)assert.equal(expectRecord(expectRecord(result.thread.activities[i].payload).data).output,`hydrated-item-${i}`);
+  }finally{owner.dispose();}
 });

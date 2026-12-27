@@ -17,7 +17,7 @@ test('canonical history recovers the original prompt after a newer turn has star
   assert.equal(turnForMessage(state,'prompt'),'original');
   assert.equal(turnPhase(state,'original'),'complete');
   assert.deepEqual(inlineTurnMessages(state,'original').map(m=>m.id),['final']);
-  assert.equal(renderInlineTurn(state,'original','thread','complete'),'> Original answer\n');
+  assert.equal(renderInlineTurn(state,'original','thread','complete'),'Original answer\n');
   assert.equal(turnPhase(state,'later'),'running');
 });
 

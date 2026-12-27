@@ -34,7 +34,7 @@ test('synced targets round trip punctuation and final responses retain async que
   assert.deepEqual(questionTargets(section),[unusual]);assert.match(section,/Description/);
   const state={messages:[{id:'final',role:'assistant',turnId:'turn',text:'Done.',streaming:false}],activities:[opened(target.requestId,'message')],latestTurn:{turnId:'turn',state:'completed'}};
   const final=renderInlineTurn(state,'turn',target.threadId,'complete','remove',target.environmentId);
-  assert.match(final,/Question pending/);assert.match(final,/> Done\./);assert.deepEqual(questionTargets(final),[target]);
+  assert.match(final,/Question pending/);assert.match(final,/^Done\./);assert.deepEqual(questionTargets(final),[target]);
   const id='0bf96232-2e70-434a-ae55-5a987387b4b7',initial=initialRegion(id),change=finalizeRegion(initial.text,id,initial.bodyHash,final)!;
   const document=initial.text.slice(0,change.from)+change.text+initial.text.slice(change.to);
   assert.doesNotMatch(document,/t3-inline:/);assert.doesNotMatch(removeQuestions(document,()=>true),/t3-question:|Question pending/);

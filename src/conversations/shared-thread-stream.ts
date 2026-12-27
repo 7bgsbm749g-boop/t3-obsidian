@@ -29,7 +29,7 @@ function threadFingerprint(state:ReturnType<typeof replayState>){
 
 type Watch=typeof watchThread;
 type Reader={callbacks:ThreadStreamCallbacks;targets?:()=>InlineHistoryTargets;replay?:Parameters<Watch>[5];completed:boolean;priority:()=>number};
-type Source={acknowledgement?:string;threadId:string;access:Parameters<Watch>[1];readers:Set<Reader>;watch?:ReturnType<Watch>;snapshot?:ThreadStreamItem;events:ThreadStreamItem[];characters:number;comparison?:string;comparisonDirty?:boolean;slot?:()=>void;refresh?:Promise<void>;started:boolean;retry?:ReturnType<typeof scheduleTimeout>;attempt?:number;refreshAgain?:boolean;controller?:AbortController;freshAt:number;sequence:number;retryAt:number;readAt?:number;refreshWanted?:boolean;recovery?:boolean};
+type Source={key:string;acknowledgement?:string;threadId:string;access:Parameters<Watch>[1];readers:Set<Reader>;watch?:ReturnType<Watch>;snapshot?:ThreadStreamItem;events:ThreadStreamItem[];characters:number;comparison?:string;comparisonDirty?:boolean;slot?:()=>void;refresh?:Promise<void>;started:boolean;retry?:ReturnType<typeof scheduleTimeout>;attempt?:number;refreshAgain?:boolean;controller?:AbortController;freshAt:number;sequence:number;retryAt:number;readAt?:number;refreshWanted?:boolean;recovery?:boolean};
 
 /** One source connection per authenticated environment/project/thread. Each
  * consumer still owns its exact run binding, projection and final save. */
@@ -40,7 +40,7 @@ export class SharedThreadStreams {
   private refreshing=0;
   private stopped=false;
   private scopedReads=new Map<string,Map<string,Promise<unknown>>>();
-  constructor(private watch:Watch=watchThread,private maxOpening=2,private now=()=>Date.now()){}
+  constructor(private watch:Watch=watchThread,private maxOpening=2,private now=()=>Date.now(),private onSnapshot?:(key:string,snapshot:Extract<ThreadStreamItem,{kind:'snapshot'}>['snapshot'])=>void){}
 
   access=async(factory:()=>Promise<ThreadAccess>,scope:string):Promise<ThreadAccess>=>{
     const access=await factory(),api=access.api,scopeKey=JSON.stringify([scope,access.origin,access.diagnosticRoute?.routeId]);
@@ -63,7 +63,7 @@ export class SharedThreadStreams {
     return (threadId,access,callbacks,_socket,targets,replay)=>{
       if(this.stopped)return {stop(){}};
       let source=this.sources.get(key);
-      if(!source){source={threadId,access,readers:new Set(),events:[],characters:0,started:false,freshAt:this.now(),sequence:0,retryAt:0};this.sources.set(key,source);}
+      if(!source){source={key,threadId,access,readers:new Set(),events:[],characters:0,started:false,freshAt:this.now(),sequence:0,retryAt:0};this.sources.set(key,source);}
       const current=source,reader:Reader={callbacks,targets,replay,completed,priority};current.readers.add(reader);this.memory('start',current);
       logEvent('response.source.readers',{threadId,sourceKey:key,readers:current.readers.size,sources:this.sources.size});
       if(current.started&&!current.watch&&!completed){current.slot?.();if(current.retry)cancelTimeout(current.retry);current.retry=undefined;current.started=false;}
@@ -116,6 +116,7 @@ export class SharedThreadStreams {
         source.events=source.events.filter(event=>event.kind==='event'&&(event.event.sequence??0)>sequence);
         source.characters=size+source.events.reduce((total,event)=>total+JSON.stringify(event).length,0);
         if(source.characters>8_000_000)this.evictReplay(source);
+        this.onSnapshot?.(source.key,item.snapshot);
       }
     }
     else if(source.snapshot){source.events.push(item);source.characters+=size;if(source.events.length>256||source.characters>8_000_000)this.evictReplay(source);}
