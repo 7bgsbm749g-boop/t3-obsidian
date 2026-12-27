@@ -237,11 +237,13 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
       const snapshot=restoreCompactSnapshot(rawSnapshot);
       requestAborted(options?.signal);
       if(controlOnly){
-        const p=snapshot.projection,controls=[...new Map([...p.turnItems??[],...p.visibleTurnItems?.filter(row=>row.sourceThreadId===p.thread.id).map(row=>row.item)??[]].filter(item=>['approval_request','user_input_request'].includes(item.type)).map(item=>[item.id,item])).values()];
+        const p=snapshot.projection,localItems=[...new Map([...p.turnItems??[],...p.visibleTurnItems?.filter(row=>row.sourceThreadId===p.thread.id).map(row=>row.item)??[]].map(item=>[item.id,item])).values()];
+        const controls=localItems.filter(item=>['approval_request','user_input_request'].includes(item.type));
         const normalized=normalizeV2Snapshot({...snapshot,projection:{...p,messages:[],turnItems:controls}});
         const pending=(p.runtimeRequests??[]).filter(item=>item.status==='pending'&&item.responseCapability?.type!=='not_resumable');
         normalized.thread.hasPendingUserInput||=pending.some(item=>item.kind==='user_input');
         normalized.thread.hasPendingApprovals||=pending.some(item=>item.kind!=='user_input');
+        normalized.thread.backgroundLiveness||=localItems.some(item=>['subagent','background_task','background_command','monitor'].includes(item.type)&&!terminal(item.status));
         return normalized;
       }
       if(path.includes('turnLimit=')&&!importRunId)return normalizeV2Snapshot(await hydrate(snapshot,options?.deferHistoricalDetails,options?.signal));

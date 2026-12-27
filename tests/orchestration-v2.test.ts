@@ -290,6 +290,10 @@ test('control reads skip forty omitted tools, sender metadata and history but ke
  const api=t3Api(async path=>{calls.push(path);assert.equal(path,'/api/orchestration/threads/thread/bounded?compactTurnItems=1');return {...wire,hasMoreHistory:true,historyCursor:'older'};},'https://t3.example',()=>{throw Error('Control lookup must not open a tool socket');});
  const result=expectSnapshot(await api('/api/orchestration/threads/thread?controlOnly=true'));
  assert.deepEqual(calls,['/api/orchestration/threads/thread/bounded?compactTurnItems=1']);assert.equal(result.thread.session.activeTurnId,run.id);assert.equal(result.thread.hasPendingApprovals,true);assert.equal(result.thread.messages.length,0);assert.equal(result.thread.activities.length,1);
+ const liveBg=snapshot({turnItems:[...tools,{id:'bg',type:'background_task',runId:run.id,ordinal:42,status:'running',updatedAt:at}],runtimeRequests:[]});
+ const bgApi=t3Api(async()=>liveBg,'https://t3.example',()=>{throw Error('Control lookup must not open a tool socket');});
+ const bgResult=expectSnapshot(await bgApi('/api/orchestration/threads/thread?controlOnly=true'));
+ assert.equal(bgResult.thread.backgroundLiveness,true);assert.equal(bgResult.thread.activities.length,0);
 });
 
 test('control read forwards cancellation and refuses a late snapshot after abort',async()=>{
