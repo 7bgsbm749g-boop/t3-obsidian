@@ -205,8 +205,7 @@ def publish(repo: str, selected: str, source: str) -> None:
                       payload={'tag_name': selected, 'target_commitish': source})
     if release is None:
         command('gh', 'release', 'create', selected, '--repo', repo, '--verify-tag', '--target', source,
-                '--title', 't3-obsidian ' + selected, '--notes', 'Source commit: ' + source,
-                '--generate-notes', '--draft', *ASSETS.values())
+                '--title', 't3-obsidian ' + selected, '--generate-notes', '--draft', *ASSETS.values())
         release = find_release(repo, selected)
     else:
         present = {asset['name'] for asset in release['assets']}

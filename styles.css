@@ -798,7 +798,7 @@ a.send-to-t3-subagent:focus-visible { outline:2px solid var(--interactive-accent
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto 1fr;
   overflow: auto;
-  gap: var(--size-4-2);
+  gap: var(--size-4-1);
   padding: var(--size-4-2) var(--size-4-4);
   padding-top: max(var(--size-4-2), env(safe-area-inset-top));
   border: 1px solid var(--background-modifier-border);
@@ -809,14 +809,14 @@ a.send-to-t3-subagent:focus-visible { outline:2px solid var(--interactive-accent
   font-size: var(--font-ui-small);
   -webkit-app-region: no-drag;
 }
-.t3-update-banner-header { padding-bottom: var(--size-4-1); }
+.t3-update-banner-header { min-width: 0; }
 .t3-update-banner-title { overflow-wrap: anywhere; }
 .t3-update-banner-message { overflow-wrap: anywhere; color: var(--text-muted); }
-.t3-update-banner-notes { min-height: 1lh; overflow: auto; overflow-wrap: anywhere; }
-.t3-update-banner-notes :is(h1, h2, h3, h4, h5, h6) { margin-block: 0 var(--size-4-1); }
-.t3-update-banner-notes :is(p, ul, ol) { margin-block: 0 var(--size-4-2); }
-.t3-update-banner-notes > :first-child { margin-top: 0; }
-.t3-update-banner-notes > :last-child { margin-bottom: 0; }
+.t3-update-banner-notes { min-height: 1lh; overflow: auto; overflow-wrap: anywhere; --heading-spacing: 0; }
+.t3-update-banner .t3-update-banner-notes.markdown-rendered :is(h1, h2, h3, h4, h5, h6) { margin-block: 0 var(--size-4-1); margin-top: 0; }
+.t3-update-banner .t3-update-banner-notes.markdown-rendered :is(p, ul, ol) { margin-block: 0 var(--size-4-2); }
+.t3-update-banner .t3-update-banner-notes.markdown-rendered > :first-child { margin-top: 0; margin-block-start: 0; }
+.t3-update-banner .t3-update-banner-notes.markdown-rendered > :last-child { margin-bottom: 0; margin-block-end: 0; }
 .t3-update-banner-notes pre { white-space: pre-wrap; }
 .t3-update-banner-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; place-self: end; gap: var(--size-4-2); }
 .t3-update-wrap .t3-update-banner-notes,

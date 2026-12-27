@@ -11,7 +11,7 @@ async function fixture(body='Release description.\n\n## What’s Changed\n- **Fi
  runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,document,require:()=>({sanitizeHTMLToDom:(html:string)=>{sanitized++;return document.createRange().createContextualFragment(html);}})});
  const root=document.querySelector('main')!;let updates=0,dismissals=0;
  const banner=new module.exports.UpdateBanner(root,()=>{updates++;},()=>{dismissals++;});const state:UpdateState={release:{version:'0.0.451',tag:'0.0.451',body,assets:{} as any},busy:false,message:updateTitle('0.0.451')};
- return {root,banner,state,sanitized:()=>sanitized,updates:()=>updates,dismissals:()=>dismissals,buttons:()=>Array.from(root.querySelectorAll('button'))};
+ return {root,banner,state,formatReleaseNotes:module.exports.formatReleaseNotes as (body:string)=>string,sanitized:()=>sanitized,updates:()=>updates,dismissals:()=>dismissals,buttons:()=>Array.from(root.querySelectorAll('button'))};
 }
 test('banner shows the update heading and renders GitHub prose, headings and bullets below it',async()=>{
  const f=await fixture();f.banner.render(f.state);
@@ -69,4 +69,35 @@ test('missing notes have a clear fallback; long release descriptions retain ever
 test('GitHub notes cannot inject HTML handlers, scripts, unsafe links or vault embeds',async()=>{
  const f=await fixture('<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n[unsafe](javascript:alert%281%29)\n\n![[Private note]]');f.banner.render(f.state);
  assert.equal(f.root.querySelector('script, img, [onerror], .internal-embed'),null);assert.equal(f.root.querySelector('a')!.getAttribute('href'),'');assert.match(f.root.textContent!,/<script>/);assert.match(f.root.textContent!,/Private note/);
+});
+test('generated release notes strip leading Source commit and trailing Full Changelog boilerplate',async()=>{
+ const generated="Source commit: 86781407b82d9de032e07edbf291bcbb40c89315\n\n## What's Changed\n* Fix banner layout by @user in https://github.com/example/repo/pull/12\n\n\n**Full Changelog**: https://github.com/example/repo/compare/0.0.474...0.0.475\n";
+ const f=await fixture(generated);
+ assert.equal(f.formatReleaseNotes(generated),"## What's Changed\n* Fix banner layout by @user in https://github.com/example/repo/pull/12");
+ f.banner.render(f.state);
+ const notes=f.root.querySelector('.t3-update-banner-notes')!;
+ assert.equal(notes.firstElementChild!.tagName,'H2');
+ assert.equal(notes.firstElementChild!.textContent,"What's Changed");
+ assert.equal(notes.querySelectorAll('li').length,1);
+ assert.equal(notes.querySelector('p'),null);
+ assert.doesNotMatch(notes.textContent!,/Source commit|Full Changelog/);
+});
+test('formatReleaseNotes handles plain Full Changelog, commits URLs, CRLF, and boilerplate-only bodies',async()=>{
+ const f=await fixture("Source commit: 67357ad7\r\n\r\n**Full Changelog**: https://github.com/example/repo/commits/0.0.1\r\n");
+ assert.equal(f.formatReleaseNotes("## What's Changed\r\n- Fix\r\n\r\nFull Changelog: https://github.com/example/repo/compare/0.0.1...0.0.2\r\n"),"## What's Changed\n- Fix");
+ assert.equal(f.formatReleaseNotes("Source commit: 67357ad7\n\n## What's Changed\n- First release\n\n**Full Changelog**: https://github.com/example/repo/commits/0.0.1"),"## What's Changed\n- First release");
+ f.banner.render(f.state);
+ assert.match(f.root.querySelector('.t3-update-banner-notes')!.textContent!,/No release notes were provided/);
+ assert.equal(f.sanitized(),0);
+});
+test('formatReleaseNotes preserves custom user-written notes and non-footer mentions',async()=>{
+ const f=await fixture();
+ const customNotes=[
+  'Summary of this release.\n\n- Faster streaming\n- Cleaner layout',
+  'Full Changelog: see the documentation for details.',
+  '## Notes\n\nSource commit: 86781407b82d9de032e07edbf291bcbb40c89315',
+  '**Full Changelog**: https://github.com/example/repo/compare/1...2\n\nThanks to everyone who tested.',
+  '## Highlights\n- [Full changelog](https://github.com/example/repo/compare/1...2)',
+ ];
+ for(const note of customNotes)assert.equal(f.formatReleaseNotes(note),note);
 });

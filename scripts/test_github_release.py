@@ -174,6 +174,8 @@ class TaggedPublicationTests(unittest.TestCase):
             self.assertEqual(create[create.index('--target') + 1], 'a' * 40)
             self.assertEqual(create[-3:], tuple(release.ASSETS.values()))
             self.assertIn('--generate-notes', create)
+            self.assertNotIn('--notes', create)
+            self.assertFalse(any('Source commit:' in arg for arg in create))
             self.assertIn('--draft=false', publish)
 
     def test_written_draft_becomes_the_release_and_keeps_its_text(self):
