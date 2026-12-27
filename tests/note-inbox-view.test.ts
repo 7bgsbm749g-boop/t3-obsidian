@@ -351,3 +351,26 @@ test('hover row actions prevent drag on mousedown while bubbling mousedown/point
  }
  assert.deepEqual(titleAuxClicks,[],'auxclick on overlay or buttons must never reach .nav-file-title');
 });
+
+test('hover row actions handle delayed pen activation and delayed pen slide-off without timer expiry',async(t)=>{
+ const f=await fixture();t.after(()=>f.controller.dispose());f.toggle();
+ const regularTitle=f.rows.get('Docs/Regular.md').title as HTMLElement;
+ const [settle,snooze]=Array.from(regularTitle.querySelectorAll('.t3-note-inbox-row-actions button')) as HTMLButtonElement[];
+
+ settle.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'pen'}));
+ settle.dispatchEvent(Object.assign(new f.window.Event('pointerup',{bubbles:true,cancelable:true}),{pointerType:'pen'}));
+ await new Promise(resolve=>setTimeout(resolve,0));
+ settle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'pen'}));
+ await Promise.resolve();
+ assert.equal(f.changes.length,1,'delayed pen click on Settle must trigger action');
+ assert.deepEqual(f.opened,[],'delayed pen click on Settle must not open note');
+
+ snooze.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'pen'}));
+ regularTitle.dispatchEvent(Object.assign(new f.window.Event('pointerup',{bubbles:true,cancelable:true}),{pointerType:'pen'}));
+ await new Promise(resolve=>setTimeout(resolve,0));
+ const slideClick=Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'pen'});
+ regularTitle.dispatchEvent(slideClick);
+ assert.equal(slideClick.defaultPrevented,true,'delayed pen slide-off click on row title must be suppressed');
+ assert.equal(f.openedMenus.length,0,'delayed pen slide-off must not trigger Snooze menu');
+ assert.deepEqual(f.opened,[],'delayed pen slide-off must not open note');
+});
