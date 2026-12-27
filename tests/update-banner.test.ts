@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {parseHTML} from 'linkedom';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
@@ -21,6 +22,13 @@ test('banner shows the update heading and renders GitHub prose, headings and bul
  const link=notes.querySelector('a')!;assert.equal(link.getAttribute('href'),'https://github.com/example/repo/compare/1...2');assert.equal(link.getAttribute('rel'),'noopener noreferrer');assert.equal(link.getAttribute('target'),'_blank');
  assert.equal(f.root.querySelector('.t3-update-banner')!.children[1],notes);
  const actions=f.root.querySelector('.t3-update-banner-actions')!;assert.equal(actions.parentElement,notes.parentElement);assert.equal(notes.nextElementSibling,actions);assert.equal(f.root.querySelector('.t3-update-banner-header button'),null);
+});
+test('release notes scroll above the buttons without reserving a button column',()=>{
+ const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+ const banner=css.match(/\.t3-update-banner\s*\{([^}]*)\}/)?.[1]??'';
+ assert.match(banner,/display:\s*flex\b/);
+ assert.match(banner,/flex-direction:\s*column\b/);
+ assert.match(css,/\.t3-update-banner-notes\s*\{[^}]*overflow:\s*auto\b/);
 });
 test('actions and status remain separate from the heading and notes during update or failure',async()=>{
  const f=await fixture();f.banner.render(f.state);f.buttons()[0].click();f.buttons()[1].click();assert.equal(f.updates(),1);assert.equal(f.dismissals(),1);
