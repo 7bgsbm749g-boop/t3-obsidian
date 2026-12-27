@@ -14,10 +14,13 @@ import {T3HttpError} from './thread-access-cache';
 export interface ThreadAccess {origin:string;api:T3Api;expiresAt?:number;diagnosticRoute?:{routeId:string;environmentId:string;routeKind:'local'|'remote'}}
 export interface ThreadStreamCallbacks {item:(item:ThreadStreamItem)=>void;reconnecting:(error:Error)=>void}
 export interface ThreadWatch {stop():void;refresh?(read?:boolean,acknowledgement?:string):void}
-/** Only a missing exact snapshot can be a pending creation, never a transport failure. */
+/** Only a missing exact snapshot can be a pending creation, never a transport failure.
+ * `confirmed` means that T3 said so. Another server on the way can also answer with HTTP 404. */
 export class PendingThreadError extends Error {
-  constructor(readonly threadId:string){super('Waiting for the requested T3 thread.');}
+  constructor(readonly threadId:string,readonly confirmed=false){super('Waiting for the requested T3 thread.');}
 }
+/** T3's answer for one thread, with a missing thread as its own error. */
+function readFailure(error:unknown,threadId:string):unknown{return error instanceof T3HttpError&&error.status===404?new PendingThreadError(threadId,error.reason==='thread_not_found'):error;}
 function hasMissingThreadCause(value:unknown,threadId:string){
   const pending=[value];let inspected=0;
   while(pending.length&&inspected++<64){
@@ -60,7 +63,7 @@ export async function readInlineSnapshot(access:ThreadAccess,threadId:string,pro
   const current=()=>version===undefined||currentTargets()?.recoveryVersion===version;
   const read=async(all:boolean)=>{
     requestAborted(signal);const started=Date.now();
-    const raw=await abortableRead(access.api(`/api/orchestration/threads/${encodeURIComponent(threadId)}?${all?'':'turnLimit=20'}${importOnly?'&importRuns=true':''}${importRunId?'&importRunId='+encodeURIComponent(importRunId):''}`,undefined,{signal,...(!full&&!importOnly&&!importRunId?{deferHistoricalDetails:currentTargets()??{messageIds:[],turnIds:[]}}:{}),...(all&&typeof targets==='function'?{continueHistory:current}:{})}),signal).catch((error:unknown)=>{if(error instanceof T3HttpError&&error.status===404)throw new PendingThreadError(threadId);throw error;});
+    const raw=await abortableRead(access.api(`/api/orchestration/threads/${encodeURIComponent(threadId)}?${all?'':'turnLimit=20'}${importOnly?'&importRuns=true':''}${importRunId?'&importRunId='+encodeURIComponent(importRunId):''}`,undefined,{signal,...(!full&&!importOnly&&!importRunId?{deferHistoricalDetails:currentTargets()??{messageIds:[],turnIds:[]}}:{}),...(all&&typeof targets==='function'?{continueHistory:current}:{})}),signal).catch((error:unknown)=>{throw readFailure(error,threadId);});
     requestAborted(signal);
     const snapshot=readThreadSnapshot(normalizeV2Snapshot(raw));
     if(snapshot.thread.id!==threadId||projectId&&snapshot.thread.projectId!==projectId)throw Error('Waiting for the requested T3 thread.');
@@ -81,7 +84,7 @@ export async function readUnhydratedSnapshot(access:ThreadAccess,threadId:string
   requestAborted(signal);
   const query=options?.subagentId?`skipHydration=true&subagentId=${encodeURIComponent(options.subagentId)}`:'turnLimit=20&skipHydration=true';
   const raw=await abortableRead(access.api(`/api/orchestration/threads/${encodeURIComponent(threadId)}?${query}`,undefined,{signal}),signal)
-    .catch((error:unknown)=>{if(error instanceof T3HttpError&&error.status===404)throw new PendingThreadError(threadId);throw error;});
+    .catch((error:unknown)=>{throw readFailure(error,threadId);});
   requestAborted(signal);
   const snapshot=readThreadSnapshot(normalizeV2Snapshot(raw));
   if(snapshot.thread.id!==threadId||options?.projectId&&snapshot.thread.projectId!==options.projectId)throw Error('Waiting for the requested T3 thread.');
@@ -214,7 +217,7 @@ export function watchThread(threadId:string,accessFactory:()=>Promise<ThreadAcce
               }
               openedSocket.send(JSON.stringify({_tag:'Ack',requestId:'1'}));
             }else if(frame._tag==='Exit'){
-              throw missingThreadExit(frame.exit,threadId)?new PendingThreadError(threadId):Error('T3 thread stream ended.');
+              throw missingThreadExit(frame.exit,threadId)?new PendingThreadError(threadId,true):Error('T3 thread stream ended.');
             }
           }
         }catch(error){fail(error instanceof Error?error:Error('T3 returned an invalid thread stream.'),'stream-frame');}

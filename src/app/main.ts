@@ -570,7 +570,7 @@ export default class SendToT3 extends Plugin {
       ready:()=>!this.stopped&&!this.chatReadinessError(),
       projects:()=>this.sidebarProjects(),
       noteProject:path=>this.sidebarNoteProject(path),
-      noteContext:async path=>({footer:this.messageFooter(path),file:await this.noteAttachment(path)}),
+      noteContext:async path=>({path,footer:this.messageFooter(path,true),file:await this.noteAttachment(path)}),
       threads:async choice=>{const project=this.projects().find(project=>projectKey(project)===choice.key);if(!project)throw Error('This project is no longer available.');return projectThreads(await runBridge(this.connection(project),['threads','--project',project.id]),project.id);},
       created:target=>{if(this.settings.hideObsidianThreads===true){this.threadVisibility?.queue({id:randomId(),threadId:target.threadId,projectId:target.projectId,environmentId:target.environmentId});void this.syncThreadVisibility(true);}},
       source:()=>this.sidebarNoteSource(),
@@ -2738,8 +2738,8 @@ export default class SendToT3 extends Plugin {
     const promise=modal.wait();this.vaultSetup=promise;
     try{return await promise;}finally{if(this.vaultSetup===promise){this.vaultSetup=undefined;this.vaultSetupModal=undefined;}}
   }
-  private messageFooter(destination?:string):string {
-    return obsidianFooter(this.app.vault.getName(),destination,this.settings.vaultId);
+  private messageFooter(destination?:string,sidebar=false):string {
+    return obsidianFooter(this.app.vault.getName(),destination,this.settings.vaultId,sidebar);
   }
   private async prepareImages(markdown:string,sourcePath:string,snapshot?:string){
     let definitions='';

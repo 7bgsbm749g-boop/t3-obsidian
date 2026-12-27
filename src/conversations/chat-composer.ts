@@ -10,6 +10,7 @@ import {errorText} from '../shared/values';
 import {ComposerQuestionPanel,type ComposerQuestionOptions} from '../interaction/composer-question-panel';
 import type {QuestionController} from '../interaction/question-controller';
 import type {QuestionTarget} from '../interaction/questions';
+import {noteReferences} from './sidebar-thread-model';
 import {VoiceRecorder} from './voice-recorder';
 import {VoiceOrb} from './voice-orb';
 
@@ -189,7 +190,7 @@ export class ChatComposer extends Component {
  /** Keeps the references to a file that has another path now. */
  moveReference(from:string,to:string){
   for(const record of this.references.values())if(record.kind==='mention'&&record.path===from){record.path=to;record.label=to.slice(-200);}
-  for(let at=this.input.value.indexOf('@'+from);at>=0;at=this.input.value.indexOf('@'+from,at+to.length+1))this.input.setRangeText('@'+to,at,at+from.length+1,'preserve');
+  for(const at of noteReferences(this.input.value,from).reverse())this.input.setRangeText('@'+to,at,at+from.length+1,'preserve');
   this.host.changed(this.input.value);this.resizeInput();
  }
  private hasInput(){return !!this.input.value.trim()||this.attachments.length>0;}

@@ -65,6 +65,7 @@ export function responseRun(run:WireRun,messages:InlineMessage[]=[]):InlineTurn 
   const parent=messages.find(m=>m.id===run.userMessageId)?.delegatedCompletion?.parentRunId;
   return {turnId:run.id,state:runState(run.status),messageId:run.userMessageId,
     requestedAt:run.requestedAt,startedAt:run.startedAt,completedAt:run.completedAt,ordinal:run.ordinal,
+    ...(run.workspacePreparation?.type==='worktree'?{awaitsWorktree:!run.startedAt&&['preparing','failed','interrupted'].includes(run.status)}:{}),...(run.status==='cancelled'&&!run.startedAt?{skipped:true}:{}),
     ...(parent?{delegatedParentRunId:parent}:{}),...(Object.hasOwn(run,'delegatedCompletion')?{delegatedCompletion:run.delegatedCompletion}:{}),
     assistantMessageId:messages.filter(m=>m.role==='assistant'&&m.turnId===run.id).at(-1)?.id};
 }

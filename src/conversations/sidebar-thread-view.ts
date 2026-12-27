@@ -4,19 +4,20 @@ import type {ThreadSnapshot} from '../connection/wire-types';
 import {FuzzySuggestModal,ItemView,MarkdownView,Modal,Notice,Platform,Setting,getLanguage,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
 import {ChatTranscript} from './chat-transcript';
 import {ChatComposer,type Transcriber} from './chat-composer';
-import {noteSelectionActions,replySelectionActions,type SelectionChat} from './selection-actions';
+import {noteSelectionActions,replySelectionActions,type SelectionBars,type SelectionChat} from './selection-actions';
 import {readChatObservations,type ChatObservations} from './chat-observations';
 import {readComposerSettings,type ComposerSettings} from './composer-models';
 import {applyThreadItem,type InlineThreadState} from './inline-thread';
 import {turnsFor} from './inline-delegation';
 import {PendingThreadError,readUnhydratedSnapshot,type ThreadStreamCallbacks,type ThreadAccess} from './thread-stream';
-import {SidebarThreadTransport,sidebarTarget,sidebarRunning,subagentTarget,type SidebarKind,type SidebarNote,type SidebarProject,type SidebarSendOptions,type SidebarTarget} from './sidebar-thread-model';
+import {MAX_MESSAGE,SidebarThreadTransport,nestedThread,noteReferences,sidebarTarget,sidebarRunning,subagentTarget,worktreePending,type SidebarKind,type SidebarNote,type SidebarProject,type SidebarSendOptions,type SidebarTarget} from './sidebar-thread-model';
 import type {SubagentReference} from '../responses/response-subagents';
 import type {ThreadChoice} from './thread-target';
 import {errorText,hasControlCharacters,isRecord} from '../shared/values';
 import {pendingQuestions} from '../interaction/questions';
 import type {QuestionController} from '../interaction/question-controller';
 import {scheduleTimeout,cancelTimeout} from '../shared/clock';
+import {isNoteFileAttachment} from '../connection/note-attachment';
 
 const TYPES:Record<SidebarKind,string>={thread:'t3-thread','side-chat':'t3-side-chat',subagent:'t3-subagent'};
 const LABELS:Record<SidebarKind,string>={thread:'T3 thread','side-chat':'Side chat',subagent:'Subagent'};
@@ -46,6 +47,8 @@ export interface SidebarHost {
   ready():boolean;
   uuid():string;
 }
+/** The new path of `path` after a file or folder moved, if the move concerns it. */
+const movedPath=(path:unknown,from:string,to:string)=>typeof path==='string'&&(path===from||path.startsWith(from+'/'))?to+path.slice(from.length):undefined;
 class Choice<T> extends FuzzySuggestModal<T>{
   constructor(app:App,private items:T[],private label:(item:T)=>string,private choose:(item:T)=>void,placeholder:string){super(app);this.setPlaceholder(placeholder);}
   getItems(){return this.items;}getItemText(item:T){return this.label(item);}onChooseItem(item:T){this.choose(item);}
@@ -53,19 +56,32 @@ class Choice<T> extends FuzzySuggestModal<T>{
 export class SidebarThreads {
   readonly transport:SidebarThreadTransport;
   private forking=new Set<string>();
+  /** The plugin or the app closes the views now, not the user. */
+  ending=false;
+  readonly selectionBars:SelectionBars=new Set();
   private seededSnapshots=new Map<string,ThreadSnapshot>();
   constructor(readonly app:App,private plugin:Plugin,readonly host:SidebarHost){this.transport=new SidebarThreadTransport(environmentId=>host.access(environmentId),()=>host.uuid());}
   install(){
     for(const kind of Object.keys(TYPES) as SidebarKind[])this.plugin.registerView(TYPES[kind],leaf=>new SidebarThreadView(leaf,this,kind));
     // A phone shows its own menu on selected text, and its sidebar covers the note.
-    if(!Platform.isMobile)this.plugin.registerEditorExtension(noteSelectionActions(()=>this.selectionChat()));
-    this.plugin.registerEvent(this.app.vault.on('rename',(file,from)=>{for(const {view} of this.app.workspace.getLeavesOfType(TYPES.thread))if(view instanceof SidebarThreadView)view.noteMoved(from,file.path);}));
+    if(!Platform.isMobile)this.plugin.registerEditorExtension(noteSelectionActions(()=>this.selectionChat(),this.selectionBars));
+    // Obsidian runs the last registered callback first, so this one is before the end of the views.
+    this.plugin.register(()=>{this.ending=true;});
+    this.plugin.registerEvent(this.app.workspace.on('quit',()=>{this.ending=true;}));
+    this.plugin.registerEvent(this.app.vault.on('rename',(file,from)=>{for(const leaf of this.app.workspace.getLeavesOfType(TYPES.thread))void this.noteMoved(leaf,from,file.path);}));
     this.plugin.addCommand({id:'sidebar-thread',name:'Open thread in right sidebar…',checkCallback:checking=>{if(!this.host.ready())return false;if(!checking)this.chooseThread();return true;}});
     this.plugin.addCommand({id:'sidebar-new-chat',name:'New chat in right sidebar',checkCallback:checking=>{if(!this.host.ready())return false;if(!checking)void this.startNewChat(this.source()).catch(error=>this.report(error));return true;}});
-    this.plugin.addCommand({id:'sidebar-side-chat',name:'Branch a thread into a side chat',checkCallback:checking=>{const source=this.source();if(!this.host.ready()||!source)return false;if(!checking)void this.startSideChat(source);return true;}});
+    this.plugin.addCommand({id:'sidebar-side-chat',name:'Branch a thread into a side chat',checkCallback:checking=>{const view=this.activeView(),source=this.source();if(!this.host.ready()||!source||this.isForking(source)||view?.target&&!view.canAsk)return false;if(!checking)void this.startSideChat(source);return true;}});
     this.plugin.addCommand({id:'sidebar-subagent',name:'View subagent in right sidebar…',checkCallback:checking=>{const source=this.source();if(!this.host.ready()||!source)return false;if(!checking)void this.chooseSubagent(source);return true;}});
   }
-  source(){const active=this.app.workspace.getActiveViewOfType(SidebarThreadView);return active?.target??this.host.source();}
+  private activeView(){return this.app.workspace.getActiveViewOfType(SidebarThreadView);}
+  source(){return this.activeView()?.target??this.host.source();}
+  /** Obsidian loads a tab in the background only when it is needed. Until then, its saved state has the path of the note. */
+  private async noteMoved(leaf:WorkspaceLeaf,from:string,to:string){
+    if(leaf.isDeferred){if(!movedPath(leaf.getViewState().state?.notePath,from,to))return;await leaf.loadIfDeferred();}
+    if(leaf.view instanceof SidebarThreadView)leaf.view.noteMoved(from,to);
+  }
+  refreshSelectionBars(){for(const place of [...this.selectionBars])place();}
   report(error:unknown){new Notice(errorText(error),10000);}
   /** Selected note text goes to the chat that is visible in the right sidebar, and with more than one to the last used. */
   private selectionChat():SelectionChat|undefined{
@@ -129,7 +145,7 @@ export class SidebarThreads {
     const preserveFocus=capture&&!this.sameSplit(previousLeaf,leaf);
     const key=initialSnapshot?this.snapshotKey(target):undefined;
     if(existing){
-      if(initialSnapshot&&existing.view instanceof SidebarThreadView)existing.view.seedSnapshot(initialSnapshot);
+      if(existing.view instanceof SidebarThreadView){existing.view.reconnect();if(initialSnapshot)existing.view.seedSnapshot(initialSnapshot);}
       await this.app.workspace.revealLeaf(leaf);
     }else{
       if(key&&initialSnapshot)this.seededSnapshots.set(key,initialSnapshot);
@@ -193,10 +209,14 @@ export class SidebarThreads {
     const projects=this.host.projects();if(!projects.length)throw Error('No connected T3 projects are available. Connect to T3 before starting a chat.');
     new Choice(this.app,projects,project=>project.label,project=>{void this.openDraft(project,notePath).catch(error=>this.report(error));},'Choose a T3 project').open();
   }
+  private forkKey(source:SidebarTarget){return JSON.stringify([source.environmentId,source.threadId]);}
+  /** A side chat of this thread is on its way. */
+  isForking(source:SidebarTarget){return this.forking.has(this.forkKey(source));}
   async startSideChat(source:SidebarTarget,draft?:string){
-    const key=JSON.stringify([source.environmentId,source.threadId]);if(this.forking.has(key))return;this.forking.add(key);
-    try{await this.open(await this.transport.fork(source),undefined,draft);}catch(error){this.report(error);}finally{this.forking.delete(key);}
+    const key=this.forkKey(source);if(this.forking.has(key))return;this.forking.add(key);this.actionsChanged();
+    try{await this.open(await this.transport.fork(source),undefined,draft);}catch(error){this.report(error);}finally{this.forking.delete(key);this.actionsChanged();}
   }
+  private actionsChanged(){for(const {view} of this.app.workspace.getLeavesOfType(TYPES.thread))if(view instanceof SidebarThreadView)view.showActions();this.refreshSelectionBars();}
   async chooseSubagent(source:SidebarTarget){
     try{
       const access=await this.host.access(source.environmentId);
@@ -234,9 +254,9 @@ let logs=0;
 export class SidebarThreadView extends ItemView implements SelectionChat {
   target?:SidebarTarget;
   private project?:SidebarProject;private notePath?:string;private state:InlineThreadState={messages:[],activities:[]};
-  private monitor?:{stop():void};private parentMonitor?:{stop():void};private parentBusy=false;private epoch=0;private closed=true;private sending=false;private online=false;private gone=false;private nested=false;
+  private monitor?:{stop():void};private parentMonitor?:{stop():void};private parentBusy=false;private epoch=0;private closed=true;private sending=false;private online=false;private gone=false;private nested=false;private sideChats=false;private worktreePath?:string|null;private offered='';
   private draftContext?:OutgoingContext;private draftAttachments:OutgoingAttachment[]=[];private draft='';private sequence=-1;private settings:ComposerSettings={};private root?:string;
-  private pending?:{text:string;commandId:string;messageId:string;threadId:string;options:SidebarSendOptions;note?:string};
+  private pending?:{text:string;commandId:string;messageId:string;threadId:string;options:SidebarSendOptions;note?:SidebarNote};
   private transcript?:ChatTranscript;private composer?:ChatComposer;private status?:HTMLElement;private title?:HTMLElement;private useReplyButton?:HTMLButtonElement;private branchButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;private sourceNote?:HTMLElement;
   private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;private unwatchQuestions?:()=>void;private unwatchWindow?:()=>void;private unwatchSelection?:()=>void;
   private observations?:ChatObservations;
@@ -257,12 +277,19 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     const noteContext=newNoteDraft?{version:1,records:[{version:1,contextId:this.owner.host.uuid(),label:newNoteDraft.slice(-200),kind:'mention',path:newNoteDraft}]}:undefined;
     this.draftContext=isRecord(state.context)&&Array.isArray(state.context.records)?{version:1,records:state.context.records.filter(isRecord).slice(0,100)}:noteContext;
     this.pending=isRecord(state.pending)&&typeof state.pending.text==='string'&&typeof state.pending.commandId==='string'&&typeof state.pending.messageId==='string'?state.pending as unknown as typeof this.pending:undefined;
+    const note:unknown=this.pending?.note;if(this.pending&&(!isRecord(note)||typeof note.path!=='string'||typeof note.footer!=='string'||note.file!==undefined&&!isNoteFileAttachment(note.file)))delete this.pending.note;
     await super.setState(state,result);if(!this.closed){this.layout();this.connect();}
   }
   /** Obsidian passes `focus` when a command or a tab click moves to this leaf, not when its content is clicked. On mobile it would open the keyboard. */
   setEphemeralState(state:unknown){super.setEphemeralState(state);if(isRecord(state)&&state.focus&&!Platform.isMobile)this.composer?.input.focus({preventScroll:true});}
   async onOpen(){this.closed=false;this.layout();this.connect();}
-  async onClose(){this.closed=true;this.epoch++;this.monitor?.stop();this.parentMonitor?.stop();this.clearComponents();}
+  async onClose(){
+    const unused=this.unused;this.closed=true;this.epoch++;this.monitor?.stop();this.parentMonitor?.stop();this.clearComponents();this.showActions();
+    // A leaf without a parent was closed. Obsidian also closes the view of a leaf that stays, for example when the plugin ends.
+    if(unused&&!this.leaf.parent&&!this.owner.ending)void this.owner.transport.discardUnusedSideChat(this.target!).catch(()=>{/* It stays in T3, as an empty side chat. */});
+  }
+  /** A side chat without a message or a run. */
+  private get unused(){return this.kind==='side-chat'&&!!this.target&&this.online&&!this.sending&&!this.pending&&!this.state.messages.length&&!Object.keys(turnsFor(this.state)).length;}
   private clearComponents(){this.unwatchSelection?.();this.unwatchSelection=undefined;this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';}
   private action(parent:HTMLElement,label:string,icon:string|undefined,run:()=>void|Promise<void>){const button=parent.createEl('button',{cls:icon?'clickable-icon t3-chat-icon':'clickable-icon t3-chat-text-action',attr:{type:'button','aria-label':label,title:label}});if(icon)setIcon(button,icon);else button.setText(label);button.addEventListener('click',()=>{void Promise.resolve().then(run).catch(error=>this.owner.report(error));});return button;}
   private layout(){
@@ -270,7 +297,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     const header=this.contentEl.createDiv({cls:'t3-chat-header'});this.title=header.createSpan({cls:'t3-chat-title',text:this.getDisplayText()});
     if(this.kind!=='subagent')this.action(header,'New chat','square-pen',()=>this.owner.startNewChat(this.target));
     if(this.kind==='side-chat'){
-      this.action(header,'Delete side chat','trash-2',()=>new DeleteSideChat(this.app,async()=>{await this.owner.transport.deleteSideChat(this.target!);this.leaf.detach();}).open());
+      this.action(header,'Delete side chat','trash-2',()=>new DeleteSideChat(this.app,async()=>{await this.owner.transport.deleteSideChat(this.target!);this.online=false;this.leaf.detach();}).open());
     }else if(this.kind==='thread')this.branchButton=this.action(header,'Branch this thread','messages-square',()=>{if(this.target)return this.owner.startSideChat(this.target);});
     this.action(header,'Close '+LABELS[this.kind],'x',()=>this.leaf.detach());
     const body=this.contentEl.createDiv({cls:'t3-chat-body'});
@@ -292,7 +319,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     const name=body.createSpan({text:`${LABELS[this.kind]} messages`,attr:{id:`t3-chat-log-${++logs}`}});name.hidden=true;
     const transcript=body.createDiv({cls:'t3-chat-transcript',attr:{role:'log','aria-labelledby':name.id}});
     this.transcript=new ChatTranscript(this.app,transcript,error=>this.owner.report(error));this.addChild(this.transcript);
-    if(!Platform.isMobile&&this.kind!=='subagent')this.unwatchSelection=replySelectionActions(body,transcript,this);
+    if(!Platform.isMobile&&this.kind!=='subagent')this.unwatchSelection=replySelectionActions(body,transcript,this,this.owner.selectionBars);
     this.requests=this.contentEl.createDiv({cls:'t3-chat-requests'});
     if(this.kind!=='subagent'){
       this.composer=new ChatComposer(this.contentEl.createDiv(),{app:this.app,uuid:()=>this.owner.host.uuid(),changed:text=>{this.draft=text;this.draftAttachments=this.composer?.options().attachments??[];this.draftContext=this.composer?.options().context;this.app.workspace.requestSaveLayout();},send:()=>this.send(),stop:()=>this.owner.transport.stop(this.target!),
@@ -330,10 +357,9 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   private nameSource(){const path=this.notePath??'';this.sourceNote?.setText('Source note · '+path);this.sourceNote?.setAttribute('title',path);this.sourceNote?.setAttribute('aria-label','Source note · '+path);}
   /** The note or a folder above it has another path. An unconfirmed message keeps its text, so that its retry is the same. */
   noteMoved(from:string,to:string){
-    const old=this.notePath;if(!old||old!==from&&!old.startsWith(from+'/'))return;
-    this.notePath=to+old.slice(from.length);this.nameSource();
-    if(this.pending?.note)this.pending.note=this.notePath;
-    else if(!this.target)this.composer?.moveReference(old,this.notePath);
+    const old=this.notePath,path=movedPath(old,from,to);if(!old||!path)return;
+    this.notePath=path;this.nameSource();
+    if(!this.pending&&!this.target)this.composer?.moveReference(old,path);
     this.app.workspace.requestSaveLayout();
   }
   private nameOriginal(title?:string){
@@ -355,13 +381,20 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     if(typeof sequence==='number'){if(sequence<this.sequence||item.kind==='event'&&sequence===this.sequence)return;this.sequence=sequence;}
     if(item.kind==='snapshot'){
       const thread=item.snapshot.thread;if(thread.id!==target.threadId||thread.projectId!==target.projectId||thread.archivedAt||thread.deletedAt){this.unavailable();return;}
-      const metadata=thread as typeof thread&{worktreePath?:string;lineage?:ThreadChoice['lineage'];delegatedFrom?:unknown};
-      this.nested=metadata.lineage?.sideChat===true||metadata.lineage?.relationshipToParent==='subagent'||!!metadata.delegatedFrom;
+      const metadata=thread as typeof thread&{worktreePath?:string|null};
+      this.nested=nestedThread(thread);this.worktreePath=metadata.worktreePath;
       this.settings={...this.settings,...readComposerSettings(metadata)};
       this.root=metadata.worktreePath??this.owner.host.projects().find(project=>project.projectId===target.projectId&&project.environmentId===target.environmentId)?.workspaceRoot;
-      const first=!this.online;this.online=true;this.setStatus();if(first)void this.composer?.refreshModels().catch(()=>{});
+      const first=!this.online;this.online=true;this.setStatus();
+      if(first){
+        void this.composer?.refreshModels().catch(()=>{});
+        if(this.kind==='thread')void this.owner.transport.sideChats(target).then(able=>{if(epoch!==this.epoch)return;this.sideChats=able;this.updateControls();}).catch(()=>{});
+      }
     }
-    if(item.kind==='event'&&item.event.type==='thread.metadata-updated')this.settings={...this.settings,...readComposerSettings(item.event.payload)};
+    if(item.kind==='event'&&item.event.type==='thread.metadata-updated'){
+      const payload:unknown=item.event.payload;this.settings={...this.settings,...readComposerSettings(payload)};
+      if(isRecord(payload)&&(payload.worktreePath===null||typeof payload.worktreePath==='string'))this.worktreePath=payload.worktreePath;
+    }
     const boundaries=this.state.inputBoundaries;this.state=applyThreadItem(this.state,item).state;this.transcript?.update(this.state,target);
     if(boundaries!==this.state.inputBoundaries)this.app.workspace.requestSaveLayout();
     const key=JSON.stringify(this.state.activities.filter(activity=>/approval|user-input/.test(activity.kind)));if(key!==this.requestKey){this.requestKey=key;const questions=this.owner.host.questions?.();questions?.observe(target.environmentId,target.threadId,this.state.activities,this.state.sequence);this.syncComposerQuestion();this.disposeRequests?.();this.requests?.empty();if(this.requests)this.disposeRequests=this.owner.host.renderRequests?.(this.requests,target,this.state,{includeQuestions:!this.composer||!questions});}
@@ -371,6 +404,8 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     if(this.closed||!this.target||this.online)return;
     this.applyItem(this.target,this.epoch,{kind:'snapshot',snapshot});
   }
+  /** Another try for a thread that was not available, for example because it was in the archive. */
+  reconnect(){if(this.gone&&!this.closed)this.connect();}
   private connect(){
     this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=this.kind==='side-chat'&&!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;this.gone=false;
     if(!this.target){
@@ -386,7 +421,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
       item:item=>{if(!this.gone)this.applyItem(target,epoch,item);},
       reconnecting:error=>{
         if(this.closed||epoch!==this.epoch||this.gone)return;
-        if(target.kind==='side-chat'&&error instanceof PendingThreadError&&error.threadId===target.threadId){this.unavailable();return;}
+        if(target.kind==='side-chat'&&error instanceof PendingThreadError&&error.confirmed&&error.threadId===target.threadId){this.unavailable();return;}
         this.online=false;this.setStatus('Reconnecting · '+error.message);this.updateControls();
       },
     };
@@ -405,7 +440,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
         }
         if(!parentOnline)return;
         state=applyThreadItem(state,item).state;this.parentBusy=sidebarRunning(state);
-        if(state.title)this.nameOriginal(state.title);
+        if(state.title&&target.parent&&state.title!==target.parent.title){target.parent.title=state.title;this.nameOriginal(state.title);this.app.workspace.requestSaveLayout();}
         this.updateControls();
       },reconnecting:unavailable};
       this.parentMonitor=this.owner.host.watch(parent,parentCallbacks);
@@ -416,7 +451,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     const available=!!this.target&&this.online;
     if(this.state.title&&this.target){this.target.title=this.state.title;this.title?.setText(this.state.title);}
     this.composer?.update(available||!!this.project,sidebarRunning(this.state),this.sending,this.settings,!!this.pending);
-    if(this.branchButton)this.branchButton.hidden=!this.target||this.nested;
+    this.showActions();
     if(this.useReplyButton){
       const finished=Object.values(turnsFor(this.state)).some(turn=>turn.state==='completed');
       const busy=this.parentBusy||sidebarRunning(this.state);
@@ -424,9 +459,15 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
       this.useReplyButton.title=!available?'This side chat is unavailable.':busy?'Wait for both chats to finish.':!finished?'Finish a reply first.':'Adds the finished reply as context for your next message in the original chat. It does not send that message.';
     }
   }
+  /** Shows what the chat can do now, also beside selected text. */
+  showActions(){
+    if(this.branchButton){this.branchButton.hidden=!this.target||this.nested||!this.sideChats;this.branchButton.disabled=!this.canAsk;}
+    const offered=JSON.stringify([this.canCite,this.canAsk]);if(offered===this.offered)return;
+    this.offered=offered;this.owner.refreshSelectionBars();
+  }
   get canCite(){return !this.closed&&!this.gone&&!!(this.target||this.project)&&!!this.composer?.canInsert;}
-  /** Side chats do not nest. T3 refuses one until the thread's first run starts, because its worktree is not ready before that. */
-  get canAsk(){const runs=Object.values(turnsFor(this.state));return !this.closed&&this.kind==='thread'&&!!this.target&&this.online&&!this.nested&&(!runs.length||runs.some(run=>run.startedAt));}
+  /** T3's own rule for a side chat. One at a time is on its way. */
+  get canAsk(){return !this.closed&&this.kind==='thread'&&!!this.target&&this.online&&this.sideChats&&!this.nested&&!worktreePending(this.state,this.worktreePath)&&!this.owner.isForking(this.target);}
   cite(quote:string){
     const input=this.composer?.input;if(!input)return;
     const end=input.value.length;input.setRangeText((!end||input.value.endsWith('\n\n')?'':'\n\n')+quote,end,end,'end');
@@ -440,12 +481,17 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     try{
       if(this.target&&!this.online)throw Error('Wait for this thread to reconnect.');
       if(this.pending&&(!text.startsWith(this.pending.text)||JSON.stringify(this.pending.options?.attachments??[])!==JSON.stringify(options.attachments??[])))throw Error('The previous send is unconfirmed. Retry its unchanged draft before sending another message.');
-      const note=!this.target&&this.notePath&&text.includes('@'+this.notePath)?this.notePath:undefined;
-      if(!this.pending&&note&&!this.app.vault.getFileByPath(note))throw Error(`“${note}” is no longer in this vault. Remove its @ reference, or start a new chat from the note.`);
-      this.pending??={text,commandId:this.owner.host.uuid(),messageId:this.owner.host.uuid(),threadId:this.owner.host.uuid(),options,note};this.app.workspace.requestSaveLayout();
+      if(!this.pending){
+        // The first attempt decides what the message contains. A retry sends the same, also after an edit of the note.
+        const path=!this.target&&this.notePath&&noteReferences(text,this.notePath).length?this.notePath:undefined;
+        if(path&&!this.app.vault.getFileByPath(path))throw Error(`“${path}” is no longer in this vault. Remove its @ reference, or start a new chat from the note.`);
+        const note=path?await this.owner.host.noteContext?.(path):undefined;
+        if(text.length+(note?.footer.length??0)>MAX_MESSAGE)throw Error('Enter a message of at most 120,000 characters.');
+        this.pending={text,commandId:this.owner.host.uuid(),messageId:this.owner.host.uuid(),threadId:this.owner.host.uuid(),options,note};this.app.workspace.requestSaveLayout();
+      }
       if(this.target)await this.owner.transport.send(this.target,this.pending.text,this.pending.commandId,this.pending.messageId,this.pending.options);
       else{
-        this.target=await this.owner.transport.launch(this.project!,this.pending.text,this.pending.commandId,this.pending.threadId,this.pending.messageId,this.pending.options,this.pending.note?await this.owner.host.noteContext?.(this.pending.note):undefined);this.project=undefined;this.owner.host.created?.(this.target);this.connect();
+        this.target=await this.owner.transport.launch(this.project!,this.pending.text,this.pending.commandId,this.pending.threadId,this.pending.messageId,this.pending.options,this.pending.note,()=>{new Notice(`The message has only the path of “${this.pending?.note?.path??''}”: the note is empty, is larger than 1 MB, or could not be uploaded.`,10000);});this.project=undefined;this.owner.host.created?.(this.target);this.connect();
       }
       // Speech can add words behind the message while it is on its way. They stay in the draft.
       const added=this.draft.slice(this.pending.text.length).trimStart();

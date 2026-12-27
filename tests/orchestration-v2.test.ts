@@ -20,6 +20,13 @@ function snapshot(overrides:any={}){return {snapshotSequence:10,hasMoreHistory:f
 const initial=()=>applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:normalizeV2Snapshot(snapshot())}).state;
 const event=(state:any,sequence:number,type:string,payload:any)=>applyThreadItem(state,normalizeV2StreamItem({kind:'event',sequence,event:{type,payload}})).state;
 
+test('a run keeps whether it still waits for its worktree, and whether it was cancelled before its start',()=>{
+ const turn=(value:object)=>{const {awaitsWorktree,skipped}=normalizeV2Snapshot(snapshot({runs:[{...run,...value}]})).thread.turns![run.id];return [awaitsWorktree,skipped];},workspacePreparation={type:'worktree'};
+ for(const status of ['preparing','failed','interrupted'])assert.deepEqual(turn({status,workspacePreparation}),[true,undefined],status);
+ assert.deepEqual(turn({status:'failed',workspacePreparation,startedAt:at}),[false,undefined]);assert.deepEqual(turn({status:'failed'}),[undefined,undefined]);
+ assert.deepEqual(turn({status:'cancelled',workspacePreparation}),[false,true]);assert.deepEqual(turn({status:'cancelled',startedAt:at}),[undefined,undefined]);
+});
+
 test('normal compact reads restore local reasoning, tools, controls and final identity without inherited duplicates',async()=>{
  const assistant={id:'item-answer',type:'assistant_message',messageId:'answer',threadId:'thread',runId:run.id,text:'Reply',streaming:false,status:'completed',updatedAt:at};
  const reasoning={id:'reason',type:'reasoning',runId:run.id,text:'Thinking',streaming:false,updatedAt:at};

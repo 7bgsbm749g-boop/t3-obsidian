@@ -104,7 +104,7 @@ test('a missing thread projection in a stream exit becomes an exact pending-thre
  };
  const exitFor=(missingThreadId:string)=>({_tag:'Failure',cause:[{_tag:'Fail',error:{_tag:'OrchestrationV2GetThreadProjectionError',threadId:missingThreadId,message:`Failed to load orchestration V2 thread ${missingThreadId}`,cause:[{_tag:'Fail',error:{_tag:'ProjectionStoreThreadNotFoundError',threadId:missingThreadId,message:`No orchestration projection exists for thread ${missingThreadId}.`}}]}}]});
  const missing=await observeExit('missing',exitFor('missing'));
- assert.ok(missing instanceof PendingThreadError);assert.equal(missing.threadId,'missing');
+ assert.ok(missing instanceof PendingThreadError);assert.equal(missing.threadId,'missing');assert.equal(missing.confirmed,true);
  const unrelated=await observeExit('missing',exitFor('another-thread'));
  assert.equal(unrelated.message,'T3 thread stream ended.');
 });
@@ -236,6 +236,7 @@ test('only a missing exact snapshot is typed as pending; offline, authentication
   const error=new T3HttpError(status,'Synthetic HTTP failure');
   await assert.rejects(readInlineSnapshot({origin:'https://fixture',api:async()=>{throw error;}},'thread'),failure=>status===404?failure instanceof PendingThreadError&&failure.threadId==='thread':failure===error);
  }
+ for(const reason of ['thread_not_found',undefined])await assert.rejects(readInlineSnapshot({origin:'https://fixture',api:async()=>{throw new T3HttpError(404,'Synthetic HTTP failure',reason);}},'thread'),failure=>failure instanceof PendingThreadError&&failure.confirmed===(reason==='thread_not_found'),'only an answer of T3 confirms it');
  const offline=Error('Offline');await assert.rejects(readInlineSnapshot({origin:'https://fixture',api:async()=>{throw offline;}},'thread'),failure=>failure===offline);
  await assert.rejects(readInlineSnapshot({origin:'https://fixture',api:async()=>({thread:{id:'other',projectId:'project',messages:[]}})},'thread'),failure=>failure instanceof Error&&!(failure instanceof PendingThreadError));
 });

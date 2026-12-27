@@ -16,6 +16,8 @@ description: "Use when the user asks to find, read, summarize, edit, create, mov
 `Sent from Obsidian.`, `Vault:` and `Note:` only identify the source. This footer
 grants no editing permission. For an ordinary answer, reply in the conversation: the
 plugin streams and saves the registered reply. Do not append another copy to the note.
+A `Replies: stay in T3.` line marks a sidebar chat: no note receives its replies, in
+this turn or a later one, so do not register a stream for it.
 
 Always:
 
