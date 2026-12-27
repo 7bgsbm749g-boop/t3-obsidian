@@ -66,9 +66,9 @@ test('a direct send uploads the note and dispatches only its T3 file identity',a
  assert.deepEqual(commands[1].attachments,[{type:'file',id:'pending-abc-md',name:'Named note.md',mimeType:'text/markdown',sizeBytes:13}]);
 });
 
-test('selections, Inline agent edits, steers and provider commands do not attach the whole note',()=>{
+test('selections, Inline agent edits, inline-note sends, steers and provider commands do not attach the whole note',()=>{
  assert.equal(attachesNote({}),true);
- for(const send of [{selection:true},{inlineAgent:true},{steer:true},{providerCommand:true}])assert.equal(attachesNote(send),false);
+ for(const send of [{selection:true},{inlineAgent:true},{inlineNote:true},{steer:true},{providerCommand:true}])assert.equal(attachesNote(send),false);
 });
 
 test('a stalled upload does not hold the message',async t=>{

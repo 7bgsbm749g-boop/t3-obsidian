@@ -15,7 +15,7 @@ let scrollControllers=0;
 /** Explicit, pane-local follow intent. DOM geometry, rather than the source
  * line at the end of a large native widget, determines the visible bottom. */
 export class ResponseScroll {
-  private following?:{id:string;key:string;mode:string;started?:number;progress?:number};
+  private following?:{id:string;key:string;mode:string;started?:number;progress?:number;anchorTop?:number};
   private file:MarkdownView['file'];
   private disposed=false;
   private frame?:number;
@@ -28,15 +28,15 @@ export class ResponseScroll {
   private diagnosticState:'off'|'following'|'paused'='off';
   constructor(private view:MarkdownView,private projection:()=>ResponseProjection,private state:ResponseScrollState={}){
     this.file=view.file;
-    this.height=new ResponseHeightGuard(view,()=>this.updated());
+    this.height=new ResponseHeightGuard(view,()=>{this.clearAnchor();this.updated();});
     const window=view.contentEl?.ownerDocument.defaultView;if(!window)return;
     const inside=(event:Event)=>view.contentEl.contains(event.target as Node);
     const manual=(event:Event)=>{if(this.state.following&&event.isTrusted&&view.file===this.file&&this.scroller()?.contains(event.target as Node))this.stop(`manual-${event.type}`);};
     const wheel=(event:WheelEvent)=>{if(event.deltaY&&!event.ctrlKey)manual(event);};
-    const click=(event:MouseEvent)=>{if(event.isTrusted&&(event.target as Element)?.closest?.('.callout-title, summary'))this.height.clear();};
+    const click=(event:MouseEvent)=>{if(event.isTrusted&&(event.target as Element)?.closest?.('.callout-title, summary')){this.clearAnchor();this.height.clear();}};
     const key=(event:KeyboardEvent)=>{
       const target=event.target as Element|null;
-      if(['Enter',' '].includes(event.key)&&target?.closest?.('.callout-title, summary'))this.height.clear();
+      if(['Enter',' '].includes(event.key)&&target?.closest?.('.callout-title, summary')){this.clearAnchor();this.height.clear();}
       if(!['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key))return;
       // Space activates the focused Follow button or disclosure, or types text.
       // Input fields and editor caret navigation are not pane scroll commands.
@@ -52,12 +52,14 @@ export class ResponseScroll {
       // A vertical scrollbar lies outside the scroller's client content box.
       if(event.clientX<left||event.clientX>=left+scroller.clientWidth)manual(event);
     };
-    const input=(event:Event)=>{if(event.isTrusted&&inside(event))this.height.clear();};
+    const input=(event:Event)=>{if(event.isTrusted&&inside(event)){this.clearAnchor();this.height.clear();}};
+    const resized=()=>{this.clearAnchor();this.updated();};
     const scroll=(event:Event)=>{
       const scroller=this.scroller();
       if(!event.isTrusted||view.file!==this.file||!this.following||event.target!==scroller||!scroller)return;
       // Trusted scroll events also come from native anchoring and viewport
       // changes. Only explicit scroll input above cancels the user's choice.
+      this.restoreAnchor(scroller);
       this.updated();
     };
     window.addEventListener('click',click,true);
@@ -67,10 +69,10 @@ export class ResponseScroll {
     window.addEventListener('keydown',key,true);
     window.addEventListener('pointerdown',pointer,true);
     window.addEventListener('beforeinput',input,true);
-    window.addEventListener('resize',this.updated);
-    window.visualViewport?.addEventListener('resize',this.updated);
+    window.addEventListener('resize',resized);
+    window.visualViewport?.addEventListener('resize',resized);
     window.visualViewport?.addEventListener('scroll',this.updated);
-    this.stopListeners=()=>{window.removeEventListener('click',click,true);window.removeEventListener('scroll',scroll,true);window.removeEventListener('wheel',wheel,true);window.removeEventListener('touchmove',manual,true);window.removeEventListener('keydown',key,true);window.removeEventListener('pointerdown',pointer,true);window.removeEventListener('beforeinput',input,true);window.removeEventListener('resize',this.updated);window.visualViewport?.removeEventListener('resize',this.updated);window.visualViewport?.removeEventListener('scroll',this.updated);};
+    this.stopListeners=()=>{window.removeEventListener('click',click,true);window.removeEventListener('scroll',scroll,true);window.removeEventListener('wheel',wheel,true);window.removeEventListener('touchmove',manual,true);window.removeEventListener('keydown',key,true);window.removeEventListener('pointerdown',pointer,true);window.removeEventListener('beforeinput',input,true);window.removeEventListener('resize',resized);window.visualViewport?.removeEventListener('resize',resized);window.visualViewport?.removeEventListener('scroll',this.updated);};
     if(window.MutationObserver){
       this.observer=new window.MutationObserver(records=>{
         const content=records.some(record=>record.type==='childList');
@@ -123,8 +125,22 @@ export class ResponseScroll {
     if(this.frame!==undefined){window?.cancelAnimationFrame(this.frame);this.frame=undefined;}
     this.resize?.disconnect();this.watched.clear();
   }
-  preserveHeight(display:string,changes?:ChangeDesc){return this.height.begin(display,changes);}
-  clearHeight(){this.height.clear();}
+  private clearAnchor(){if(this.following)this.following.anchorTop=undefined;}
+  private restoreAnchor(scroller:HTMLElement){
+    const anchor=this.following?.anchorTop;
+    if(anchor===undefined||!this.height.isActive())return;
+    const maxTop=Number.isFinite(scroller.scrollHeight)&&Number.isFinite(scroller.clientHeight)?Math.max(0,scroller.scrollHeight-scroller.clientHeight):anchor;
+    const target=Math.min(anchor,maxTop);
+    if(target>scroller.scrollTop+0.5)scroller.scrollTop=target;
+  }
+  preserveHeight(display:string,changes?:ChangeDesc){
+    if(this.following&&this.view.file===this.file){
+      const scroller=this.scroller();
+      if(scroller)this.following.anchorTop=this.height.isActive()?Math.max(this.following.anchorTop??0,scroller.scrollTop):scroller.scrollTop;
+    }
+    return this.height.begin(display,changes);
+  }
+  clearHeight(){this.clearAnchor();this.height.clear();}
   suspend(){this.stop('projection-suspended');this.height.clear();}
   /** Projection updates and late native layout changes share one pending frame. */
   updated=()=>{
@@ -143,6 +159,8 @@ export class ResponseScroll {
     const retained=this.state.following;
     if(!this.following&&retained)this.following={...retained};
     const following=this.following;if(!following)return;
+    const currentScroller=this.scroller();
+    if(currentScroller)this.restoreAnchor(currentScroller);
     const window=this.view.contentEl?.ownerDocument.defaultView;
     if(!window||this.frame!==undefined)return;
     this.frame=window.requestAnimationFrame(time=>{
@@ -151,6 +169,7 @@ export class ResponseScroll {
       const range=this.range(following.key);if(!range){this.stop(this.rangeLossReason(following));return;}
       const scroller=this.scroller();
       if(!scroller)return;
+      this.restoreAnchor(scroller);
       const fold=Array.from(scroller.querySelectorAll<HTMLElement>(PROGRESS_FOLD)).find(fold=>fold.querySelector<HTMLElement>(':scope > .callout-title .send-to-t3-fold-key')?.dataset.t3Fold===following.key);
       if(!fold){
         if(range.followPaused){this.pause('reconnecting');return;}
@@ -182,7 +201,11 @@ export class ResponseScroll {
       // Shrinking content or a larger viewport must not scroll the reader up.
       const delta=Math.max(0,foldBox.bottom-(bottom-inset));
       const previous=following.progress??0;
-      if(delta<=0.5){following.progress=1;if(previous!==1)this.notify();return;}
+      if(delta<=0.5){
+        following.progress=1;
+        if(this.height.isActive())following.anchorTop=Math.max(following.anchorTop??0,scroller.scrollTop);
+        if(previous!==1)this.notify();return;
+      }
       if(following.started===undefined)following.started=time;
       const progress=previous===1||window.matchMedia('(prefers-reduced-motion: reduce)').matches?1:Math.min(1,(time-following.started)/duration);
       // Re-measure the remaining distance every frame: streaming can change
@@ -191,6 +214,7 @@ export class ResponseScroll {
       const fraction=progress===1?1:(ease(progress)-ease(previous))/(1-ease(previous));
       following.progress=progress;
       scroller.scrollTop+=delta*fraction;
+      if(this.height.isActive())following.anchorTop=Math.max(following.anchorTop??0,scroller.scrollTop);
       if(progress<1)this.updated();
       else if(previous!==1)this.notify();
     });

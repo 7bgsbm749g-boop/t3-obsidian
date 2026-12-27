@@ -7,27 +7,34 @@ agent…** and the floating icon open the composer.
 
 ## Composer
 
-The composer captures the note or selection as context.
+The composer captures the note or selection as context. For a whole note in Editor
+stream mode, click the note chip at the top of the composer to insert the note
+contents as editable prompt text instead of attaching the file, and click **Send note
+as attachment** to switch back while keeping your draft. If you edited the inserted
+note text, switching back to attachment mode keeps your edited text in the composer
+with a notice. While note contents are inserted, a leading `/command` is sent as
+text (and edited leading-slash text keeps its `Note contents:` label when leaving
+inline mode); click **Send note as attachment**, and remove the `Note contents:`
+label if it appears, to run a command.
 
 - Leave the question empty to send the note or selection. Type a question to ask
   about it.
 - The thread button starts at the previous thread of the note, or at New thread. A
   selected thread changes the destination; it does not send. In 1:1 mode, the linked
   thread is fixed.
-- The first switch chooses between **Editor stream**, which adds a reply block, and
+- The switch chooses between **Editor stream**, which adds a reply block, and
   **Inline agent**, which types Markdown at the caret or replaces the selection.
   Inline agent stays open and shows the activity. It stops when the editor text
   changes in another way.
-- The format switch changes the final answer between Quoted Markdown and Raw
-  Markdown. It needs the editor stream.
 - The model button shows the models and options of the selected machine. A choice
   applies to this send. **Use destination default** resets it. The permissions of the
   destination do not change.
 
 Enter sends and Shift+Enter adds a line. The draft stays after a failed send and
 when a picker closes. A change of the project clears the thread, the model and the
-file and skill references. **New project** asks for its machine first; the project is
-created when you send.
+file and skill references. With multiple machines, the project row lists **No
+project** and **New project** per machine without a separate popup chooser; a new
+project is created when you send.
 
 Type `@` for files of the workspace, `$` for enabled skills, and `/` for provider
 commands and skills. `/model` opens the model picker; `/plan` and `/default` switch
@@ -53,25 +60,20 @@ a cancellation, an empty input and an unload remove it.
 
 ## Position of the reply
 
-The cursor position is captured when Send starts, before all other work. A reply
-starts there if it is between two Markdown blocks. Inside a paragraph, the reply goes
-after the complete paragraph. Lists, quotes, tables, code blocks, frontmatter and
-other responses stay whole, and blank lines separate the reply. A later cursor
-movement has no effect. Unrelated edits move the position; an edit at the position
-itself stops the send.
+By default, a new streaming reply block is inserted at the end of the note,
+regardless of the cursor position. This applies to whole-note sends, questions
+asked without a selection, run imports, agent commands and other destination notes.
 
-The position is mapped through the response projection to the saved note, so live
-output above the cursor cannot shift it. A cursor inside a response maps to its end.
-An import captures the cursor when the picker opens. A reply to a selection goes
-below the selection. Without an active cursor, for agent commands and for another
-destination note, the reply goes to the end of the note. An explicit destination
-section wins over the cursor.
+A reply to a selection goes below the selection. When a selection overlaps a
+response, the reply goes after the complete response so existing blocks stay whole.
+An explicit destination section places the reply at the end of that section. An
+active streaming block can be dragged to another position between Markdown blocks.
 
 ## Sending into a running response
 
 Before a new stream is added, every send compares the machine, project, thread and
 active turn with the responses in the destination note. A match is steered in place
-and keeps its streaming and format choices. Mirrored notes use their own matching
+and keeps its streaming choice. Mirrored notes use their own matching
 streams. A completed response and an explicit new thread get a new block. After a
 reload, an attached response without proof of its turn must reconnect before another
 send. Several matching streams ask for a choice.

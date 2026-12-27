@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {unified} from 'unified';
 import remarkParse from 'remark-parse';
 import {parseHTML} from 'linkedom';
@@ -32,7 +33,7 @@ test('default-closed fold bounds nested headings, tables, fences and out-of-orde
   assert.match(text,/^> \[!t3-progress\]- \*\*Bounded history · Worked for\*\*/);
   assert.doesNotMatch(text,/spinner/);
   const folds=foldsOf(text);assert.equal(folds.length,1);assert.doesNotMatch(folds[0],/Final visible answer|Following user/);
-  assert.match(text,/> > Checking\./);assert.match(text,/> ## Nested heading/);assert.match(text,/> ```md/);
+  assert.match(text,/\n> Checking\.\n/);assert.doesNotMatch(text,/> > Checking\./);assert.match(text,/> ## Nested heading/);assert.match(text,/> ```md/);
   assert.equal(text.split('Final visible answer.').length-1,1);
 });
 
@@ -44,11 +45,11 @@ test('a stale commentary checkpoint cannot hide newer final prose created before
   ];
   const snapshot={...state,messages,latestTurn:{...state.latestTurn!,assistantMessageId:'commentary'}};
   const text=render(snapshot);
-  assert.match(text,/\n\n> FINAL ANSWER\n/);
+  assert.match(text,/\n\nFINAL ANSWER\n/);
   for(const fold of foldsOf(text))assert.doesNotMatch(fold,/FINAL ANSWER/);
-  assert.equal(renderInlineTurn(snapshot,'turn','thread','complete','remove'),'> FINAL ANSWER\n');
+  assert.equal(renderInlineTurn(snapshot,'turn','thread','complete','remove'),'FINAL ANSWER\n');
   const afterCompletion={...snapshot,messages:[...messages,{...messages[1],id:'late',text:'LATE UNVERIFIED PROGRESS',createdAt:'2026-10-02T10:04:00Z'}]};
-  assert.equal(renderInlineTurn(afterCompletion,'turn','thread','complete','remove'),'> FINAL ANSWER\n');
+  assert.equal(renderInlineTurn(afterCompletion,'turn','thread','complete','remove'),'FINAL ANSWER\n');
 });
 
 function assertOneRun(text:string){
@@ -185,7 +186,7 @@ test('a growing final-message prefix stays before steering; only its completed s
   assert.equal(foldsOf(text).length,1);
   assert.match(foldsOf(text)[0],/Before steering\.[\s\S]*Change direction\./);
   assert.doesNotMatch(foldsOf(text)[0],/After steering final/);
-  assert.match(text,/\n\n> After steering final\.\n$/);
+  assert.match(text,/\n\nAfter steering final\.\n$/);
 });
 
 test('sender labels, user Markdown and open input fences stay bounded within one native fold',()=>{
@@ -374,5 +375,116 @@ test('presentation processes mounted folds without rescanning the document and s
     timer.setAttribute('data-t3-end',String(Number(timer.dataset.t3Start)+2000));timer.textContent='stale';
     await new Promise(resolve=>setTimeout(resolve,1100));
     assert.equal(timer.textContent,'2s','an ended timer shows its final time');
+  }finally{dispose();globalThis.MutationObserver=savedObserver;}
+});
+
+test('progress fold stylesheet aligns flush with sidebar chat typography and drops retired format toggle rules',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  assert.doesNotMatch(css,/!important/);
+  assert.doesNotMatch(css,/:has\(/);
+  assert.doesNotMatch(css,/\.t3-send-format/);
+  assert.doesNotMatch(css,/\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content::before/);
+  const contentRule=/\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content\s*\{([^}]*)\}/.exec(css)?.[1]??'';
+  assert.match(contentRule,/padding:\s*var\(--size-4-2\)\s+0\s+0/);
+  assert.match(contentRule,/border-inline-start:\s*0/);
+  assert.match(contentRule,/font-size:\s*var\(--font-ui-small\)/);
+  assert.match(contentRule,/line-height:\s*1\.55/);
+  const listRule=/\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content\s*>\s*ul,\s*\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content\s*>\s*ol\s*\{([^}]*)\}/.exec(css)?.[1]??'';
+  assert.match(listRule,/margin-block:\s*var\(--size-4-2\)/);
+  assert.doesNotMatch(listRule,/padding-inline-start|margin:/);
+  const itemRule=/\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content\s+li\s*\{([^}]*)\}/.exec(css)?.[1]??'';
+  assert.match(itemRule,/margin-block:\s*var\(--size-2-1\)/);
+  assert.doesNotMatch(itemRule,/margin:|margin-inline|margin-left/);
+});
+
+test('scrolling between two completed replies never swaps Reply X history into Reply Y',async()=>{
+  const reply=(foldId:string,ref:string,body:string,open=false)=>
+    `<div class="cm-embed-block"><div class="callout${open?'':' is-collapsed'}" data-callout="t3-progress"><div class="callout-title"><span class="send-to-t3-fold-key" data-t3-fold="${foldId}:complete"></span>Done</div><div class="callout-content"><details class="send-to-t3-response-history" data-t3-tool-group="history" data-t3-tool-summary="History" data-t3-tool-ref="${ref}"${open?' open':''}><summary>History</summary><div class="send-to-t3-tool-group-content">${body}</div></details></div></div></div>`;
+  const {document,window}=parseHTML(`<!doctype html><html><body><div class="workspace-leaf-content"><div class="cm-content">${reply('reply-x','ref-x','<p>Reply X history</p>',true)}</div></div></body></html>`);
+  const root=document as unknown as Document&{win:any};root.win={createDiv:()=>root.createElement('div')};
+  const savedObserver=globalThis.MutationObserver;let deliver:(records:any[])=>void=()=>{};
+  (globalThis as any).MutationObserver=class {constructor(callback:any){deliver=callback;}observe(){}disconnect(){}};
+  const dispose=installResponsePresentation(root);
+  try{
+    const content=root.querySelector('.cm-content')!;
+    const blockX=content.firstElementChild!,detailsX=blockX.querySelector('details')!;
+    detailsX.dispatchEvent(new window.Event('toggle',{bubbles:true}));
+
+    // Scroll away from Reply X so CodeMirror detaches its embed block.
+    blockX.remove();
+    deliver([{type:'childList',target:content,addedNodes:[],removedNodes:[blockX]}]);
+    await Promise.resolve();await Promise.resolve();
+
+    // Scroll to Reply Y, which also uses data-t3-tool-group="history".
+    const holder=root.createElement('div');holder.innerHTML=reply('reply-y','ref-y','<p>Loading history…</p>',false);
+    const blockY=holder.firstElementChild!,detailsY=blockY.querySelector('details')!;
+    content.append(blockY);
+    deliver([{type:'childList',target:content,addedNodes:[blockY],removedNodes:[]}]);
+    await Promise.resolve();await Promise.resolve();
+
+    const mountedY=blockY.querySelector('details')!;
+    assert.ok(mountedY===detailsY,'Reply Y keeps its own history element');
+    assert.ok(mountedY!==detailsX,'Reply X history element must not be swapped into Reply Y');
+    assert.equal(mountedY.getAttribute('data-t3-tool-ref'),'ref-y');
+    assert.equal(mountedY.hasAttribute('open'),false,'Reply X open state must not force Reply Y history open');
+    assert.doesNotMatch(mountedY.textContent!,/Reply X history/);
+  }finally{dispose();globalThis.MutationObserver=savedObserver;}
+});
+
+test('active callout replacement preserves rendered t3-image and internal-embed images in place',async()=>{
+  const activeCallout=(body:string)=>`<div class="cm-embed-block"><div class="callout" data-callout="t3-progress"><div class="callout-title"><span class="send-to-t3-fold-key" data-t3-fold="run:0:active"></span>Working</div><div class="callout-content">${body}</div></div></div>`;
+  const {document}=parseHTML(`<!doctype html><html><body><div class="workspace-leaf-content"><div class="cm-content">${activeCallout('<div class="block-language-t3-image send-to-t3-image-result" data-t3-image-key="hash-a" data-t3-image-state="ready"><button class="send-to-t3-image-open" aria-label="Open shot.png"><img src="blob:shot-a" alt="shot.png"></button></div><p><span class="internal-embed image-embed is-loaded" src="captures/a.png" alt="a.png"><img src="app://local/a.png" alt="a.png"></span></p>')}</div></div></body></html>`);
+  const root=document as unknown as Document&{win:any};root.win={createDiv:()=>root.createElement('div')};
+  const savedObserver=globalThis.MutationObserver;let deliver:(records:any[])=>void=()=>{};
+  (globalThis as any).MutationObserver=class {constructor(callback:any){deliver=callback;}observe(){}disconnect(){}};
+  let dispose=()=>{};
+  try{
+    dispose=installResponsePresentation(root);
+    const content=root.querySelector('.cm-content')!;
+    const firstBlock=content.firstElementChild!;
+    const t3Image=firstBlock.querySelector('[data-t3-image-key="hash-a"] img')!;
+    const embedImage=firstBlock.querySelector('.internal-embed img')!;
+
+    // Simulate Live Preview tearing down the old callout widget and mounting a fresh one on tool call update.
+    firstBlock.remove();
+    const holder=root.createElement('div');
+    holder.innerHTML=activeCallout('<div class="block-language-t3-image send-to-t3-image-result" data-t3-image-key="hash-a" data-t3-image-state="loading"><p>Loading image…</p></div><p><span class="internal-embed" src="captures/a.png" alt="a.png"></span></p><p>Next tool call</p>');
+    const nextBlock=holder.firstElementChild!;
+    content.append(nextBlock);
+    deliver([{type:'childList',target:content,addedNodes:[nextBlock],removedNodes:[firstBlock]}]);
+    await Promise.resolve();await Promise.resolve();
+
+    assert.equal(content.querySelector('[data-t3-image-key="hash-a"] img'),t3Image,'t3-image <img> survives active callout replacement');
+    assert.equal(content.querySelector('.internal-embed img'),embedImage,'loaded .internal-embed <img> survives active callout replacement');
+    assert.equal(content.textContent!.includes('Loading image…'),false);
+    assert.equal(content.textContent!.includes('Next tool call'),true);
+  }finally{dispose();globalThis.MutationObserver=savedObserver;}
+});
+
+test('history placeholders stay outside retained tool caching and tool open choices across multiple stream boxes',async()=>{
+  const historyFold=(id:string,ref:string)=>`<div class="cm-embed-block" id="${id}"><div class="callout is-collapsed" data-callout="t3-progress"><div class="callout-title"><span class="send-to-t3-fold-key" data-t3-fold="${id}:complete"></span>Done</div><div class="callout-content"><details class="send-to-t3-response-history" data-t3-tool-group="history" data-t3-tool-summary="History" data-t3-tool-ref="${ref}"><summary>History</summary><div class="send-to-t3-tool-group-content"><p>Loading history…</p></div></details></div></div></div>`;
+  const {document}=parseHTML(`<!doctype html><html><body><div class="workspace-leaf-content"><div class="cm-content">${historyFold('first','ref-first')}</div></div></body></html>`);
+  const root=document as unknown as Document&{win:any};root.win={createDiv:()=>root.createElement('div')};
+  const savedObserver=globalThis.MutationObserver;let deliver:(records:any[])=>void=()=>{};
+  (globalThis as any).MutationObserver=class {constructor(callback:any){deliver=callback;}observe(){}disconnect(){}};
+  let dispose=()=>{};
+  try{
+    dispose=installResponsePresentation(root);
+    const content=root.querySelector('.cm-content')!;
+    const firstBlock=root.getElementById('first')!,firstDetails=firstBlock.querySelector('details')!;
+    firstDetails.setAttribute('open','');
+    firstDetails.dispatchEvent(new (root.defaultView as any).Event('toggle',{bubbles:false}));
+    // Detach the first stream box (simulating CodeMirror viewport virtualization)
+    // and mount a second stream box in the same pane.
+    firstBlock.remove();
+    const holder=root.createElement('div');holder.innerHTML=historyFold('second','ref-second');
+    const secondBlock=holder.firstElementChild!,secondDetails=secondBlock.querySelector('details')!;
+    content.append(secondBlock);
+    deliver([{type:'childList',target:content,addedNodes:[secondBlock],removedNodes:[firstBlock]}]);
+    await Promise.resolve();await Promise.resolve();
+    const currentDetails=secondBlock.querySelector('details')!;
+    assert.equal(currentDetails,secondDetails,'detached history placeholder must never replace another stream box');
+    assert.equal(currentDetails.getAttribute('data-t3-tool-ref'),'ref-second');
+    assert.equal(currentDetails.hasAttribute('open'),false,'collapsed stream box history must not inherit open state from another box');
   }finally{dispose();globalThis.MutationObserver=savedObserver;}
 });

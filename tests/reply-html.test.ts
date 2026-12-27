@@ -18,11 +18,11 @@ test('partial streamed tags, declarations and escaped delimiters are handled wit
   assert.equal(escapeReplyHtml('a < b and x <3'),'a < b and x <3');
 });
 
-test('renderer preserves quote paragraphs, bold and lists in running, final and continued replies',()=>{
+test('renderer preserves paragraphs, bold and lists in running, final and continued replies',()=>{
   const text='**New project: <folder name>** before creation.\n\nNext **paragraph**.\n\n- **First**\n- Second';
   const message={id:'answer',role:'assistant',turnId:'turn',text,streaming:false};
   const state={messages:[message],activities:[],latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'answer'}};
-  const expected='> **New project: \\<folder name>** before creation.\n>\n> Next **paragraph**.\n>\n> - **First**\n> - Second\n';
+  const expected='**New project: \\<folder name>** before creation.\n\nNext **paragraph**.\n\n- **First**\n- Second\n';
   assert.equal(renderInlineTurn(state,'turn','thread','complete'),expected);
   assert.ok(renderInlineTurn(state,'turn','thread','running').endsWith(expected+'\n\n'+responseActivityRow()+'\n'));
   assert.equal(renderInlineTurn(state,'turn','thread','complete','keep',undefined,{messages:[message],steering:[]}),expected);

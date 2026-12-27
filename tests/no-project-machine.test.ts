@@ -25,6 +25,15 @@ test('a vault machine that is not connected keeps its identity, so the send asks
   assert.equal(pick([laptop,connect],undefined,{connectionId:'offline'}),'offline');
   assert.equal(pick([laptop,connect],'vps',{connectionId:'offline'}),'connect');
 });
+test('without paired routes, No project picks deterministically among discovered account machines',()=>{
+  const discovered=[{id:'environment:laptop',environmentId:'laptop'},{id:'environment:vps',environmentId:'vps'}];
+  assert.equal(pick([],undefined,undefined,discovered),'environment:laptop');
+  assert.equal(pick([],'vps',undefined,discovered),'environment:vps');
+  assert.equal(pick([],'removed',undefined,discovered),'environment:laptop');
+  assert.equal(pick([],undefined,{connectionId:'offline',environmentId:'offline'},discovered),'offline');
+  assert.equal(pick([],undefined,{connectionId:'',environmentId:'vps'},discovered),'environment:vps');
+  assert.equal(pick([laptop],'vps',undefined,[discovered[1]]),'environment:vps');
+});
 test('a machine is reached through its first route in Connection settings order',()=>{
   assert.equal(machineRoute([laptop,connect,local],'vps')?.id,'connect');
   assert.equal(machineRoute([local,connect],'vps')?.id,'local');
@@ -114,4 +123,44 @@ test('an offline machine’s saved No project stays out of the project list',asy
   assert.equal(value.isNoProject(project('connect','laptop-scratch')),false);
   value.noProjectProjects.set('laptop',scratch);
   assert.equal(value.isNoProject(project('connect','laptop-scratch')),false);
+});
+test('opening the composer with two unpaired cloud machines picks deterministically and lists every machine without duplicates',async()=>{
+  const {value,saved}=await plugin([]);
+  value.noteThread=()=>undefined;
+  value.cloudMachines=[
+    {environmentId:'laptop',name:'Laptop',url:'https://laptop.invalid'},
+    {environmentId:'vps',name:'VPS',url:'https://relay.invalid'},
+  ];
+  const composer=value.destinationContext({path:'Note.md'});
+  assert.equal(composer.getDefaultProjectKey(),'thread:no-project:environment:laptop');
+  assert.equal(composer.getProjectName(),'No project · Laptop');
+  assert.deepEqual(JSON.parse(JSON.stringify(composer.getProjectChoices())),[
+    {key:'folder:new:environment:laptop',label:'New project · Laptop'},
+    {key:'folder:new:environment:vps',label:'New project · VPS'},
+    {key:'thread:no-project:environment:laptop',label:'No project · Laptop'},
+    {key:'thread:no-project:environment:vps',label:'No project · VPS'},
+  ]);
+  assert.equal(saved.length,0);
+  // Remembering the second cloud machine makes it the deterministic default on the next open.
+  await composer.chooseProject('thread:no-project:environment:vps');
+  assert.equal(saved.at(-1),'vps');
+  const next=value.destinationContext({path:'Note.md'});
+  assert.equal(next.getDefaultProjectKey(),'thread:no-project:environment:vps');
+  assert.equal(next.getProjectName(),'No project · VPS');
+  assert.deepEqual(JSON.parse(JSON.stringify(next.getProjectChoices().map((choice:{key:string})=>choice.key))),[
+    'folder:new:environment:laptop',
+    'folder:new:environment:vps',
+    'thread:no-project:environment:vps',
+    'thread:no-project:environment:laptop',
+  ]);
+  // Once that cloud machine pairs, the composer's captured key resolves to its paired route with no duplicates.
+  value.settings.paired=[connect];
+  assert.equal(value.noProjectRoute(next.getDefaultProjectKey()),'connect');
+  assert.equal(next.getProjectName(),'No project · VPS');
+  assert.deepEqual(JSON.parse(JSON.stringify(next.getProjectChoices().map((choice:{key:string})=>choice.key))),[
+    'folder:new:connect',
+    'folder:new:environment:laptop',
+    'thread:no-project:environment:vps',
+    'thread:no-project:environment:laptop',
+  ]);
 });
