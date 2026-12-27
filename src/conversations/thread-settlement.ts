@@ -1,4 +1,3 @@
-import {isRecord} from '../shared/values';
 import type {NormalizedThread} from '../connection/wire-types';
 import type {Connection} from '../app/bridge';
 import type {ResponseStorageTarget} from '../responses/response-model';
@@ -8,12 +7,11 @@ export interface ThreadSettlementJob {
   requestId:string;messageId:string;threadId:string;projectId:string;connection:Connection;
   inlineLocal?:true;inlineNotePath?:string;
   inlineBindings?:Array<{id:string;host:ResponseStorageTarget;notePath?:string}>;
-  inlineJobId?:string;inlineHost?:ResponseStorageTarget;inlineVersion?:1|2|3;
+  inlineJobId?:string;inlineHost?:ResponseStorageTarget;
 }
 
-export function settlementState(input:unknown,job:ThreadSettlementJob):'wait'|'settle'|'discard' {
-  const thread:Partial<NormalizedThread>=isRecord(input)?input:{};
-  if(!thread||thread.id!==job.threadId||thread.projectId!==job.projectId)return 'wait';
+export function settlementState(thread:Partial<NormalizedThread>,job:ThreadSettlementJob):'wait'|'settle'|'discard' {
+  if(thread.id!==job.threadId||thread.projectId!==job.projectId)return 'wait';
   if(thread.archivedAt||thread.deletedAt||thread.settledOverride==='settled')return 'discard';
   const turn=thread.latestTurn;
   const message=thread.messages?.find(item=>item.id===job.messageId&&item.role==='user');

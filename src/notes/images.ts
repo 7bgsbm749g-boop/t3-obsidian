@@ -3,34 +3,32 @@ import remarkParse from 'remark-parse';
 import { sha256 } from '@noble/hashes/sha2';
 import { Buffer } from 'buffer/';
 import {byteView} from '../shared/bytes';
+import {errorText} from '../shared/values';
 import type { Root, RootContent } from 'mdast';
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-export const MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024;
-export interface ImageEmbed {link:string; original:string; line:number; offset:number; wiki:boolean}
-export interface ImageContext {version:1;records:{version:1;contextId:string;label:string;kind:'image';attachmentId:string;name:string;mimeType:string;sizeBytes:number}[]}
+const MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024;
+interface ImageEmbed {link:string; original:string; line:number; offset:number}
+interface ImageContext {version:1;records:{version:1;contextId:string;label:string;kind:'image';attachmentId:string;name:string;mimeType:string;sizeBytes:number}[]}
 export interface ImageAttachment {type:'image'; id:string; name:string; mimeType:string; sizeBytes:number; dataUrl:string}
+export function walkMarkdown(node:Root|RootContent,visit:(node:Root|RootContent)=>void){visit(node);if('children' in node)for(const child of node.children)walkMarkdown(child,visit);}
 export function imageReferenceDefinitions(markdown:string):string {
   const root=unified().use(remarkParse).parse(markdown);
   const definitions:string[]=[];
-  function walk(node:Root|RootContent){
-    if(node.type==='definition')definitions.push(markdown.slice(node.position!.start.offset,node.position!.end.offset));
-    if('children' in node)for(const child of node.children)walk(child);
-  }
-  walk(root);return definitions.join('\n');
+  walkMarkdown(root,node=>{if(node.type==='definition')definitions.push(markdown.slice(node.position!.start.offset,node.position!.end.offset));});
+  return definitions.join('\n');
 }
 export function findImageEmbeds(markdown:string,referenceDefinitions=''):ImageEmbed[] {
   const root=unified().use(remarkParse).parse(markdown+(referenceDefinitions?'\n\n'+referenceDefinitions:''));
   const definitions=new Map<string,string>();
   const output:ImageEmbed[]=[];
   const frontmatterEnd=/^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)\s*(?:\r?\n|$)/.exec(markdown)?.[0].length ?? 0;
-  function walk(node:Root|RootContent, visit:(node:Root|RootContent)=>void){visit(node);if('children' in node) for(const child of node.children) walk(child,visit);}
-  walk(root,node=>{if(node.type==='definition' && !definitions.has(node.identifier)) definitions.set(node.identifier,node.url);});
-  walk(root,node=>{
+  walkMarkdown(root,node=>{if(node.type==='definition' && !definitions.has(node.identifier)) definitions.set(node.identifier,node.url);});
+  walkMarkdown(root,node=>{
     const start=node.position?.start.offset; const end=node.position?.end.offset;
     if(start===undefined || end===undefined || start<frontmatterEnd || start>=markdown.length) return;
     if(node.type==='image' || node.type==='imageReference') {
       const link=node.type==='image'?node.url:definitions.get(node.identifier);
-      if(link) output.push({link,original:markdown.slice(start,end),line:node.position!.start.line,offset:start,wiki:false});
+      if(link) output.push({link,original:markdown.slice(start,end),line:node.position!.start.line,offset:start});
     }
     if(node.type==='html' && /<img\b/i.test(node.value)) throw new Error('HTML <img> embeds are not supported. Use ![[image.png]] or ![alt](image.png).');
     if(node.type!=='text') return;
@@ -41,7 +39,7 @@ export function findImageEmbeds(markdown:string,referenceDefinitions=''):ImageEm
       const link=match[1].split('|')[0].split('#')[0].trim();
       // Obsidian also embeds notes/audio/PDFs. Only image wiki embeds are attachments.
       if(!/\.(?:png|jpe?g|gif|webp|svg|bmp|avif|heic|tiff?)$/i.test(link)) continue;
-      output.push({link,original:match[0],line:node.position!.start.line+(raw.slice(0,index).match(/\n/g)?.length??0),offset:start+index,wiki:true});
+      output.push({link,original:match[0],line:node.position!.start.line+(raw.slice(0,index).match(/\n/g)?.length??0),offset:start+index});
     }
   });
   return output.sort((a,b)=>a.offset-b.offset);
@@ -60,7 +58,7 @@ export async function collectImages(markdown:string, read:(embed:ImageEmbed)=>Pr
     let attachment=byLink.get(embed.link);
     if(!attachment) {
       let loaded;
-      try{loaded=await read(embed);}catch(e){throw new Error(`Image on line ${embed.line}: ${e instanceof Error?e.message:String(e)}`);}
+      try{loaded=await read(embed);}catch(e){throw new Error(`Image on line ${embed.line}: ${errorText(e)}`);}
       const {bytes,name}=loaded;
       if(!bytes.length||bytes.length>MAX_IMAGE_BYTES) throw new Error(`Image on line ${embed.line} must be between 1 byte and 10 MiB.`);
       const hash=Buffer.from(sha256(bytes)).toString('hex');attachment=byHash.get(hash);

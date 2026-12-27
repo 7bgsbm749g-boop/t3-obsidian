@@ -58,11 +58,11 @@ for(const state of ['running','completed'] as const)for(const messageId of [rand
   assert.equal(history.historyComplete,true);
   assert.equal(turnForMessage(history,messageId),runId);
   let document='# Synthetic note\n',bindings:ResponseBindingData={},networkAccesses=0;
-  const manager=new LocalResponseManager(template.initialOwner!,template.vaultId,{
+  const manager=new LocalResponseManager(template.vaultId,{
     readNote:async()=>document,updateNote:async(_path:string,change:(s:string)=>string)=>document=change(document),
     saveLocalBinding:async (request:ReturnType<typeof nativeRequest>)=>{bindings=updateResponseBindingData(bindings,request,'actor',1);},localBindings:()=>responseBindingRequests(bindings),isOpen:()=>true,
     access:async()=>{networkAccesses++;throw Error('No network access expected');},
-  } as any,{read:async()=>document,compareAndSet:async()=>false},()=>1,()=>({tick(){},update(){},restore(){},dispose(){},stop(){}} as any));
+  } as any,{read:async()=>document,compareAndSet:async()=>false},()=>1,()=>({pendingSend(){},tick(){},update(){},restore(){},dispose(){},stop(){}} as any));
   let prepares=0;
   const host:DisplayHost={readThread:async()=>history,validateDestination:async()=>{},responseBindings:async()=>[],save:async()=>{},
     prepareDisplay:async()=>{prepares++;return template;},
@@ -86,7 +86,7 @@ test('invalid attachment data fails before any note callback or placeholder inse
   const valid=nativeRequest(),badRequests=[{...valid,id:nativeLaunchId},{...valid,initialOwner:nativeLaunchId},{...valid,messageId:'bad\nmessage',initialInput:undefined},{...valid,initialInput:{...valid.initialInput!,messageId:nativeFollowUpId}}];
   for(const request of badRequests){
     let calls=0,document='# Keep this note unchanged\n';
-    await assert.rejects(editorStream(request,valid.notePath,{completed:async()=>{calls++;return false;},beforeInsert:async()=>{calls++;},updateNote:async(_path,change)=>{calls++;return document=change(document);}},()=>true,request.id));
+    await assert.rejects(editorStream(request,valid.notePath,{updateNote:async(_path,change)=>{calls++;return document=change(document);}},()=>true,request.id));
     assert.equal(calls,0);assert.equal(document,'# Keep this note unchanged\n');
   }
   assert.equal(compactResponseBinding(valid).messageId,nativeLaunchId);

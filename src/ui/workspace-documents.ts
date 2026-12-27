@@ -19,10 +19,8 @@ export function watchWorkspaceDocuments(app:App,install:(root:Document)=>()=>voi
   try{
     watch(workspaceDocument(app));
     app.workspace.iterateAllLeaves?.(leaf=>{const root=leaf.view.containerEl?.ownerDocument;if(root)watch(root);});
-    if(typeof app.workspace.on==='function'){
-      refs.push(app.workspace.on('window-open',(_workspace,win)=>watch(win.document)));
-      refs.push(app.workspace.on('window-close',(_workspace,win)=>close(win.document)));
-    }
+    refs.push(app.workspace.on('window-open',(_workspace,win)=>watch(win.document)));
+    refs.push(app.workspace.on('window-close',(_workspace,win)=>close(win.document)));
   }catch(error){dispose();throw error;}
   return dispose;
 }

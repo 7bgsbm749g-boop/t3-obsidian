@@ -25,7 +25,7 @@ test('distinct task items stay in timeline order',()=>{
     {id:'two',turnId:'run',sequence:2,createdAt:new Date(2000).toISOString(),kind:'response.plan',summary:'',payload:{text:'- [/] New task'}},
   ]};
   for(const mode of ['collapse','keep','remove'] as const){
-    const body=renderInlineTurn(state,'run','thread','running',mode,undefined,undefined,{messageId:'prompt',text:'Initial input'},undefined);
+    const body=renderInlineTurn(state,'run','thread','running',mode,undefined,undefined,{messageId:'prompt',text:'Initial input'});
     assert.equal(body.match(/data-t3-tasks-id=/g)?.length,2);assert.match(body,/Old task/);
     assert.ok(body.indexOf('Thread title')<body.indexOf('New task')&&body.indexOf('New task')<body.indexOf('Commentary'));
   }
@@ -34,12 +34,8 @@ test('distinct task items stay in timeline order',()=>{
   assert.equal(/data-t3-tasks-id="([^"]+)"/.exec(live)?.[1],/data-t3-tasks-id="([^"]+)"/.exec(complete)?.[1]);
 });
 
-test('v2 running and legacy in_progress task states have the same active marker',()=>{
- for(const status of ['running','in_progress']){
-  const body=renderResponseTasks('task',{steps:[{step:'Active task',status}]});
-  assert.match(body,/data-t3-task-state="in_progress"/);
-  assert.doesNotMatch(body,/aria-label="Pending"/);
- }
+test('a v2 running task state has the active marker',()=>{
+ assert.match(renderResponseTasks('task',{steps:[{step:'Active task',status:'running'}]}),/data-t3-task-state="in_progress"/);
 });
 
 test('task and public message ties use canonical sequence inside history',()=>{

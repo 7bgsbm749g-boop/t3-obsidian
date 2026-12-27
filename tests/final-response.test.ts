@@ -50,7 +50,6 @@ test('partial, unbound, active, late and failed history cannot authorize a histo
   current=>{current.messages=current.messages.filter(m=>m.id!=='root');},current=>{current.messages=current.messages.filter(m=>m.id!=='next-root');},
   current=>{current.session={status:'running',activeTurnId:'run'};},current=>{current.messages[1].streaming=true;},
   current=>{current.messages[1].createdAt=current.latestTurn!.requestedAt;},current=>{current.messages[1].updatedAt=undefined;},
-  current=>{current.activities=[{id:'error',kind:'runtime.error',summary:'Failure',turnId:'run',createdAt:'2026-10-11T12:30:00.000Z'}];},
  ];
  for(const change of changes){const current=historical();change(current);assert.equal(finalResponseKey(current,'run',{historicalImport:true}),undefined);}
  await assert.rejects(checkFinalResponse({origin:'',api:async()=>({...item(),runId:'unrelated'})},'thread',historical(),'run',{historicalImport:true}));

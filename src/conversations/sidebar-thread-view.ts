@@ -1,20 +1,24 @@
 import type {OutgoingAttachment,OutgoingContext} from '../connection/send-contracts';
+import type {ThreadStreamItem} from '../connection/thread-events';
+import type {ThreadSnapshot} from '../connection/wire-types';
 import {FuzzySuggestModal,ItemView,Modal,Notice,Platform,Setting,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
 import {ChatTranscript} from './chat-transcript';
 import {ChatComposer,type Transcriber} from './chat-composer';
 import {readChatObservations,type ChatObservations} from './chat-observations';
-import {readComposerSettings,type ComposerModel,type ComposerSettings} from './composer-models';
-import type {SidebarSendOptions,SidebarProject} from './sidebar-thread-model';
-import {applyThreadItem,type InlineThreadState,type InlineSubagent} from './inline-thread';
-import {readInlineSnapshot,watchThread,type ThreadStreamCallbacks,type ThreadAccess} from './thread-stream';
-import {SidebarThreadTransport,sidebarTarget,sidebarRunning,subagentTarget,type SidebarKind,type SidebarTarget} from './sidebar-thread-model';
+import {readComposerSettings,type ComposerSettings} from './composer-models';
+import {applyThreadItem,type InlineThreadState} from './inline-thread';
+import {turnsFor} from './inline-delegation';
+import {readUnhydratedSnapshot,type ThreadStreamCallbacks,type ThreadAccess} from './thread-stream';
+import {SidebarThreadTransport,sidebarTarget,sidebarRunning,subagentTarget,type SidebarKind,type SidebarProject,type SidebarSendOptions,type SidebarTarget} from './sidebar-thread-model';
 import type {SubagentReference} from '../responses/response-subagents';
 import type {ThreadChoice} from './thread-target';
-import {isRecord} from '../shared/values';
+import {errorText,isRecord} from '../shared/values';
+import {pendingQuestions} from '../interaction/questions';
+import type {QuestionController} from '../interaction/question-controller';
+import {scheduleTimeout,cancelTimeout} from '../shared/clock';
 
 const TYPES:Record<SidebarKind,string>={thread:'t3-thread','side-chat':'t3-side-chat',subagent:'t3-subagent'};
 const LABELS:Record<SidebarKind,string>={thread:'T3 thread','side-chat':'Side chat',subagent:'Subagent'};
-type ProjectChoice=SidebarProject;
 function draftImages(value:unknown):OutgoingAttachment[]{
   if(!Array.isArray(value)||value.length>4)return [];
   let total=0,encoded=0;const attachments:OutgoingAttachment[]=[];
@@ -28,14 +32,12 @@ function draftImages(value:unknown):OutgoingAttachment[]{
   return attachments;
 }
 export interface SidebarHost {
-  watch?(target:SidebarTarget,callbacks:ThreadStreamCallbacks):{stop():void};
+  watch(target:SidebarTarget,callbacks:ThreadStreamCallbacks):{stop():void};
   access(environmentId:string):Promise<ThreadAccess>;
-  projects():ProjectChoice[];
-  threads(project:ProjectChoice):Promise<ThreadChoice[]>;
-  create?(project:ProjectChoice,text:string,options?:SidebarSendOptions):Promise<SidebarTarget>;
-  catalog?(target:SidebarTarget,refresh?:boolean):Promise<ComposerModel[]>;
-  files?(target:SidebarTarget,cwd:string,query:string):Promise<string[]>;
-  renderRequests?(element:HTMLElement,target:SidebarTarget,state:InlineThreadState):()=>void;
+  projects():SidebarProject[];
+  threads(project:SidebarProject):Promise<ThreadChoice[]>;
+  questions?():QuestionController|undefined;
+  renderRequests?(element:HTMLElement,target:SidebarTarget,state:InlineThreadState,options?:{includeQuestions?:boolean}):()=>void;
   created?(target:SidebarTarget):void;
   source():SidebarTarget|undefined;
   ready():boolean;
@@ -48,7 +50,8 @@ class Choice<T> extends FuzzySuggestModal<T>{
 export class SidebarThreads {
   readonly transport:SidebarThreadTransport;
   private forking=new Set<string>();
-  constructor(readonly app:App,private plugin:Plugin,readonly host:SidebarHost,readonly watch:typeof watchThread=watchThread){this.transport=new SidebarThreadTransport(environmentId=>host.access(environmentId),()=>host.uuid());}
+  private seededSnapshots=new Map<string,ThreadSnapshot>();
+  constructor(readonly app:App,private plugin:Plugin,readonly host:SidebarHost){this.transport=new SidebarThreadTransport(environmentId=>host.access(environmentId),()=>host.uuid());}
   install(){
     for(const kind of Object.keys(TYPES) as SidebarKind[])this.plugin.registerView(TYPES[kind],leaf=>new SidebarThreadView(leaf,this,kind));
     this.plugin.addCommand({id:'sidebar-thread',name:'Open thread in right sidebar…',checkCallback:checking=>{if(!this.host.ready())return false;if(!checking)this.chooseThread();return true;}});
@@ -56,46 +59,105 @@ export class SidebarThreads {
     this.plugin.addCommand({id:'sidebar-subagent',name:'View subagent in right sidebar…',checkCallback:checking=>{const source=this.source();if(!this.host.ready()||!source)return false;if(!checking)void this.chooseSubagent(source);return true;}});
   }
   source(){const active=this.app.workspace.getActiveViewOfType(SidebarThreadView);return active?.target??this.host.source();}
-  report(error:unknown){new Notice(error instanceof Error?error.message:String(error),10000);}
-  async open(target:SidebarTarget){
-    const valid=sidebarTarget(target);if(!valid)throw Error('Choose an available T3 thread.');
+  report(error:unknown){new Notice(errorText(error),10000);}
+  private snapshotKey(target:SidebarTarget){return JSON.stringify([target.environmentId,target.projectId,target.threadId]);}
+  takeSeededSnapshot(target:SidebarTarget):ThreadSnapshot|undefined{const key=this.snapshotKey(target),snapshot=this.seededSnapshots.get(key);this.seededSnapshots.delete(key);return snapshot;}
+  private activeLeaf():WorkspaceLeaf|undefined{return this.app.workspace.getActiveViewOfType?.(ItemView)?.leaf??this.app.workspace.getMostRecentLeaf?.()??undefined;}
+  private focusedElement(leaf?:WorkspaceLeaf):HTMLElement|undefined{
+    const doc=leaf?.view?.containerEl?.ownerDocument??this.app.workspace.containerEl?.ownerDocument??(typeof activeDocument!=='undefined'?activeDocument:undefined);
+    const element=doc?.activeElement;
+    return element&&element!==doc?.body&&typeof (element as HTMLElement).focus==='function'?element as HTMLElement:undefined;
+  }
+  private sameSplit(a?:WorkspaceLeaf,b?:WorkspaceLeaf){
+    if(!a||!b)return false;
+    if(a===b||a.parent!=null&&a.parent===b.parent)return true;
+    const root=typeof a.getRoot==='function'&&typeof b.getRoot==='function'?a.getRoot():undefined;
+    return !!root&&root===b.getRoot()&&(root===this.app.workspace.leftSplit||root===this.app.workspace.rightSplit);
+  }
+  private focusLost(element?:HTMLElement){
+    return !!element&&element.isConnected&&(element.ownerDocument?.activeElement!==element||typeof element.ownerDocument?.hasFocus==='function'&&!element.ownerDocument.hasFocus());
+  }
+  private restoreFocus(previousLeaf:WorkspaceLeaf|undefined,previousFocus:HTMLElement|undefined,leaf?:WorkspaceLeaf){
+    const crossWindow=!!previousLeaf&&!!leaf&&typeof previousLeaf.getContainer==='function'&&typeof leaf.getContainer==='function'&&previousLeaf.getContainer()!==leaf.getContainer();
+    const previousWin=crossWindow?(previousFocus?.ownerDocument?.defaultView??previousLeaf.getContainer()?.win):undefined;
+    const winBlurred=()=>typeof previousWin?.document?.hasFocus==='function'&&!previousWin.document.hasFocus();
+    const apply=(force=false)=>{
+      const lost=force||this.focusLost(previousFocus)||winBlurred();
+      if(previousLeaf)this.app.workspace.setActiveLeaf?.(previousLeaf,{focus:lost});
+      if(previousFocus?.isConnected&&(force||this.focusLost(previousFocus)))previousFocus.focus({preventScroll:true});
+    };
+    const stillFocused=!!previousWin&&typeof previousWin.addEventListener==='function'&&!this.focusLost(previousFocus)&&!winBlurred();
+    if(!stillFocused){apply();return;}
+    return new Promise<void>(resolve=>{
+      let settled=false,winTimer:number|undefined,fallbackTimer:ReturnType<typeof scheduleTimeout>|undefined;
+      const timerWin=typeof previousWin.setTimeout==='function'&&typeof previousWin.clearTimeout==='function'?previousWin:undefined;
+      const onBlur=()=>finish(true);
+      const finish=(blurred:boolean)=>{
+        if(settled)return;settled=true;
+        previousWin.removeEventListener('blur',onBlur);
+        if(winTimer!==undefined)timerWin?.clearTimeout(winTimer);
+        if(fallbackTimer!==undefined)cancelTimeout(fallbackTimer);
+        apply(blurred);
+        resolve();
+      };
+      previousWin.addEventListener('blur',onBlur,{once:true});
+      if(timerWin)winTimer=timerWin.setTimeout(()=>finish(false),250);
+      else fallbackTimer=scheduleTimeout(()=>finish(false),250);
+    });
+  }
+  async open(target:SidebarTarget,initialSnapshot?:ThreadSnapshot){
+    if(!sidebarTarget(target))throw Error('Choose an available T3 thread.');
+    const capture=target.kind==='subagent'&&!Platform.isMobile;
+    const previousLeaf=capture?this.activeLeaf():undefined;
+    const previousFocus=capture?this.focusedElement(previousLeaf):undefined;
     const existing=this.app.workspace.getLeavesOfType(TYPES[target.kind]).find(leaf=>{const view=leaf.view;return view instanceof SidebarThreadView&&view.target?.environmentId===target.environmentId&&view.target.threadId===target.threadId;});
     const leaf=existing??this.app.workspace.getRightLeaf(false);if(!leaf)throw Error('The right sidebar is unavailable.');
-    if(!existing)await leaf.setViewState({type:TYPES[target.kind],state:{target},active:true});
-    await this.app.workspace.revealLeaf(leaf);
+    const preserveFocus=capture&&!this.sameSplit(previousLeaf,leaf);
+    const key=initialSnapshot?this.snapshotKey(target):undefined;
+    if(existing){
+      if(initialSnapshot&&existing.view instanceof SidebarThreadView)existing.view.seedSnapshot(initialSnapshot);
+      await this.app.workspace.revealLeaf(leaf);
+    }else{
+      if(key&&initialSnapshot)this.seededSnapshots.set(key,initialSnapshot);
+      try{
+        await leaf.setViewState({type:TYPES[target.kind],state:{target},active:!preserveFocus});
+        await this.app.workspace.revealLeaf(leaf);
+      }finally{
+        if(key)this.seededSnapshots.delete(key);
+      }
+    }
+    if(preserveFocus)await this.restoreFocus(previousLeaf,previousFocus,leaf);
+    else this.focusLeaf(leaf);
   }
+  /** Focusing the leaf calls setEphemeralState, which puts the cursor in the message box. */
+  private focusLeaf(leaf:WorkspaceLeaf){this.app.workspace.setActiveLeaf?.(leaf,{focus:true});}
   async openSubagent(reference:SubagentReference){
     const access=await this.host.access(reference.environmentId);
-    let child:InlineSubagent|undefined,parent:SidebarTarget;
-    try{
-      const {thread}=await readInlineSnapshot(access,reference.threadId,undefined,{messageIds:[],turnIds:[reference.runId]});
-      if(thread.deletedAt)throw Error('The parent thread is no longer available.');
-      child=thread.subagents?.[reference.subagentId];
-      if(!child||child.runId!==reference.runId)throw Error('This subagent is no longer available in the parent thread.');
-      parent={kind:'thread',threadId:reference.threadId,environmentId:reference.environmentId,projectId:thread.projectId,title:thread.title??'Parent'};
-    }finally{await access.close?.();}
+    const {thread}=await readUnhydratedSnapshot(access,reference.threadId,{subagentId:reference.subagentId});
+    if(thread.deletedAt)throw Error('The parent thread is no longer available.');
+    const child=thread.subagents?.[reference.subagentId];
+    if(!child||child.runId!==reference.runId)throw Error('This subagent is no longer available in the parent thread.');
+    const parent:SidebarTarget={kind:'thread',threadId:reference.threadId,environmentId:reference.environmentId,projectId:thread.projectId,title:thread.title??'Parent'};
     const remote=isRecord(child.remoteChild)?child.remoteChild:undefined;
     const environmentId=child.childThreadId?reference.environmentId:typeof remote?.environmentId==='string'?remote.environmentId:reference.environmentId;
     const threadId=child.childThreadId??(typeof remote?.threadId==='string'?remote.threadId:undefined);
     if(!threadId)throw Error('This subagent has no thread to open.');
     const childAccess=await this.host.access(environmentId);
-    try{
-      const snapshot=await readInlineSnapshot(childAccess,threadId);
-      if(snapshot.thread.deletedAt)throw Error('This subagent thread is no longer available.');
-      await this.open({kind:'subagent',environmentId,threadId,projectId:snapshot.thread.projectId,title:child.title||snapshot.thread.title||'Subagent',parent});
-    }finally{await childAccess.close?.();}
+    const snapshot=await readUnhydratedSnapshot(childAccess,threadId);
+    if(snapshot.thread.deletedAt)throw Error('This subagent thread is no longer available.');
+    await this.open({kind:'subagent',environmentId,threadId,projectId:snapshot.thread.projectId,title:child.title||snapshot.thread.title||'Subagent',parent},snapshot);
   }
   chooseThread(){new Choice(this.app,this.host.projects(),project=>project.label,project=>{void this.chooseProjectThread(project).catch(error=>this.report(error));},'Choose a T3 project').open();}
-  private async chooseProjectThread(project:ProjectChoice){
+  private async chooseProjectThread(project:SidebarProject){
     const threads=(await this.host.threads(project)).filter(thread=>thread.lineage?.relationshipToParent!=='subagent'&&thread.lineage?.sideChat!==true);
     new Choice<ThreadChoice|undefined>(this.app,[undefined,...threads],thread=>thread?`${thread.title} · ${thread.status}`:'New thread (no note stream)',thread=>{
       if(thread)void this.open({kind:'thread',environmentId:project.environmentId,projectId:project.projectId,threadId:thread.id,title:thread.title}).catch(error=>this.report(error));
       else void this.openDraft(project).catch(error=>this.report(error));
     },'Open a thread without note streaming').open();
   }
-  private async openDraft(project:ProjectChoice){
+  private async openDraft(project:SidebarProject){
     const leaf=this.app.workspace.getRightLeaf(false);if(!leaf)return;
-    await leaf.setViewState({type:TYPES.thread,state:{project},active:true});await this.app.workspace.revealLeaf(leaf);
+    await leaf.setViewState({type:TYPES.thread,state:{project},active:true});await this.app.workspace.revealLeaf(leaf);this.focusLeaf(leaf);
   }
   async startSideChat(source:SidebarTarget){
     const key=JSON.stringify([source.environmentId,source.threadId]);if(this.forking.has(key))return;this.forking.add(key);
@@ -103,16 +165,20 @@ export class SidebarThreads {
   }
   async chooseSubagent(source:SidebarTarget){
     try{
-      const {thread}=await this.transport.snapshot(source),targets=Object.values(thread.subagents??{}).flatMap(child=>{const target=subagentTarget(source,child);return target?[{target,status:child.status}]:[];});
-      if(!targets.length){new Notice('This thread has no subagent thread to open.');return;}
-      new Choice(this.app,targets,item=>`${item.target.title} · ${item.status}`,item=>{void this.open(item.target).catch(error=>this.report(error));},'Choose a subagent thread').open();
+      const access=await this.host.access(source.environmentId);
+      const {thread}=await readUnhydratedSnapshot(access,source.threadId,{projectId:source.projectId});
+      if(thread.archivedAt||thread.deletedAt)throw Error('This thread is no longer available.');
+      const parent={...source,title:thread.title||source.title};
+      const items=Object.values(thread.subagents??{}).flatMap(child=>{const target=subagentTarget(parent,child);return target?[{child,target}]:[];});
+      if(!items.length){new Notice('This thread has no subagent thread to open.');return;}
+      new Choice(this.app,items,item=>`${item.target.title} · ${item.child.status}`,item=>{void this.openSubagent({version:1,environmentId:source.environmentId,threadId:source.threadId,runId:item.child.runId,subagentId:item.child.id}).catch(error=>this.report(error));},'Choose a subagent thread').open();
     }catch(error){this.report(error);}
   }
 }
 
 class DeleteSideChat extends Modal {
   constructor(app:App,private remove:()=>Promise<void>){super(app);}
-  onOpen(){this.titleEl.setText('Delete side chat?');this.contentEl.createEl('p',{text:'This permanently deletes this side chat and its conversation history.'});new Setting(this.contentEl).addButton(button=>button.setButtonText('Cancel').onClick(()=>this.close())).addButton(button=>button.setButtonText('Delete side chat').setDestructive().onClick(async()=>{button.setDisabled(true);try{await this.remove();this.close();}catch(error){new Notice(error instanceof Error?error.message:String(error));button.setDisabled(false);}}));}
+  onOpen(){this.titleEl.setText('Delete side chat?');this.contentEl.createEl('p',{text:'This permanently deletes this side chat and its conversation history.'});new Setting(this.contentEl).addButton(button=>button.setButtonText('Cancel').onClick(()=>this.close())).addButton(button=>button.setButtonText('Delete side chat').setDestructive().onClick(async()=>{button.setDisabled(true);try{await this.remove();this.close();}catch(error){new Notice(errorText(error));button.setDisabled(false);}}));}
 }
 
 class AllowCloudSpeech extends Modal {
@@ -131,12 +197,12 @@ async function allowCloudSpeech(app:App,environmentId:string,cloud:string){
 /** Native workspace shell; note streams own their own editor/save adapters. */
 export class SidebarThreadView extends ItemView {
   target?:SidebarTarget;
-  private project?:ProjectChoice;private state:InlineThreadState={messages:[],activities:[]};
+  private project?:SidebarProject;private state:InlineThreadState={messages:[],activities:[]};
   private monitor?:{stop():void};private parentMonitor?:{stop():void};private parentBusy=false;private epoch=0;private closed=true;private sending=false;private online=false;
   private draftContext?:OutgoingContext;private draftAttachments:OutgoingAttachment[]=[];private draft='';private sequence=-1;private settings:ComposerSettings={};private root?:string;
   private pending?:{text:string;commandId:string;messageId:string;threadId:string;options:SidebarSendOptions};
   private transcript?:ChatTranscript;private composer?:ChatComposer;private status?:HTMLElement;private title?:HTMLElement;private backButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;
-  private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;
+  private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;private unwatchQuestions?:()=>void;private unwatchWindow?:()=>void;
   private observations?:ChatObservations;
   constructor(leaf:WorkspaceLeaf,readonly owner:SidebarThreads,private kind:SidebarKind){super(leaf);}
   getViewType(){return TYPES[this.kind];}getDisplayText(){return this.target?.title??LABELS[this.kind];}getIcon(){return this.kind==='subagent'?'bot':this.kind==='side-chat'?'messages-square':'message-circle';}
@@ -152,9 +218,11 @@ export class SidebarThreadView extends ItemView {
     this.pending=isRecord(state.pending)&&typeof state.pending.text==='string'&&typeof state.pending.commandId==='string'&&typeof state.pending.messageId==='string'?state.pending as unknown as typeof this.pending:undefined;
     await super.setState(state,result);if(!this.closed){this.layout();this.connect();}
   }
+  /** Obsidian passes `focus` when a command or a tab click moves to this leaf, not when its content is clicked. On mobile it would open the keyboard. */
+  setEphemeralState(state:unknown){super.setEphemeralState(state);if(isRecord(state)&&state.focus&&!Platform.isMobile)this.composer?.input.focus({preventScroll:true});}
   async onOpen(){this.closed=false;this.layout();this.connect();}
   async onClose(){this.closed=true;this.epoch++;this.monitor?.stop();this.parentMonitor?.stop();this.clearComponents();}
-  private clearComponents(){this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';}
+  private clearComponents(){this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';}
   private action(parent:HTMLElement,label:string,icon:string|undefined,run:()=>void|Promise<void>){const button=parent.createEl('button',{cls:icon?'clickable-icon t3-chat-icon':'clickable-icon t3-chat-text-action',attr:{type:'button','aria-label':label,title:label}});if(icon)setIcon(button,icon);else button.setText(label);button.addEventListener('click',()=>{void Promise.resolve().then(run).catch(error=>this.owner.report(error));});return button;}
   private layout(){
     this.clearComponents();this.contentEl.empty();this.contentEl.addClass('t3-sidebar-chat');
@@ -165,21 +233,40 @@ export class SidebarThreadView extends ItemView {
     }else if(this.kind==='thread')this.action(header,'Start side chat','messages-square',()=>{if(this.target)return this.owner.startSideChat(this.target);});
     this.action(header,'Close '+LABELS[this.kind],'x',()=>this.leaf.detach());
     const body=this.contentEl.createDiv({cls:'t3-chat-body'});
-    if(this.target?.parent){const context=body.createDiv({cls:'t3-chat-context'});setIcon(context.createSpan(),'messages-square');this.breadcrumb=this.action(context,'Context from parent thread',undefined,()=>this.owner.open({...this.target!.parent!,title:'Parent thread',kind:'thread'}));}
+    if(this.target?.parent){
+      const context=body.createDiv({cls:'t3-chat-context'});setIcon(context.createSpan(),'messages-square');
+      const parentTitle=typeof this.target.parent.title==='string'&&this.target.parent.title.trim()?this.target.parent.title.trim():undefined;
+      this.breadcrumb=this.action(context,parentTitle?'Context from \u00b7 '+parentTitle:'Context from parent thread',undefined,()=>this.owner.open({...this.target!.parent!,title:parentTitle??'Parent thread',kind:'thread'}));
+    }
     this.status=body.createDiv({cls:'t3-chat-status',attr:{role:'status','aria-live':'polite'}});this.status.hidden=true;
     const transcript=body.createDiv({cls:'t3-chat-transcript',attr:{role:'log','aria-label':`${LABELS[this.kind]} messages`}});
-    this.transcript=new ChatTranscript(this.app,transcript,error=>this.owner.report(error),child=>{const target=this.target&&subagentTarget(this.target,child);if(target)void this.owner.open(target).catch(error=>this.owner.report(error));});this.addChild(this.transcript);
+    this.transcript=new ChatTranscript(this.app,transcript,error=>this.owner.report(error));this.addChild(this.transcript);
     this.requests=this.contentEl.createDiv({cls:'t3-chat-requests'});
     if(this.kind!=='subagent'){
-      this.composer=new ChatComposer(this.app,this.contentEl.createDiv(),{uuid:()=>this.owner.host.uuid(),changed:text=>{this.draft=text;this.draftAttachments=this.composer?.options().attachments??[];this.draftContext=this.composer?.options().context;this.app.workspace.requestSaveLayout();},send:()=>this.send(),stop:()=>this.owner.transport.stop(this.target!),
-        models:async refresh=>{const target=this.target??this.draftTarget();if(!target)return [];return this.owner.host.catalog?this.owner.host.catalog(target,refresh):this.owner.transport.catalog(target,this.root??this.project?.workspaceRoot,refresh);},
+      this.composer=new ChatComposer(this.contentEl.createDiv(),{app:this.app,uuid:()=>this.owner.host.uuid(),changed:text=>{this.draft=text;this.draftAttachments=this.composer?.options().attachments??[];this.draftContext=this.composer?.options().context;this.app.workspace.requestSaveLayout();},send:()=>this.send(),stop:()=>this.owner.transport.stop(this.target!),
+        models:async refresh=>{const target=this.target??this.draftTarget();if(!target)return [];return this.owner.transport.catalog(target,this.root??this.project?.workspaceRoot,refresh);},
         configure:async settings=>{if(this.target)await this.owner.transport.configure(this.target,settings);this.settings=settings;this.app.workspace.requestSaveLayout();},
-        files:async query=>{const target=this.target??this.draftTarget(),cwd=this.root??this.project?.workspaceRoot;if(!target||!cwd)return [];return this.owner.host.files?this.owner.host.files(target,cwd,query):this.owner.transport.files(target,cwd,query);},
+        files:async query=>{const target=this.target??this.draftTarget(),cwd=this.root??this.project?.workspaceRoot;if(!target||!cwd)return [];return this.owner.transport.files(target,cwd,query);},
+        isActive:target=>{
+          if(target&&typeof target==='object'&&'nodeType' in target&&this.contentEl.contains(target as Node))return true;
+          if(this.app.workspace?.getActiveViewOfType?.(SidebarThreadView)===this)return true;
+          return Boolean(this.contentEl.closest?.('.workspace-leaf.mod-active'));
+        },
         // Electron ships browser speech recognition without the service behind it, so it always fails there.
         ...(Platform.isDesktopApp?{transcriber:(signal:AbortSignal)=>this.transcriber(signal)}:{}),
       },this.draft);this.addChild(this.composer);this.composer.restoreContext(this.pending?.options?.context??this.draftContext);this.composer.restoreAttachments(this.pending?.options?.attachments??this.draftAttachments);
+      this.unwatchWindow=this.contentEl.onWindowMigrated?.(()=>{this.composer?.rebindDocument();});
+      const questions=this.owner.host.questions?.();
+      if(questions)this.unwatchQuestions=questions.subscribe(()=>this.syncComposerQuestion());
     }
     this.updateControls();
+  }
+  private syncComposerQuestion(){
+    if(!this.composer)return;
+    const questions=this.owner.host.questions?.();
+    if(!questions||!this.target){this.composer.setPendingQuestion();return;}
+    const next=pendingQuestions(this.state.activities).map(request=>({environmentId:this.target!.environmentId,threadId:this.target!.threadId,requestId:request.requestId})).find(identity=>!questions.isDismissed(identity)&&questions.view(identity).status!=='resolved');
+    this.composer.setPendingQuestion(next?questions:undefined,next,{onFinished:()=>{this.syncComposerQuestion();}});
   }
   private draftTarget():SidebarTarget|undefined{return this.project?{kind:'thread',threadId:'draft',environmentId:this.project.environmentId,projectId:this.project.projectId,title:'New thread'}:undefined;}
   private async transcriber(signal:AbortSignal):Promise<Transcriber|undefined>{
@@ -189,32 +276,38 @@ export class SidebarThreadView extends ItemView {
     return (samples,signal)=>this.owner.transport.transcribe(target,service,samples,signal);
   }
   private setStatus(text?:string){if(this.status){this.status.hidden=!text;this.status.setText(text??'');}}
+  private applyItem(target:SidebarTarget,epoch:number,item:ThreadStreamItem){
+    if(this.closed||epoch!==this.epoch)return;
+    const sequence=item.kind==='snapshot'?item.snapshot.snapshotSequence:item.kind==='event'?item.event.sequence:undefined;
+    if(typeof sequence==='number'){if(sequence<this.sequence||item.kind==='event'&&sequence===this.sequence)return;this.sequence=sequence;}
+    if(item.kind==='snapshot'){
+      const thread=item.snapshot.thread;if(thread.id!==target.threadId||thread.projectId!==target.projectId||thread.archivedAt||thread.deletedAt){this.online=false;this.setStatus('This thread is no longer available.');this.monitor?.stop();this.updateControls();return;}
+      const metadata=thread as typeof thread&{worktreePath?:string};this.settings={...this.settings,...readComposerSettings(metadata)};
+      this.root=metadata.worktreePath??this.owner.host.projects().find(project=>project.projectId===target.projectId&&project.environmentId===target.environmentId)?.workspaceRoot;
+      const first=!this.online;this.online=true;this.setStatus();if(first)void this.composer?.refreshModels().catch(()=>{});
+    }
+    if(item.kind==='event'&&item.event.type==='thread.metadata-updated')this.settings={...this.settings,...readComposerSettings(item.event.payload)};
+    const boundaries=this.state.inputBoundaries;this.state=applyThreadItem(this.state,item).state;this.transcript?.update(this.state,target);
+    if(boundaries!==this.state.inputBoundaries)this.app.workspace.requestSaveLayout();
+    const key=JSON.stringify(this.state.activities.filter(activity=>/approval|user-input/.test(activity.kind)));if(key!==this.requestKey){this.requestKey=key;const questions=this.owner.host.questions?.();questions?.observe(target.environmentId,target.threadId,this.state.activities,this.state.sequence);this.syncComposerQuestion();this.disposeRequests?.();this.requests?.empty();if(this.requests)this.disposeRequests=this.owner.host.renderRequests?.(this.requests,target,this.state,{includeQuestions:!this.composer||!questions});}
+    this.updateControls();
+  }
+  seedSnapshot(snapshot:ThreadSnapshot){
+    if(this.closed||!this.target||this.online)return;
+    this.applyItem(this.target,this.epoch,{kind:'snapshot',snapshot});
+  }
   private connect(){
-    this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;
+    this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=this.kind==='side-chat'&&!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;
     if(!this.target){this.root=this.project?.workspaceRoot;this.setStatus(this.project?undefined:'Choose a connected T3 thread.');if(this.project&&!this.settings.modelSelection)void this.owner.transport.defaults(this.project).then(defaults=>{if(this.closed||epoch!==this.epoch||this.settings.modelSelection)return;this.settings=defaults;this.updateControls();void this.composer?.refreshModels().catch(()=>{});}).catch(()=>{});this.updateControls();return;}
     this.setStatus('Connecting…');const target=this.target;
+    const seeded=this.owner.takeSeededSnapshot?.(target);
+    if(seeded){this.applyItem(target,epoch,{kind:'snapshot',snapshot:seeded});if(!this.online)return;}
     const callbacks:ThreadStreamCallbacks={
-      item:item=>{
-        if(this.closed||epoch!==this.epoch)return;
-        const sequence=item.kind==='snapshot'?item.snapshot.snapshotSequence:item.kind==='event'?item.event.sequence:undefined;
-        if(typeof sequence==='number'){if(sequence<this.sequence||item.kind==='event'&&sequence===this.sequence)return;this.sequence=sequence;}
-        if(item.kind==='snapshot'){
-          const thread=item.snapshot.thread;if(thread.id!==target.threadId||thread.projectId!==target.projectId||thread.archivedAt||thread.deletedAt){this.online=false;this.setStatus('This thread is no longer available.');this.monitor?.stop();this.updateControls();return;}
-          const metadata=thread as typeof thread&{worktreePath?:string};this.settings={...this.settings,...readComposerSettings(metadata)};
-          this.root=metadata.worktreePath??this.owner.host.projects().find(project=>project.projectId===target.projectId&&project.environmentId===target.environmentId)?.workspaceRoot;
-          const first=!this.online;this.online=true;this.setStatus();if(first)void this.composer?.refreshModels().catch(()=>{});
-        }
-        if(item.kind==='event'&&item.event.type==='thread.metadata-updated')this.settings={...this.settings,...readComposerSettings(item.event.payload)};
-        const boundaries=this.state.inputBoundaries;this.state=applyThreadItem(this.state,item).state;this.transcript?.update(this.state,target);
-        if(boundaries!==this.state.inputBoundaries)this.app.workspace.requestSaveLayout();
-        const key=JSON.stringify(this.state.activities.filter(activity=>/approval|user-input/.test(activity.kind)));if(key!==this.requestKey){this.requestKey=key;this.disposeRequests?.();this.requests?.empty();if(this.requests)this.disposeRequests=this.owner.host.renderRequests?.(this.requests,target,this.state);}
-        this.updateControls();
-      },
+      item:item=>this.applyItem(target,epoch,item),
       reconnecting:error=>{if(!this.closed&&epoch===this.epoch){this.online=false;this.setStatus('Reconnecting · '+error.message);this.updateControls();}},
-      failure:error=>{if(!this.closed&&epoch===this.epoch){this.online=false;this.setStatus(error.message);this.updateControls();}},
     };
-    this.monitor=this.owner.host.watch?this.owner.host.watch(target,callbacks):this.owner.watch(target.threadId,()=>this.owner.host.access(target.environmentId),callbacks);
-    if(target.parent){
+    this.monitor=this.owner.host.watch(target,callbacks);
+    if(target.parent&&this.kind==='side-chat'){
       const parent:SidebarTarget={...target.parent,kind:'thread',title:'Parent thread'};
       let state:InlineThreadState={messages:[],activities:[]},sequence=-1,parentOnline=false;
       const unavailable=()=>{if(this.closed||epoch!==this.epoch)return;parentOnline=false;this.parentBusy=true;this.updateControls();};
@@ -229,8 +322,8 @@ export class SidebarThreadView extends ItemView {
         if(!parentOnline)return;
         state=applyThreadItem(state,item).state;this.parentBusy=sidebarRunning(state);
         this.breadcrumb?.setText('Context from \u00b7 '+(state.title||'Parent thread'));this.updateControls();
-      },reconnecting:unavailable,failure:unavailable};
-      this.parentMonitor=this.owner.host.watch?this.owner.host.watch(parent,parentCallbacks):this.owner.watch(parent.threadId,()=>this.owner.host.access(parent.environmentId),parentCallbacks);
+      },reconnecting:unavailable};
+      this.parentMonitor=this.owner.host.watch(parent,parentCallbacks);
     }
     this.updateControls();
   }
@@ -238,7 +331,7 @@ export class SidebarThreadView extends ItemView {
     const available=!!this.target&&this.online;
     if(this.state.title&&this.target){this.target.title=this.state.title;this.title?.setText(this.state.title);}
     this.composer?.update(available||!!this.project,sidebarRunning(this.state),this.sending,this.settings,!!this.pending);
-    if(this.backButton){this.backButton.disabled=this.sending||!available||this.parentBusy||sidebarRunning(this.state)||!Object.values({...this.state.turns,...(this.state.latestTurn?{[this.state.latestTurn.turnId]:this.state.latestTurn}:{})}).some(turn=>turn.state==='completed');this.backButton.title='Add a finished side chat to the parent’s next message.';}
+    if(this.backButton){this.backButton.disabled=this.sending||!available||this.parentBusy||sidebarRunning(this.state)||!Object.values(turnsFor(this.state)).some(turn=>turn.state==='completed');this.backButton.title='Add a finished side chat to the parent’s next message.';}
   }
   async send(){
     const text=this.draft,options:SidebarSendOptions=this.composer?.options()??this.settings;
@@ -249,7 +342,7 @@ export class SidebarThreadView extends ItemView {
       if(this.pending&&(this.pending.text!==text||JSON.stringify(this.pending.options?.attachments??[])!==JSON.stringify(options.attachments??[])))throw Error('The previous send is unconfirmed. Retry its unchanged draft before sending another message.');
       this.pending??={text,commandId:this.owner.host.uuid(),messageId:this.owner.host.uuid(),threadId:this.owner.host.uuid(),options};this.app.workspace.requestSaveLayout();
       if(this.target)await this.owner.transport.send(this.target,text,this.pending.commandId,this.pending.messageId,this.pending.options);
-      else{this.target=this.owner.host.create?await this.owner.host.create(this.project!,text,options):await this.owner.transport.launch(this.project!,text,this.pending.commandId,this.pending.threadId,this.pending.messageId,this.pending.options);this.project=undefined;this.owner.host.created?.(this.target);this.connect();}
+      else{this.target=await this.owner.transport.launch(this.project!,text,this.pending.commandId,this.pending.threadId,this.pending.messageId,this.pending.options);this.project=undefined;this.owner.host.created?.(this.target);this.connect();}
       this.pending=undefined;this.draftContext=undefined;this.draftAttachments=[];this.draft='';this.composer?.clear();this.app.workspace.requestSaveLayout();
     }catch(error){this.owner.report(error);}finally{this.sending=false;this.updateControls();}
   }

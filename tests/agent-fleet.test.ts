@@ -13,6 +13,8 @@ function lab(){
     status:async(id,provider)=>({...status.get(id+':'+provider.id)??{installed:false,owned:false}}),
     install:async(id,provider,runtime)=>{calls.push({machine:id,agent:provider.id,runtime,kind:'connect'});status.set(id+':'+provider.id,{installed:true,owned:true});},
     remove:async(id,provider)=>{calls.push({machine:id,agent:provider.id,kind:'disconnect'});status.set(id+':'+provider.id,{installed:false,owned:false});},
+    saveVaultFolders:async()=>({folders:[],unlikely:[]}),
+    prepare:async()=>({config:'{}',path:'/owned/mcp.json'}),
   };
   return {host,status,calls,fleet:new AgentFleet(host)};
 }
@@ -47,7 +49,7 @@ test('Disconnect MCP removes only owned installations, including an interrupted 
   await h.fleet.run('disconnect');assert.deepEqual(h.calls.map(call=>call.machine+':'+call.agent),['linux:codex','linux:cursor']);assert.equal(h.status.get('windows:cursor')?.installed,true);
 });
 test('manual preparation is explicit and unsupported agents are never reported as installed',async()=>{
-  const h=lab();h.host.machines=()=>[{id:'linux',name:'Server'}];h.host.inspect=async()=>({providers:[],unsupported:[{id:'other',name:'Other harness',driver:'other'}],windows:false});
+  const h=lab();h.host.machines=()=>[{id:'linux',name:'Server'}];h.host.inspect=async()=>({providers:[],unsupported:[{name:'Other harness'}],windows:false});
   let prepared=0;h.host.prepare=async()=>{prepared++;return {config:'{}',path:'/owned/mcp.json'};};
   await h.fleet.scan();assert.equal(prepared,0);await h.fleet.run('connect');assert.equal(prepared,1);assert.equal(h.calls.length,0);assert.equal(h.fleet.snapshot[0].targets.length,0);assert.equal(h.fleet.snapshot[0].unsupported.length,1);
 });
@@ -58,7 +60,7 @@ test('machine concurrency is bounded even when many machines are connected',asyn
 });
 
 test('connect leaves inactive owned agents alone and disconnect removes their setup',async()=>{
- const calls:string[]=[],fleet=new AgentFleet({machines:()=>[{id:'machine',name:'Computer'}],inspect:async()=>({providers:[],inactive:[codex],unsupported:[],windows:false}),status:async()=>({installed:true,owned:true}),install:async()=>{calls.push('connect');},remove:async()=>{calls.push('disconnect');}});
+ const calls:string[]=[],fleet=new AgentFleet({machines:()=>[{id:'machine',name:'Computer'}],inspect:async()=>({providers:[],inactive:[codex],unsupported:[],windows:false}),status:async()=>({installed:true,owned:true}),install:async()=>{calls.push('connect');},remove:async()=>{calls.push('disconnect');},saveVaultFolders:async()=>({folders:[],unlikely:[]}),prepare:async()=>({config:'{}',path:'/owned/mcp.json'})});
  await fleet.run('connect');assert.deepEqual(calls,[]);assert.equal(fleet.snapshot[0].targets[0].available,false);
  await fleet.run('disconnect');assert.deepEqual(calls,['disconnect']);
 });
@@ -66,14 +68,22 @@ test('an offline computer does not mark working setups as needing attention and 
   const h=lab();h.status.set('linux:codex',{installed:true,owned:true});h.status.set('linux:cursor',{installed:true,owned:true});
   h.host.inspect=async id=>{if(id==='windows')throw Error('The T3 computer is unreachable.');return {providers:[codex,cursor],unsupported:[],windows:false};};
   await h.fleet.scan();
-  assert.deepEqual(fleetSummary(h.fleet.snapshot),{state:'unchecked',configured:2,needed:0,issues:['Laptop: The T3 computer is unreachable.']});
+  assert.deepEqual(fleetSummary(h.fleet.snapshot),{state:'unchecked',configured:2,issues:['Laptop: The T3 computer is unreachable.']});
   h.status.set('linux:cursor',{installed:false,owned:false});await h.fleet.scan();
   const summary=fleetSummary(h.fleet.snapshot);
-  assert.equal(summary.state,'needed');assert.equal(summary.needed,1);
+  assert.equal(summary.state,'needed');
   assert.deepEqual(summary.issues,['Server · Cursor: needs setup.','Laptop: The T3 computer is unreachable.']);
 });
+test('saved vault folders show at once, without a scan that waits for other computers',async()=>{
+  const h=lab();await h.fleet.scan();h.host.inspect=()=>new Promise(()=>{});h.host.saveVaultFolders=async(_id,_shown,input)=>({folders:[input],unlikely:[]});
+  await h.fleet.saveVaultFolders('linux',[],'/vaults/Notes');
+  assert.deepEqual(h.fleet.snapshot.map(machine=>machine.vaults),[{folders:['/vaults/Notes']},undefined]);
+  let finish=()=>{};h.host.inspect=()=>new Promise(resolve=>{finish=()=>resolve({providers:[],unsupported:[],windows:false,vaults:{folders:[]}});});h.host.machines=()=>[{id:'linux',name:'Linux'}];
+  const fleet=new AgentFleet(h.host),scan=fleet.scan();await new Promise(resolve=>setImmediate(resolve));await fleet.saveVaultFolders('linux',[],'/vaults/New');finish();await scan;
+  assert.deepEqual(fleet.snapshot[0]!.vaults,{folders:['/vaults/New']},'A scan that read the old list does not bring it back');
+});
 test('the setup summary names updates, custom setups and unsupported harnesses',()=>{
-  const summary=fleetSummary([{id:'a',name:'Server',targets:[{provider:codex,installed:true,owned:true,needsUpdate:true},{provider:cursor,installed:true,owned:false,custom:true}],unsupported:[{id:'x',name:'Other',driver:'other'}]}]);
+  const summary=fleetSummary([{id:'a',name:'Server',targets:[{provider:codex,installed:true,owned:true,needsUpdate:true},{provider:cursor,installed:true,owned:false,custom:true}],unsupported:[{name:'Other'}]}]);
   assert.equal(summary.state,'needed');
   assert.deepEqual(summary.issues,['Server · Codex: update available.','Server · Cursor: existing custom setup kept; connection not verified.','Server · Other: automatic setup is not available for this harness yet.']);
   assert.equal(fleetSummary([{id:'a',name:'Server',targets:[{provider:codex,installed:true,owned:true}],unsupported:[]}]).state,'ready');

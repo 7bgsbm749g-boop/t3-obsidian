@@ -1,8 +1,8 @@
 import type {Question} from '../interaction/questions';
+import {escapeHtml as html} from '../shared/values';
 
 /** Retained with the input checkpoint, independently of recent activity pages. */
 export interface SubmittedAnswer {requestId:string;questions:Question[];answers?:Record<string,string|string[]>}
-const html=(value:string)=>value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\r\n?|\n/g,'&#10;');
 export function submittedAnswers(value:unknown):Record<string,string|string[]>|undefined {
   if(!value||typeof value!=='object'||Array.isArray(value))return;
   return Object.fromEntries(Object.entries(value).filter((entry):entry is [string,string|string[]]=>typeof entry[1]==='string'||Array.isArray(entry[1])&&entry[1].every(item=>typeof item==='string')));

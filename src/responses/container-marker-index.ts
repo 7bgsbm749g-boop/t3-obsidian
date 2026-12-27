@@ -1,25 +1,14 @@
-import * as cmLanguage from '@codemirror/language';
-import * as lezerCommon from '@lezer/common';
-import * as lezerMarkdown from '@lezer/markdown';
+import {DocInput} from '@codemirror/language';
+import {TreeFragment,type ChangedRange,type Tree} from '@lezer/common';
+import {parser,type MarkdownParser} from '@lezer/markdown';
 import type {ChangeDesc,Text} from '@codemirror/state';
-import type {TreeFragment,ChangedRange,Tree} from '@lezer/common';
-import type {ResponseBoundary} from './response-container';
+import {htmlCodeRanges,type ResponseBoundary} from './response-container';
 
 // This private incremental parser does not install a language or change the
 // native editor grammar. Like the canonical code-range query, it recognizes
 // Markdown code inside tool HTML. HTML pre/code spans are protected separately.
-let runtime:{DocInput:typeof import('@codemirror/language').DocInput;TreeFragment:typeof import('@lezer/common').TreeFragment;markdown:typeof import('@lezer/markdown').parser}|undefined;
-function editorParser(){
-  if(!runtime){
-    // Match the existing editor extension's lazy loading. Startup, read-only
-    // commands and mobile account actions must not load the editor runtime.
-    const {DocInput}=cmLanguage;
-    const {TreeFragment}=lezerCommon;
-    const {parser}=lezerMarkdown;
-    runtime={DocInput,TreeFragment,markdown:parser.configure({remove:['HTMLBlock','HTMLTag']})};
-  }
-  return runtime;
-}
+let configured:MarkdownParser|undefined;
+const markdown=()=>configured??=parser.configure({remove:['HTMLBlock','HTMLTag']});
 const expression=/:::[A-Za-z][\w-]* data-t3-response="[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"|:::\/send-to-t3-response/g;
 const htmlTags=/<\/?(?:pre|code)\b[^>]*>/gi;
 type Candidate={from:number;to:number;text:string};
@@ -40,24 +29,18 @@ function escaped(doc:Text,position:number){
 }
 function boundaries(doc:Text,candidates:readonly Candidate[],tree?:Tree):ResponseBoundary[]{
   if(!tree)return [];
-  const html=new Map<string,Candidate>(),protectedHtml:Span[]=[],result:ResponseBoundary[]=[],sections:Array<ResponseBoundary|undefined>=[];
+  const result:ResponseBoundary[]=[],sections:ResponseBoundary[]=[];
+  const protectedHtml=htmlCodeRanges(candidates.filter(token=>token.text.startsWith('<')),(from,to)=>to<=doc.lineAt(from).to,from=>escaped(doc,from)||codeAt(tree,from));
   for(const token of candidates){
-    const tag=/^<(\/)?(pre|code)\b/i.exec(token.text);if(!tag||codeAt(tree,token.from))continue;
-    const name=tag[2].toLowerCase();
-    if(!tag[1]){if(!html.has(name))html.set(name,token);}
-    else{const opening=html.get(name);if(opening){protectedHtml.push({from:opening.from,to:token.to});html.delete(name);}}
-  }
-  for(const token of candidates){
-    if(!token.text.startsWith(':::')||codeAt(tree,token.from)||protectedHtml.some(range=>token.from>=range.from&&token.from<range.to)||escaped(doc,token.from))continue;
+    if(!token.text.startsWith(':::')||codeAt(tree,token.from)||protectedHtml.some(([from,to])=>token.from>=from&&token.from<to)||escaped(doc,token.from))continue;
     if(token.text===':::/send-to-t3-response'){
       const opening=sections.pop();if(opening)result.push({...opening,kind:'end',...token});
     }else{
-      const id=/\bdata-t3-response="([0-9a-fA-F-]+)"/.exec(token.text)?.[1];
-      const opening=id?{id,kind:'start' as const,format:'container' as const,...token}:undefined;
-      sections.push(opening);if(opening)result.push(opening);
+      const opening:ResponseBoundary={id:/"([0-9a-fA-F-]+)"/.exec(token.text)![1],kind:'start',format:'container',...token};
+      sections.push(opening);result.push(opening);
     }
   }
-  return result.sort((a,b)=>a.from-b.from);
+  return result;
 }
 
 /** Index marker candidates in the Text rope. Edits rescan changed lines and
@@ -65,15 +48,14 @@ function boundaries(doc:Text,candidates:readonly Candidate[],tree?:Tree):Respons
  * a legacy-only or marker-free note never starts this parser. */
 export class ContainerMarkerIndex {
   readonly boundaries:readonly ResponseBoundary[];
-  private constructor(private candidates:readonly Candidate[],private tree:Tree|undefined,private fragments:readonly TreeFragment[],doc:Text){this.boundaries=boundaries(doc,candidates,tree);}
+  private constructor(private candidates:readonly Candidate[],tree:Tree|undefined,private fragments:readonly TreeFragment[],doc:Text){this.boundaries=boundaries(doc,candidates,tree);}
   static create(doc:Text){return this.parse(doc,scan(doc,0,doc.length),[]);}
   private static parse(doc:Text,candidates:readonly Candidate[],fragments:readonly TreeFragment[]){
     if(!candidates.some(token=>token.text.startsWith(':::')))return new ContainerMarkerIndex(candidates,undefined,[],doc);
-    const {markdown,DocInput,TreeFragment}=editorParser(),tree=markdown.parse(new DocInput(doc),fragments);
+    const tree=markdown().parse(new DocInput(doc),fragments);
     return new ContainerMarkerIndex(candidates,tree,TreeFragment.addTree(tree),doc);
   }
   update(changes:ChangeDesc,doc:Text){
-    if(changes.empty)return this;
     const changed:ChangedRange[]=[],windows:Span[]=[];
     changes.iterChangedRanges((fromA,toA,fromB,toB)=>{
       changed.push({fromA,toA,fromB,toB});
@@ -88,6 +70,6 @@ export class ContainerMarkerIndex {
     const candidates=this.candidates.map(token=>({...token,from:changes.mapPos(token.from,1),to:changes.mapPos(token.to,-1)})).filter(token=>token.from<token.to&&!merged.some(window=>token.from<=window.to&&token.to>=window.from));
     for(const window of merged)candidates.push(...scan(doc,window.from,window.to));
     candidates.sort((a,b)=>a.from-b.from);
-    return ContainerMarkerIndex.parse(doc,candidates,this.fragments.length?editorParser().TreeFragment.applyChanges(this.fragments,changed):[]);
+    return ContainerMarkerIndex.parse(doc,candidates,TreeFragment.applyChanges(this.fragments,changed));
   }
 }

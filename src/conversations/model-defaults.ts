@@ -4,13 +4,13 @@ import {acquireT3UnaryRpc,type T3Api,type T3RpcConnection,type SocketFactory} fr
 export interface ModelSelection {instanceId:string;model:string;options?:{id:string;value:unknown}[]}
 export type RuntimeMode='approval-required'|'auto-accept-edits'|'auto'|'full-access';
 export type WorkspaceStrategy={type:'root'}|{type:'worktree';baseRef:string;startFromOrigin:boolean};
-export interface NewThreadDefaults {modelSelection:ModelSelection;runtimeMode:RuntimeMode;workspaceStrategy?:WorkspaceStrategy}
+export interface NewThreadDefaults {modelSelection:ModelSelection;runtimeMode:RuntimeMode;workspaceStrategy:WorkspaceStrategy}
 interface Provider {instanceId:string;enabled:boolean;availability?:string;status:string;models:{slug:string;isDefault?:boolean;isCustom?:boolean}[]}
 interface Project {id:string;workspaceRoot?:string;defaultModelSelection?:ModelSelection|null;defaultThreadEnvMode?:'local'|'worktree'|null}
 
 /** Match T3's project override, migration, and provider-picker precedence. */
 export function resolveNewThreadModel(config:unknown,project:Project):ModelSelection {
-  if(!isRecord(config)||!isRecord(config.settings)||!Object.hasOwn(config.settings,'defaultModelSelection')||!Array.isArray(config.providers))throw Error('T3 did not return its model defaults. Update T3 and retry the saved request.');
+  if(!isRecord(config)||!isRecord(config.settings)||!Object.hasOwn(config.settings,'defaultModelSelection')||!Array.isArray(config.providers))throw Error('T3 did not return its model defaults. Update T3.');
   const settings=config.settings,providers=readProviders(config.providers);
   const storedOverrides=isRecord(settings.projectSettingsOverrides)?settings.projectSettingsOverrides[project.id]:undefined;
   const overrides:Record<string,unknown>={
@@ -81,7 +81,7 @@ export async function readNewThreadDefaults(api:T3Api,origin:string,project:Proj
     // Current servers migrate aggregate defaults into projectSettingsOverrides.
     if(readLegacyProject&&!migrated)project=await readLegacyProject();
     const defaults=resolveNewThreadDefaults(config,project);
-    if(defaults.workspaceStrategy?.type==='worktree'&&project.workspaceRoot){
+    if(defaults.workspaceStrategy.type==='worktree'&&project.workspaceRoot){
       const head=migrated&&readLegacyProject?await (headRead??readRepositoryHead(rpc,project.workspaceRoot)):undefined;
       if(head){defaults.workspaceStrategy.baseRef=head;return defaults;}
       const readRefs=(cwd:string)=>rpc.call('vcs.listRefs',{cwd,refKind:'local',limit:1,refresh:true});
@@ -93,24 +93,18 @@ export async function readNewThreadDefaults(api:T3Api,origin:string,project:Proj
         const current=await readLegacyProject();
         if(current.workspaceRoot&&current.workspaceRoot!==project.workspaceRoot)status=await readRefs(current.workspaceRoot);
       }
-      if(!isRecord(status)||typeof status.isRepo!=='boolean')throw Error('T3 did not return the project repository status. Retry the saved request.');
+      if(!isRecord(status)||typeof status.isRepo!=='boolean')throw Error('T3 did not return the project repository status.');
       // The ref endpoint puts the checked-out local branch first. It reads
       // refs without scanning the worktree or computing changes and upstream status.
       const current=records(status.refs)[0];
       const refName=migrated?(current?.current===true?current.name:undefined):status.refName;
       // Non-repository folders and No project stay in their T3-managed folder.
       if(!status.isRepo)defaults.workspaceStrategy={type:'root'};
-      else if(migrated&&!Array.isArray(status.refs))throw Error('T3 did not return project refs. Retry the saved request.');
+      else if(migrated&&!Array.isArray(status.refs))throw Error('T3 did not return project refs.');
       else if(typeof refName==='string'&&refName)defaults.workspaceStrategy.baseRef=refName;
     }
     return defaults;
   }
-  finally{rpc.close();}
-}
-
-export async function readNewThreadModel(api:T3Api,origin:string,project:Project,makeSocket?:SocketFactory):Promise<ModelSelection>{
-  const rpc=await acquireT3UnaryRpc(api,origin,makeSocket);
-  try{return resolveNewThreadModel(await rpc.call('server.getConfig',{}),project);}
   finally{rpc.close();}
 }
 

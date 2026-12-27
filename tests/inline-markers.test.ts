@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EditorState} from '@codemirror/state';
 import {hiddenInlineMarkerExtension,inlineMarkerRegex} from '../src/conversations/inline-markers';
-import {responseBindingComment} from '../src/responses/local-response-binding';
+import {responseBindingComment} from './fixtures/legacy-response-binding';
 import {containerBody} from '../src/responses/response-container';
 import {runImportReceipt} from '../src/conversations/run-import-receipt';
 

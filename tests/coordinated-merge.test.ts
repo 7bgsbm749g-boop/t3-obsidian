@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {changedInterval,mergeSavedEdits,applySavedEdits} from '../src/responses/coordinated-merge';
+import {mergeSavedEdits,applySavedEdits} from '../src/responses/coordinated-merge';
+import {changedInterval} from '../src/shared/changed-interval';
 test('conservative three-way merge preserves compatible edits before and after a staged patch',()=>{
   const original='Head\n\n| 20kg |\n\nTail',staged=original.replace('20kg','25kg'),edit=changedInterval(original,staged)!;
   for(const latest of [original.replace('Head','User head'),original.replace('Tail','User tail')]){
@@ -19,7 +20,6 @@ test('unique unchanged line anchors prove independent ordinary edits on both sid
  const latest=original.replace('Before','User before').replace('After','User after');const at=original.indexOf('Table 20');
  const result=mergeSavedEdits(original,latest,[{from:at,to:at+8,text:'Table 25'}]);assert.equal(result.ok,true);if(result.ok)assert.equal(result.text,latest.replace('Table 20','Table 25'));
 });
-
 
 test('identical already-landed edits are deduplicated but competing touching edits remain conflicts',()=>{
  const original='Before\nUnique\nAfter\n',latest=original+'Independent anchor\n',edit=changedInterval(original,latest)!;

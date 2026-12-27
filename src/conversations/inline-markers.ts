@@ -1,14 +1,12 @@
-import * as cmView from '@codemirror/view';
-import * as cmState from '@codemirror/state';
 import {parseJsonRecord} from '../shared/values';
-import type {Extension} from '@codemirror/state';
-import type {DecorationSet,EditorView,ViewUpdate} from '@codemirror/view';
+import {StateField,type Extension,type Text} from '@codemirror/state';
+import {Decoration,EditorView,MatchDecorator,ViewPlugin,type DecorationSet,type ViewUpdate} from '@codemirror/view';
 import type {MarkdownPostProcessorContext} from 'obsidian';
 import {responseBoundaries,responseFrame} from '../responses/response-container';
 import {ContainerMarkerIndex} from '../responses/container-marker-index';
 import {validateResponseRequest} from '../responses/response-model';
 import {noteIdentityRanges} from '../notes/note-identity';
-import {markdownCodeRanges} from '../responses/reply-html';
+import {inRanges,markdownCodeRanges} from '../responses/reply-html';
 
 export interface ContainerMarkerDecorations {index:ContainerMarkerIndex;decorations:DecorationSet}
 
@@ -18,14 +16,11 @@ export function inlineMarkerRegex():RegExp {
 }
 
 export function hiddenInlineMarkerExtension():Extension {
-  // Obsidian supplies its own CodeMirror instance. Load that instance only when
-  // registering the extension, so the decorations share the editor's classes.
-  const {Decoration,EditorView,MatchDecorator,ViewPlugin}=cmView;
   const matcher=new MatchDecorator({regexp:inlineMarkerRegex(),maxLength:1_000_000,decoration:(match,view,pos)=>{
     if(match[0].startsWith('<!-- t3-note-id:')&&!noteIdentityRanges(view.state.doc.toString()).some(range=>range.from===pos))return null;
     if(match[0].startsWith('<!-- t3-response-binding:')||match[0].startsWith('<!-- t3-run-import:')){
       const document=view.state.doc.toString();
-      if(markdownCodeRanges(document).some(([from,to])=>pos>=from&&pos<to))return null;
+      if(inRanges(markdownCodeRanges(document),pos))return null;
       try{
         if(match[0].startsWith('<!-- t3-response-binding:')){
           const encoded=/^<!-- t3-response-binding:([0-9a-f-]{36}):(.*) -->$/i.exec(match[0])!,request=validateResponseRequest(parseJsonRecord(decodeURIComponent(encoded[2])));
@@ -48,8 +43,7 @@ export function hiddenInlineMarkerExtension():Extension {
   // whole line when a blank line already precedes it (or it starts the note).
   // Both Live Preview and Source mode retain the user's existing blank lines.
   // Literal containers in code stay visible.
-  const {StateField}=cmState;
-  const containers=(index:ContainerMarkerIndex,doc:import('@codemirror/state').Text)=>Decoration.set(index.boundaries.map(boundary=>{
+  const containers=(index:ContainerMarkerIndex,doc:Text)=>Decoration.set(index.boundaries.map(boundary=>{
     const from=boundary.from-(boundary.kind==='end'&&doc.sliceString(Math.max(0,boundary.from-2),boundary.from)==='\n\n'?1:0);
     const line=doc.lineAt(boundary.from);
     const separated=line.from===boundary.from&&(line.number===1||/^[ \t]*$/.test(doc.line(line.number-1).text));

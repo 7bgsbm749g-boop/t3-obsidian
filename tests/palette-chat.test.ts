@@ -23,7 +23,6 @@ test('query row survives unmatched text, preserves exact query, and does no work
   const { app, modal } = fixture();
   const sent: string[] = [];
   const hook = installPaletteChat(app, query => { sent.push(query); });
-  assert.equal(hook.status, 'active');
   assert.equal(suggest(modal, 'missing').length, 1);
   const query = '  Write <b>safe</b> text “yes” 🦉\n' + 'full text '.repeat(500);
   const row = suggest(modal, query)[0];
@@ -39,16 +38,16 @@ test('the first palette row follows selection and typed input in all four states
   const {app,modal}=fixture();
   let selection='';
   const sent:{query:string;selection:string}[]=[];
-  const hook=installPaletteChat(app,(query,selectedText)=>{sent.push({query,selection:selectedText});},{getSelection:()=>selection});
+  const hook=installPaletteChat(app,(query,selectedText)=>{sent.push({query,selection:selectedText});},{captureSource:()=>({selection,context:undefined})});
   modal.onOpen();
   assert.equal(suggest(modal,'')[0].item.name,'T3 Code');
-  selection='Selected paragraph';
+  selection='Selected paragraph';modal.onOpen();
   assert.equal(suggest(modal,'')[0].item.name,'Ask T3 Code');
   assert.equal(suggest(modal,'Why?')[0].item.name,'Ask T3 Code: “Why?”');
   const selectedRow=suggest(modal,'Why?')[0];
   modal.selectSuggestion(selectedRow,{});
   assert.deepEqual(sent,[{query:'Why?',selection:'Selected paragraph'}]);
-  modal.onOpen();selection='';
+  selection='';modal.onOpen();
   assert.equal(suggest(modal,'Why?')[0].item.name,'T3 Code: “Why?”');
   hook.dispose();
 });
@@ -98,7 +97,7 @@ test('ordinary commands keep their identity, this, all arguments, and selection 
 });
 
 test('empty input has no chat row and duplicate activation submits only once per opening', () => {
-  const { app, modal, command } = fixture();
+  const { app, modal } = fixture();
   const sent: string[] = [];
   const hook = installPaletteChat(app, query => { sent.push(query); });
   assert.deepEqual(suggest(modal, ' \n\t').map(row=>row.item.name), ['T3 Code','Ordinary command']);
@@ -158,26 +157,27 @@ test('dispose restores inherited methods and reconciliation handles replacement/
   assert.equal(Object.hasOwn(modal, 'getSuggestions'), false);
   assert.equal(suggest(replacement, 'missing').length, 1);
   plugin.enabled = false;
-  assert.equal(hook.reconcile(), 'unavailable');
+  hook.reconcile();
   assert.equal(suggest(replacement, 'missing').length, 0);
   plugin.enabled = true;
-  assert.equal(hook.reconcile(), 'active');
+  hook.reconcile();
+  assert.equal(suggest(replacement, 'missing').length, 1);
   hook.dispose();
-  assert.equal(hook.reconcile(), 'disposed');
+  hook.reconcile();
   assert.equal(suggest(replacement, 'missing').length, 0);
 });
 
 test('incompatible or frozen internals are harmless and async contract changes stay untouched', () => {
-  assert.equal(installPaletteChat({}, () => {}).status, 'unavailable');
+  assert.doesNotThrow(() => installPaletteChat({}, () => {}));
   const { app, modal } = fixture();
   Object.freeze(modal);
-  assert.equal(installPaletteChat(app, () => {}).status, 'incompatible');
+  installPaletteChat(app, () => {});
+  assert.equal(suggest(modal, 'missing').length, 0);
   const other = fixture();
   const promise = Promise.resolve([]);
   (other.modal as any).getSuggestions = () => promise;
   const hook = installPaletteChat(other.app, () => {});
   assert.equal(suggest(other.modal, 'query'), promise);
-  assert.equal(hook.status, 'incompatible');
   hook.dispose();
 });
 
@@ -258,28 +258,10 @@ test('an edit between suggestion generation and selection cannot send a stale pr
 
 test('the dynamic row hides only the registered manual command and disposal restores it',()=>{
   const {app,modal,command}=fixture();
-  const manual={item:{id:'send-to-t3-code:send-or-ask',name:'T3 Code'},match:{score:1}};
+  const manual={item:{id:'t-three-code:send-or-ask',name:'T3 Code'},match:{score:1}};
   modal.getSuggestions=()=>[manual,command];
-  const hook=installPaletteChat(app,()=>{});
-  assert.deepEqual(suggest(modal,'').map(row=>row.item.id),['send-to-t3-code:palette-query','ordinary']);
-  hook.dispose();
-  assert.deepEqual(suggest(modal,'').map(row=>row.item.id),['send-to-t3-code:send-or-ask','ordinary']);
-});
-
-test('Control is captured from the palette activation, including keyboard and mouse choices',()=>{
-  const {app,modal}=fixture(),sent:any[]=[];
-  const hook=installPaletteChat(app,(query,selection,showSelector)=>{sent.push({query,selection,showSelector});});
-  modal.onOpen();modal.selectSuggestion(suggest(modal,'Direct')[0],{ctrlKey:false});
-  modal.onOpen();modal.selectSuggestion(suggest(modal,'Keyboard picker')[0],{ctrlKey:true,key:'Enter'});
-  modal.onOpen();modal.selectSuggestion(suggest(modal,'Mouse picker')[0],{ctrlKey:true,type:'click'});
-  assert.deepEqual(sent.map(s=>s.showSelector),[false,true,true]);
-  hook.dispose();
-});
-
-test('the store ID uses one palette action and retains unrelated commands',()=>{
-  const {app,modal,command}=fixture();
-  modal.getSuggestions=()=>[{item:{id:'t-three-code:send-or-ask',name:'T3 Code'},match:{score:1}},command];
   const hook=installPaletteChat(app,()=>{},{pluginId:'t-three-code'});
   assert.deepEqual(suggest(modal,'').map(row=>row.item.id),['t-three-code:palette-query','ordinary']);
   hook.dispose();
+  assert.deepEqual(suggest(modal,'').map(row=>row.item.id),['t-three-code:send-or-ask','ordinary']);
 });

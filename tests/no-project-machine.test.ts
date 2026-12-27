@@ -1,14 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {webcrypto} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
-import {runInNewContext} from './obsidian-context';
-import {machineRoute,pickNoProjectRoute} from '../src/projects/no-project-machine';
+import {loadPlugin} from './plugin-fixture';
+import {machineRoute,pickNoProjectRoute as pick} from '../src/projects/no-project-machine';
 
 const connect={id:'connect',name:'VPS',url:'https://relay.invalid',environmentId:'vps',managed:true};
 const local={id:'local',name:'VPS',url:'http://127.0.0.1:3773',environmentId:'vps'};
 const laptop={id:'laptop',name:'Laptop',url:'https://laptop.invalid',environmentId:'laptop',managed:true};
-const pick=pickNoProjectRoute;
 
 test('No project uses this computer’s machine first, as T3 does',()=>{
   assert.equal(pick([laptop,connect,local],'laptop',{connectionId:'laptop',environmentId:'laptop'}),'connect');
@@ -28,6 +25,15 @@ test('a vault machine that is not connected keeps its identity, so the send asks
   assert.equal(pick([laptop,connect],undefined,{connectionId:'offline'}),'offline');
   assert.equal(pick([laptop,connect],'vps',{connectionId:'offline'}),'connect');
 });
+test('without paired routes, No project picks deterministically among discovered account machines',()=>{
+  const discovered=[{id:'environment:laptop',environmentId:'laptop'},{id:'environment:vps',environmentId:'vps'}];
+  assert.equal(pick([],undefined,undefined,discovered),'environment:laptop');
+  assert.equal(pick([],'vps',undefined,discovered),'environment:vps');
+  assert.equal(pick([],'removed',undefined,discovered),'environment:laptop');
+  assert.equal(pick([],undefined,{connectionId:'offline',environmentId:'offline'},discovered),'offline');
+  assert.equal(pick([],undefined,{connectionId:'',environmentId:'vps'},discovered),'environment:vps');
+  assert.equal(pick([laptop],'vps',undefined,[discovered[1]]),'environment:vps');
+});
 test('a machine is reached through its first route in Connection settings order',()=>{
   assert.equal(machineRoute([laptop,connect,local],'vps')?.id,'connect');
   assert.equal(machineRoute([local,connect],'vps')?.id,'local');
@@ -35,11 +41,10 @@ test('a machine is reached through its first route in Connection settings order'
 
 async function plugin(paired:object[],routeOrder:string[]=[]){
   class Base{}
-  const module={exports:{} as any};
-  runInNewContext(await readFile('dist/main.js','utf8'),{module,exports:module.exports,require:(id:string)=>{assert.equal(id,'obsidian');return {Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:false},Notice:class{}};},crypto:webcrypto,URL,TextEncoder,TextDecoder,console,document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})}});
+  const module=await loadPlugin({Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:false},Notice:class{}});
   const value=new module.exports.default(),saved:any[]=[];
   value.app={vault:{adapter:{}}};value.saveDeviceState=async()=>{saved.push(value.noProjectChoice);};
-  value.settings={paired,folderLinks:[],directProjects:[],projects:[]};value.routeOrder=routeOrder;
+  value.settings={paired,folderLinks:[],directProjects:[]};value.routeOrder=routeOrder;
   return {value,saved};
 }
 const project=(connectionId:string,id='project')=>({id,title:'Project',workspaceRoot:'/work',connectionId});
@@ -81,7 +86,7 @@ test('a send never moves from a disconnected vault machine to another machine',a
 test('the No project machine is fixed when the composer opens, and is saved only when the user chooses it',async()=>{
   const {value,saved}=await plugin([laptop,connect]);
   value.noteThread=()=>undefined;
-  const composer=value.destinationContext(undefined);
+  const composer=value.destinationContext({path:'Note.md'});
   const key=composer.getDefaultProjectKey();
   assert.equal(key,'thread:no-project:laptop');
   assert.equal(composer.getProjectChoices().map((choice:{key:string})=>choice.key).filter((k:string)=>k.startsWith('thread:no-project')).join(),'thread:no-project:laptop,thread:no-project:connect');
@@ -95,7 +100,7 @@ test('the No project machine is fixed when the composer opens, and is saved only
   assert.equal(saved.length,0,'Opening the composer saves no machine choice');
   // A composer opened on the vault's machine keeps it when Sync changes the vault machine.
   value.settings.vaultHost={connectionId:'laptop',environmentId:'laptop',workspaceRoot:'/vault'};
-  const vaultKey=value.destinationContext(undefined).getDefaultProjectKey();
+  const vaultKey=value.destinationContext({path:'Note.md'}).getDefaultProjectKey();
   value.settings.vaultHost={connectionId:'connect',environmentId:'vps',workspaceRoot:'/vault'};
   assert.equal(value.noProjectRoute(vaultKey),'laptop');
   // A sole machine used without the picker is not saved as a choice.
@@ -118,4 +123,44 @@ test('an offline machine’s saved No project stays out of the project list',asy
   assert.equal(value.isNoProject(project('connect','laptop-scratch')),false);
   value.noProjectProjects.set('laptop',scratch);
   assert.equal(value.isNoProject(project('connect','laptop-scratch')),false);
+});
+test('opening the composer with two unpaired cloud machines picks deterministically and lists every machine without duplicates',async()=>{
+  const {value,saved}=await plugin([]);
+  value.noteThread=()=>undefined;
+  value.cloudMachines=[
+    {environmentId:'laptop',name:'Laptop',url:'https://laptop.invalid'},
+    {environmentId:'vps',name:'VPS',url:'https://relay.invalid'},
+  ];
+  const composer=value.destinationContext({path:'Note.md'});
+  assert.equal(composer.getDefaultProjectKey(),'thread:no-project:environment:laptop');
+  assert.equal(composer.getProjectName(),'No project · Laptop');
+  assert.deepEqual(JSON.parse(JSON.stringify(composer.getProjectChoices())),[
+    {key:'folder:new:environment:laptop',label:'New project · Laptop'},
+    {key:'folder:new:environment:vps',label:'New project · VPS'},
+    {key:'thread:no-project:environment:laptop',label:'No project · Laptop'},
+    {key:'thread:no-project:environment:vps',label:'No project · VPS'},
+  ]);
+  assert.equal(saved.length,0);
+  // Remembering the second cloud machine makes it the deterministic default on the next open.
+  await composer.chooseProject('thread:no-project:environment:vps');
+  assert.equal(saved.at(-1),'vps');
+  const next=value.destinationContext({path:'Note.md'});
+  assert.equal(next.getDefaultProjectKey(),'thread:no-project:environment:vps');
+  assert.equal(next.getProjectName(),'No project · VPS');
+  assert.deepEqual(JSON.parse(JSON.stringify(next.getProjectChoices().map((choice:{key:string})=>choice.key))),[
+    'folder:new:environment:laptop',
+    'folder:new:environment:vps',
+    'thread:no-project:environment:vps',
+    'thread:no-project:environment:laptop',
+  ]);
+  // Once that cloud machine pairs, the composer's captured key resolves to its paired route with no duplicates.
+  value.settings.paired=[connect];
+  assert.equal(value.noProjectRoute(next.getDefaultProjectKey()),'connect');
+  assert.equal(next.getProjectName(),'No project · VPS');
+  assert.deepEqual(JSON.parse(JSON.stringify(next.getProjectChoices().map((choice:{key:string})=>choice.key))),[
+    'folder:new:connect',
+    'folder:new:environment:laptop',
+    'thread:no-project:environment:vps',
+    'thread:no-project:environment:laptop',
+  ]);
 });

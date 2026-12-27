@@ -2,12 +2,12 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
-const bundled=build({entryPoints:['src/projects/codebase-native.ts'],bundle:true,write:false,platform:'browser',format:'cjs',external:['obsidian','@codemirror/state','@codemirror/view','@codemirror/language','@codemirror/commands','@codemirror/autocomplete','@lezer/common','@lezer/lr','@lezer/highlight']});
+const bundled=build({entryPoints:['src/projects/codebase-native.ts'],bundle:true,write:false,platform:'browser',format:'cjs'});
 const scope={environmentId:'env',projectId:'project',root:'/outside',title:'Project'};
 async function fixture(){
  class Base{}class File{constructor(public vault:any,public path:string){}}
  class View{
-  type='markdown';file:any;value='';previewValue='';mode='source';data='';lastSavedData='';saving=false;dirty=false;
+  type='markdown';file:any;value='';previewValue='';mode='source';data='';lastSavedData='';saving=false;
   editor={getValue:()=>this.value};getMode(){return this.mode;}getViewData(){return this.mode==='preview'?this.previewValue:this.value;}setViewData(text:string){if(this.mode==='preview')this.previewValue=text;else this.value=text;}
   async unload(){if(this.getViewData()!==this.lastSavedData){await app.vault.modify(this.file,this.getViewData());this.lastSavedData=this.getViewData();}}
  }
@@ -16,9 +16,9 @@ async function fixture(){
  const io:any={read:async(_s:any,path:string)=>{reads++;return remote.get(path);},write:async(_s:any,path:string,text:string)=>{writes++;remote.set(path,text);},list:async()=>({entries:[],truncated:false}),search:async()=>[],resource:async()=>({url:'',expiresAt:0})};
  const app:any={loadLocalStorage:(k:string)=>local.get(k),saveLocalStorage:(k:string,v:any)=>local.set(k,v),vault:{configDir:'.obsidian',adapter:{read:async()=>{throw Error('missing');}},read:async()=>'',modify:async()=>{},process:async()=>{},getFileByPath:()=>null,getAbstractFileByPath:()=>null},metadataCache:{getFirstLinkpathDest:()=>null,fileToLinktext:()=>'',getFileCache:()=>null,getCache:()=>null},workspace:{on:(name:string,cb:Function)=>{callbacks.set(name,cb);return {};},onLayoutReady:()=>{},getLeavesOfType:(type:string)=>leaves.filter(leaf=>leaf.view.type===type),openLinkText:async()=>{}}};
  const creators=new Map<string,any>();app.viewRegistry={getViewCreatorByType:(type:string)=>creators.get(type)};
- const plugin={registerEvent(){},registerView(type:string,factory:any){creators.set(type,factory);},registerInterval(){},registerEditorSuggest(){},addCommand(){}};
- const module={exports:{} as any};runInNewContext((await bundled).outputFiles[0].text,{module,exports:module.exports,require:()=>({EditorSuggest:Base,ItemView:Base,MarkdownView:View,Notice:class{constructor(text:string){notices.push(text);}},TFile:File,TFolder:File,FuzzySuggestModal:Base}),window:{setInterval:()=>0},document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},TextEncoder,URL,console,setTimeout,clearTimeout,performance});
- const bridge=new module.exports.CodebaseBridge(app,plugin,io,()=>[{folderPath:'Linked',projectId:'project',environmentId:'env',workspaceRoot:'/outside',projectTitle:'Project'}],'navigation',{load:()=>undefined,save:async()=>{}});await bridge.install();
+ const plugin={registerEvent(){},registerView(type:string,factory:any){creators.set(type,factory);},registerInterval(){},addCommand(){}};
+ const module={exports:{} as any};runInNewContext((await bundled).outputFiles[0].text,{module,exports:module.exports,require:()=>({ItemView:Base,MarkdownView:View,Notice:class{constructor(text:string){notices.push(text);}},TFile:File,TFolder:File,FuzzySuggestModal:Base}),window:{setInterval:()=>0},document:{createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;}})},TextEncoder,URL,console,setTimeout,clearTimeout,performance});
+ const bridge=new module.exports.CodebaseBridge(app,plugin,io,()=>[{folderPath:'Linked',projectId:'project',environmentId:'env',workspaceRoot:'/outside',projectTitle:'Project'}],'navigation',{environments:()=>['env'],load:()=>undefined,save:async()=>{}});await bridge.install();
  const view=new View();leaves.push({view});
  async function load(path:string){await view.unload();const item=bridge.register(scope,path);view.type=path==='b.json'?'json':path==='code.ts'?'typescript':'markdown';view.file=item.file;view.value=view.data=view.lastSavedData=await app.vault.read(item.file);callbacks.get('file-open')!(item.file);return item;}
  return {bridge,app,io,view,callbacks,remote,notices,local,load,get reads(){return reads;},get writes(){return writes;}};

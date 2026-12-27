@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {T3UnaryRpcPool,T3UnaryRpcOwner,type RpcClock} from '../src/connection/t3-rpc';
+import {HYDRATE_CONCURRENCY,T3UnaryRpcPool,T3UnaryRpcOwner,type RpcClock} from '../src/connection/t3-rpc';
 import {t3Api,SEND_ACKNOWLEDGEMENT_MS} from '../src/connection/t3-api';
 import {readNewThreadDefaults} from '../src/conversations/model-defaults';
 import {settingsSocket} from './rpc-fixture';
@@ -8,7 +8,7 @@ import {settingsSocket} from './rpc-fixture';
 const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
 function fixture(){
  let tickets=0,now=0,next=0;const timers=new Map<number,{at:number;run:()=>void}>(),sockets:any[]=[],requests:any[]=[];
- const time:RpcClock={now:()=>now,timer:(run,ms)=>{const id=++next;timers.set(id,{at:now+ms,run});return id as any;},clear:id=>{timers.delete(id as any);}};
+ const time:RpcClock={timer:(run,ms)=>{const id=++next;timers.set(id,{at:now+ms,run});return id as any;},clear:id=>{timers.delete(id as any);}};
  const pool=new T3UnaryRpcPool(async()=>{tickets++;return {ticket:'synthetic'};},'https://synthetic',()=>{
   const socket:any={closed:false,send:(data:string)=>requests.push({socket,...JSON.parse(data)}),close:()=>{socket.closed=true;socket.onclose?.();}};
   sockets.push(socket);queueMicrotask(()=>socket.onopen?.());return socket;
@@ -140,12 +140,13 @@ test('concurrent leases share opening, reader cancellation is isolated, and late
 });
 
 test('ownership and pending request limits do not queue or replay uncertain mutations',async()=>{
- const h=fixture(),leases=await Promise.all(Array.from({length:8},()=>h.pool.acquire()));
+ const limit=8+HYDRATE_CONCURRENCY;
+ const h=fixture(),leases=await Promise.all(Array.from({length:limit},()=>h.pool.acquire()));
  await assert.rejects(h.pool.acquire(),/concurrent/);
  const calls=leases.map(lease=>lease.call('orchestration.dispatchCommand',{}));
  await assert.rejects(leases[0].call('server.getConfig',{}),/pending/);
  const rejected=calls.map(call=>assert.rejects(call,/closed|stopped|released/));h.pool.dispose();await Promise.all(rejected);
- assert.equal(h.requests.length,8);assert.equal(h.tickets(),1);assert.equal(h.sockets[0].closed,true);assert.equal(h.timers.size,0);
+ assert.equal(h.requests.length,limit);assert.equal(h.tickets(),1);assert.equal(h.sockets[0].closed,true);assert.equal(h.timers.size,0);
  await assert.rejects(h.pool.acquire(),/stopped/);
 });
 
@@ -165,14 +166,13 @@ test('cancellation during ticket creation fences late sockets and disposal fence
 });
 
 test('a stuck socket open has a bounded deadline; credential expiry rejects new borrows',async()=>{
- let now=0,expired=0;const timers=new Map<number,()=>void>();
- const time:RpcClock={now:()=>now,timer:(run,ms)=>{timers.set(ms,run);return ms as any;},clear:id=>{timers.delete(id as any);}};
+ let expired=0;const timers=new Map<number,()=>void>();
+ const time:RpcClock={timer:(run,ms)=>{timers.set(ms,run);return ms as any;},clear:id=>{timers.delete(id as any);}};
  const pool=new T3UnaryRpcPool(async()=>({ticket:'synthetic'}),'https://synthetic',()=>({close:()=>{expired++;}} as any),time);
- const opening=pool.acquire(),rejected=assert.rejects(opening,/open in time/);await flush();now=15_000;timers.get(15000)!();await rejected;assert.equal(expired,1);pool.dispose();
+ const opening=pool.acquire(),rejected=assert.rejects(opening,/open in time/);await flush();timers.get(15000)!();await rejected;assert.equal(expired,1);pool.dispose();
  const old=new T3UnaryRpcPool(async()=>{throw Error('Must not request');},'https://synthetic',undefined,undefined,Date.now()-1);
  await assert.rejects(old.acquire(),/stopped/);
 });
-
 
 test('two API adapters for the same credential owner reuse one pool across authorization refresh',async()=>{
  let tickets=0,opens=0;const owner=new T3UnaryRpcOwner(),Socket=settingsSocket(undefined,undefined,()=>({projectId:'scratch'}));

@@ -1,11 +1,11 @@
 import {isRecord} from '../shared/values';
 import {App,MarkdownRenderChild,Modal,Plugin,setIcon} from 'obsidian';
 import {HtmlResultError,HtmlResultStore} from './html-result-store';
-import {HTML_RESULT_LANGUAGE,htmlResultFrameHeight,htmlResultKey,parseHtmlResult,type HtmlResultReference} from './html-results';
+import {HTML_RESULT_LANGUAGE,htmlResultFrameHeight,parseHtmlResult,type HtmlResultReference} from './html-results';
 
 interface Theme {appearance:'dark'|'light';variables:Record<string,string>}
 interface Mounted {root:HTMLElement;reference:HtmlResultReference;refreshTheme():void;recover():Promise<void>;dispose():void}
-export interface HtmlResultViewOptions {
+interface HtmlResultViewOptions {
   /** Open the host's sign-in UI. The host calls recover after access returns. */
   onSignIn?:(environmentId:string)=>Promise<void>|void;
 }
@@ -18,7 +18,7 @@ const variables:Record<string,string>={
   '--destructive':'--text-error','--destructive-foreground':'--text-error','--destructive-surface':'--background-modifier-error',
   '--warning':'--text-warning','--warning-foreground':'--text-warning','--warning-surface':'--background-secondary',
   '--success':'--color-green','--success-foreground':'--color-green','--info':'--color-blue','--info-foreground':'--color-blue',
-  '--code-background':'--code-background','--code-foreground':'--code-normal','--font-sans':'--font-text','--font-mono':'--font-monospace',
+  '--code-background':'--code-background','--code-foreground':'--code-normal',
   '--chart-1':'--interactive-accent','--chart-2':'--color-green','--chart-3':'--color-orange','--chart-4':'--color-purple','--chart-5':'--color-red','--chart-6':'--color-cyan','--radius':'--radius-m',
 };
 function themeFor(root:HTMLElement):Theme {
@@ -49,16 +49,6 @@ window.addEventListener('keydown', function(event) {
     window.parent.postMessage({jsonrpc:'2.0', method:'t3/notifications/escape'}, '*');
   }
 }, false);
-window.addEventListener('load', function() {
-  Promise.resolve(document.fonts && document.fonts.ready).then(function() {
-    window.parent.postMessage({jsonrpc:'2.0', method:'t3/notifications/preview-ready'}, '*');
-    requestAnimationFrame(function() {
-      requestAnimationFrame(function() {
-        window.parent.postMessage({jsonrpc:'2.0', method:'t3/notifications/preview-painted'}, '*');
-      });
-    });
-  });
-}, {once:true});
 </script>`;
 
 /** Prepare an inert render copy, then load it as one sandboxed blob document.
@@ -100,7 +90,6 @@ export class HtmlResultViews {
       const mounted=this.mount(reference,el.ownerDocument);el.append(mounted.root);
       const child=new MarkdownRenderChild(el);child.register(()=>mounted.dispose());ctx.addChild(child);
     });
-    // Native code-block processors also own Live Preview widgets.
     plugin.registerEvent(this.app.workspace.on('css-change',()=>this.refreshTheme()));
     plugin.register(()=>this.dispose());
   }
@@ -112,9 +101,9 @@ export class HtmlResultViews {
     await Promise.all([...this.mounted].filter(mounted=>!environmentId||mounted.reference.environmentId===environmentId).map(mounted=>mounted.recover()));
   }
   mount(reference:HtmlResultReference,doc:Document,expanded=false,onEscape?:()=>void,options:{passive?:boolean}={}):Mounted {
-    const win=doc.defaultView!,root=doc.win.createDiv();root.className='send-to-t3-html-result';root.dataset.t3HtmlKey=htmlResultKey(reference);root.setAttribute('aria-label',reference.title);
+    const win=doc.defaultView!,root=doc.win.createDiv();root.className='send-to-t3-html-result';root.setAttribute('aria-label',reference.title);
     const surface=root.createDiv({cls:'send-to-t3-html-surface'}),controls=root.createDiv({cls:'send-to-t3-html-controls'});
-    let disposed=false,generation=0,frame:HTMLIFrameElement|undefined,blob:string|undefined,reported:number|undefined;
+    let disposed=false,frame:HTMLIFrameElement|undefined,blob:string|undefined,reported:number|undefined;
     let state:'loading'|'ready'|'failed'='loading',failure:HtmlResultError|undefined,loading:Promise<void>|undefined,recovery:Promise<void>|undefined;
     const height=()=>{
       const measured=htmlResultFrameHeight(reference,root.clientWidth||728,reported);
@@ -152,21 +141,19 @@ export class HtmlResultViews {
       else if(records.some(record=>record.type==='attributes'))postTheme();
     });
     // Native Markdown processors may attach the widget after mount returns.
-    const hostObserver=new win.MutationObserver(markHost);hostObserver.observe(doc.body,{childList:true,subtree:true});
+    const hostObserver=new win.MutationObserver(markHost);
     queueMicrotask(markHost);
-    const showState=(next:typeof state)=>{state=next;root.dataset.t3HtmlState=next;root.setAttribute('aria-busy',String(next==='loading'));controls.hidden=next!=='ready';markHost();height();};showState('loading');
+    const showState=(next:typeof state)=>{state=next;root.dataset.t3HtmlState=next;root.setAttribute('aria-busy',String(next==='loading'));controls.hidden=next!=='ready';markHost();height();};
     if(!expanded&&!options.passive){const expand=controls.createEl('button',{attr:{'aria-label':'Expand HTML','title':'Expand HTML'}});setIcon(expand,'maximize-2');expand.addEventListener('click',()=>new HtmlResultModal(this.app,this,reference).open());}
     if(options.passive){root.classList.add('send-to-t3-html-passive');controls.remove();}
     const receive=(event:MessageEvent)=>{
       if(disposed||!frame||event.source!==frame.contentWindow||!isRecord(event.data)||event.data.jsonrpc!=='2.0')return;
       const {method,id}=event.data;const params=isRecord(event.data.params)?event.data.params:{};
-      if(method==='t3/notifications/preview-ready'){root.dataset.t3HtmlPrepared='true';return;}
-      if(method==='t3/notifications/preview-painted'){root.dataset.t3HtmlPainted='true';return;}
-      if(method==='ui/notifications/size-changed'&&typeof params?.height==='number'&&Number.isFinite(params.height)&&params.height>0){reported=params.height;height();return;}
+      if(method==='ui/notifications/size-changed'&&typeof params.height==='number'&&Number.isFinite(params.height)&&params.height>0){reported=params.height;height();return;}
       if(options.passive)return;
       if(doc.activeElement!==frame||win.navigator.userActivation?.isActive===false)return;
       if(method==='t3/notifications/escape'){if(onEscape)onEscape();else {frame.blur();root.closest<HTMLElement>('.cm-editor')?.querySelector<HTMLElement>('.cm-content')?.focus();}return;}
-      if(method==='ui/open-link'&&typeof params?.url==='string'&&/^https?:\/\//i.test(params.url)&&(typeof id==='string'||typeof id==='number')){
+      if(method==='ui/open-link'&&typeof params.url==='string'&&/^https?:\/\//i.test(params.url)&&(typeof id==='string'||typeof id==='number')){
         try{const url=new URL(params.url);if(url.username||url.password)return;win.open(url.href,'_blank','noopener,noreferrer');frame.contentWindow?.postMessage({jsonrpc:'2.0',id,result:{}},'*');}catch{/* Invalid page links do not enter the app. */}
       }
     };
@@ -175,10 +162,10 @@ export class HtmlResultViews {
     const load=():Promise<void>=>{
       if(disposed||this.stopped)return Promise.resolve();
       if(loading)return loading;
-      const current=++generation;failure=undefined;delete root.dataset.t3HtmlError;showState('loading');surface.empty();surface.createDiv({cls:'send-to-t3-html-loading',text:'Loading HTML on this device…',attr:{role:'status'}});
+      failure=undefined;delete root.dataset.t3HtmlError;showState('loading');surface.empty();surface.createDiv({cls:'send-to-t3-html-loading',text:'Loading HTML on this device…',attr:{role:'status'}});
       loading=(async()=>{
       try{
-        const html=await this.store.get(reference);if(disposed||this.stopped||current!==generation)return;
+        const html=await this.store.get(reference);if(disposed||this.stopped)return;
         const next=doc.win.createEl('iframe');next.title=reference.title;next.setAttribute('sandbox',options.passive?'allow-scripts':'allow-scripts allow-forms');next.referrerPolicy='no-referrer';
         const box=root.isConnected?root.getBoundingClientRect():undefined;
         // A selected visible result must not wait for the browser's lazy-frame
@@ -190,7 +177,7 @@ export class HtmlResultViews {
         blob=win.URL.createObjectURL(new win.Blob([this.prepare(html,doc)],{type:'text/html;charset=utf-8'}));
         next.src=blob+'#t3-theme='+encodeURIComponent(JSON.stringify(theme));next.addEventListener('load',()=>postTheme(true));frame=next;surface.replaceChildren(next);showState('ready');
       }catch(error){
-        if(disposed||this.stopped||current!==generation)return;
+        if(disposed||this.stopped)return;
         if(blob)win.URL.revokeObjectURL(blob);blob=undefined;frame=undefined;
         failure=error instanceof HtmlResultError?error:new HtmlResultError('unavailable','reference');
         root.dataset.t3HtmlError=failure.code;showState('failed');
@@ -214,7 +201,7 @@ export class HtmlResultViews {
       recovery=(loading?loading.then(()=>{if(failure?.recoverable)return load();}):failure?.recoverable?load():Promise.resolve()).finally(()=>{recovery=undefined;});
       return recovery;
     };
-    const mounted:Mounted={root,reference,refreshTheme:()=>postTheme(),recover,dispose:()=>{if(disposed)return;disposed=true;generation++;resize.disconnect();hostObserver.disconnect();themeObserver.disconnect();ancestors=[];codeHost?.classList.remove('send-to-t3-html-code-block');root.parentElement?.classList.remove('send-to-t3-html-expanded-loading');win.removeEventListener('message',receive);frame?.remove();if(blob)win.URL.revokeObjectURL(blob);this.mounted.delete(mounted);}};
+    const mounted:Mounted={root,reference,refreshTheme:()=>postTheme(),recover,dispose:()=>{if(disposed)return;disposed=true;resize.disconnect();hostObserver.disconnect();themeObserver.disconnect();ancestors=[];codeHost?.classList.remove('send-to-t3-html-code-block');root.parentElement?.classList.remove('send-to-t3-html-expanded-loading');win.removeEventListener('message',receive);frame?.remove();if(blob)win.URL.revokeObjectURL(blob);this.mounted.delete(mounted);}};
     this.mounted.add(mounted);if(!this.stopped)void load();else mounted.dispose();return mounted;
   }
   dispose(){this.stopped=true;for(const mounted of [...this.mounted])mounted.dispose();this.prepared.clear();this.preparedCharacters=0;this.store.dispose();}

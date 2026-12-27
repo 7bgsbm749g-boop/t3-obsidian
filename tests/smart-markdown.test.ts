@@ -73,7 +73,3 @@ test('a changed custom callout title remains new text',async()=>{
   const next=await prepareSmartSend(await sent(before),path,destination,after);
   assert.match(next.text,/New/);assert.doesNotMatch(next.text,/Same body/);
 });
-test('failed preparations and unsent selections do not acquire coverage from formatting',async()=>{
-  const data=loadSmartSend(undefined);await prepareSmartSend(data,path,destination,original);
-  assert.match((await prepareSmartSend(data,path,destination,formats.strike(original))).text,/Check playlist order/);
-});

@@ -40,7 +40,7 @@ function scopedFiles(rpc:Rpc,workspaceRoot:string,directory:string,plainWrites=f
     },
     async list(path){
       try{
-        const result=await rpc.call('projects.listEntries',{cwd:workspaceRoot,directoryPath:checked(path)});
+        const result=await rpc.call('projects.listEntries',{cwd:workspaceRoot,directoryPath:path===directory?path:checked(path)});
         if(!isRecord(result)||result.truncated||!Array.isArray(result.entries))throw Error('T3 returned an incomplete Obsidian request list.');
         return records(result.entries).filter(entry=>entry.kind==='file'&&typeof entry.path==='string'&&entry.path.startsWith(path+'/')&&!entry.path.slice(path.length+1).includes('/')).map(entry=>checked(String(entry.path)));
       }catch(error){if(isRecord(error)&&['ProjectListEntriesError','ProjectEntriesError'].includes(String(error.kind)))return [];throw error;}

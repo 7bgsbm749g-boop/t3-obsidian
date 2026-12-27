@@ -1,20 +1,23 @@
-import {test} from 'node:test';
+import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
 import {once} from 'node:events';
 import type {Server} from 'node:http';
 import type {AddressInfo} from 'node:net';
 
+const key='test-only';
+async function relay(t:TestContext,readLatest:()=>Promise<string>,cacheMs?:number){
+  // @ts-expect-error The standalone Node service is a JavaScript module.
+  const {releaseRelay}=await import('../scripts/release-relay/server.mjs') as {releaseRelay(key:string,readLatest:()=>Promise<string>,cacheMs?:number):Server};
+  const server=releaseRelay(key,readLatest,cacheMs);
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>{server.closeAllConnections();server.close();});
+  return {server,url:'http://127.0.0.1:'+(server.address() as AddressInfo).port+'/t3-obsidian/releases'};
+}
 
 test('signed publication reaches connected clients and reconnecting clients receive latest', {timeout:10000}, async t => {
-  // @ts-expect-error The standalone Node service is a JavaScript module.
-  const {releaseRelay}=await import('../scripts/release-relay/server.mjs') as {releaseRelay(key:string,latest:()=>Promise<string>,cacheMs:number):Server};
   let upstream='0.0.9';
-  const key='test-only', server=releaseRelay(key,async()=>upstream,500);
-  server.listen(0,'127.0.0.1');
-  await once(server,'listening');
-  const url='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/t3-obsidian/releases';
-  t.after(()=>{server.closeAllConnections();server.close();});
+  const {url}=await relay(t,async()=>upstream,500);
   const stream=async()=>{
     const response=await fetch(url);
     assert.equal(response.headers.get('content-type'),'text/event-stream');
@@ -47,17 +50,12 @@ test('signed publication reaches connected clients and reconnecting clients rece
 });
 
 test('a publication during the first GitHub lookup wins over an older snapshot',{timeout:5000},async t=>{
-  // @ts-expect-error The standalone Node service is a JavaScript module.
-  const {releaseRelay}=await import('../scripts/release-relay/server.mjs') as {releaseRelay(key:string,readLatest:()=>Promise<string>):Server};
   let snapshot!:(version:string)=>void,started!:()=>void;
   const reading=new Promise<void>(resolve=>{started=resolve;});
-  const server=releaseRelay('key',()=>{started();return new Promise(resolve=>{snapshot=resolve;});});
-  server.listen(0,'127.0.0.1');await once(server,'listening');
-  t.after(()=>{server.closeAllConnections();server.close();});
-  const url='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/t3-obsidian/releases';
+  const {url}=await relay(t,()=>{started();return new Promise(resolve=>{snapshot=resolve;});});
   const connecting=fetch(url);await reading;
   const body=JSON.stringify({repository:{full_name:'7bgsbm749g-boop/t3-obsidian'},action:'published',release:{draft:false,prerelease:false,tag_name:'0.0.10'}});
-  const signature='sha256='+createHmac('sha256','key').update(body).digest('hex');
+  const signature='sha256='+createHmac('sha256',key).update(body).digest('hex');
   assert.equal((await fetch(url+'/hook',{method:'POST',body,headers:{'x-hub-signature-256':signature,'x-github-event':'release'}})).status,204);
   snapshot('0.0.9');
   const reader=(await connecting).body!.getReader();
@@ -66,17 +64,12 @@ test('a publication during the first GitHub lookup wins over an older snapshot',
 });
 
 test('a subscription during a stale in-flight lookup gets a shared follow-up snapshot',{timeout:5000},async t=>{
-  // @ts-expect-error The standalone Node service is a JavaScript module.
-  const {releaseRelay}=await import('../scripts/release-relay/server.mjs') as {releaseRelay(key:string,readLatest:()=>Promise<string>,cacheMs:number):Server};
   let snapshot!:(version:string)=>void, started!:()=>void, reads=0;
   const reading=new Promise<void>(resolve=>{started=resolve;});
-  const server=releaseRelay('key',async()=>{
+  const {server,url}=await relay(t,async()=>{
     if(++reads>1)return '0.0.10';
     started();return new Promise(resolve=>{snapshot=resolve;});
   },100);
-  server.listen(0,'127.0.0.1');await once(server,'listening');
-  t.after(()=>{server.closeAllConnections();server.close();});
-  const url='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/t3-obsidian/releases';
   const first=fetch(url);await reading;
   const request=once(server,'request');const second=fetch(url);await request;
   // Both requests remain open even when the original cache window expires.

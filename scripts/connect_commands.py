@@ -86,7 +86,6 @@ def select_client(vault, root=None, client_id=None, vault_id=None, all_matches=F
     root = Path(root or default_root()).expanduser().resolve()
     directory = root / '.t3-obsidian/clients'
     matches = []
-    # These are bounded client registrations outside any vault, not note scans.
     paths = list(directory.glob('*/*/ready.json'))
     if len(paths) > 512:
         raise ValueError('Too many Obsidian client registrations. Specify an exact transport root and retire inactive registrations.')
@@ -104,7 +103,7 @@ def select_client(vault, root=None, client_id=None, vault_id=None, all_matches=F
                 continue
             if client_id and item['clientId'] != client_id or vault_id and item['vaultId'] != vault_id:
                 continue
-            if not vault_id and str(vault) not in [item['vaultId'], item.get('vaultName')] and normalized_path(vault) != normalized_path(item.get('vaultPath', '')):
+            if not (vault is None and all_matches) and not vault_id and str(vault) not in [item['vaultId'], item.get('vaultName')] and (not item.get('vaultPath') or normalized_path(vault) != normalized_path(item['vaultPath'])):
                 continue
             matches.append((path.parent, item))
         except (ValueError, TypeError, OSError):
@@ -112,7 +111,7 @@ def select_client(vault, root=None, client_id=None, vault_id=None, all_matches=F
     if all_matches:
         return matches
     if len(matches) > 1:
-        raise ValueError('More than one connected client matches. Use --client-id; no command was sent.')
+        raise ValueError('More than one connected client matches. Give the client ID of one device; no command was sent.')
     return matches[0] if matches else None
 
 
@@ -123,7 +122,7 @@ def remove_owned(path):
         shutil.rmtree(parts)
 
 
-def send_command(vault, command, *, root=None, client_id=None, vault_id=None, timeout=90, retry=False, cleanup=True):
+def send_command(vault, command, *, root=None, client_id=None, vault_id=None, timeout, retry=False):
     if not isinstance(command, dict) or not UUID.fullmatch(str(command.get('id', ''))):
         raise ValueError('A command needs one stable UUID.')
     selected = select_client(vault, root, client_id, vault_id)
@@ -158,7 +157,7 @@ def send_command(vault, command, *, root=None, client_id=None, vault_id=None, ti
                 if marker.read_text(encoding='utf-8') != 'consumed:' + checksum:
                     time.sleep(0.05)
                     continue
-                if cleanup and not item.get('pending'):
+                if not item.get('pending'):
                     for path in [request, result]:
                         remove_owned(path)
                     marker.unlink(missing_ok=True)

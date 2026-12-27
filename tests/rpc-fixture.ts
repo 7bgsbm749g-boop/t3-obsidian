@@ -16,7 +16,7 @@ export function settingsSocket(config:()=>any=modelConfig,onRead:()=>void=()=>{}
         let value:any;
         if(req.tag==='server.getConfig'){assert.deepEqual(req.payload,{});onRead();value=config();}
         else if(req.tag==='assets.persistChatAttachments')value={attachments:req.payload.attachments.map((a:any,i:number)=>({type:a.type,id:`stored-${req.payload.messageId}-${i}`,name:a.name,mimeType:a.mimeType,sizeBytes:a.sizeBytes}))};
-        else {assert.ok(onRequest,`Unexpected RPC ${req.tag}`);value=await onRequest!(req.tag,req.payload);}
+        else {assert.ok(onRequest,`Unexpected RPC ${req.tag}`);value=await onRequest(req.tag,req.payload);}
         this.onmessage?.({data:JSON.stringify({_tag:'Exit',requestId:req.id,exit:{_tag:'Success',value}})});
       }catch(error){
         if(error instanceof Error&&'kind' in error&&typeof error.kind==='string'){

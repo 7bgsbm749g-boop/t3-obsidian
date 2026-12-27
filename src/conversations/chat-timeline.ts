@@ -3,10 +3,10 @@ import {incomingDisplayTurn,observeIncoming,steeringSegments} from './inline-ste
 import {visibleInlineInput} from '../responses/input-presentation';
 import {responseWork} from '../responses/response-work';
 import {responseActivityLabel,responseActivityRow} from '../responses/response-activity';
-import {delegatedWork} from './inline-delegation';
+import {delegatedWork,turnById} from './inline-delegation';
 import type {SubagentSource} from '../responses/response-subagents';
 
-export interface ChatSegment {id:string;turnId:string;input?:InlineMessage;progress:InlineMessage[];final?:InlineMessage;work:string;results?:Array<{id:string;text:string}>;history?:Array<{id:string;text:string;kind:'prose'|'work';createdAt?:string;sequence:number}>;activity?:string;label:string;active:boolean;steer:boolean;timing?:{startedAt:string;finishedAt?:string}}
+export interface ChatSegment {id:string;turnId:string;input?:InlineMessage;progress:InlineMessage[];final?:InlineMessage;results:Array<{id:string;text:string}>;history:Array<{id:string;text:string;kind:'prose'|'work';createdAt?:string;sequence:number}>;activity?:string;label:string;active:boolean;steer:boolean;timing?:{startedAt:string;finishedAt?:string}}
 /** A workspace view of canonical runs. Uses the stream box's work presentation,
  * never its Markdown response boundaries, note reservations or final writer. */
 export function chatTimeline(state:InlineThreadState,source?:SubagentSource):ChatSegment[]{
@@ -31,7 +31,7 @@ export function chatTimeline(state:InlineThreadState,source?:SubagentSource):Cha
     for(const piece of steeringSegments(group.filter(message=>message.role==='assistant'),inputs)){
       const original=group.find(message=>message.id===piece.messageId);if(!original)continue;
       if(piece.role==='user'||!segment){
-        segment={id:original.id,turnId,progress:[],work:'',label:'',active:false,steer:piece.role==='user'&&result.some(row=>row.turnId===turnId)};
+        segment={id:original.id,turnId,progress:[],results:[],history:[],label:'',active:false,steer:piece.role==='user'&&result.some(row=>row.turnId===turnId)};
         result.push(segment);
       }
       if(piece.role==='user')segment.input={...original,text:visibleInlineInput(piece.text)};
@@ -39,7 +39,7 @@ export function chatTimeline(state:InlineThreadState,source?:SubagentSource):Cha
     }
   }
   for(const [index,segment] of result.entries()){
-    const turn=state.turns?.[segment.turnId]??(state.latestTurn?.turnId===segment.turnId?state.latestTurn:undefined);
+    const turn=turnById(state,segment.turnId);
     const next=result.slice(index+1).find(item=>item.turnId===segment.turnId),last=!next;
     const delegated=delegatedWork(state,[segment.turnId]);
     segment.active=last&&(delegated.waiting||delegated.running||state.session?.activeTurnId===segment.turnId||['running','starting','preparing','waiting'].includes(turn?.state??'')||!turn&&segment.progress.some(message=>message.streaming));
@@ -60,8 +60,7 @@ export function chatTimeline(state:InlineThreadState,source?:SubagentSource):Cha
     // Generated pages are results, not hidden work. Match the editor stream.
     segment.results=work.htmlRows.filter(inSegment).map(row=>({id:row.id,text:row.body}));
     segment.history=[...segment.progress.map(message=>({id:message.id,text:message.text,kind:'prose' as const,createdAt:message.createdAt,sequence:message.sequence??0})),...rows.map((row,index)=>({id:'work:'+('groupId' in row?row.groupId:row.id??index),text:row.body,kind:'work' as const,createdAt:row.createdAt,sequence:row.sequence}))].sort((a,b)=>(Date.parse(a.createdAt??'')||0)-(Date.parse(b.createdAt??'')||0)||a.sequence-b.sequence);
-    segment.activity=segment.active?(work.currentEmission?.body??responseActivityRow(delegated.paused?delegated.label:responseActivityLabel(state,segment.turnId),work.currentTool?.tool.icon,work.activityGroup?.id)):'';
-    segment.work=rows.map(row=>row.body).join('\n\n')+(segment.activity?(rows.length?'\n\n':'')+segment.activity:'');
+    segment.activity=segment.active?(work.currentEmission?.body??responseActivityRow(delegated.paused?delegated.label:responseActivityLabel(state,segment.turnId,work.toolGroups),work.currentTool?.tool.icon,work.activityGroup?.id)):'';
   }
   return result;
 }

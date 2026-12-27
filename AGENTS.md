@@ -4,9 +4,8 @@
 
 This repository contains the T3 Code plugin for Obsidian. Its plugin ID is
 `t-three-code`. Preserve existing settings, storage namespaces, and compatibility
-identities. Use the current source layout: `src/app/`, `src/connection/`,
-`src/conversations/`, `src/projects/`, `src/responses/`, `tests/`, and `scripts/`.
-Never edit an installed plugin bundle as source.
+identities. [Development](docs/development.md) lists the source folders and design
+notes. Never edit an installed plugin bundle as source.
 
 Inspect the working tree before editing and preserve unrelated changes.
 Investigation and review are read-only unless implementation is requested.
@@ -42,7 +41,7 @@ regression coverage for behavior changes. Preserve and run existing affected che
 
 Complete all required behavior, integration, native-client and Sync checks in
 the developing agent run. Do not defer testing to a queue, release worker, or
-later publication step. Use the isolated Sync lab when Sync behavior changes.
+later publication step. Test Sync changes on two real clients of a test vault.
 If a required check is unavailable, report it and keep the PR in draft. Retain
 source identity, results and fixture cleanup proof in the external evidence directory.
 
@@ -57,8 +56,7 @@ Obsidian editing APIs. Preserve active reply boundaries, compatible user edits,
 and checked final saves on completion and Stop. Do not restore plugin runtime
 filesystem/process imports, local HTTP command servers, vault enumeration,
 custom clipboard access, event emissions, or the legacy settings renderer.
-Historical native adapters belong only in test fixtures. See
-[Checked note edits](docs/checked-note-edits.md).
+See [Checked note edits](docs/checked-note-edits.md).
 
 Keep credentials and real vault content out of committed fixtures and reports.
 Use synthetic fixtures in a separate test vault. Preserve installed `data.json`.
@@ -68,11 +66,7 @@ notes, threads, apps, and helpers after retaining evidence.
 ## Documentation and skills
 
 Documentation and skill-instruction changes use the same commit-and-PR flow,
-without local installation. Review the diff and relevant links. Keep numeric
-version metadata unchanged during development, PR creation and test builds.
-GitHub assigns each merged PR its own unused version automatically after merge,
-including merges done by the user, using the workflow described below. Never put
-feature-labelled test versions into tracked metadata or public releases.
+without local installation. Review the diff and relevant links.
 
 The MCP editing skill and server are bundled product assets. Changes to
 `skills/obsidian-t3/SKILL.md`, `agent/mcp_server.py`, or its transport that change
@@ -87,11 +81,17 @@ target). Include the problem, changed behavior, validation results, and any
 remaining limits in the PR. Use a draft PR if required validation is incomplete.
 Do not merge the PR unless the user requests it.
 
+The PR title becomes the line of this change in the release notes. If the PR has a
+measured gain in speed, size, memory or data, end its title with the main result in
+brackets: what improved, by how much or from which value to which, and the test size
+if the result depends on it. For example:
+`perf(connection): shorter thread list for background checks (90% less data: 14.4 MB to 1.4 MB with 4,800 threads)`.
+Use only results that the PR body shows with their measurement, and name the part that
+was measured, not the whole plugin. Without a measured gain, add no number. Correct
+the title if a later commit changes the result.
+
 `push`, `push to GitHub`, and `push to main` authorize source uploads only.
-After each PR merge, GitHub assigns a new numeric `0.0.BUILD`, tags the exact
-assignment commit and starts its release build. Feature branch pushes do not
-publish releases. Retry a failed build at its existing tag. Personal-vault
-delivery and directory submission are separate requests.
+Personal-vault delivery and directory submission are separate requests.
 
 Before a push, read any shared private instructions with
 `python3 scripts/maintainer_config.py --instructions`. Use an explicit refspec
@@ -99,39 +99,40 @@ and `git -c push.followTags=false push ...`. Do not use `--tags`, `--follow-tags
 or `--mirror`, upload historical private refs, or create release tags for source
 work. See [Review and release checks](docs/review-and-release.md).
 
-The project remains Alpha. Published versions use numeric `0.0.BUILD`; Alpha is
-the development stage, not a release-title label. Titles use
-`t3-obsidian VERSION`. Keep all version files aligned and preserve published
-history. GitHub allocates versions after merge, not during development. Feature-labelled
-test builds use the current numeric source base without reserving a number.
-Only explicit user direction can end Alpha.
+Published versions use numeric `0.MINOR.PATCH` starting at `0.1.0` (graduated
+from `0.0.BUILD`). Titles use `t3-obsidian VERSION` without stage labels. Keep
+all version files aligned and preserve published history (including historical
+`0.0.377+` and legacy `1.x`/`2.x` entries in `versions.json`). Only explicit
+user direction can authorize a `1.0.0`+ major graduation.
 
-### Automatic post-merge versions
+### Staged releases
 
-Do not bump numeric versions on PR branches. Both user and agent merges are
-handled by `.github/workflows/pr-versions.yml` after a push to `main`. It uses the
-repository's `GITHUB_TOKEN`, with no paid plan, PAT, local worker or agent required.
-The workflow reads current metadata, open PR manifests and release tags, then
-commits a distinct version and receipt for every unprocessed merged PR.
+A merge publishes nothing. Merged changes wait on `main` until a release is
+started, and one release contains everything that was merged since the last one.
+Start a release only when the user asks to release or ship, and only after every
+PR that belongs to it is merged:
+`gh workflow run publish-release.yml --ref main`. The run assigns the version,
+creates the tag and starts the build. Follow it until the release is published,
+then report its version and the PRs that it contains.
 
-`pr-versions.json` is generated history. Preserve its receipts and cutover time;
-do not edit it or version metadata on development branches. Each assignment is
-one atomic, non-forced update of all metadata and the receipt. The queued assignment workflow starts a release build
-for each completed version before it allocates the next one. A failed dispatch
-can be retried from the committed receipt.
-The workflow reconciles missed events, so delayed runs do not lose merged PRs.
+Do not bump versions on PR branches or on `main` by hand, and never put
+feature-labelled test versions into tracked metadata or public releases. Never ask
+the user to pick a version. If a run fails, inspect it and start it again; it
+continues with the same version when the source did not change. See
+[Review and release checks](docs/review-and-release.md#publish-a-release).
 
-Normal merge authorization, source review, checks and exact-head guards still
-apply. Do not merge merely to test this workflow. If a run fails after merge,
-inspect it and rerun the assignment workflow on `main`; never ask the user to
-pick a version or manually replay a bump. Each tag build verifies, builds,
-attests and publishes the assigned release.
-See [Review and release checks](docs/review-and-release.md).
+The notes are a generated list of the merged PRs unless a draft release has text;
+then the next release uses that text unchanged. When staging a release or pausing
+for release notes, read any shared private instructions
+(`python3 scripts/maintainer_config.py --instructions`) and serve any configured
+release-notes tool right away. When the user gives you notes, save them as that
+[draft](docs/review-and-release.md#write-the-release-notes) before you start the
+release. Never change or delete a draft that the user wrote.
 
 Personal-vault delivery is separate from development validation, PRs, merges
 and GitHub releases. Deliver only when the user explicitly asks to try a build.
 It is for the user's personal testing, never a substitute for agent validation
-in isolated test vaults. Historical verification notes do not add delivery gates.
+in isolated test vaults.
 
 ## Issue diagnostics
 
@@ -147,13 +148,12 @@ bounded memory. See [Automatic diagnostic log files](docs/stream-memory-diagnost
 
 Store evidence outside all project checkouts and worktrees, in the external
 project evidence root set by fleet guidance and local maintainer configuration.
-Use separate task subdirectories and link directly to the retained files.
-Legacy in-project symlinks preserve existing references only. The developing
-agent retains evidence and referenced attachments before opening the PR. Keep
-credentials, real vault content, and private thread records out of GitHub.
+Use separate task subdirectories and link directly to the retained files. The
+developing agent retains evidence and referenced attachments before opening the PR.
+Keep credentials, real vault content, and private thread records out of GitHub.
 
 A task checkout and local branch can be removed only through the owning app,
 after the work is merged, tracked and untracked files are clean, no active work
-uses the checkout, and all local files are disposable or retained elsewhere. Preserve dirty or advanced branches and report the
-blocker.
-Deleting a worktree alone does not delete its branch.
+uses the checkout, and all local files are disposable or retained elsewhere.
+Preserve dirty or advanced branches and report the blocker. Deleting a worktree
+alone does not delete its branch.

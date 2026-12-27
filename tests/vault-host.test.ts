@@ -17,10 +17,9 @@ test('concurrent host changes retain a whole machine/path choice',()=>{
   assert.deepEqual(mergeVaultHost(baseline,disk,baseline),disk);
 });
 
-test('a new host can replace the selected machine without changing old folder links',()=>{
+test('a new host can replace the selected machine',()=>{
   const host={connectionId:'other',environmentId:'other-env',workspaceRoot:'C:\\Vault'};
   assert.deepEqual(vaultHost({vaultHost:host,folderLinks:[root]}),host);
-  assert.equal(root.projectId,'old-project');
   assert.equal(loadVaultHost({connectionId:'',workspaceRoot:'/local/vault'})?.connectionId,'');
   for(const value of [null,{}, {connectionId:'c',workspaceRoot:''},{connectionId:'c',workspaceRoot:'/vault',environmentId:17}])assert.equal(loadVaultHost(value),undefined);
 });

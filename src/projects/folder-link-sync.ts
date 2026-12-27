@@ -3,7 +3,6 @@ import {normalizeFolderLink,normalizeFolderPath,type FolderLink} from './folder-
 /** One latest mutation per folder, including unlink tombstones, travels through Sync. */
 export interface FolderLinkChange {folderPath:string;id:string;at:string;link:FolderLink|null}
 export function loadFolderLinkChanges(value:unknown):FolderLinkChange[]{
-  if(!Array.isArray(value))return [];
   const result:FolderLinkChange[]=[];
   for(const item of records(value))try{
     if(typeof item.folderPath!=='string'||typeof item.id!=='string'||!item.id||typeof item.at!=='string'||!Number.isFinite(Date.parse(item.at)))continue;

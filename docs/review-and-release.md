@@ -4,48 +4,36 @@
 TypeScript checks, SDK compatibility guards, and manifest validation. Both
 errors and warnings fail the command. The upstream rule source, immutable
 commit, build script, license and checksum are retained in `scripts/vendor/`.
-The manifest description follows the directory word policy without exceptions.
-The README can explain how the plugin brings T3 Code into Obsidian.
 
-The same command checks the static entry graph for eager Node imports and
-checks CSS for expensive `:has()` selectors, partially supported layout
-features, and undocumented priority overrides. Desktop adapters remain lazy;
-mobile does not import their filesystem, process, HTTP-server or timer APIs.
-The production plugin does not import filesystem, process, or HTTP-server
-modules, enumerate vault notes, or access the clipboard. Only desktop hashing
-and timers use guarded Node imports. Agent commands and edit proposals use
-T3 Connect file RPCs; private receipts and snapshots use IndexedDB. Native
-indexed settings require Obsidian 1.13.0; no legacy settings renderer remains.
-Historical native test adapters are fixtures, never production imports. The
-build refuses test adapters and retired filesystem dependencies in its inputs.
+The same command checks each source file for static Node imports and
+checks CSS for `:has()` selectors, partially supported layout features and
+priority overrides. The production plugin does not import filesystem, process,
+or HTTP-server modules, enumerate vault notes, or access the clipboard. Only
+desktop hashing and timers use guarded Node imports. Agent commands and edit
+proposals use T3 Connect file RPCs; private receipts and snapshots use IndexedDB.
+Native indexed settings require Obsidian 1.13.0.
+
 `npm test` runs and caches these gates before the affected tests. Cache keys
 include installed dependency bytes, runtime, source and configuration. Passing
 bounded test batches retain their own logs; failed batches have no success
 receipt. GitHub runs release-tool regression checks on PRs and main pushes.
-Development PRs keep aligned numeric metadata without an early bump. GitHub
-assigns a distinct version automatically after each user or agent merge.
-GitHub immediately starts the tag build for each assignment. It runs lint
-and build before attesting and publishing the release.
 
 ## Necessary capabilities and overrides
 
 The plugin uses authenticated network requests and WebSockets for T3 and
 Obsidian's APIs for requested note changes and safe final saves. It does not
-start a command service on a local port. Normal editor clipboard behavior is
-provided by Obsidian; plugin copy buttons and custom link suggestions were
-removed. Note, property, folder and job event emissions were removed. Reply
-streaming and explicit following remain.
-Clerk account requests use Obsidian `requestUrl`. The T3 browser transport keeps
-abort, redirect rejection and incremental body limits, which `requestUrl` does
-not expose. It uses the main window's fetch explicitly. UI listeners and timers
-belong to their workspace document, including popouts.
+start a command service on a local port. Clerk account requests use Obsidian
+`requestUrl`. The T3 browser transport keeps abort, redirect rejection and
+incremental body limits, which `requestUrl` does not expose. It uses the main
+window's fetch explicitly. UI listeners and timers belong to their workspace
+document, including popouts.
 
 The temporary response height guard uses an invisible, noninteractive sibling
 inside the native editor scroller. It extends scrollable overflow while native
 widgets re-render, then removes only its own element. It does not change the
-editable content's inline sizing or text layout. CSS priority overrides are
-forbidden. Verify this guard in the real native editor after changes, including
-scroll position, selection, fold rendering, resize and cleanup.
+editable content's inline sizing or text layout. Verify this guard in the real
+native editor after changes, including scroll position, selection, fold
+rendering, resize and cleanup.
 
 The review linter and Obsidian SDK are development dependencies. Their
 transitive moderate audit notices concern the development toolchain; none of
@@ -63,17 +51,15 @@ affected checks. Both commands default to the merge-base with `origin/main`
 for product changes and keep lint free of errors and warnings.
 
 Complete required native behavior, integration, and Sync checks during the same
-agent run. Use isolated synthetic vaults and the existing Sync lab; do not create
-test content in QLO2. Observe the machine's GUI rules. Retain source hashes,
-behavior results and fixture cleanup proof in the external project evidence
-store. A desktop result does not prove native mobile behavior. If required
-validation is blocked or incomplete, report it in a draft PR. No later release
-worker will perform these checks.
+agent run. Use an isolated synthetic vault, never a real one. Test Sync changes on
+two real clients of a test vault. Observe the machine's GUI rules. Retain source
+hashes, behavior results and fixture cleanup proof in the external project evidence
+store. A desktop result does not prove native mobile behavior; see the
+[Android test device](android-lab.md). If required validation is blocked or
+incomplete, report it in a draft PR.
 
 Documentation changes need a diff and link review without local installation.
-Tooling changes need their affected checks. Product, documentation and workflow
-PRs keep the current numeric source base during development and test builds.
-Do not allocate a version merely to open, update or mark a PR ready.
+Tooling changes need their affected checks.
 
 ## Commit, push and open a PR
 
@@ -90,66 +76,67 @@ specified target) and describe the problem, resulting behavior, checks and
 limits. Do not merge without a user request. Do not push historical private
 refs or use `--tags`, `--follow-tags`, or `--mirror`.
 
-## GitHub owns releases
-
-Each merged PR starts a release through the post-merge assignment workflow.
-For each completed metadata commit, GitHub creates an immutable tag and
-explicitly dispatches the build. A tag created with `GITHUB_TOKEN` does not
-trigger a push workflow. The assignment job has contents and Actions write
-access. PR checks have read access.
-
-Preparation skips published snapshots. A rerun can dispatch an unfinished tag
-build. If the version belongs to another commit, preparation fails. An explicit
-numeric tag push can also start a build at its assigned commit.
-The
-[release workflow](../.github/workflows/release-provenance.yml) installs
-dependencies, lints, builds, attests `main.js`, `manifest.json` and `styles.css`,
-then publishes a regular release titled `t3-obsidian VERSION`. The tag must
-match the source version. Existing tags and assets cannot be overwritten.
-
-To retry a tagged release, dispatch the workflow at that same numeric tag, for
-example `gh workflow run release-provenance.yml --ref 0.0.BUILD` with the actual
-version substituted. Dispatching at a branch fails the numeric-tag check.
-The post-merge assignment workflow chooses versions. See the
-[alpha version policy](versioning.md).
-
-## Automatic post-merge version assignment
-
-User and agent merges both trigger `.github/workflows/pr-versions.yml` through a
-push to `main`. The workflow uses standard runners and `GITHUB_TOKEN`, reads
-other open PR version claims and tags, and assigns an unused number. It writes
-`manifest.json`, `package.json`, `package-lock.json`, `versions.json` and the PR's
-receipt in `pr-versions.json` in one Git commit. It advances main without force,
-so a concurrent source change cannot be overwritten. A confirmed non-fast-forward
-rejection causes a fresh read and bounded retry; unknown write outcomes stop.
-
-The ledger is the durable receipt, not a local queue. Its cutover is initialized
-from the PR that actually introduced it to main, not from development time. Each
-run scans that PR and later merges, skips existing receipts, and handles pending
-merges in chronological order. This supports manual GitHub merges,
-agent merges, retries, delayed runs and missed push events without asking the
-user to pick a number. Historical PRs before the cutover retain their versions.
-Preserve the ledger and do not change its cutover timestamp on subsequent edits.
-
-The assignment workflow reconciles the previous receipt before allocating
-the next version. It verifies the exact metadata commit is on main, then
-dispatches the release at its tag. Multiple merges get distinct release builds.
-Tag publication is serialized so a slower build cannot displace a newer Latest
-release.
-
-The merged-PR event also supplies its receipt information if GitHub has not
-indexed the closed PR yet. Both triggers run trusted code from `main`.
-When the tag already has an active build at its exact commit, recovery reuses it.
-
-If an assignment fails, inspect the failed run. A recovery run of
-`pr-versions.yml` on `main` resumes from committed receipts without a duplicate
-bump. Do not manually bump PR branches or force an uncertain write. Keep merge
-authorization and normal review/check requirements unchanged. Repository rules
-must permit the workflow's metadata update; failures remain visible and never
-silently bypass protection. This workflow becomes active once merged to `main`.
-
 Personal-vault delivery runs only when the user explicitly asks to try changes.
 It is not a prerequisite or side effect of a PR, merge, GitHub release or agent
-test. Agents remain responsible for validation in isolated test vaults. Past
-verification notes describe historical delivery work and do not reinstate gates.
-Obsidian directory submission or review also needs separate instructions.
+test. Obsidian directory submission or review also needs separate instructions.
+
+## Publish a release
+
+A merge into `main` publishes nothing. Merge all PRs that belong together, then
+start [Publish release](../.github/workflows/publish-release.yml) once: choose
+**Run workflow** on its page under Actions, or run
+
+```sh
+gh workflow run publish-release.yml --ref main
+```
+
+The release contains everything that was merged since the last one. To see what is
+waiting, compare the last release tag with `main`:
+`git log --first-parent LAST_TAG..origin/main`. Pass `-f bump=minor` to start the
+next `0.MINOR.0` series instead of a patch bump (graduating from `0.0.x` assigns
+`0.1.0` automatically).
+
+The run reads the version files and the existing tags, and writes the next unused
+number to `manifest.json`, `package.json`, `package-lock.json` and `versions.json` in
+one commit. It advances `main` without force, so a merge that arrives during the run
+is not overwritten: the run reads `main` again and includes it. Then it tags that
+commit and starts the build of the tag.
+
+A second run does not use another number. It does nothing when no change was merged
+after the published release, and it continues an interrupted release with the version
+that is already on `main`. Do not change versions by hand, and do not move a tag.
+
+The [release build](../.github/workflows/release-provenance.yml) installs
+dependencies, lints, builds, attests `main.js`, `manifest.json` and `styles.css`,
+then publishes a regular release titled `t3-obsidian VERSION`. Its notes are your
+own text if you [wrote it](#write-the-release-notes), else a list of the merged PRs.
+The tag must match the source version. Releases are published one at a time, and
+existing tags and assets cannot be overwritten. A tag created with `GITHUB_TOKEN`
+does not start a workflow, so the first run starts the build itself.
+
+To retry a tagged release, dispatch the workflow at that same numeric tag, for
+example `gh workflow run release-provenance.yml --ref 0.1.0` with the actual
+version substituted. A dispatch at a branch fails the numeric-tag check. See the
+[version policy](versioning.md).
+
+### Write the release notes
+
+The notes are a generated list of the merged PRs. To use your own text for the next
+release, save it as a draft release before you start the run:
+
+1. Open the [prepared form](https://github.com/7bgsbm749g-boop/t3-obsidian/releases/new?tag=next&title=Next+release&prerelease=1).
+2. Write the notes. **Generate release notes** inserts the generated list as a start.
+3. Choose **Save draft**, not **Publish release**: only the run adds the plugin files.
+
+From a file, the same draft is
+`gh release create next --draft --prerelease --title 'Next release' --notes-file FILE`.
+
+The next release takes over this draft with its text unchanged, and replaces its tag
+and title with the version. You can edit the draft until the build publishes it. The
+run prints which notes it uses. It ignores a draft without text, and it stops before
+it assigns a version if several drafts have text. If a run fails, the draft stays for
+the next one.
+
+You can also edit the notes of a published release on GitHub; no run overwrites them.
+The update banner in Obsidian reads the notes when it appears, so a banner that is
+already open keeps the old text.

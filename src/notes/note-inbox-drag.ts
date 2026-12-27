@@ -18,8 +18,9 @@ export class NoteInboxDrag {
   private inside(event:DragEvent){return this.host.enabled()&&!!event.target&&this.tree.contains(event.target as Node);}
   private start=(event:DragEvent)=>{
     if(!this.inside(event))return;
-    const target=event.target as HTMLElement;
-    if(target.closest('input,textarea,[contenteditable="true"]'))return;
+    const raw=event.target as (HTMLElement&{parentElement?:HTMLElement|null})|null;
+    const target=typeof raw?.closest==='function'?raw:raw?.parentElement;
+    if(!target||target.closest('input,textarea,[contenteditable="true"],button,.t3-note-inbox-row-actions'))return;
     const path=target.closest('[data-path]')?.getAttribute('data-path');if(!path)return;
     const paths=this.host.selected(path),notes=this.host.notes(),source=paths.map(path=>notes.find(note=>note.path===path));
     if(!source.length||source.some(note=>!note))return;

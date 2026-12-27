@@ -1,11 +1,10 @@
 import type {InlineSubagent,InlineThreadState} from '../conversations/inline-thread';
-import {isRecord,hasControlCharacters} from '../shared/values';
+import {escapeHtml as html,isRecord,hasControlCharacters} from '../shared/values';
 import {runTimer} from './response-presentation';
 import {subagentProviderIcon} from './subagent-provider-icon';
 
 export interface SubagentSource {environmentId:string;threadId:string}
 export interface SubagentReference extends SubagentSource {version:1;runId:string;subagentId:string}
-const html=(text:string)=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\r?\n/g,'&#10;');
 const text=(value:unknown,limit:number)=>typeof value==='string'?value.slice(0,limit):undefined;
 const terminal=(status:string)=>['completed','failed','cancelled','interrupted','rolled_back','expired'].includes(status);
 const statuses:Record<string,string>={pending:'Queued',queued:'Queued',preparing:'Starting',starting:'Starting',running:'Running',in_progress:'Running',waiting:'Waiting',idle:'Idle · resumable',completed:'Completed',failed:'Failed',error:'Failed',cancelled:'Stopped',interrupted:'Stopped',rolled_back:'Stopped',expired:'Stopped'};
@@ -29,8 +28,8 @@ export function parseSubagentUrl(url:string):SubagentReference|undefined {
  }catch{return;}
 }
 
-export function renderSubagent(child:InlineSubagent,source?:SubagentSource,event?:{id?:string;outcome:string;createdAt?:string}):string {
- const position=event?'notice:'+(event.id??event.createdAt??event.outcome):'start';
+export function renderSubagent(child:InlineSubagent,source?:SubagentSource,event?:{id:string;outcome:string;createdAt?:string}):string {
+ const position=event?'notice:'+event.id:'start';
  const resumed=event&&Date.parse(child.startedAt??'')>Date.parse(event.createdAt??'');
  if(resumed)event=undefined;
  const status=event&&['completed','failed','cancelled'].includes(event.outcome)?event.outcome:child.status;
@@ -43,8 +42,10 @@ export function renderSubagent(child:InlineSubagent,source?:SubagentSource,event
  const tooltip=[title,[child.model,child.effort].filter(Boolean).join(' · '),label,detail].filter(Boolean).join('\n');
  const badge=status==='completed'?'check':status==='failed'||status==='error'?'x':terminal(status)?'square':'ellipsis';
  const contents=`<span class="send-to-t3-subagent-avatar" aria-hidden="true"><span class="send-to-t3-subagent-provider">${subagentProviderIcon(child.driver)}</span><span class="send-to-t3-subagent-badge" data-t3-tool-icon="${badge}"></span></span><span class="send-to-t3-subagent-copy"><span class="send-to-t3-subagent-heading"><span class="send-to-t3-subagent-title">${html(title)}</span>${typeof remote?.label==='string'?`<span class="send-to-t3-subagent-remote">on ${html(remote.label)}</span>`:''}</span><span class="send-to-t3-subagent-detail">${html(detail||label)}</span></span>${detail&&(event||status!=='completed')?`<span class="send-to-t3-subagent-status">${html(label)}</span>`:''}${timed?`<span class="send-to-t3-subagent-time">${timed}</span>`:''}${canOpen?'<span class="send-to-t3-subagent-chevron" data-t3-tool-icon="chevron-right" aria-hidden="true"></span>':''}`;
- const attributes=`class="send-to-t3-subagent" data-t3-subagent-id="${html(child.id)}" data-t3-subagent-key="${html(child.id+':'+position)}" data-t3-subagent-status="${html(status)}" title="${html(tooltip)}" aria-description="${html(label)}"`;
- return canOpen?`<a ${attributes} href="${html(url)}" aria-label="Open ${html(title)}">${contents}</a>`:`<div ${attributes}>${contents}</div>`;
+ const key=child.id+':'+position;
+ const attributes=`class="send-to-t3-subagent" data-t3-subagent-id="${html(child.id)}" data-t3-subagent-status="${html(status)}" title="${html(tooltip)}" aria-description="${html(label)}"`;
+ const inner=canOpen?`<a ${attributes} href="${html(url)}" aria-label="Open ${html(title)}">${contents}</a>`:`<div ${attributes}>${contents}</div>`;
+ return `<div class="send-to-t3-subagent-row" data-t3-subagent-key="${html(key)}">${inner}</div>`;
 }
 
 export function notificationSubagents(state:InlineThreadState,source:unknown):InlineSubagent[]{
@@ -55,8 +56,7 @@ export function notificationSubagents(state:InlineThreadState,source:unknown):In
   const ids=new Set(taskIds);return children.filter(child=>ids.has(child.id));
  }
  const child=(source.kind==='subagent'||source.kind==='background_task'&&source.work==='subagent')&&typeof source.childThreadId==='string'?children.find(child=>child.childThreadId===source.childThreadId):undefined;
- if(child)return [child];
- return [];
+ return child?[child]:[];
 }
 
 /** One document listener covers live, saved, reading and pop-out renderers. */
