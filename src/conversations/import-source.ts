@@ -65,7 +65,7 @@ export async function readImportRuns(access:ThreadAccess,threadId:string,project
  }:undefined;
  const snapshot=await readHistory(access,threadId,projectId,signal,true,undefined,publish);
  const state=snapshotState(snapshot);
- const runs=importRuns(state).filter(run=>availableImportRun(run)&&(run.status!=='Completed'||inlineTurnMessages(state,run.turnId!).length>0)).map(run=>{histories.set(run,{snapshot,state});return run;});
+ const runs=importRuns(state).filter(availableImportRun).map(run=>{histories.set(run,{snapshot,state});return run;});
  if(identity&&revision&&access.api.importCacheIdentity===identity)indexes.remember(identity,threadId,projectId,revision,runs,snapshot);
  return runs;
 }

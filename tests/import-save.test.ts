@@ -8,9 +8,9 @@ import {findRunImport} from '../src/conversations/run-import-receipt';
 import {responseAnchor} from '../src/responses/native-response-projection';
 import {localResponseRange} from '../src/responses/local-response-binding';
 import {updateResponseBindingData} from '../src/responses/response-binding-data';
-import {attachAllImportRuns,runImportResultMessage} from '../src/conversations/run-import';
+import {attachAllImportRuns,runImportResultMessage,unsaveableCompletedRun} from '../src/conversations/run-import';
 import {readImportRuns} from '../src/conversations/import-source';
-import {displayCommand,type ThreadDisplay} from '../src/conversations/thread-display';
+import {displayCommand,tickDisplay,type ThreadDisplay} from '../src/conversations/thread-display';
 import {t3Api} from '../src/connection/t3-api';
 import {normalizeV2Snapshot} from '../src/connection/orchestration-v2';
 import {readThreadSnapshot} from '../src/connection/wire-types';
@@ -92,7 +92,7 @@ test('history and attachment failures preserve the previous thread',async()=>{
   }
 });
 
-type SyntheticRunSpec={status?:'completed'|'error'|'interrupted'|'running';noAnswer?:boolean;createdBy?:'user'|'agent';creationSource?:'web'|'mobile'|'mcp'};
+type SyntheticRunSpec={status?:'completed'|'error'|'interrupted'|'running';noAnswer?:boolean;createdBy?:'user'|'agent'|'system';creationSource?:'web'|'mobile'|'mcp';delegatedCompletion?:{disposition:string;delivery:{messageId:string;generation:number;taskIds:string[]}|null};messageDelegatedCompletion?:{parentRunId:string;generation:number;taskIds:string[]};pendingQuestionId?:string};
 async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:string)=>boolean;runSpecs?:Record<number,SyntheticRunSpec>;boundedCount?:number}={}){
   class Base{}
   const api={Plugin:Base,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};
@@ -133,20 +133,27 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
       noAnswer:!!spec.noAnswer,
       createdBy:spec.createdBy,
       creationSource:spec.creationSource,
+      delegatedCompletion:spec.delegatedCompletion,
+      messageDelegatedCompletion:spec.messageDelegatedCompletion,
+      pendingQuestionId:spec.pendingQuestionId,
       requestedAt:at(n*2),
       completedAt:spec.status==='running'?undefined:at(n*2+1),
     };
   });
   const makeProjection=(subset:typeof runs)=>({
     thread,
-    runs:subset.map(r=>({id:r.runId,ordinal:r.n,userMessageId:r.messageId,status:r.status,requestedAt:r.requestedAt,...(r.completedAt?{completedAt:r.completedAt}:{})})),
+    runs:subset.map(r=>({id:r.runId,ordinal:r.n,userMessageId:r.messageId,status:r.status,requestedAt:r.requestedAt,...(r.completedAt?{completedAt:r.completedAt}:{}),...(r.delegatedCompletion?{delegatedCompletion:r.delegatedCompletion}:{})})),
     messages:subset.flatMap(r=>[
-      {id:r.messageId,role:'user',runId:r.runId,text:r.prompt,streaming:false,createdAt:r.requestedAt,...(r.createdBy?{createdBy:r.createdBy}:{}),...(r.creationSource?{creationSource:r.creationSource}:{})},
+      {id:r.messageId,role:'user',runId:r.runId,text:r.prompt,streaming:false,createdAt:r.requestedAt,...(r.createdBy?{createdBy:r.createdBy}:{}),...(r.creationSource?{creationSource:r.creationSource}:{}),...(r.messageDelegatedCompletion?{delegatedCompletion:r.messageDelegatedCompletion}:{})},
       ...(r.noAnswer?[]:[{id:r.answerId,role:'assistant',runId:r.runId,text:r.answer,streaming:r.status==='running',createdAt:r.completedAt??r.requestedAt}]),
     ]),
-    turnItems:subset.map<Record<string,unknown>>(r=>r.noAnswer
-      ? {id:`item-tool-${r.n}`,threadId:source.threadId,runId:r.runId,type:'tool',status:r.status,title:'Read file',ordinal:r.n*2,updatedAt:r.completedAt??r.requestedAt}
-      : {id:r.itemId,threadId:source.threadId,runId:r.runId,messageId:r.answerId,type:'assistant_message',text:r.answer,streaming:r.status==='running',status:r.status,ordinal:r.n*2,updatedAt:r.completedAt??r.requestedAt}),
+    turnItems:subset.flatMap<Record<string,unknown>>(r=>[
+      ...(r.pendingQuestionId?[{id:`item-question-${r.n}`,threadId:source.threadId,runId:r.runId,type:'user_input_request',requestId:r.pendingQuestionId,responseMode:'message',questions:[{id:'choice',header:'Choice',question:'Continue?',options:[]}],status:'pending',ordinal:r.n*2,updatedAt:r.completedAt??r.requestedAt}]:[]),
+      ...(r.noAnswer
+        ? [{id:`item-tool-${r.n}`,threadId:source.threadId,runId:r.runId,type:'tool',status:r.status,title:'Read file',ordinal:r.n*2,updatedAt:r.completedAt??r.requestedAt}]
+        : [{id:r.itemId,threadId:source.threadId,runId:r.runId,messageId:r.answerId,type:'assistant_message',text:r.answer,streaming:r.status==='running',status:r.status,ordinal:r.n*2,updatedAt:r.completedAt??r.requestedAt}]),
+    ]),
+    runtimeRequests:subset.filter(r=>r.pendingQuestionId).map(r=>({id:r.pendingQuestionId!,kind:'user_input',status:'pending',responseCapability:{type:'message'}})),
     visibleTurnItems:[],
   });
   const requests:string[]=[];
@@ -232,10 +239,10 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
   const readCatalog=()=>readImportRuns(access,source.threadId,source.projectId);
   const importAll=async(follow=true)=>{
     const catalog=await readCatalog();
-    return attachAllImportRuns(catalog,follow,(run,shouldFollow)=>plugin.attachImportRun(file.path,{id:source.projectId},source.threadId,run.messageId,shouldFollow,undefined,catalog));
+    return attachAllImportRuns(catalog,follow,(run,shouldFollow,followAfter)=>plugin.attachImportRun(file.path,{id:source.projectId},source.threadId,run.messageId,shouldFollow,undefined,catalog,followAfter));
   };
   const dispose=()=>{deviceInline.dispose();threadSources.dispose();};
-  return {plugin,deviceInline,source,file,runs,displays,commands,requests,existingHeader,read:()=>document,readCatalog,importAll,dispose};
+  return {plugin,deviceInline,source,file,runs,displays,commands,requests,fullState,existingHeader,read:()=>document,readCatalog,importAll,dispose};
 }
 
 test('All runs waits for restore, full hydration, and verification across every run and registers follow',async()=>{
@@ -329,11 +336,11 @@ test('All runs keeps failed runs attached without saving unverified prose and ve
   }finally{continued.dispose();}
 });
 
-test('readImportRuns omits completed tool-only runs with no assistant message so All runs completes cleanly',async()=>{
+test('All runs skips unsaveable completed tool-only runs while keeping the catalog complete and repeat follow idempotent',async()=>{
   const h=await realAllRunsFixture(4,{boundedCount:3,runSpecs:{2:{status:'completed',noAnswer:true},3:{status:'error',noAnswer:true}}});
   try{
     const catalog=await h.readCatalog();
-    assert.deepEqual(catalog.map(run=>run.turnId),['run-4','run-3','run-1']);
+    assert.deepEqual(catalog.map(run=>run.turnId),['run-4','run-3','run-2','run-1']);
     const result=await h.importAll(true);
     assert.deepEqual(result,{duplicate:false,following:true,saveState:'streaming'});
     const note=h.read();
@@ -343,5 +350,83 @@ test('readImportRuns omits completed tool-only runs with no assistant message so
     assert.ok(findRunImport(note,h.source,'prompt-3'));
     assert.equal(h.displays.length,1);
     assert.deepEqual(h.displays[0].boundary,['prompt-1','prompt-2','prompt-3','prompt-4']);
+
+    // Repeating All runs with follow reuses the existing follow registration without replacing it.
+    const commandsBeforeRepeat=h.commands.length;
+    const repeat=await h.importAll(true);
+    assert.deepEqual(repeat,{duplicate:true,following:true,saveState:'streaming'});
+    assert.equal(h.displays.length,1);
+    assert.equal(h.commands.slice(commandsBeforeRepeat).filter(c=>c.kind==='stream-thread'||c.kind==='cancel-thread-stream').length,0);
+  }finally{h.dispose();}
+});
+
+test('All runs and catalog retain delegated parent runs and completed runs waiting on a message-type question',async()=>{
+  // Delegated parent run: completed without direct assistant prose, answered by its system continuation delivery.
+  const delegated=await realAllRunsFixture(3,{boundedCount:3,runSpecs:{
+    1:{status:'completed',noAnswer:true,delegatedCompletion:{disposition:'open',delivery:{messageId:'prompt-2',generation:1,taskIds:['sub-1']}}},
+    2:{status:'completed',createdBy:'system',messageDelegatedCompletion:{parentRunId:'run-1',generation:1,taskIds:['sub-1']}},
+    3:{status:'completed'},
+  }});
+  try{
+    const catalog=await delegated.readCatalog();
+    assert.deepEqual(catalog.map(run=>run.turnId),['run-3','run-1']);
+    assert.equal(unsaveableCompletedRun(delegated.fullState,'run-1'),false);
+    const result=await delegated.importAll(true);
+    assert.deepEqual(result,{duplicate:false,following:true,saveState:'saved'});
+    const note=delegated.read();
+    assert.doesNotMatch(note,/:::send-to-t3-response/);
+    assert.match(note,/Verified final answer 2\./,'delegated parent saves its continuation delivery answer');
+    assert.match(note,/Verified final answer 3\./);
+    assert.ok(findRunImport(note,delegated.source,'prompt-1'));
+  }finally{delegated.dispose();}
+
+  // Completed run with no assistant prose that is waiting on a message-type question remains cataloged and attachable.
+  const question=await realAllRunsFixture(1,{boundedCount:1,runSpecs:{
+    1:{status:'completed',noAnswer:true,pendingQuestionId:'question-1'},
+  }});
+  try{
+    const catalog=await question.readCatalog();
+    assert.deepEqual(catalog.map(run=>run.turnId),['run-1']);
+    assert.equal(unsaveableCompletedRun(question.fullState,'run-1'),false);
+    const result=await question.plugin.importRun(question.file.path,{id:question.source.projectId},question.source.threadId,'prompt-1',false,undefined,catalog);
+    assert.deepEqual({...result},{duplicate:false,following:false,saveState:'pending',pendingReason:'answer'});
+  }finally{question.dispose();}
+});
+
+test('All runs with follow advances past a trailing completed tool-only run so tickDisplay never attaches it',async()=>{
+  const h=await realAllRunsFixture(3,{boundedCount:3,runSpecs:{3:{status:'completed',noAnswer:true}}});
+  try{
+    const catalog=await h.readCatalog();
+    assert.deepEqual(catalog.map(run=>run.turnId),['run-3','run-2','run-1']);
+    const result=await h.importAll(true);
+    assert.deepEqual(result,{duplicate:false,following:true,saveState:'saved'});
+    const note=h.read();
+    assert.doesNotMatch(note,/:::send-to-t3-response/);
+    assert.match(note,/Verified final answer 1\./);
+    assert.match(note,/Verified final answer 2\./);
+    assert.equal(findRunImport(note,h.source,'prompt-3'),undefined);
+    assert.equal(h.displays.length,1);
+    assert.equal(h.commands.at(-1)?.kind,'stream-thread');
+    assert.equal(h.commands.at(-1)?.afterMessageId,'prompt-3');
+    assert.deepEqual(h.displays[0].boundary,['prompt-1','prompt-2','prompt-3']);
+
+    // Next tickDisplay sees the trailing tool-only run inside the boundary and never attaches it.
+    const attached:string[]=[];
+    await tickDisplay(h.displays[0],{
+      readThread:async()=>h.fullState,
+      validateDestination:async()=>{},
+      responseBindings:async()=>[],
+      prepareDisplay:async(_display,_destination,message)=>{attached.push(message.id);throw Error('must not prepare skipped trailing run');},
+      attachDisplay:async()=>{throw Error('must not attach skipped trailing run');},
+      save:async()=>{},
+    });
+    assert.deepEqual(attached,[]);
+
+    // Repeat All runs with follow reuses the same registration without replacing it.
+    const commandsBeforeRepeat=h.commands.length;
+    const repeat=await h.importAll(true);
+    assert.deepEqual(repeat,{duplicate:true,following:true,saveState:'saved'});
+    assert.equal(h.displays.length,1);
+    assert.equal(h.commands.slice(commandsBeforeRepeat).filter(c=>c.kind==='stream-thread'||c.kind==='cancel-thread-stream').length,0);
   }finally{h.dispose();}
 });

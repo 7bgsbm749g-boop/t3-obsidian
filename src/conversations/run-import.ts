@@ -1,6 +1,7 @@
 import {commandId} from '../connection/direct';
 import {inlineTurnMessages,turnForMessage,turnPhase,type InlineThreadState,type InlineTurn} from './inline-thread';
 import {turnById} from './inline-delegation';
+import {followInlineQuestions,inlineQuestionPhase} from '../interaction/inline-questions';
 import {responseHtmlResults,type HtmlResultReference} from '../responses/html-results';
 import {visibleInlineInput} from '../responses/input-presentation';
 import {localSavePendingMessage,type LocalSavePendingReason} from '../responses/local-response-save';
@@ -25,6 +26,16 @@ export interface ImportRun {
 /** Availability is one rule, independent of the reason text. Keep diagnostics
  * in importRuns so a stale selection can still explain an attachment failure. */
 export function availableImportRun(run:ImportRun){return run.status!=='Unavailable'&&run.unavailable===undefined&&!!run.turnId&&!!run.turn;}
+const unsaveable=new WeakSet<ImportRun>();
+/** A completed run with no assistant prose, no active or delivered continuation,
+ * and no pending message-type question cannot reach a verified final save. */
+export function unsaveableCompletedRun(state:InlineThreadState,turnId:string):boolean {
+  if(turnPhase(state,turnId)!=='complete')return false;
+  const questions=followInlineQuestions(state,[turnId]);
+  if(questions.waiting)return false;
+  const finalTurnId=questions.turnId??turnId;
+  return inlineQuestionPhase(state,finalTurnId,questions.follows)==='complete'&&!inlineTurnMessages(state,finalTurnId).length;
+}
 export const IMPORT_PREVIEW_TEXT_LIMIT=24_000;
 /** The display crop never needs an entire multi-megabyte Markdown document.
  * This limit affects the preview only; the imported response is unchanged. */
@@ -53,6 +64,7 @@ export function importRuns(state:InlineThreadState):ImportRun[]{
         run.status=phase==='complete'?'Completed':phase==='error'?'Failed':phase==='interrupted'?'Interrupted':'Running';
         const known=turnById(state,turnId);
         run.turn={...known,turnId,messageId:message.id,requestedAt:createdAt,state:known?.state??(phase==='complete'?'completed':phase==='error'?'error':phase==='interrupted'?'interrupted':'running')};
+        if(run.status==='Completed'&&unsaveableCompletedRun(state,turnId))unsaveable.add(run);
       }
     }
     if(turnId)roots.add(turnId);
@@ -70,13 +82,15 @@ export function importFollowId(source:ThreadTarget,notePath:string){
 /** A finite snapshot in conversation order. Follow starts only after the final
  * selected run. Stop at a pending save or error; earlier imports can be retried
  * safely through their ordinary duplicate receipts. */
-export async function attachAllImportRuns(runs:ImportRun[],follow:boolean,attach:(run:ImportRun,follow:boolean)=>Promise<RunImportResult>):Promise<RunImportResult>{
-  const ordered=runs.filter(availableImportRun).reverse();
+export async function attachAllImportRuns(runs:ImportRun[],follow:boolean,attach:(run:ImportRun,follow:boolean,followAfter?:string)=>Promise<RunImportResult>):Promise<RunImportResult>{
+  const available=runs.filter(availableImportRun);
+  const ordered=available.filter(run=>!unsaveable.has(run)).reverse();
   if(!ordered.length)throw Error('No available runs to import.');
+  const followAfter=available[0].messageId;
   let duplicate=true,streaming=false,following=false,processed=0;
   for(const run of ordered){
     let result:RunImportResult;
-    try{result=await attach(run,follow&&processed===ordered.length-1);}
+    try{result=await attach(run,follow&&processed===ordered.length-1,followAfter);}
     catch(error){throw Error(`${processed} of ${ordered.length} runs processed. ${errorText(error)} Retry All runs to resume without duplicates.`);}
     processed++;duplicate&&=result.duplicate;streaming||=result.saveState==='streaming';following||=result.following;
     if(result.saveState==='pending')throw Error(`${processed} of ${ordered.length} runs processed. ${runImportResultMessage(result)} Retry All runs after the save issue is resolved.`);

@@ -1606,7 +1606,7 @@ export default class SendToT3 extends Plugin {
       attachAll:async(project,thread,runs,follow)=>{
         if(this.stopped||this.busy||!this.deviceInline)throw Error('Obsidian is unavailable or sending another request.');
         this.busy=true;
-        try{return await attachAllImportRuns(runs,follow,(run,follow)=>this.attachImportRun(file.path,project,thread.id,run.messageId,follow,undefined,catalogs.get(run)));}finally{this.busy=false;}
+        try{return await attachAllImportRuns(runs,follow,(run,follow,followAfter)=>this.attachImportRun(file.path,project,thread.id,run.messageId,follow,undefined,catalogs.get(run),followAfter));}finally{this.busy=false;}
       },
     });
   }
@@ -1706,7 +1706,7 @@ export default class SendToT3 extends Plugin {
     this.busy=true;
     try{return await this.attachImportRun(notePath,project,threadId,messageId,follow,insertion,catalog);}finally{this.busy=false;}
   }
-  private async attachImportRun(notePath:string,project:Project,threadId:string,messageId:string,follow=false,insertion?:CursorInsertion|null,catalog?:ImportRun[]):Promise<RunImportResult>{
+  private async attachImportRun(notePath:string,project:Project,threadId:string,messageId:string,follow=false,insertion?:CursorInsertion|null,catalog?:ImportRun[],followAfter=messageId):Promise<RunImportResult>{
     if(this.stopped||!this.deviceInline)throw Error('Obsidian is unavailable.');
     await this.assertNoteMode(notePath,{...this.connection(project),projectId:project.id,threadId});
     const history=await this.readImportHistory(project,threadId,messageId,catalog),run=history.run??importRuns(history.state).find(run=>run.messageId===messageId);
@@ -1735,7 +1735,7 @@ export default class SendToT3 extends Plugin {
       const result=await this.deviceInline.waitForSave(bindingId);
       save=result.saved?{saveState:'saved'}:run.status==='Failed'&&result.reason==='verification'?{saveState:'streaming'}:{saveState:'pending',pendingReason:result.reason};
     }
-    if(follow)await this.followImportedThread(history.source,notePath,messageId,history.state);
+    if(follow)await this.followImportedThread(history.source,notePath,followAfter,history.state);
     return {duplicate,following:follow,...save};
   }
   async sendNote(file:TFile,threadId?:string,expectedProjectKey?:string,newThread=false,overrideKey?:string,jobOptions?:ResolvedJobOptions,insertion=this.noteSendInsertion(file),preparation?:SendPreparation){
