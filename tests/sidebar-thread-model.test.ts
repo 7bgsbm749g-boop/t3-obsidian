@@ -65,7 +65,7 @@ test('bring back rejects unfinished waking subagents in either completed convers
   const f=fixture(),side=await f.transport.fork(target),thread=f.threads.get(which==='parent'?'parent':side.threadId)!;
   f.threads.get(side.threadId)!.turns={done:{turnId:'done',state:'completed'}};
   thread.subagents={child:{id:'child',runId:'done',status:'running',origin:'app_owned',completionWake:'always'}};
-  await assert.rejects(f.transport.bringBack(side),/both threads to finish/);
+  await assert.rejects(f.transport.bringBack(side),/both chats to finish/);
   thread.subagents.child.status='completed';thread.subagents.child.completionDelivery={state:'delivered'};
   await f.transport.bringBack(side);assert.equal(f.dispatch().at(-1).body.type,'thread.merge_back');
  }

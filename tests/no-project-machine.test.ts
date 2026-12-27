@@ -164,3 +164,10 @@ test('opening the composer with two unpaired cloud machines picks deterministica
     'thread:no-project:environment:laptop',
   ]);
 });
+test('the sidebar finds the project of a folder that was linked through another route of the machine',async()=>{
+  const {value}=await plugin([local,connect],['connect','local']);
+  value.settings.directProjects=[project('local'),project('connect')];value.settings.folderLinks=[{id:'link',folderPath:'Work',projectId:'project',connectionId:'local',environmentId:'vps',workspaceRoot:'/work'}];
+  value.noteThread=()=>undefined;value.connection=(entry:any)=>[local,connect].find(route=>route.id===entry.connectionId);value.projectChoiceLabel=()=>'Project';
+  assert.equal(value.sidebarProjects().length,1);assert.match(value.sidebarProjects()[0].key,/connect/);
+  assert.equal(value.sidebarNoteProject('Work/Note.md')?.projectId,'project');assert.equal(value.sidebarNoteProject('Other/Note.md'),undefined);
+});

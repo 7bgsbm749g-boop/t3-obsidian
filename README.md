@@ -84,16 +84,36 @@ place. Section collapse choices stay on the current device.
 
 ## Right sidebar conversations
 
-Use **T3 Code: Open thread in right sidebar…** to select a connected project,
-open a regular thread, or start one. Messages sent from this page do not create
-note response bindings or enable note streaming. Existing note follows remain
-under **Manage T3 streams in this note…**.
+Use **New T3 chat in right sidebar** from a note’s file or editor menu, or
+**New chat** in the sidebar, to open an independent draft. The draft shows the
+**Source note** path and includes an `@` reference with its vault-relative path.
+If the note has a connected T3 project, the draft starts in that project.
+Otherwise, choose a connected project. If none are available, connect to T3
+first. The first message carries the note's text as a file, so the agent can read
+it in every project. If you rename or move the note before that, the draft follows it.
+Remove the reference before sending to leave the note out.
+Sidebar replies stay in T3 and do not create note response bindings or stream
+into the note.
 
-From a linked note or an open sidebar conversation, use **Start side chat in
-right sidebar**. This creates a hidden T3 side chat from the parent’s latest
-stable point. The context breadcrumb returns to the source conversation.
-**Bring back** adds a finished side chat to the idle parent’s next message.
-The trash control deletes the side chat after confirmation.
+On desktop, select text in a note's editor (not in Reading view) or in a sidebar
+reply to get T3's two actions. **Cite** puts the text into the message box of the
+open sidebar chat, with the note's path and line. For text in a table, the line is
+the first line of the table. **Ask in side chat** opens a new side chat with the text in
+its message box, and the draft of the open chat stays as it is. Nothing is sent
+until you send it. The actions appear while a chat is visible in the right
+sidebar; **Ask in side chat** needs a chat that has its first message.
+
+Use **T3 Code: Open thread in right sidebar…** to select a connected project
+and reopen an existing thread. Choose **New thread (no note stream)** there to
+start an independent chat without note context.
+
+Use **Branch this thread** for a related question that needs a separate chat
+based on the current conversation. The branch starts from the latest stable
+point. **Original chat · title** identifies and opens the conversation it came
+from, even after the active Obsidian note changes. **Use reply** adds the
+finished reply as context for your next message in that chat. Its tooltip
+explains that nothing is sent until you send a message. Both chats must be idle.
+The trash control deletes the branch after confirmation.
 
 Use **View subagent in right sidebar…**, or a child button in a sidebar thread,
 to inspect a subagent that exposes a local child thread. This view is read-only;

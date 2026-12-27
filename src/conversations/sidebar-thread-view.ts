@@ -1,18 +1,19 @@
 import type {OutgoingAttachment,OutgoingContext} from '../connection/send-contracts';
 import type {ThreadStreamItem} from '../connection/thread-events';
 import type {ThreadSnapshot} from '../connection/wire-types';
-import {FuzzySuggestModal,ItemView,Modal,Notice,Platform,Setting,getLanguage,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
+import {FuzzySuggestModal,ItemView,MarkdownView,Modal,Notice,Platform,Setting,getLanguage,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
 import {ChatTranscript} from './chat-transcript';
 import {ChatComposer,type Transcriber} from './chat-composer';
+import {noteSelectionActions,replySelectionActions,type SelectionChat} from './selection-actions';
 import {readChatObservations,type ChatObservations} from './chat-observations';
 import {readComposerSettings,type ComposerSettings} from './composer-models';
 import {applyThreadItem,type InlineThreadState} from './inline-thread';
 import {turnsFor} from './inline-delegation';
-import {readUnhydratedSnapshot,type ThreadStreamCallbacks,type ThreadAccess} from './thread-stream';
-import {SidebarThreadTransport,sidebarTarget,sidebarRunning,subagentTarget,type SidebarKind,type SidebarProject,type SidebarSendOptions,type SidebarTarget} from './sidebar-thread-model';
+import {PendingThreadError,readUnhydratedSnapshot,type ThreadStreamCallbacks,type ThreadAccess} from './thread-stream';
+import {SidebarThreadTransport,sidebarTarget,sidebarRunning,subagentTarget,type SidebarKind,type SidebarNote,type SidebarProject,type SidebarSendOptions,type SidebarTarget} from './sidebar-thread-model';
 import type {SubagentReference} from '../responses/response-subagents';
 import type {ThreadChoice} from './thread-target';
-import {errorText,isRecord} from '../shared/values';
+import {errorText,hasControlCharacters,isRecord} from '../shared/values';
 import {pendingQuestions} from '../interaction/questions';
 import type {QuestionController} from '../interaction/question-controller';
 import {scheduleTimeout,cancelTimeout} from '../shared/clock';
@@ -35,6 +36,8 @@ export interface SidebarHost {
   watch(target:SidebarTarget,callbacks:ThreadStreamCallbacks):{stop():void};
   access(environmentId:string):Promise<ThreadAccess>;
   projects():SidebarProject[];
+  noteProject?(path:string):SidebarProject|undefined;
+  noteContext?(path:string):Promise<SidebarNote>;
   threads(project:SidebarProject):Promise<ThreadChoice[]>;
   questions?():QuestionController|undefined;
   renderRequests?(element:HTMLElement,target:SidebarTarget,state:InlineThreadState,options?:{includeQuestions?:boolean}):()=>void;
@@ -54,12 +57,23 @@ export class SidebarThreads {
   constructor(readonly app:App,private plugin:Plugin,readonly host:SidebarHost){this.transport=new SidebarThreadTransport(environmentId=>host.access(environmentId),()=>host.uuid());}
   install(){
     for(const kind of Object.keys(TYPES) as SidebarKind[])this.plugin.registerView(TYPES[kind],leaf=>new SidebarThreadView(leaf,this,kind));
+    // A phone shows its own menu on selected text, and its sidebar covers the note.
+    if(!Platform.isMobile)this.plugin.registerEditorExtension(noteSelectionActions(()=>this.selectionChat()));
+    this.plugin.registerEvent(this.app.vault.on('rename',(file,from)=>{for(const {view} of this.app.workspace.getLeavesOfType(TYPES.thread))if(view instanceof SidebarThreadView)view.noteMoved(from,file.path);}));
     this.plugin.addCommand({id:'sidebar-thread',name:'Open thread in right sidebar…',checkCallback:checking=>{if(!this.host.ready())return false;if(!checking)this.chooseThread();return true;}});
-    this.plugin.addCommand({id:'sidebar-side-chat',name:'Start side chat in right sidebar',checkCallback:checking=>{const source=this.source();if(!this.host.ready()||!source)return false;if(!checking)void this.startSideChat(source);return true;}});
+    this.plugin.addCommand({id:'sidebar-new-chat',name:'New chat in right sidebar',checkCallback:checking=>{if(!this.host.ready())return false;if(!checking)void this.startNewChat(this.source()).catch(error=>this.report(error));return true;}});
+    this.plugin.addCommand({id:'sidebar-side-chat',name:'Branch a thread into a side chat',checkCallback:checking=>{const source=this.source();if(!this.host.ready()||!source)return false;if(!checking)void this.startSideChat(source);return true;}});
     this.plugin.addCommand({id:'sidebar-subagent',name:'View subagent in right sidebar…',checkCallback:checking=>{const source=this.source();if(!this.host.ready()||!source)return false;if(!checking)void this.chooseSubagent(source);return true;}});
   }
   source(){const active=this.app.workspace.getActiveViewOfType(SidebarThreadView);return active?.target??this.host.source();}
   report(error:unknown){new Notice(errorText(error),10000);}
+  /** Selected note text goes to the chat that is visible in the right sidebar, and with more than one to the last used. */
+  private selectionChat():SelectionChat|undefined{
+    const {workspace}=this.app,leaves=[...workspace.getLeavesOfType(TYPES.thread),...workspace.getLeavesOfType(TYPES['side-chat'])]
+      .filter(leaf=>leaf.getRoot()===workspace.rightSplit&&leaf.view instanceof SidebarThreadView&&leaf.view.contentEl.getClientRects().length);
+    const recent=leaves.length>1?workspace.getMostRecentLeaf(workspace.rightSplit):undefined,view=(leaves.find(leaf=>leaf===recent)??leaves[0])?.view;
+    return view instanceof SidebarThreadView?view:undefined;
+  }
   private snapshotKey(target:SidebarTarget){return JSON.stringify([target.environmentId,target.projectId,target.threadId]);}
   takeSeededSnapshot(target:SidebarTarget):ThreadSnapshot|undefined{const key=this.snapshotKey(target),snapshot=this.seededSnapshots.get(key);this.seededSnapshots.delete(key);return snapshot;}
   private activeLeaf():WorkspaceLeaf|undefined{return this.app.workspace.getActiveViewOfType?.(ItemView)?.leaf??this.app.workspace.getMostRecentLeaf?.()??undefined;}
@@ -105,7 +119,7 @@ export class SidebarThreads {
       else fallbackTimer=scheduleTimeout(()=>finish(false),250);
     });
   }
-  async open(target:SidebarTarget,initialSnapshot?:ThreadSnapshot){
+  async open(target:SidebarTarget,initialSnapshot?:ThreadSnapshot,draft?:string){
     if(!sidebarTarget(target))throw Error('Choose an available T3 thread.');
     const capture=target.kind==='subagent'&&!Platform.isMobile;
     const previousLeaf=capture?this.activeLeaf():undefined;
@@ -120,7 +134,7 @@ export class SidebarThreads {
     }else{
       if(key&&initialSnapshot)this.seededSnapshots.set(key,initialSnapshot);
       try{
-        await leaf.setViewState({type:TYPES[target.kind],state:{target},active:!preserveFocus});
+        await leaf.setViewState({type:TYPES[target.kind],state:{target,draft},active:!preserveFocus});
         await this.app.workspace.revealLeaf(leaf);
       }finally{
         if(key)this.seededSnapshots.delete(key);
@@ -155,13 +169,33 @@ export class SidebarThreads {
       else void this.openDraft(project).catch(error=>this.report(error));
     },'Open a thread without note streaming').open();
   }
-  private async openDraft(project:SidebarProject){
-    const leaf=this.app.workspace.getRightLeaf(false);if(!leaf)return;
-    await leaf.setViewState({type:TYPES.thread,state:{project},active:true});await this.app.workspace.revealLeaf(leaf);this.focusLeaf(leaf);
+  private async openDraft(project:SidebarProject,notePath?:string){
+    const leaf=this.app.workspace.getRightLeaf(false);if(!leaf)throw Error('The right sidebar is unavailable.');
+    await leaf.setViewState({type:TYPES.thread,state:{project,notePath},active:true});await this.app.workspace.revealLeaf(leaf);this.focusLeaf(leaf);
   }
-  async startSideChat(source:SidebarTarget){
+  private currentNotePath(){
+    const file=this.app.workspace.getActiveViewOfType(MarkdownView)?.file??this.app.workspace.getActiveFile();
+    return file?.extension.toLowerCase()==='md'?file.path:undefined;
+  }
+  async startNewChat(source?:SidebarTarget,notePath=this.currentNotePath()){
+    if(!this.host.ready())throw Error('Connect to T3 before starting a chat.');
+    if(notePath){
+      const project=this.host.noteProject?.(notePath);
+      if(project){await this.openDraft(project,notePath);return;}
+      this.chooseProjectDraft(notePath);
+      return;
+    }
+    const project=source&&this.host.projects().find(choice=>choice.projectId===source.projectId&&choice.environmentId===source.environmentId);
+    if(project)await this.openDraft(project);
+    else this.chooseProjectDraft();
+  }
+  private chooseProjectDraft(notePath?:string){
+    const projects=this.host.projects();if(!projects.length)throw Error('No connected T3 projects are available. Connect to T3 before starting a chat.');
+    new Choice(this.app,projects,project=>project.label,project=>{void this.openDraft(project,notePath).catch(error=>this.report(error));},'Choose a T3 project').open();
+  }
+  async startSideChat(source:SidebarTarget,draft?:string){
     const key=JSON.stringify([source.environmentId,source.threadId]);if(this.forking.has(key))return;this.forking.add(key);
-    try{await this.open(await this.transport.fork(source));}catch(error){this.report(error);}finally{this.forking.delete(key);}
+    try{await this.open(await this.transport.fork(source),undefined,draft);}catch(error){this.report(error);}finally{this.forking.delete(key);}
   }
   async chooseSubagent(source:SidebarTarget){
     try{
@@ -195,26 +229,31 @@ async function allowCloudSpeech(app:App,environmentId:string,cloud:string){
 }
 
 /** Native workspace shell; note streams own their own editor/save adapters. */
-export class SidebarThreadView extends ItemView {
+export class SidebarThreadView extends ItemView implements SelectionChat {
   target?:SidebarTarget;
-  private project?:SidebarProject;private state:InlineThreadState={messages:[],activities:[]};
-  private monitor?:{stop():void};private parentMonitor?:{stop():void};private parentBusy=false;private epoch=0;private closed=true;private sending=false;private online=false;
+  private project?:SidebarProject;private notePath?:string;private state:InlineThreadState={messages:[],activities:[]};
+  private monitor?:{stop():void};private parentMonitor?:{stop():void};private parentBusy=false;private epoch=0;private closed=true;private sending=false;private online=false;private gone=false;private nested=false;
   private draftContext?:OutgoingContext;private draftAttachments:OutgoingAttachment[]=[];private draft='';private sequence=-1;private settings:ComposerSettings={};private root?:string;
-  private pending?:{text:string;commandId:string;messageId:string;threadId:string;options:SidebarSendOptions};
-  private transcript?:ChatTranscript;private composer?:ChatComposer;private status?:HTMLElement;private title?:HTMLElement;private backButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;
-  private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;private unwatchQuestions?:()=>void;private unwatchWindow?:()=>void;
+  private pending?:{text:string;commandId:string;messageId:string;threadId:string;options:SidebarSendOptions;note?:string};
+  private transcript?:ChatTranscript;private composer?:ChatComposer;private status?:HTMLElement;private title?:HTMLElement;private useReplyButton?:HTMLButtonElement;private branchButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;private sourceNote?:HTMLElement;
+  private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;private unwatchQuestions?:()=>void;private unwatchWindow?:()=>void;private unwatchSelection?:()=>void;
   private observations?:ChatObservations;
   constructor(leaf:WorkspaceLeaf,readonly owner:SidebarThreads,private kind:SidebarKind){super(leaf);}
-  getViewType(){return TYPES[this.kind];}getDisplayText(){return this.target?.title??LABELS[this.kind];}getIcon(){return this.kind==='subagent'?'bot':this.kind==='side-chat'?'messages-square':'message-circle';}
+  getViewType(){return TYPES[this.kind];}getDisplayText(){return this.target?.title??(this.project?'New chat':LABELS[this.kind]);}getIcon(){return this.kind==='subagent'?'bot':this.kind==='side-chat'?'messages-square':'message-circle';}
   private observationSource(){return JSON.stringify([this.target?.environmentId,this.target?.projectId,this.target?.threadId]);}
-  getState(){return {target:this.target,project:this.project,draft:this.draft,pending:this.pending,settings:this.settings,context:this.composer?.options().context??this.draftContext,attachments:this.composer?.options().attachments??this.draftAttachments,observations:this.target?readChatObservations({source:this.observationSource(),inputTurns:this.state.inputTurns,inputBoundaries:this.state.inputBoundaries},this.observationSource()):undefined};}
+  getState(){return {target:this.target,project:this.project,notePath:this.notePath,draft:this.draft,pending:this.pending,settings:this.settings,context:this.composer?.options().context??this.draftContext,attachments:this.composer?.options().attachments??this.draftAttachments,observations:this.target?readChatObservations({source:this.observationSource(),inputTurns:this.state.inputTurns,inputBoundaries:this.state.inputBoundaries},this.observationSource()):undefined};}
   async setState(state:Record<string,unknown>,result:import('obsidian').ViewStateResult){
     this.target=sidebarTarget(state.target);if(this.target?.kind!==this.kind)this.target=undefined;
     this.observations=readChatObservations(state.observations,this.observationSource());
-    const project=state.project;this.project=isRecord(project)?this.owner.host.projects().find(choice=>choice.key===project.key):undefined;
-    this.draft=typeof state.draft==='string'?state.draft.slice(0,120_000):'';
+    const project=state.project;this.project=isRecord(project)?this.owner.host.projects().find(choice=>choice.projectId===project.projectId&&choice.environmentId===project.environmentId):undefined;
+    const notePath=state.notePath;
+    this.notePath=this.kind==='thread'&&typeof notePath==='string'&&notePath.length<=2048&&notePath.toLowerCase().endsWith('.md')&&!hasControlCharacters(notePath,true)&&notePath.split('/').every(part=>part&&part!=='.'&&part!=='..')?notePath:undefined;
+    const newNoteDraft=this.notePath&&typeof state.draft!=='string'&&!this.target?this.notePath:undefined;
+    this.draft=typeof state.draft==='string'?state.draft.slice(0,120_000):newNoteDraft?`@${newNoteDraft} `:'';
     this.draftAttachments=draftImages(state.attachments);
-    this.settings=readComposerSettings(state.settings);this.draftContext=isRecord(state.context)&&Array.isArray(state.context.records)?{version:1,records:state.context.records.filter(isRecord).slice(0,100)}:undefined;
+    this.settings=readComposerSettings(state.settings);
+    const noteContext=newNoteDraft?{version:1,records:[{version:1,contextId:this.owner.host.uuid(),label:newNoteDraft.slice(-200),kind:'mention',path:newNoteDraft}]}:undefined;
+    this.draftContext=isRecord(state.context)&&Array.isArray(state.context.records)?{version:1,records:state.context.records.filter(isRecord).slice(0,100)}:noteContext;
     this.pending=isRecord(state.pending)&&typeof state.pending.text==='string'&&typeof state.pending.commandId==='string'&&typeof state.pending.messageId==='string'?state.pending as unknown as typeof this.pending:undefined;
     await super.setState(state,result);if(!this.closed){this.layout();this.connect();}
   }
@@ -222,25 +261,34 @@ export class SidebarThreadView extends ItemView {
   setEphemeralState(state:unknown){super.setEphemeralState(state);if(isRecord(state)&&state.focus&&!Platform.isMobile)this.composer?.input.focus({preventScroll:true});}
   async onOpen(){this.closed=false;this.layout();this.connect();}
   async onClose(){this.closed=true;this.epoch++;this.monitor?.stop();this.parentMonitor?.stop();this.clearComponents();}
-  private clearComponents(){this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';}
+  private clearComponents(){this.unwatchSelection?.();this.unwatchSelection=undefined;this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';}
   private action(parent:HTMLElement,label:string,icon:string|undefined,run:()=>void|Promise<void>){const button=parent.createEl('button',{cls:icon?'clickable-icon t3-chat-icon':'clickable-icon t3-chat-text-action',attr:{type:'button','aria-label':label,title:label}});if(icon)setIcon(button,icon);else button.setText(label);button.addEventListener('click',()=>{void Promise.resolve().then(run).catch(error=>this.owner.report(error));});return button;}
   private layout(){
     this.clearComponents();this.contentEl.empty();this.contentEl.addClass('t3-sidebar-chat');
     const header=this.contentEl.createDiv({cls:'t3-chat-header'});this.title=header.createSpan({cls:'t3-chat-title',text:this.getDisplayText()});
+    if(this.kind!=='subagent')this.action(header,'New chat','square-pen',()=>this.owner.startNewChat(this.target));
     if(this.kind==='side-chat'){
-      this.backButton=this.action(header,'Bring back',undefined,async()=>{await this.owner.transport.bringBack(this.target!);new Notice('Side chat added to the parent’s next message.');});
       this.action(header,'Delete side chat','trash-2',()=>new DeleteSideChat(this.app,async()=>{await this.owner.transport.deleteSideChat(this.target!);this.leaf.detach();}).open());
-    }else if(this.kind==='thread')this.action(header,'Start side chat','messages-square',()=>{if(this.target)return this.owner.startSideChat(this.target);});
+    }else if(this.kind==='thread')this.branchButton=this.action(header,'Branch this thread','messages-square',()=>{if(this.target)return this.owner.startSideChat(this.target);});
     this.action(header,'Close '+LABELS[this.kind],'x',()=>this.leaf.detach());
     const body=this.contentEl.createDiv({cls:'t3-chat-body'});
-    if(this.target?.parent){
+    const parent=this.target?.parent;
+    if(parent){
       const context=body.createDiv({cls:'t3-chat-context'});setIcon(context.createSpan(),'messages-square');
-      const parentTitle=typeof this.target.parent.title==='string'&&this.target.parent.title.trim()?this.target.parent.title.trim():undefined;
-      this.breadcrumb=this.action(context,parentTitle?'Context from \u00b7 '+parentTitle:'Context from parent thread',undefined,()=>this.owner.open({...this.target!.parent!,title:parentTitle??'Parent thread',kind:'thread'}));
+      this.breadcrumb=this.action(context,'Open original chat',undefined,()=>this.owner.open({...parent,title:parent.title?.trim()||'Original chat',kind:'thread'}));
+      this.breadcrumb.addClass('t3-chat-original');this.nameOriginal(parent.title);
+      if(this.kind==='side-chat'){
+        this.useReplyButton=this.action(context,'Use reply',undefined,async()=>{if(!this.target)return;await this.owner.transport.bringBack(this.target);new Notice('The side-chat reply is ready as context for your next message in the original chat.');});
+        this.useReplyButton.setAttribute('aria-label','Use reply in original');this.useReplyButton.addClass('t3-chat-use-reply');
+      }
+    }else if(this.notePath){
+      const context=body.createDiv({cls:'t3-chat-context'});setIcon(context.createSpan(),'file-text');
+      this.sourceNote=context.createSpan({cls:'t3-chat-source-note'});this.nameSource();
     }
     this.status=body.createDiv({cls:'t3-chat-status',attr:{role:'status','aria-live':'polite'}});this.status.hidden=true;
     const transcript=body.createDiv({cls:'t3-chat-transcript',attr:{role:'log','aria-label':`${LABELS[this.kind]} messages`}});
     this.transcript=new ChatTranscript(this.app,transcript,error=>this.owner.report(error));this.addChild(this.transcript);
+    if(!Platform.isMobile&&this.kind!=='subagent')this.unwatchSelection=replySelectionActions(body,transcript,this);
     this.requests=this.contentEl.createDiv({cls:'t3-chat-requests'});
     if(this.kind!=='subagent'){
       this.composer=new ChatComposer(this.contentEl.createDiv(),{app:this.app,uuid:()=>this.owner.host.uuid(),changed:text=>{this.draft=text;this.draftAttachments=this.composer?.options().attachments??[];this.draftContext=this.composer?.options().context;this.app.workspace.requestSaveLayout();},send:()=>this.send(),stop:()=>this.owner.transport.stop(this.target!),
@@ -275,14 +323,37 @@ export class SidebarThreadView extends ItemView {
     if(service.cloud&&!await allowCloudSpeech(this.app,target.environmentId,service.cloud))return;
     return (samples,signal)=>this.owner.transport.transcribe(target,service,samples,signal);
   }
+  private nameSource(){const path=this.notePath??'';this.sourceNote?.setText('Source note · '+path);this.sourceNote?.setAttribute('title',path);this.sourceNote?.setAttribute('aria-label','Source note · '+path);}
+  /** The note or a folder above it has another path. An unconfirmed message keeps its text, so that its retry is the same. */
+  noteMoved(from:string,to:string){
+    const old=this.notePath;if(!old||old!==from&&!old.startsWith(from+'/'))return;
+    this.notePath=to+old.slice(from.length);this.nameSource();
+    if(this.pending?.note)this.pending.note=this.notePath;
+    else if(!this.target)this.composer?.moveReference(old,this.notePath);
+    this.app.workspace.requestSaveLayout();
+  }
+  private nameOriginal(title?:string){
+    if(!this.breadcrumb)return;
+    const name=title?.trim(),sideChat=this.kind==='side-chat';
+    const text=sideChat?name?'Original chat · '+name:'Original chat':name?'Context from · '+name:'Context from parent thread';
+    this.breadcrumb.setText(text);
+    const label=sideChat?'Open original chat'+(name?' · '+name:''):text;
+    this.breadcrumb.setAttribute('aria-label',label);this.breadcrumb.title=label;
+  }
   private setStatus(text?:string){if(this.status){this.status.hidden=!text;this.status.setText(text??'');}}
+  private unavailable(){
+    this.online=false;this.gone=true;this.monitor?.stop();
+    this.setStatus(this.kind==='side-chat'?'This side chat is no longer available. Start a new chat or open the original chat.':'This thread is no longer available.');this.updateControls();
+  }
   private applyItem(target:SidebarTarget,epoch:number,item:ThreadStreamItem){
     if(this.closed||epoch!==this.epoch)return;
     const sequence=item.kind==='snapshot'?item.snapshot.snapshotSequence:item.kind==='event'?item.event.sequence:undefined;
     if(typeof sequence==='number'){if(sequence<this.sequence||item.kind==='event'&&sequence===this.sequence)return;this.sequence=sequence;}
     if(item.kind==='snapshot'){
-      const thread=item.snapshot.thread;if(thread.id!==target.threadId||thread.projectId!==target.projectId||thread.archivedAt||thread.deletedAt){this.online=false;this.setStatus('This thread is no longer available.');this.monitor?.stop();this.updateControls();return;}
-      const metadata=thread as typeof thread&{worktreePath?:string};this.settings={...this.settings,...readComposerSettings(metadata)};
+      const thread=item.snapshot.thread;if(thread.id!==target.threadId||thread.projectId!==target.projectId||thread.archivedAt||thread.deletedAt){this.unavailable();return;}
+      const metadata=thread as typeof thread&{worktreePath?:string;lineage?:ThreadChoice['lineage'];delegatedFrom?:unknown};
+      this.nested=metadata.lineage?.sideChat===true||metadata.lineage?.relationshipToParent==='subagent'||!!metadata.delegatedFrom;
+      this.settings={...this.settings,...readComposerSettings(metadata)};
       this.root=metadata.worktreePath??this.owner.host.projects().find(project=>project.projectId===target.projectId&&project.environmentId===target.environmentId)?.workspaceRoot;
       const first=!this.online;this.online=true;this.setStatus();if(first)void this.composer?.refreshModels().catch(()=>{});
     }
@@ -297,14 +368,23 @@ export class SidebarThreadView extends ItemView {
     this.applyItem(this.target,this.epoch,{kind:'snapshot',snapshot});
   }
   private connect(){
-    this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=this.kind==='side-chat'&&!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;
-    if(!this.target){this.root=this.project?.workspaceRoot;this.setStatus(this.project?undefined:'Choose a connected T3 thread.');if(this.project&&!this.settings.modelSelection)void this.owner.transport.defaults(this.project).then(defaults=>{if(this.closed||epoch!==this.epoch||this.settings.modelSelection)return;this.settings=defaults;this.updateControls();void this.composer?.refreshModels().catch(()=>{});}).catch(()=>{});this.updateControls();return;}
+    this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=this.kind==='side-chat'&&!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;this.gone=false;
+    if(!this.target){
+      this.root=this.project?.workspaceRoot;
+      this.setStatus(!this.project?'Choose a connected T3 project.':this.notePath?'Remove the @ reference to leave the note out of your message.':undefined);
+      if(this.project&&!this.settings.modelSelection)void this.owner.transport.defaults(this.project).then(defaults=>{if(this.closed||epoch!==this.epoch||this.settings.modelSelection)return;this.settings=defaults;this.updateControls();void this.composer?.refreshModels().catch(()=>{});}).catch(()=>{});
+      this.updateControls();return;
+    }
     this.setStatus('Connecting…');const target=this.target;
     const seeded=this.owner.takeSeededSnapshot?.(target);
     if(seeded){this.applyItem(target,epoch,{kind:'snapshot',snapshot:seeded});if(!this.online)return;}
     const callbacks:ThreadStreamCallbacks={
-      item:item=>this.applyItem(target,epoch,item),
-      reconnecting:error=>{if(!this.closed&&epoch===this.epoch){this.online=false;this.setStatus('Reconnecting · '+error.message);this.updateControls();}},
+      item:item=>{if(!this.gone)this.applyItem(target,epoch,item);},
+      reconnecting:error=>{
+        if(this.closed||epoch!==this.epoch||this.gone)return;
+        if(target.kind==='side-chat'&&error instanceof PendingThreadError&&error.threadId===target.threadId){this.unavailable();return;}
+        this.online=false;this.setStatus('Reconnecting · '+error.message);this.updateControls();
+      },
     };
     this.monitor=this.owner.host.watch(target,callbacks);
     if(target.parent&&this.kind==='side-chat'){
@@ -321,7 +401,8 @@ export class SidebarThreadView extends ItemView {
         }
         if(!parentOnline)return;
         state=applyThreadItem(state,item).state;this.parentBusy=sidebarRunning(state);
-        this.breadcrumb?.setText('Context from \u00b7 '+(state.title||'Parent thread'));this.updateControls();
+        if(state.title)this.nameOriginal(state.title);
+        this.updateControls();
       },reconnecting:unavailable};
       this.parentMonitor=this.owner.host.watch(parent,parentCallbacks);
     }
@@ -331,8 +412,23 @@ export class SidebarThreadView extends ItemView {
     const available=!!this.target&&this.online;
     if(this.state.title&&this.target){this.target.title=this.state.title;this.title?.setText(this.state.title);}
     this.composer?.update(available||!!this.project,sidebarRunning(this.state),this.sending,this.settings,!!this.pending);
-    if(this.backButton){this.backButton.disabled=this.sending||!available||this.parentBusy||sidebarRunning(this.state)||!Object.values(turnsFor(this.state)).some(turn=>turn.state==='completed');this.backButton.title='Add a finished side chat to the parent’s next message.';}
+    if(this.branchButton)this.branchButton.hidden=!this.target||this.nested;
+    if(this.useReplyButton){
+      const finished=Object.values(turnsFor(this.state)).some(turn=>turn.state==='completed');
+      const busy=this.parentBusy||sidebarRunning(this.state);
+      this.useReplyButton.disabled=this.sending||!available||busy||!finished;
+      this.useReplyButton.title=!available?'This side chat is unavailable.':busy?'Wait for both chats to finish.':!finished?'Finish a reply first.':'Adds the finished reply as context for your next message in the original chat. It does not send that message.';
+    }
   }
+  get canCite(){return !this.closed&&!this.gone&&!!(this.target||this.project)&&!!this.composer?.canInsert;}
+  /** Side chats do not nest. T3 refuses one until the thread's first run starts, because its worktree is not ready before that. */
+  get canAsk(){const runs=Object.values(turnsFor(this.state));return !this.closed&&this.kind==='thread'&&!!this.target&&this.online&&!this.nested&&(!runs.length||runs.some(run=>run.startedAt));}
+  cite(quote:string){
+    const input=this.composer?.input;if(!input)return;
+    const end=input.value.length;input.setRangeText((!end||input.value.endsWith('\n\n')?'':'\n\n')+quote,end,end,'end');
+    input.dispatchEvent(new input.ownerDocument.defaultView!.Event('input',{bubbles:true}));input.focus();
+  }
+  ask(quote:string){if(this.target)void this.owner.startSideChat(this.target,quote);}
   async send(){
     const text=this.draft,options:SidebarSendOptions=this.composer?.options()??this.settings;
     if(this.sending||!text.trim()&&!options.attachments?.length||this.kind==='subagent'||!this.target&&!this.project)return;
@@ -340,9 +436,13 @@ export class SidebarThreadView extends ItemView {
     try{
       if(this.target&&!this.online)throw Error('Wait for this thread to reconnect.');
       if(this.pending&&(!text.startsWith(this.pending.text)||JSON.stringify(this.pending.options?.attachments??[])!==JSON.stringify(options.attachments??[])))throw Error('The previous send is unconfirmed. Retry its unchanged draft before sending another message.');
-      this.pending??={text,commandId:this.owner.host.uuid(),messageId:this.owner.host.uuid(),threadId:this.owner.host.uuid(),options};this.app.workspace.requestSaveLayout();
+      const note=!this.target&&this.notePath&&text.includes('@'+this.notePath)?this.notePath:undefined;
+      if(!this.pending&&note&&!this.app.vault.getFileByPath(note))throw Error(`“${note}” is no longer in this vault. Remove its @ reference, or start a new chat from the note.`);
+      this.pending??={text,commandId:this.owner.host.uuid(),messageId:this.owner.host.uuid(),threadId:this.owner.host.uuid(),options,note};this.app.workspace.requestSaveLayout();
       if(this.target)await this.owner.transport.send(this.target,this.pending.text,this.pending.commandId,this.pending.messageId,this.pending.options);
-      else{this.target=await this.owner.transport.launch(this.project!,this.pending.text,this.pending.commandId,this.pending.threadId,this.pending.messageId,this.pending.options);this.project=undefined;this.owner.host.created?.(this.target);this.connect();}
+      else{
+        this.target=await this.owner.transport.launch(this.project!,this.pending.text,this.pending.commandId,this.pending.threadId,this.pending.messageId,this.pending.options,this.pending.note?await this.owner.host.noteContext?.(this.pending.note):undefined);this.project=undefined;this.owner.host.created?.(this.target);this.connect();
+      }
       // Speech can add words behind the message while it is on its way. They stay in the draft.
       const added=this.draft.slice(this.pending.text.length).trimStart();
       this.pending=undefined;this.draftContext=undefined;this.draftAttachments=[];this.draft=added;this.composer?.clear(added);this.app.workspace.requestSaveLayout();

@@ -1,11 +1,15 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseHTML} from 'linkedom';
+import {EditorState,StateField} from '@codemirror/state';
+import {EditorView} from '@codemirror/view';
+import * as threadStream from '../src/conversations/thread-stream';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {installElementHelpers} from './dom-factories';
 import {t3Api} from '../src/connection/t3-api';
-const compiled=build({stdin:{contents:"export * from './src/conversations/sidebar-thread-view';export * from './src/connection/speech';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'browser',format:'cjs',write:false});
+const editorInfoField=StateField.define({create:()=>({file:{path:'Synthetic.md',extension:'md'}}),update:info=>info});
+const compiled=build({stdin:{contents:"export * from './src/conversations/sidebar-thread-view';export * from './src/connection/speech';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'browser',format:'cjs',write:false,external:['./thread-stream']});
 async function fixture(kind='thread',parentRunning=false){
  const {document,window}=parseHTML('<html><body></body></html>');
  installElementHelpers(window);
@@ -19,21 +23,21 @@ async function fixture(kind='thread',parentRunning=false){
  class FuzzySuggestModal{placeholder='';setPlaceholder(value:string){this.placeholder=value;}open(){choices.push(this);}}
  const Platform={isMobile:false,isDesktopApp:true};
  let saves=0;
- const app:any={workspace:{requestSaveLayout(){saves++;},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[];
+ const app:any={vault:{on(){},getFileByPath:(path:string)=>({path})},workspace:{requestSaveLayout(){saves++;},getActiveViewOfType(){},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[],opened:any[]=[];
  let answer=()=>'Cancel';
  class DialogModal {titleEl=document.createElement('div');contentEl=document.createElement('div');open(){(this as any).onOpen();const label=answer();Array.from(this.contentEl.querySelectorAll('button')).find(button=>button.textContent===label)?.click();}close(){(this as any).onClose?.();}}
  class DialogSetting {constructor(private el:any){}addButton(build:(button:any)=>void){const el=document.createElement('button');this.el.appendChild(el);const button={setButtonText:(text:string)=>{el.textContent=text;return button;},setCta:()=>button,setDestructive:()=>button,setDisabled:()=>button,onClick:(run:()=>void)=>{el.addEventListener('click',run);return button;}};build(button);return this;}}
  class FileReader {result='data:image/png;base64,YWJj';onload?:()=>void;onloadend?:()=>void;readAsDataURL(){this.onload?.();this.onloadend?.();}abort(){}}
- const context:any={module,exports:module.exports,require:()=>({ItemView,Component,FuzzySuggestModal,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>'de',setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob};
+ const context:any={module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,editorInfoField,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>'de',setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob};
  runInNewContext((await compiled).outputFiles[0].text,context);
  const contentEl=document.createElement('div');document.body.appendChild(contentEl);
  let serial=0,fail=false;
- const owner:any={host:{uuid:()=>`id-${++serial}`,projects:()=>[],watch:({threadId:id}:any,callbacks:any)=>{const entry={id,callbacks,stopped:false};watches.push(entry);if(id==='parent')queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:0,thread:{id:'parent',projectId:'project',messages:[],activities:[],session:{status:parentRunning?'running':'ready',activeTurnId:parentRunning?'parent-run':null}}}}));return {stop:()=>{entry.stopped=true;}};}},transport:{send:async(...args:any[])=>{sent.push(args);if(fail)throw Error('Unconfirmed');}},report:(error:Error)=>notices.push(error.message)};
+ const owner:any={host:{uuid:()=>`id-${++serial}`,projects:()=>[],watch:({threadId:id}:any,callbacks:any)=>{const entry={id,callbacks,stopped:false};watches.push(entry);if(id==='parent')queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:0,thread:{id:'parent',projectId:'project',title:'Source conversation',messages:[],activities:[],session:{status:parentRunning?'running':'ready',activeTurnId:parentRunning?'parent-run':null}}}}));return {stop:()=>{entry.stopped=true;}};}},transport:{send:async(...args:any[])=>{sent.push(args);if(fail)throw Error('Unconfirmed');}},report:(error:Error)=>notices.push(error.message),open:(target:any)=>opened.push(target)};
  const view=new module.exports.SidebarThreadView({contentEl},owner,kind);await view.onOpen();
  const target={kind,threadId:'thread',projectId:'project',environmentId:'env',title:'Synthetic',...(kind==='thread'?{}:{parent:{threadId:'parent',projectId:'project',environmentId:'env'}})};
  await view.setState({target},{});
  const snapshot=async(extra:any={})=>{[...watches].reverse().find(watch=>watch.id==='thread').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[{id:'user',role:'user',text:'Question',turnId:'run',streaming:false},{id:'reply',role:'assistant',text:'Answer',turnId:'run',streaming:true}],activities:[],...extra}}});await Promise.resolve();await Promise.resolve();};
- return {frames:0,context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,choices,Platform,saves:()=>saves,owner,setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
+ return {frames:0,context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
 }
 test('native pages share transcript, preserve composer during updates, reject stale/wrong-source data and stop on close',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retained draft');const field=f.contentEl.querySelector('textarea');assert.match(f.contentEl.textContent!,/Question.*Answer/s);
@@ -295,6 +299,213 @@ test('re-opening an already-online subagent does not overwrite hydrated tool out
 test('wrong project snapshot disables sending and never renders its messages',async()=>{
  const f=await fixture();await f.snapshot({projectId:'other'});f.input('Do not send');assert.doesNotMatch(f.contentEl.textContent!,/Question/);assert.equal(f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.disabled,true);await f.view.send();assert.equal(f.sent.length,0);
 });
+test('a missing side chat stops reconnecting and can open the original chat',async()=>{
+ const f=await fixture('side-chat');
+ const child=f.watches.find(watch=>watch.id==='thread');
+ const parent=f.watches.find(watch=>watch.id==='parent');
+ const status=f.contentEl.querySelector('.t3-chat-status')!;
+ child.callbacks.reconnecting(new threadStream.PendingThreadError('thread'));
+ assert.equal(child.stopped,true);
+ assert.equal(parent.stopped,false);
+ assert.match(status.textContent!,/side chat is no longer available/i);
+ assert.equal(f.view.canCite,false,'its message box cannot send');
+ await f.snapshot({title:'Late response'});
+ child.callbacks.reconnecting(Error('Late error'));
+ assert.match(status.textContent!,/side chat is no longer available/i);
+ assert.doesNotMatch(f.contentEl.textContent!,/Late response/);
+ assert.equal(f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Use reply in original"]')!.disabled,true);
+ assert.ok(f.contentEl.querySelector('[aria-label="New chat"]'));
+ assert.match(f.contentEl.querySelector('[aria-label^="Open original chat"]')!.textContent!,/Original chat · Source conversation/);
+ f.contentEl.querySelector<HTMLButtonElement>('[aria-label^="Open original chat"]')!.click();
+ await Promise.resolve();
+ assert.equal(f.opened[0]?.threadId,'parent');
+ assert.equal(f.opened[0]?.kind,'thread');
+});
+test('New chat from a linked note opens an independent draft with an explicit note reference',async()=>{
+ const f=await fixture(),path='11 个人思考/随笔.md',project={key:'linked-project',label:'Obsidian',projectId:'project',environmentId:'env',workspaceRoot:'/vault'};
+ let draftState:any;f.app.workspace.getRightLeaf=(split:boolean)=>{assert.equal(split,false);return {setViewState:async(state:any)=>{draftState=state;}};};f.app.workspace.revealLeaf=async()=>{};
+ const host:any={projects:()=>[project],ready:()=>true,uuid:()=> 'note-reference-id',noteProject:(notePath:string)=>{assert.equal(notePath,path);return project;}};
+ const owner=new f.exports.SidebarThreads(f.app,{},host);await owner.startNewChat(undefined,path);
+ assert.equal(draftState.type,'t3-thread');assert.equal(draftState.state.target,undefined);assert.equal(draftState.state.notePath,path);
+ f.owner.host.projects=()=>[project];f.owner.transport.defaults=async()=>({modelSelection:{instanceId:'codex',model:'model'}});f.owner.transport.catalog=async()=>[];
+ await f.view.setState(draftState.state,{});
+ assert.equal(f.view.getState().draft,'@'+path+' ');
+ assert.equal(f.view.composer.options().context.records[0].kind,'mention');assert.equal(f.view.composer.options().context.records[0].path,path);
+ const source=f.contentEl.querySelector('.t3-chat-source-note')!;
+ assert.equal(source.textContent,'Source note · '+path);assert.equal(source.getAttribute('title'),path);assert.equal(source.getAttribute('aria-label'),'Source note · '+path);
+ f.input('Start without the note');assert.equal(f.view.composer.options().context,undefined);
+});
+test('the first message carries the note only while its reference is in the text',async()=>{
+ const f=await fixture(),path='Folder/Note.md',project={key:'project',label:'Project',projectId:'project',environmentId:'env'},note={footer:'\n\nFooter'},launched:any[]=[],read:string[]=[];
+ f.owner.host.projects=()=>[project];f.owner.host.noteContext=async(value:string)=>{read.push(value);return note;};f.owner.transport.defaults=async()=>({});f.owner.transport.catalog=async()=>[];
+ f.owner.transport.launch=async(...args:any[])=>{launched.push(args);return {kind:'thread',threadId:'thread',projectId:'project',environmentId:'env',title:'New'};};
+ for(const text of ['@'+path+' Explain this','Explain something else']){await f.view.setState({project,notePath:path},{});f.input(text);await f.view.send();}
+ assert.deepEqual(launched.map(args=>[args[1],args[6]]),[['@'+path+' Explain this',note],['Explain something else',undefined]]);assert.deepEqual(read,[path]);
+});
+test('an archived side chat offers a new chat or the original chat, and takes no selected text',async()=>{
+ const f=await fixture('side-chat');await f.snapshot({archivedAt:'2026-01-01T00:00:00Z'});
+ assert.match(f.contentEl.querySelector('.t3-chat-status')!.textContent!,/Start a new chat or open the original chat/);assert.equal(f.view.canCite,false);
+});
+const noteDraft=async(path:string)=>{
+ const f=await fixture(),project={key:'https:project',label:'Project',projectId:'project',environmentId:'env'},launched:any[]=[],read:string[]=[];let fail=false;
+ f.owner.host.projects=()=>[project];f.owner.host.noteContext=async(value:string)=>{read.push(value);return {footer:'\n\n'+value};};f.owner.transport.defaults=async()=>({});f.owner.transport.catalog=async()=>[];
+ f.owner.transport.launch=async(...args:any[])=>{launched.push(args);if(fail)throw Error('Unconfirmed');return {kind:'thread',threadId:'thread',projectId:'project',environmentId:'env',title:'New'};};
+ await f.view.setState({project,notePath:path},{});const input=messageBox(f);
+ return {...f,project,launched,read,input,fail:(value:boolean)=>{fail=value;}};
+};
+test('a draft follows its note when the note or its folder is renamed',async()=>{
+ const f=await noteDraft('Folder/Untitled.md');f.input.value+='Explain this';f.input.dispatchEvent(new f.window.Event('input'));
+ f.view.noteMoved('Folder/Other.md','Folder/X.md');f.view.noteMoved('Fold','X');assert.equal(f.view.getState().notePath,'Folder/Untitled.md');
+ f.view.noteMoved('Folder/Untitled.md','Folder/Plan.md');f.view.noteMoved('Folder','Work');
+ assert.equal(f.view.getState().draft,'@Work/Plan.md Explain this');assert.equal(f.contentEl.querySelector('.t3-chat-source-note')!.textContent,'Source note · Work/Plan.md');
+ const [record]=f.view.composer.options().context.records;assert.equal(record.path,'Work/Plan.md');assert.equal(record.label,'Work/Plan.md');
+ await f.view.send();assert.equal(f.launched[0][1],'@Work/Plan.md Explain this');assert.deepEqual(f.read,['Work/Plan.md']);
+});
+test('a retry keeps its text and still carries a note that was renamed after the first attempt',async()=>{
+ const f=await noteDraft('Note.md');f.fail(true);await f.view.send();f.view.noteMoved('Note.md','Plan.md');f.fail(false);await f.view.send();
+ assert.deepEqual(f.launched.map(args=>[args[1],args[2],args[6].footer]),[['@Note.md ',f.launched[0][2],'\n\nNote.md'],['@Note.md ',f.launched[0][2],'\n\nPlan.md']]);
+});
+test('a message whose note is gone is not sent without it, and can be changed',async()=>{
+ const f=await noteDraft('Note.md');f.app.vault.getFileByPath=()=>null;await f.view.send();
+ assert.equal(f.launched.length,0);assert.match(f.notices[0],/Note\.md.*no longer in this vault/);assert.equal(f.view.getState().draft,'@Note.md ');assert.equal(f.view.getState().pending,undefined);
+ f.input.value='Without the note';f.input.dispatchEvent(new f.window.Event('input'));await f.view.send();assert.equal(f.launched[0][6],undefined);
+});
+test('a restored draft keeps its project when the machine is reached by another route',async()=>{
+ const f=await noteDraft('Note.md');await f.view.setState({...f.view.getState(),project:{...f.project,key:'connect:project'}},{});assert.equal(f.view.getState().project?.projectId,'project');
+ await f.view.setState({...f.view.getState(),project:{...f.project,environmentId:'other'}},{});assert.equal(f.view.getState().project,undefined);
+});
+test('New chat from the sidebar uses the active note even while the sidebar has focus',async()=>{
+ const f=await fixture(),path='11 个人思考/当前笔记.md',project={key:'linked-project',label:'Obsidian',projectId:'project',environmentId:'env',workspaceRoot:'/vault'};
+ let draftState:any;f.app.workspace.getActiveFile=()=>({path,extension:'md'});f.app.workspace.getActiveViewOfType=()=>undefined;f.app.workspace.getRightLeaf=(split:boolean)=>{assert.equal(split,false);return {setViewState:async(state:any)=>{draftState=state;}};};f.app.workspace.revealLeaf=async()=>{};
+ const host:any={projects:()=>[project],ready:()=>true,uuid:()=> 'note-reference-id',noteProject:(notePath:string)=>{assert.equal(notePath,path);return project;}};
+ const owner=new f.exports.SidebarThreads(f.app,{},host);(f.view as any).owner=owner;
+ f.contentEl.querySelector<HTMLButtonElement>('[aria-label="New chat"]')!.click();await new Promise(resolve=>setTimeout(resolve,0));
+ assert.equal(draftState.state.target,undefined);assert.equal(draftState.state.notePath,path);assert.equal(draftState.state.project.key,project.key);
+});
+/** One note editor with a selection, and the bar that the plugin puts beside it. */
+function noteSelection(f:any,leaves:any[],doc:string,from:number,to:number){
+ const rightSplit={};for(const leaf of leaves)leaf.getRoot=()=>rightSplit;
+ Object.assign(f.app.workspace,{rightSplit,getLeavesOfType:(type:string)=>leaves.filter(leaf=>leaf.view.getViewType()===type),getMostRecentLeaf:()=>leaves.at(-1)});
+ let extension:any;new f.exports.SidebarThreads(f.app,{registerView(){},addCommand(){},registerEvent(){},registerEditorExtension(value:unknown){extension=value;}},f.owner.host).install();
+ const {document}=f.window as any,rect=(left:number,top:number,right:number,bottom:number)=>({left,top,right,bottom,width:right-left,height:bottom-top});document.win??=f.window;
+ const at={text:rect(100,200,150,220),pane:rect(0,0,500,600)},contentDOM=document.createElement('div'),dom=document.createElement('div');f.contentEl.appendChild(dom);
+ const editor:any={state:EditorState.create({doc,extensions:[editorInfoField]}),dom,contentDOM,scrollDOM:{getBoundingClientRect:()=>at.pane},root:{activeElement:contentDOM},requestMeasure:({read}:any)=>read()};
+ document.getSelection=()=>({rangeCount:1,getRangeAt:()=>({getBoundingClientRect:()=>at.text})});
+ const before=new Set(document.body.children),plugin=extension.create(editor),bar=()=>Array.from(document.body.children as HTMLElement[]).find(el=>!before.has(el));
+ plugin.update();assert.equal(bar(),undefined,'no bar without a selection');
+ editor.state=editor.state.update({selection:{anchor:to,head:from}}).state;
+ const update=()=>{plugin.update();const el=bar() as any;if(el){Object.defineProperties(el,{offsetWidth:{value:200,configurable:true},offsetHeight:{value:30,configurable:true}});let css:any={};el.setCssProps=(value:any)=>{css=value;};plugin.update();return el.hidden?undefined:[css['--t3-selection-x'],css['--t3-selection-y']].map(parseFloat);}};
+ f.window.HTMLElement.prototype.setCssProps??=()=>{};update();
+ return {editor,at,rect,update,destroy:()=>plugin.destroy(),shown:()=>!!bar()&&!bar()!.hidden,labels:()=>!bar()||bar()!.hidden?[]:Array.from(bar()!.querySelectorAll('button')).map(button=>button.textContent),buttons:()=>Array.from(bar()!.querySelectorAll('button')),press:(label:string)=>Array.from(bar()!.querySelectorAll('button')).find(button=>button.textContent===label)!.click()};
+}
+const visible=(f:any,shown=true)=>{f.contentEl.getClientRects=()=>shown?[{}]:[];return {view:f.view} as any;};
+/** The test DOM has no setRangeText. */
+function messageBox(f:any){const input=f.contentEl.querySelector('textarea') as HTMLTextAreaElement;input.setRangeText=(text:string,start:number=0,end:number=input.value.length)=>{input.value=input.value.slice(0,start)+text+input.value.slice(end);};return input;}
+
+test('Cite puts only the selected note text into the visible sidebar draft',async()=>{
+ const f=await fixture(),project={key:'project',label:'Project',projectId:'project',environmentId:'env'};f.owner.host.projects=()=>[project];
+ await f.view.setState({project,draft:'My question',settings:{modelSelection:{instanceId:'codex',model:'model'}}},{});
+ const other=await fixture();other.input('Other draft');const input=messageBox(f),prefix='Outside the selection\n',doc=prefix+'First line\n\nLast line';
+ const bar=noteSelection(f,[visible(other,false),visible(f)],doc,prefix.length,doc.length);
+ assert.deepEqual(bar.labels(),['Cite'],'a side chat needs a first message');bar.press('Cite');
+ const cited='Source: [[Synthetic.md]] (line 2)\n\n> First line\n>\n> Last line\n\n';
+ assert.equal(f.view.getState().draft,'My question\n\n'+cited);assert.equal(input.value,f.view.getState().draft);assert.equal(bar.shown(),false);
+ bar.update();bar.press('Cite');assert.equal(f.view.getState().draft,'My question\n\n'+cited+cited);
+ assert.equal(other.view.getState().draft,'Other draft');assert.equal(f.sent.length,0);assert.deepEqual(f.notices,[]);
+});
+test('the selection bar has only actions that can work',async()=>{
+ const f=await fixture(),leaves:any[]=[],bar=noteSelection(f,leaves,'Some text',0,4);
+ assert.equal(bar.shown(),false,'no chat is open');
+ leaves.push(Object.assign(visible(f),{getRoot:()=>f.app.workspace.rightSplit}));bar.update();assert.deepEqual(bar.labels(),['Cite'],'the chat is still connecting');
+ await f.snapshot({session:{status:'ready',activeTurnId:null}});bar.update();assert.deepEqual(bar.labels(),['Cite','Ask in side chat']);
+ let sent!:()=>void;f.owner.transport.send=()=>new Promise<void>(resolve=>{sent=resolve;});f.input('Question');const sending=f.view.send();bar.update();assert.deepEqual(bar.labels(),['Ask in side chat'],'a send holds the message box');
+ sent();await sending;bar.update();assert.deepEqual(bar.labels(),['Cite','Ask in side chat']);
+ leaves.pop();bar.press('Cite');assert.equal(f.view.getState().draft,'');assert.equal(bar.shown(),false);assert.deepEqual(f.notices,[]);
+ const side=await fixture('side-chat');await side.snapshot({session:{status:'ready',activeTurnId:null}});
+ assert.deepEqual(noteSelection(side,[visible(side)],'Some text',0,4).labels(),['Cite'],'side chats do not nest');
+ f.view.connect();await f.snapshot({turns:{run:{turnId:'run',state:'running'}}});assert.equal(f.view.canAsk,false,'the worktree of the first run is not ready');
+ f.view.connect();await f.snapshot({turns:{run:{turnId:'run',state:'running',startedAt:'2026-01-01T00:00:00Z'}}});assert.equal(f.view.canAsk,true);
+ for(const source of [{lineage:{sideChat:true}},{lineage:{relationshipToParent:'subagent'}},{delegatedFrom:{environmentId:'other'}}]){
+  const nested=await fixture();await nested.snapshot(source);assert.deepEqual([nested.view.canCite,nested.view.canAsk,nested.view.branchButton.hidden],[true,false,true],'T3 refuses a side chat of it');
+  const own=await fixture();await own.snapshot({lineage:{},delegatedFrom:null});assert.equal(own.view.canAsk,true);
+ }
+ const long=noteSelection(f,[visible(f)],'x'.repeat(8_001),0,8_001);assert.deepEqual(long.labels(),['Shorten selection','Ask in side chat']);assert.ok(long.buttons().every(button=>button.disabled));
+});
+test('text in a table cell is cited with the line of its table',async()=>{
+ const f=await fixture(),bar=noteSelection(f,[visible(f)],'Red wine',0,3);messageBox(f);
+ const outer=f.window.document.createElement('div');outer.className='cm-editor';outer.appendChild(bar.editor.dom);
+ const find=EditorView.findFromDOM,main:any={state:EditorState.create({doc:'One\n\n| Fruit |\n| --- |\n| Red wine |'}),dom:outer,scrollDOM:bar.editor.scrollDOM,posAtDOM:(node:unknown)=>{assert.ok(node===bar.editor.dom);return 5;}};
+ EditorView.findFromDOM=dom=>dom===outer?main:null;try{bar.press('Cite');}finally{EditorView.findFromDOM=find;}
+ assert.equal(f.view.getState().draft,'Source: [[Synthetic.md]] (table at line 3)\n\n> Red\n\n');
+});
+test('the bar is beside the part of the selection that is in sight, and inside the note',async()=>{
+ const f=await fixture(),bar=noteSelection(f,[visible(f)],'Some text',0,4),{at,rect}=bar,box=(...value:Parameters<typeof rect>)=>{at.text=rect(...value);return bar.update();};
+ at.pane=rect(100,50,500,600);
+ assert.deepEqual(box(200,300,250,320),[200,262],'above the text');assert.deepEqual(box(450,300,480,320),[292,262],'at the right edge');
+ assert.deepEqual(box(200,60,250,80),[200,88],'below the first line');assert.deepEqual(box(110,-900,480,3000),[110,58],'Select all in a long note');
+ assert.equal(box(200,-40,250,-20),undefined,'scrolled up');assert.equal(box(200,700,250,720),undefined,'scrolled down');assert.deepEqual(box(200,300,250,320),[200,262],'scrolled back');
+ bar.editor.root.activeElement=null;bar.update();assert.equal(bar.shown(),false,'the focus is somewhere else');
+ bar.editor.root.activeElement=bar.editor.contentDOM;bar.update();assert.equal(bar.shown(),true);bar.destroy();assert.equal(bar.shown(),false);
+});
+test('with two visible chats, Cite uses the last used one',async()=>{
+ const first=await fixture(),last=await fixture();messageBox(first);messageBox(last);await last.view.setState({...last.view.getState()},{});messageBox(last);
+ noteSelection(first,[visible(first),Object.assign(visible(last),{view:Object.setPrototypeOf(last.view,Object.getPrototypeOf(first.view))})],'Some text',0,4).press('Cite');
+ assert.equal(first.view.getState().draft,'');assert.match(last.view.getState().draft,/> Some/);
+});
+test('Ask in side chat opens a side chat with the text as its unsent draft',async()=>{
+ const f=await fixture();await f.snapshot({session:{status:'ready',activeTurnId:null}});f.input('Kept draft');
+ const states:any[]=[],leaf={setViewState:async(state:any)=>{states.push(state);}},owner=new f.exports.SidebarThreads(f.app,{},f.owner.host);
+ f.app.workspace.getRightLeaf=()=>leaf;f.app.workspace.revealLeaf=async()=>{};(f.view as any).owner=owner;
+ const side={kind:'side-chat',threadId:'side',projectId:'project',environmentId:'env',title:'Side chat',parent:{threadId:'thread',projectId:'project',environmentId:'env'}};let forked:any;
+ owner.transport.fork=async(source:any)=>{forked=source;return side;};
+ noteSelection(f,[visible(f)],'Some text',0,4).press('Ask in side chat');await settle();
+ assert.equal(forked.threadId,'thread');assert.equal(states[0].type,'t3-side-chat');assert.equal(states[0].state.target.threadId,'side');
+ assert.equal(states[0].state.draft,'Source: [[Synthetic.md]] (line 1)\n\n> Some\n\n');assert.equal(f.view.getState().draft,'Kept draft');assert.equal(f.sent.length,0);
+});
+test('text selected in one reply gets the same actions, and text of other messages does not',async()=>{
+ const f=await fixture();await f.snapshot({session:{status:'ready',activeTurnId:null},turns:{run:{turnId:'run',state:'completed',startedAt:'2026-01-01T00:00:00Z'}},messages:[{id:'user',role:'user',text:'Question',turnId:'run',streaming:false},{id:'reply',role:'assistant',text:'Answer',turnId:'run',streaming:false}]});await settle();
+ const document=f.window.document as any,transcript=f.contentEl.querySelector('.t3-chat-transcript')!,answer=f.contentEl.querySelector('.t3-chat-answer')!,question=f.contentEl.querySelector('.t3-chat-input')!,bar=f.contentEl.querySelector<HTMLElement>('.t3-selection-actions')!;
+ const box=(top:number,bottom:number)=>({left:10,right:110,width:100,top,bottom});messageBox(f);
+ for(const el of [transcript,bar.parentElement!])el.getBoundingClientRect=()=>({...box(0,500),right:300,width:300}) as DOMRect;
+ document.win??=f.window;f.window.setTimeout??=setTimeout;bar.setCssProps??=()=>{};
+ const select=async(from:Element,to:Element,text:string,inside=text)=>{
+  const range:any={startContainer:from.firstChild??from,endContainer:to.firstChild??to,getBoundingClientRect:()=>box(200,220),toString:()=>text};range.cloneRange=()=>({...range,toString:()=>inside,setEnd(){}});
+  document.getSelection=()=>({rangeCount:1,getRangeAt:()=>range,toString:()=>text,removeAllRanges(){}});
+  transcript.dispatchEvent(Object.assign(new f.window.Event('mousedown'),{button:0}));document.dispatchEvent(new f.window.Event('mouseup'));await settle();
+ };
+ assert.equal(bar.hidden,true);await select(question,question,'Question');assert.equal(bar.hidden,true,'a question is not a reply');
+ await select(answer,question,'Answer Question','Answer');assert.equal(bar.hidden,true,'two messages');
+ await select(answer,question,'Answer\n','Answer');assert.equal(bar.hidden,false,'a triple click ends at the next element');
+ assert.deepEqual(Array.from(bar.querySelectorAll('button')).map(button=>button.textContent),['Cite','Ask in side chat']);
+ bar.querySelector('button')!.click();assert.equal(f.view.getState().draft,'> Answer\n\n');assert.equal(bar.hidden,true);
+ await select(answer,answer,'Answer');assert.equal(bar.hidden,false);document.dispatchEvent(Object.assign(new f.window.Event('keydown'),{key:'Escape'}));assert.equal(bar.hidden,true);
+});
+test('New chat falls back to project selection when the note project is unavailable',async()=>{
+ const f=await fixture(),path='11 个人思考/当前笔记.md',project={key:'available-project',label:'Available project',projectId:'project',environmentId:'env',workspaceRoot:'/vault'};
+ let draftState:any;f.app.workspace.getRightLeaf=(split:boolean)=>{assert.equal(split,false);return {setViewState:async(state:any)=>{draftState=state;}};};f.app.workspace.revealLeaf=async()=>{};
+ const host:any={projects:()=>[project],ready:()=>true,uuid:()=> 'note-reference-id',noteProject:()=>undefined};
+ const owner=new f.exports.SidebarThreads(f.app,{},host);await owner.startNewChat(undefined,path);
+ assert.equal(f.choices.length,1);assert.deepEqual(f.choices[0].getItems(),[project]);f.choices[0].onChooseItem(project);await new Promise(resolve=>setTimeout(resolve,0));
+ assert.equal(draftState.state.project.key,project.key);assert.equal(draftState.state.notePath,path);
+ host.projects=()=>[];const noProjects=new f.exports.SidebarThreads(f.app,{},host);
+ await assert.rejects(noProjects.startNewChat(undefined,path),/No connected T3 projects are available/);
+});
+test('missing ordinary threads and transient side-chat errors still reconnect',async()=>{
+ for(const [kind,error] of [
+  ['thread',new threadStream.PendingThreadError('thread')],
+  ['side-chat',new threadStream.PendingThreadError('other-thread')],
+  ['side-chat',Error('Offline')],
+ ] as const){
+  const f=await fixture(kind);
+  const watch=f.watches.find(watch=>watch.id==='thread');
+  const status=f.contentEl.querySelector<HTMLElement>('.t3-chat-status')!;
+  watch.callbacks.reconnecting(error);
+  assert.equal(watch.stopped,false);
+  assert.equal(status.textContent,'Reconnecting · '+error.message);
+  await f.snapshot();
+  assert.equal(status.hidden,true);
+ }
+});
 test('all sidebar modes and a new-thread draft use tabs in the existing sidebar group',async()=>{
  const f=await fixture(),created:any[]=[],revealed:any[]=[],splits:boolean[]=[];
  f.app.workspace.getRightLeaf=(split:boolean)=>{splits.push(split);const leaf={async setViewState(state:any){created.push(state);}};return leaf;};
@@ -331,15 +542,20 @@ test('sidebar uses input bubbles, chronological work and bottom activity',async(
  const turn=f.contentEl.querySelector('.t3-chat-turn')!;assert.equal(turn.firstElementChild!.classList.contains('t3-chat-input'),true);assert.ok(turn.querySelector('details.t3-chat-work'));assert.ok(turn.querySelector('.t3-chat-work-content .send-to-t3-response-activity'));
  const field=f.contentEl.querySelector('textarea')!;f.input('Keep this draft');const work=turn.querySelector('details')!;work.open=false;await f.snapshot({session:{status:'running',activeTurnId:'run'},turns:{run:{turnId:'run',state:'running'}}});assert.equal(work.open,false);assert.equal(field.value,'Keep this draft');
 });
-test('side chat header has compact bring-back, delete and close actions with parent context below',async()=>{
+test('side chat header distinguishes new chat, original chat, and source thread',async()=>{
  const f=await fixture('side-chat');await f.snapshot();const header=f.contentEl.querySelector('.t3-chat-header')!;
- assert.ok(header.querySelector('[aria-label="Bring back"]'));assert.ok(header.querySelector('[aria-label="Delete side chat"]'));assert.ok(header.querySelector('[aria-label="Close Side chat"]'));
- assert.ok(f.contentEl.querySelector('.t3-chat-context'));assert.ok(f.contentEl.querySelector('[aria-label="Attach images"]'));assert.ok(f.contentEl.querySelector('[aria-label="Choose model and permissions"]'));assert.ok(f.contentEl.querySelector('[aria-label="Voice input"]'));
+ assert.equal(header.querySelector('[aria-label="Use reply in original"]'),null);assert.ok(header.querySelector('[aria-label="New chat"]'));assert.ok(header.querySelector('[aria-label="Delete side chat"]'));assert.ok(header.querySelector('[aria-label="Close Side chat"]'));assert.equal(header.querySelector('[aria-label="Parent"]'),null);assert.equal(header.querySelector('[aria-label="Side chat"]'),null);
+ assert.ok(f.contentEl.querySelector('.t3-chat-context'));assert.ok(f.contentEl.querySelector('.t3-chat-context [aria-label="Use reply in original"]'));assert.ok(f.contentEl.querySelector('[aria-label="Attach images"]'));assert.ok(f.contentEl.querySelector('[aria-label="Choose model and permissions"]'));assert.ok(f.contentEl.querySelector('[aria-label="Voice input"]'));
 });
 test('Enter sends; Shift+Enter and input composition do not send',async()=>{
  const f=await fixture();await f.snapshot();f.input('Keyboard send');const input=f.contentEl.querySelector('textarea')!;
  const key=(shiftKey:boolean,isComposing:boolean)=>{const event=new f.window.Event('keydown',{bubbles:true,cancelable:true});Object.assign(event,{key:'Enter',shiftKey,isComposing});input.dispatchEvent(event);};
  key(true,false);key(false,true);await Promise.resolve();assert.equal(f.sent.length,0);key(false,false);await Promise.resolve();await Promise.resolve();assert.equal(f.sent.length,1);
+});
+test('Use reply in original reaches the fresh transport check after the original chat was initially busy',async()=>{
+ const f=await fixture('side-chat',true);await f.snapshot({latestTurn:{turnId:'run',state:'completed'},session:{status:'ready',activeTurnId:null}});
+ const button=f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Use reply in original"]')!;assert.equal(button.disabled,true);f.watches.find(watch=>watch.id==='parent').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:1,thread:{id:'parent',projectId:'project',title:'Original chat',messages:[],activities:[],session:{status:'ready',activeTurnId:null}}}});assert.equal(button.disabled,false);
+ let calls=0;f.owner.transport.bringBack=async()=>{calls++;};button.click();await Promise.resolve();await Promise.resolve();assert.equal(calls,1);
 });
 test('unsent image drafts request a save, survive view restoration and clear on removal',async()=>{
  const f=await fixture();await f.snapshot();f.input('Keep the image');const before=f.saves();
@@ -391,7 +607,7 @@ test('model button follows the selected provider driver, including renamed insta
 test('side chat follows live parent status, fails closed on reconnect, and releases both subscriptions',async()=>{
  const f=await fixture('side-chat',true),parent=f.watches.find(watch=>watch.id==='parent');
  await f.snapshot({messages:[{id:'reply',role:'assistant',text:'Finished',turnId:'run',streaming:false}],turns:{run:{turnId:'run',state:'completed'}}});
- const button=f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Bring back"]')!;
+ const button=f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Use reply in original"]')!;
  assert.equal(button.disabled,true);
  const update=(sequence:number,extra:any={})=>parent.callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:sequence,thread:{id:'parent',projectId:'project',messages:[],activities:[],...extra}}});
  update(1,{session:{status:'running',activeTurnId:'parent-run'}});assert.equal(button.disabled,true);
