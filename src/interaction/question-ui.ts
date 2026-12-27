@@ -1,7 +1,6 @@
 import {Decoration,EditorView,ViewPlugin,WidgetType,type DecorationSet,type ViewUpdate} from '@codemirror/view';
 import {StateEffect,StateField,type Extension} from '@codemirror/state';
-import {Notice,editorInfoField,editorLivePreviewField,type App,type MarkdownView} from 'obsidian';
-import {NoteTabPanel} from '../notes/note-tab-panel';
+import {editorInfoField,editorLivePreviewField} from 'obsidian';
 import {parseQuestionToken,questionKey,questionSections,type QuestionTarget} from './questions';
 import {QuestionController} from './question-controller';
 import {observeDocumentChanges,closestWhere} from '../ui/dom-changes';
@@ -37,121 +36,6 @@ export function installQuestionLinks(root:Document,controller:QuestionController
     if(links.length||batch.removed&&controls.size)scan(links,batch.removed);
   });scan();
   return ()=>{stopChanges();for(const dispose of controls.values())dispose();controls.clear();};
-}
-
-export class QuestionModal extends NoteTabPanel {
-  private unsubscribe?:()=>void;
-  private untrack?:()=>void;
-  private form?:HTMLElement;
-  private status?:HTMLElement;
-  private submitButton?:HTMLButtonElement;
-  private dismissButton?:HTMLButtonElement;
-  private signature='';
-  private opened=false;
-  private questionIndex=0;
-  private progress?:HTMLElement;
-  private previous?:HTMLButtonElement;
-  private next?:HTMLButtonElement;
-  private navigate(index:number,focus=false){
-    const sections=Array.from(this.form?.querySelectorAll<HTMLFieldSetElement>('fieldset')??[]);
-    this.questionIndex=Math.max(0,Math.min(index,sections.length-1));
-    sections.forEach((section,index)=>{section.hidden=index!==this.questionIndex;});
-    if(this.progress)this.progress.textContent=sections.length?`Question ${this.questionIndex+1} of ${sections.length}`:'';
-    if(this.previous)this.previous.disabled=this.questionIndex===0;
-    if(this.next)this.next.disabled=this.questionIndex>=sections.length-1;
-    if(focus){const section=sections[this.questionIndex];if(section){section.tabIndex=-1;section.focus();}}
-  }
-  constructor(app:App,private controller:QuestionController,readonly target:QuestionTarget,private sourceNotePath?:string){super(app);}
-  onOpen(){
-    this.opened=true;
-    this.unsubscribe?.();
-    this.contentEl.empty();this.untrack?.();this.untrack=this.controller.track(this.target);
-    this.signature='';
-    this.contentEl.addClass('send-to-t3-question-dialog');this.contentEl.createEl('h2',{text:'Answer T3 question'});
-    this.status=this.contentEl.createEl('p',{attr:{'aria-live':'polite'}});
-    const navigation=this.contentEl.createDiv({cls:'send-to-t3-question-navigation'});
-    this.previous=navigation.createEl('button',{text:'Previous question'});this.previous.onclick=()=>this.navigate(this.questionIndex-1,true);
-    this.progress=navigation.createSpan({attr:{'aria-live':'polite'}});
-    this.next=navigation.createEl('button',{text:'Next question'});this.next.onclick=()=>this.navigate(this.questionIndex+1,true);
-    this.form=this.contentEl.createDiv();
-    this.contentEl.onkeydown=event=>{
-      if(event.defaultPrevented||event.ctrlKey||event.metaKey||event.altKey||event.isComposing||event.repeat)return;
-      const element=event.target as HTMLElement;
-      if(element.closest('textarea, [contenteditable="true"], input:not([type="radio"]):not([type="checkbox"])'))return;
-      if(!/^[1-9]$/.test(event.key))return;
-      const section=this.form?.querySelectorAll('fieldset')[this.questionIndex];
-      const option=section?.querySelectorAll<HTMLInputElement>('input')[Number(event.key)-1];
-      if(option&&!option.disabled){event.preventDefault();option.click();}
-    };
-    const actions=this.contentEl.createDiv({cls:'send-to-t3-question-actions'});
-    this.submitButton=actions.createEl('button',{text:'Submit answer',cls:'mod-cta'});this.submitButton.onclick=()=>this.send(false);
-    this.dismissButton=actions.createEl('button',{text:'Dismiss'});this.dismissButton.onclick=()=>this.send(true);
-    actions.createEl('button',{text:'Close'}).onclick=()=>this.close();
-    this.unsubscribe=this.controller.subscribe(()=>this.update());this.update();void this.controller.refresh([this.target]);
-  }
-  private send(dismiss:boolean){void this.controller.submit(this.target,dismiss,this.sourceNotePath).catch(error=>{new Notice(error instanceof Error?error.message:'Cannot submit the answer.',8000);this.update();});}
-  private update(){
-    if(!this.opened)return;
-    const view=this.controller.view(this.target),record=this.controller.record(this.target);
-    if(this.controller.isDismissed(this.target)){this.close();new Notice('T3 question dismissed.');return;}
-    if(view.status==='resolved'){this.close();new Notice('T3 question resolved.');return;}
-    this.status!.textContent=view.status==='submitting'?(view.accepted?'Answer sent. Waiting for T3 to continue.':'Submitting…'):view.detail??(view.request?.responseMode==='message'?'Question pending. T3 can keep working while you answer.':view.request?'T3 is waiting for your answer.':'Loading question…');
-    const signature=JSON.stringify(view.request?.questions??[]);
-    // Streaming refreshes update status only. Keep DOM, focus, selection, and drafts intact.
-    if(signature!==this.signature){
-      this.signature=signature;this.form!.replaceChildren();
-      for(const [questionIndex,question] of (view.request?.questions??[]).entries()){
-        const section=this.form!.createEl('fieldset');section.createEl('legend',{text:question.header});section.createEl('p',{text:question.question});
-        let draft=record.drafts[question.id]??{};
-        const inputs:HTMLInputElement[]=[];
-        for(const [index,option] of question.options.entries()){
-          const label=section.createEl('label',{cls:'send-to-t3-question-option'}),input=label.createEl('input',{type:question.multiSelect?'checkbox':'radio'});
-          input.name=`t3-question-${question.id}`;input.value=option.value??option.label;input.checked=draft.selected?.includes(input.value)??(index===0&&!draft.text&&!question.multiSelect&&!record.command);
-          // A default choice is a draft only, never an implicit submission.
-          if(input.checked&&!draft.selected?.length){draft={...draft,selected:[input.value]};if(!record.command)this.controller.draft(this.target,question.id,draft);}
-          inputs.push(input);label.createSpan({text:`${index<9?`${index+1}. `:''}${option.label}`});if(option.description)label.createEl('small',{text:option.description});
-          input.onchange=()=>{
-            draft={...draft,selected:inputs.filter(i=>i.checked).map(i=>i.value),mode:'options'};this.controller.draft(this.target,question.id,draft);updateCustom();
-          };
-          input.onclick=()=>{
-            if(!question.multiSelect&&input.checked&&!input.disabled){
-              if(questionIndex<(view.request?.questions.length??0)-1)this.navigate(questionIndex+1,true);
-              else this.submitButton?.focus();
-            }
-          };
-        }
-        const textarea=question.allowCustomAnswer!==false?section.createEl('textarea',{attr:{'aria-label':question.options.length?`Custom answer for ${question.header}`:question.header,placeholder:question.options.length?'Or write your own answer':'Your answer'}}):undefined;
-        const hint=textarea?section.createEl('small',{cls:'send-to-t3-custom-answer-hint'}):undefined;
-        const updateCustom=()=>{
-          if(!textarea)return;
-          const active=draft.mode==='custom'||(draft.mode!=='options'&&(!!draft.text||!question.options.length));
-          textarea.dataset.answerActive=String(active);
-          hint!.textContent=!active&&draft.text?'Draft saved. The selected option will be submitted.':'';
-        };
-        if(textarea){
-          textarea.value=draft.text??'';
-          const activate=()=>{draft={text:textarea.value,selected:[],mode:'custom'};for(const input of inputs)input.checked=false;this.controller.draft(this.target,question.id,draft);updateCustom();};
-          textarea.onfocus=activate;textarea.oninput=activate;updateCustom();
-        }
-      }
-      this.navigate(this.questionIndex);
-    }
-    const locked=!!record.command||!view.request||view.status==='submitting';
-    for(const input of Array.from(this.form!.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>('input,textarea')))input.disabled=locked;
-    this.submitButton!.disabled=!view.request||['loading','resolved','unavailable','submitting'].includes(view.status);
-    this.submitButton!.textContent=view.status==='submitting'?(view.accepted?'Answer sent':'Submitting…'):record.command?'Retry saved answer':'Submit answer';
-    this.dismissButton!.hidden=view.request?.responseMode!=='message';this.dismissButton!.disabled=locked;
-  }
-  close(restoreFocus=true){
-    // Obsidian restores keyboard focus to the editor on modal close. Its
-    // retained cursor may be above the reader's viewport, so prevent that
-    // focus restoration from scrolling the note before streaming resumes.
-    const editors=this.app.workspace?.getLeavesOfType('markdown').map(leaf=>(leaf.view as MarkdownView).editor).filter(Boolean)??[];
-    const positions=editors.map(editor=>({editor,scroll:editor.getScrollInfo?.()}));
-    super.close(restoreFocus);
-    for(const {editor,scroll} of positions)if(scroll)editor.scrollTo(scroll.left,scroll.top);
-  }
-  onClose(){this.opened=false;this.unsubscribe?.();this.untrack?.();this.untrack=undefined;try{this.controller.flushDrafts();}catch(error){new Notice(error instanceof Error?error.message:'Cannot save the draft.',8000);}this.contentEl.empty();}
 }
 
 /** Replace the readable Markdown answer link with a real Live Preview button. */
