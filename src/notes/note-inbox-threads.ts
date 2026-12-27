@@ -1,9 +1,15 @@
 import type {ResponseRequest} from '../responses/response-model';
 import type {ExplorerResponse} from '../responses/explorer-responses';
-import {readInlineSnapshot,type ThreadAccess} from '../conversations/thread-stream';
+import {PendingThreadError,type ThreadAccess} from '../conversations/thread-stream';
 import type {ThreadTarget} from '../conversations/thread-target';
 import {isRecord} from '../shared/values';
+import {normalizeV2Snapshot} from '../connection/orchestration-v2';
+import {readMetadataSnapshot} from '../connection/wire-readers';
+import {forEachBounded} from '../shared/bounded-work';
+import {T3HttpError} from '../conversations/thread-access-cache';
 import type {InboxNote} from './note-inbox';
+
+const INBOX_THREAD_CONCURRENCY=4;
 
 export interface NoteThreadLinks {targets:ThreadTarget[];complete:boolean}
 export interface InboxThreadChangeResult {
@@ -53,28 +59,61 @@ export function inboxThreadTargets(note:InboxNote,bindings:readonly ResponseRequ
   if(!targets.length)throw Error('This note no longer has a T3 stream.');
   return targets;
 }
+async function readInboxThread(connection:ThreadAccess,target:ThreadTarget){
+  const raw=await connection.api(`/api/orchestration/threads/${encodeURIComponent(target.threadId)}?controlOnly=true`).catch((error:unknown)=>{
+    if(error instanceof T3HttpError&&error.status===404)throw new PendingThreadError(target.threadId);
+    throw error;
+  });
+  const snapshot=readMetadataSnapshot(normalizeV2Snapshot(raw)),{thread}=snapshot;
+  if(thread.id!==target.threadId||target.projectId&&thread.projectId!==target.projectId)throw Error('Waiting for the requested T3 thread.');
+  return snapshot;
+}
 /** Check every destination first. A failed command never reports a local success.
  * T3 owns actual settlement, permissions, worktree cleanup and reopened state. */
-export async function changeInboxThreads(targets:ThreadTarget[],settled:boolean,access:(environmentId:string)=>Promise<ThreadAccess>,check:()=>void,uuid:()=>string):Promise<InboxThreadChangeResult>{
-  const connections=new Map<string,ThreadAccess>(),commands:Array<{target:ThreadTarget;entry:ThreadTarget&{minSnapshotSequence?:number}}>=[];
-  const live:Array<ThreadTarget&{minSnapshotSequence?:number}>=[],parked:ThreadTarget[]=[];
-  for(const target of targets){
-    check();let connection=connections.get(target.environmentId);
-    if(!connection){connection=await access(target.environmentId);connections.set(target.environmentId,connection);}
-    const snapshot=await readInlineSnapshot(connection,target.threadId,target.projectId),{thread}=snapshot;
+export async function changeInboxThreads(targets:ThreadTarget[],settled:boolean,access:(environmentId:string)=>Promise<ThreadAccess>,check:()=>void,uuid:()=>string,onDispatchStart?:()=>void):Promise<InboxThreadChangeResult>{
+  const connections=new Map<string,Promise<ThreadAccess>>();
+  const connectionFor=(environmentId:string)=>{
+    let pending=connections.get(environmentId);
+    if(!pending){pending=access(environmentId);connections.set(environmentId,pending);}
+    return pending;
+  };
+  type CheckedTarget={target:ThreadTarget;connection:ThreadAccess;parked:boolean;entry?:ThreadTarget&{minSnapshotSequence?:number};needsDispatch:boolean};
+  const checked:Array<CheckedTarget|undefined>=Array.from({length:targets.length});
+  await forEachBounded(targets.map((target,index)=>({target,index})),INBOX_THREAD_CONCURRENCY,async({target,index})=>{
     check();
-    if(thread.deletedAt||thread.archivedAt){parked.push(target);continue;}
+    const connection=await connectionFor(target.environmentId);
+    const snapshot=await readInboxThread(connection,target),{thread}=snapshot;
+    check();
+    if(thread.deletedAt||thread.archivedAt){checked[index]={target,connection,parked:true,needsDispatch:false};return;}
     if(settled&&(thread.session?.activeTurnId||thread.latestTurn?.state==='running'||thread.hasPendingApprovals||thread.hasPendingUserInput||thread.backgroundLiveness))throw Error('Wait for the attached T3 threads to finish before settling this note.');
     const entry:ThreadTarget&{minSnapshotSequence?:number}={...target,...(snapshot.snapshotSequence!==undefined?{minSnapshotSequence:snapshot.snapshotSequence}:{})};
-    live.push(entry);
-    if(!settled||thread.settledOverride!=='settled')commands.push({target,entry});
+    checked[index]={target,connection,parked:false,entry,needsDispatch:!settled||thread.settledOverride!=='settled'};
+  });
+  const live:Array<ThreadTarget&{minSnapshotSequence?:number}>=[],parked:ThreadTarget[]=[];
+  const commands:Array<{target:ThreadTarget;connection:ThreadAccess;entry:ThreadTarget&{minSnapshotSequence?:number}}>=[];
+  for(const item of checked){
+    if(!item)continue;
+    if(item.parked){parked.push(item.target);continue;}
+    if(item.entry){
+      live.push(item.entry);
+      if(item.needsDispatch)commands.push({target:item.target,connection:item.connection,entry:item.entry});
+    }
   }
-  for(const {target,entry} of commands){
-    check();
-    const result:unknown=await connections.get(target.environmentId)!.api('/api/orchestration/dispatch',{type:settled?'thread.settle':'thread.unsettle',commandId:uuid(),threadId:target.threadId,...(!settled?{reason:'user'}:{})});
-    const sequence=dispatchSequence(result);
-    if(sequence!==undefined)entry.minSnapshotSequence=sequence;
-    else if(entry.minSnapshotSequence!==undefined)entry.minSnapshotSequence+=1;
-  }
+  if(!commands.length)return {live,parked};
+  check();
+  onDispatchStart?.();
+  let firstError:unknown,failed=false;
+  await forEachBounded(commands,INBOX_THREAD_CONCURRENCY,async({target,connection,entry})=>{
+    if(failed)return;
+    try{
+      const result:unknown=await connection.api('/api/orchestration/dispatch',{type:settled?'thread.settle':'thread.unsettle',commandId:uuid(),threadId:target.threadId,...(!settled?{reason:'user'}:{})});
+      const sequence=dispatchSequence(result);
+      if(sequence!==undefined)entry.minSnapshotSequence=sequence;
+      else if(entry.minSnapshotSequence!==undefined)entry.minSnapshotSequence+=1;
+    }catch(error){
+      if(!failed){failed=true;firstError=error;}
+    }
+  });
+  if(failed)throw firstError;
   return {live,parked};
 }

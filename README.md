@@ -65,15 +65,16 @@ settlement of the completed thread also moves the linked idle note to
 Inbox choices follow stream bindings through note moves and use the existing
 plugin settings sync. Settlement syncs in both directions with T3: settling a
 note in Obsidian settles each attached T3 thread on its original machine, and
-reopening the note reopens those threads. The note enters Settled only after T3
-accepts all required commands; unavailable or busy threads leave its inbox state
-unchanged. When all live linked threads of an idle note are settled in T3, the
-note moves to **Settled** in Obsidian; when any live linked thread is unsettled
-in T3, a settled note reopens. Threads that T3 omits from its recent list are
-usually rechecked about every five minutes in bounded batches, which can take
-longer when many omitted threads are due at once. Note files and their contents
-stay in place. File explorer mode and section collapse choices stay on the
-current device.
+reopening the note reopens those threads. The row moves immediately; the saved
+inbox state updates only after T3 accepts all required commands, and an
+unavailable or busy thread or failed command moves the row back with a notice.
+When all live linked threads of an idle note are settled in T3, the note moves
+to **Settled** in Obsidian; when any live linked thread is unsettled in T3, a
+settled note reopens. Threads that T3 omits from its recent list are usually
+rechecked about every five minutes in bounded batches, which can take longer
+when many omitted threads are due at once. Note files and their contents stay in
+place. File explorer mode and section collapse choices stay on the current
+device.
 
 ## Right sidebar conversations
 
