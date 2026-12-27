@@ -209,18 +209,18 @@ for(const mobile of [false,true])test(`note menu in a linked folder offers new a
 });
 
 test('unlinked and root notes open the project-name destination dialog on desktop',async()=>{
-  const h=await folderMenuHarness();
+  const h=await folderMenuHarness(),send=(path:string)=>h.fileMenu(path,false).menu.items.find(item=>item.title==='Send to agent')!;
   try{
-    await h.fileMenu('Unlinked/note.md',false).menu.items[0].callback({ctrlKey:true});
+    await send('Unlinked/note.md').callback({ctrlKey:true});
     let modal=h.modals.at(-1);
     assert.equal(modal.host.getProjectName(),'No project');
     // The guessed machine is fixed for this composer, so its No project row names that machine.
     assert.equal(modal.host.getProjectChoices().slice(0,2).map((item:any)=>item.key).join(','),'folder:new,thread:no-project:c');
     modal.close();
     h.plugin.settings.folderLinks=[{id:'root',folderPath:'/',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.project.workspaceRoot,connectionId:'c',self:false}];
-    await h.fileMenu('note.md',false).menu.items[0].callback({ctrlKey:true});
+    await send('note.md').callback({ctrlKey:true});
     modal=h.modals.at(-1);assert.equal(modal.host.getProjectName(),'No project');
-    h.plugin.busy=true;assert.equal(h.fileMenu('note.md',false).menu.items[0].disabled,true);
+    h.plugin.busy=true;assert.equal(send('note.md').disabled,true);
   }finally{h.plugin.onunload();}
 });
 
