@@ -239,24 +239,36 @@ class TaggedPublicationTests(unittest.TestCase):
             release.publish('owner/repo', '0.0.999', 'a' * 40)
             self.assertIn('--latest=false', command.call_args.args)
 
+    def test_graduated_0_1_0_is_newer_than_alpha_0_0_477(self):
+        self.root.joinpath('manifest.json').write_text(json.dumps({'version': '0.1.0', 'minAppVersion': '1.13.0'}))
+        self.root.joinpath('package.json').write_text(json.dumps({'version': '0.1.0'}))
+        self.root.joinpath('package-lock.json').write_text(json.dumps({'version': '0.1.0', 'packages': {'': {'version': '0.1.0'}}}))
+        self.root.joinpath('versions.json').write_text(json.dumps({'0.0.477': '1.13.0', '0.1.0': '1.13.0'}))
+        with patch.object(release, 'tag_commit', return_value='a' * 40), patch.object(release, 'api', side_effect=[self.draft(), {'tag_name': '0.0.477'}]), patch.object(release, 'command') as command:
+            release.publish('owner/repo', '0.1.0', 'a' * 40)
+            self.assertIn('--latest=true', command.call_args.args)
+        with patch.object(release, 'tag_commit', return_value=None), patch.object(release, 'api', return_value={'tag_name': '0.1.0'}):
+            with self.assertRaisesRegex(ValueError, 'older than'):
+                release.prepare('owner/repo', '0.0.477', 'a' * 40)
+
 
 class FakeGitHub:
-    """A main branch with merged changes after the tagged version 0.0.999."""
+    """A main branch with merged changes after the tagged version 0.1.0."""
 
-    def __init__(self):
-        values = {'manifest.json': {'version': '0.0.999', 'minAppVersion': '1.13.0', 'name': 'Synthetic'},
-                  'package.json': {'version': '0.0.999', 'dependencies': {'keep': '1'}},
-                  'package-lock.json': {'version': '0.0.999', 'packages': {'': {'version': '0.0.999'}, 'keep': {'version': '1'}}},
-                  'versions.json': {'0.0.999': '1.13.0'}}
+    def __init__(self, initial: str = '0.1.0'):
+        values = {'manifest.json': {'version': initial, 'minAppVersion': '1.13.0', 'name': 'Synthetic'},
+                  'package.json': {'version': initial, 'dependencies': {'keep': '1'}},
+                  'package-lock.json': {'version': initial, 'packages': {'': {'version': initial}, 'keep': {'version': '1'}}},
+                  'versions.json': {'1.0.0': '1.5.0', '2.45.81': '1.8.7', initial: '1.13.0'}}
         self.files = {}
         self.parents = {}
         self.trees = {}
         self.tagged = self.commit(values, [])
         self.head = self.commit({**values, 'src/first.ts': 'First merge'}, [self.tagged])
         self.head = self.commit({**self.files[self.head], 'src/second.ts': 'Second merge'}, [self.head])
-        self.tags = {'0.0.999': self.tagged, '0.0.377-alpha': self.tagged}
+        self.tags = {initial: self.tagged, '0.0.377-alpha': self.tagged, '2.45.81': self.tagged}
         self.dispatched = []
-        self.published = {'0.0.999'}
+        self.published = {initial}
         self.drafts = []
         self.versions_committed = 0
         self.before_update = self.after_update = lambda: None
@@ -301,7 +313,7 @@ class FakeGitHub:
             self.after_update()
             return {}
         if path == 'releases/latest':
-            return {'tag_name': max(self.published)}
+            return {'tag_name': max(self.published, key=release.version_key)}
         if path.startswith('releases/tags/'):
             selected = path.removeprefix('releases/tags/')
             return {'draft': False} if selected in self.published else None
@@ -328,14 +340,27 @@ class StagedReleaseTests(unittest.TestCase):
     def test_all_changes_since_the_last_release_get_one_version_and_one_build(self):
         merged = self.github.head
         release.start('owner/repo')
-        self.assertEqual(self.github.dispatched, ['0.0.1000'])
-        self.assertEqual(self.github.tags['0.0.1000'], self.github.head)
+        self.assertEqual(self.github.dispatched, ['0.1.1'])
+        self.assertEqual(self.github.tags['0.1.1'], self.github.head)
         self.assertEqual(self.github.parents[self.github.head], [merged])
         values = self.github.files[self.github.head]
-        self.assertEqual(release.metadata_version(values), '0.0.1000')
-        self.assertEqual(values['versions.json'], {'0.0.999': '1.13.0', '0.0.1000': '1.13.0'})
+        self.assertEqual(release.metadata_version(values), '0.1.1')
+        self.assertEqual(values['versions.json'], {'1.0.0': '1.5.0', '2.45.81': '1.8.7', '0.1.0': '1.13.0', '0.1.1': '1.13.0'})
         self.assertEqual(values['package.json']['dependencies'], {'keep': '1'})
         self.assertEqual((values['src/first.ts'], values['src/second.ts']), ('First merge', 'Second merge'))
+
+    def test_alpha_main_graduates_to_0_1_0_ignoring_legacy_versions(self):
+        alpha = FakeGitHub('0.0.477')
+        with patch.object(release, 'api', side_effect=alpha.api):
+            release.start('owner/repo')
+        self.assertEqual(alpha.dispatched, ['0.1.0'])
+        self.assertEqual(alpha.tags['0.1.0'], alpha.head)
+        self.assertEqual(release.metadata_version(alpha.files[alpha.head]), '0.1.0')
+
+    def test_minor_bump_increments_minor_and_resets_patch(self):
+        release.start('owner/repo', 'minor')
+        self.assertEqual(self.github.dispatched, ['0.2.0'])
+        self.assertEqual(release.metadata_version(self.github.files[self.github.head]), '0.2.0')
 
     def test_nothing_is_released_when_main_has_no_later_change(self):
         self.github.head = self.github.tagged
@@ -345,9 +370,9 @@ class StagedReleaseTests(unittest.TestCase):
     def test_repeated_run_retries_the_unpublished_build_without_a_new_version(self):
         release.start('owner/repo')
         release.start('owner/repo')
-        self.assertEqual(self.github.dispatched, ['0.0.1000', '0.0.1000'])
+        self.assertEqual(self.github.dispatched, ['0.1.1', '0.1.1'])
         self.assertEqual(self.github.versions_committed, 1)
-        self.github.published.add('0.0.1000')
+        self.github.published.add('0.1.1')
         release.start('owner/repo')
         self.assertEqual(len(self.github.dispatched), 2)
 
@@ -357,8 +382,8 @@ class StagedReleaseTests(unittest.TestCase):
             self.github.merge('src/late.ts')
         self.github.before_update = race
         release.start('owner/repo')
-        self.assertEqual(self.github.dispatched, ['0.0.1000'])
-        self.assertEqual(self.github.files[self.github.tags['0.0.1000']]['src/late.ts'], 'Later merge')
+        self.assertEqual(self.github.dispatched, ['0.1.1'])
+        self.assertEqual(self.github.files[self.github.tags['0.1.1']]['src/late.ts'], 'Later merge')
 
     def test_repeated_concurrent_merges_stop_without_a_release(self):
         self.github.before_update = lambda: self.github.merge('src/late.ts')
@@ -375,14 +400,14 @@ class StagedReleaseTests(unittest.TestCase):
         self.assertEqual(self.github.dispatched, [])
         self.github.merge('src/late.ts')
         release.start('owner/repo')
-        self.assertEqual(self.github.dispatched, ['0.0.1000'])
+        self.assertEqual(self.github.dispatched, ['0.1.1'])
         self.assertEqual(self.github.versions_committed, 1)
-        self.assertEqual(self.github.tags['0.0.1000'], self.github.head)
+        self.assertEqual(self.github.tags['0.1.1'], self.github.head)
 
     def test_number_of_a_later_tag_is_never_used_again(self):
-        self.github.tags['0.0.1004'] = self.github.tagged
+        self.github.tags['0.1.4'] = self.github.tagged
         release.start('owner/repo')
-        self.assertEqual(self.github.dispatched, ['0.0.1005'])
+        self.assertEqual(self.github.dispatched, ['0.1.5'])
 
     def test_several_written_drafts_stop_the_run_before_a_version_is_assigned(self):
         draft = {'draft': True, 'tag_name': 'next', 'author': {'login': 'owner'}, 'body': 'Written notes'}
@@ -392,17 +417,17 @@ class StagedReleaseTests(unittest.TestCase):
         self.assertEqual((self.github.dispatched, self.github.versions_committed), ([], 0))
         self.github.drafts.pop()
         release.start('owner/repo')
-        self.assertEqual(self.github.dispatched, ['0.0.1000'])
+        self.assertEqual(self.github.dispatched, ['0.1.1'])
 
     def test_release_starts_only_from_main(self):
-        with patch.dict(os.environ, {'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_REF': 'refs/heads/feature'}), \
+        with patch.dict(os.environ, {'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_REF': 'refs/heads/feature', 'T3_RELEASE_BUMP': 'minor'}), \
                 patch.object(sys, 'argv', ['github_release.py', 'start']), patch.object(release, 'start') as start:
             with self.assertRaisesRegex(ValueError, 'from main'):
                 release.main()
             start.assert_not_called()
             os.environ['GITHUB_REF'] = 'refs/heads/main'
             release.main()
-            start.assert_called_once_with('owner/repo')
+            start.assert_called_once_with('owner/repo', 'minor')
 
 
 if __name__ == '__main__':

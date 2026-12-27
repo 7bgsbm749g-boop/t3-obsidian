@@ -4,6 +4,14 @@ name: Publish release
 # release one version, tags it and starts the build of that tag.
 on:
   workflow_dispatch:
+    inputs:
+      bump:
+        description: Version increment (0.0.x graduates to 0.1.0 automatically; thereafter patch or minor)
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
 
 permissions:
   actions: write
@@ -26,4 +34,5 @@ jobs:
       - name: Assign the version and start its build
         env:
           GH_TOKEN: ${{ github.token }}
+          T3_RELEASE_BUMP: ${{ inputs.bump || 'patch' }}
         run: python3 scripts/github_release.py start
