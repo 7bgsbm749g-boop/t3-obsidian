@@ -5,8 +5,10 @@ import {updateTitle,type UpdateState} from './plugin-updates';
 /** A non-modal notification at the top of the main workspace. */
 export class UpdateBanner {
   private element?:HTMLElement;
+  private resize?:ResizeObserver;
   constructor(private container:HTMLElement,private update:()=>void,private dismiss:()=>void){}
   render(state:UpdateState|null){
+    this.resize?.disconnect();this.resize=undefined;
     this.element?.remove();this.element=undefined;if(!state)return;
     const doc=this.container.ownerDocument,element=doc.win.createDiv();element.className='t3-update-banner';element.setAttribute('role','region');element.setAttribute('aria-label','T3 Code update');
     const header=doc.win.createDiv();header.className='t3-update-banner-header';element.append(header);
@@ -24,5 +26,25 @@ export class UpdateBanner {
     element.append(notes,actions);
     if(state.message!==title.textContent){const status=doc.win.createDiv();status.className='t3-update-banner-message';status.setAttribute('role','status');status.textContent=state.message;element.append(status);}
     this.container.prepend(element);this.element=element;
+    this.wrapNotes(header,notes,actions);
+  }
+  private wrapNotes(header:HTMLElement,notes:HTMLElement,actions:HTMLElement){
+    const win=notes.ownerDocument.defaultView;
+    // Blocks with their own scrolling or borders need an unobstructed row.
+    if(!win?.ResizeObserver||!win.CSS.supports('shape-outside','inset(0)')||!win.CSS.supports('float','inline-end')||notes.querySelector('pre, blockquote, hr'))return;
+    this.resize=new win.ResizeObserver(()=>{
+      const {width,height}=actions.getBoundingClientRect();
+      // The title spans the same width but doesn't resize when notes reflow.
+      const room=header.clientWidth-width;
+      this.element?.classList.toggle('t3-update-wrap',room>=10*parseFloat(win.getComputedStyle(notes).fontSize));
+      notes.setCssProps({'--t3-actions-width':width+'px','--t3-actions-height':height+'px'});
+    });
+    this.resize.observe(actions);
+    this.resize.observe(header);
+    // Keep the float aligned with the buttons, excluding elastic overscroll.
+    notes.addEventListener('scroll',()=>{
+      const offset=Math.max(0,Math.min(notes.scrollTop,notes.scrollHeight-notes.clientHeight));
+      notes.setCssProps({'--t3-notes-scroll':offset+'px'});
+    },{passive:true});
   }
 }

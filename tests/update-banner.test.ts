@@ -23,11 +23,36 @@ test('banner shows the update heading and renders GitHub prose, headings and bul
  assert.equal(f.root.querySelector('.t3-update-banner')!.children[1],notes);
  const actions=f.root.querySelector('.t3-update-banner-actions')!;assert.equal(actions.parentElement,notes.parentElement);assert.equal(notes.nextElementSibling,actions);assert.equal(f.root.querySelector('.t3-update-banner-header button'),null);
 });
-test('release notes scroll above the buttons without reserving a button column',()=>{
+test('the scrollable notes reserve only the corner occupied by the buttons',async()=>{
+ const f=await fixture(),doc=f.root.ownerDocument,{Event}=doc.defaultView!;
+ let resize!:()=>void,disconnected=false;
+ Object.defineProperty(doc,'defaultView',{value:{
+  CSS:{supports:()=>true},getComputedStyle:()=>({fontSize:'15px'}),
+  ResizeObserver:class{
+   constructor(callback:()=>void){resize=callback;}
+   observe(){}
+   disconnect(){disconnected=true;}
+  }
+ }});
+ f.banner.render(f.state);
+ const banner=f.root.firstElementChild!,header=banner.querySelector('.t3-update-banner-header')!;
+ const notes=banner.querySelector<HTMLElement>('.t3-update-banner-notes')!,actions=banner.querySelector('.t3-update-banner-actions')!;
+ Object.assign(notes,{setCssProps(props:Record<string,string>){for(const [key,value] of Object.entries(props))notes.style.setProperty(key,value);},scrollHeight:600,clientHeight:200});
+ Object.assign(header,{clientWidth:348});
+ Object.assign(actions,{getBoundingClientRect:()=>({width:160,height:44})});
+ resize();
+ assert.ok(banner.classList.contains('t3-update-wrap'));
+ assert.equal(notes.style.getPropertyValue('--t3-actions-width'),'160px');
+ assert.equal(notes.style.getPropertyValue('--t3-actions-height'),'44px');
+ for(const [top,offset] of [[80,80],[-5,0],[450,400]]){
+  notes.scrollTop=top;notes.dispatchEvent(new Event('scroll'));
+  assert.equal(notes.style.getPropertyValue('--t3-notes-scroll'),offset+'px');
+ }
+ Object.assign(header,{clientWidth:254});resize();
+ assert.ok(!banner.classList.contains('t3-update-wrap'));
+ f.banner.render(null);assert.ok(disconnected);
  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
- const banner=css.match(/\.t3-update-banner\s*\{([^}]*)\}/)?.[1]??'';
- assert.match(banner,/display:\s*flex\b/);
- assert.match(banner,/flex-direction:\s*column\b/);
+ assert.match(css,/\.t3-update-banner-notes::before\s*\{[^}]*shape-outside:\s*inset\(/);
  assert.match(css,/\.t3-update-banner-notes\s*\{[^}]*overflow:\s*auto\b/);
 });
 test('actions and status remain separate from the heading and notes during update or failure',async()=>{
