@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseHTML} from 'linkedom';
 import {EditorState,StateField} from '@codemirror/state';
-import {EditorView,showTooltip} from '@codemirror/view';
+import {EditorView} from '@codemirror/view';
 import * as threadStream from '../src/conversations/thread-stream';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
@@ -382,16 +382,21 @@ test('New chat from the sidebar uses the active note even while the sidebar has 
  f.contentEl.querySelector<HTMLButtonElement>('[aria-label="New chat"]')!.click();await new Promise(resolve=>setTimeout(resolve,0));
  assert.equal(draftState.state.target,undefined);assert.equal(draftState.state.notePath,path);assert.equal(draftState.state.project.key,project.key);
 });
-/** One note editor with a selection, and the bar that the plugin puts on it. */
+/** One note editor with a selection, and the bar that the plugin puts beside it. */
 function noteSelection(f:any,leaves:any[],doc:string,from:number,to:number){
  const rightSplit={};for(const leaf of leaves)leaf.getRoot=()=>rightSplit;
  Object.assign(f.app.workspace,{rightSplit,getLeavesOfType:(type:string)=>leaves.filter(leaf=>leaf.view.getViewType()===type),getMostRecentLeaf:()=>leaves.at(-1)});
  let extension:any;new f.exports.SidebarThreads(f.app,{registerView(){},addCommand(){},registerEvent(){},registerEditorExtension(value:unknown){extension=value;}},f.owner.host).install();
- const contentDOM=f.window.document.createElement('div'),empty=EditorState.create({doc,extensions:[editorInfoField,extension]}),state=empty.update({selection:{anchor:to,head:from}}).state;
- assert.equal(empty.facet(showTooltip).filter(Boolean).length,0,'no bar without a selection');
- const editor:any={state,dom:f.window.document.createElement('div'),contentDOM,root:{activeElement:contentDOM}};f.contentEl.appendChild(editor.dom);
- const {dom,update,getCoords}=state.facet(showTooltip).find(Boolean)!.create(editor);
- return {dom,editor,coords:getCoords as (pos:number)=>{left:number;top:number;bottom:number},update:()=>update!({} as any),labels:()=>dom.hidden?[]:Array.from(dom.querySelectorAll('button')).map(button=>button.textContent),press:(label:string)=>Array.from(dom.querySelectorAll('button')).find(button=>button.textContent===label)!.click()};
+ const {document}=f.window as any,rect=(left:number,top:number,right:number,bottom:number)=>({left,top,right,bottom,width:right-left,height:bottom-top});document.win??=f.window;
+ const at={text:rect(100,200,150,220),pane:rect(0,0,500,600)},contentDOM=document.createElement('div'),dom=document.createElement('div');f.contentEl.appendChild(dom);
+ const editor:any={state:EditorState.create({doc,extensions:[editorInfoField]}),dom,contentDOM,scrollDOM:{getBoundingClientRect:()=>at.pane},root:{activeElement:contentDOM},requestMeasure:({read}:any)=>read()};
+ document.getSelection=()=>({rangeCount:1,getRangeAt:()=>({getBoundingClientRect:()=>at.text})});
+ const before=new Set(document.body.children),plugin=extension.create(editor),bar=()=>Array.from(document.body.children as HTMLElement[]).find(el=>!before.has(el));
+ plugin.update();assert.equal(bar(),undefined,'no bar without a selection');
+ editor.state=editor.state.update({selection:{anchor:to,head:from}}).state;
+ const update=()=>{plugin.update();const el=bar() as any;if(el){Object.defineProperties(el,{offsetWidth:{value:200,configurable:true},offsetHeight:{value:30,configurable:true}});let css:any={};el.setCssProps=(value:any)=>{css=value;};plugin.update();return el.hidden?undefined:[css['--t3-selection-x'],css['--t3-selection-y']].map(parseFloat);}};
+ f.window.HTMLElement.prototype.setCssProps??=()=>{};update();
+ return {editor,at,rect,update,destroy:()=>plugin.destroy(),shown:()=>!!bar()&&!bar()!.hidden,labels:()=>!bar()||bar()!.hidden?[]:Array.from(bar()!.querySelectorAll('button')).map(button=>button.textContent),buttons:()=>Array.from(bar()!.querySelectorAll('button')),press:(label:string)=>Array.from(bar()!.querySelectorAll('button')).find(button=>button.textContent===label)!.click()};
 }
 const visible=(f:any,shown=true)=>{f.contentEl.getClientRects=()=>shown?[{}]:[];return {view:f.view} as any;};
 /** The test DOM has no setRangeText. */
@@ -404,40 +409,43 @@ test('Cite puts only the selected note text into the visible sidebar draft',asyn
  const bar=noteSelection(f,[visible(other,false),visible(f)],doc,prefix.length,doc.length);
  assert.deepEqual(bar.labels(),['Cite'],'a side chat needs a first message');bar.press('Cite');
  const cited='Source: [[Synthetic.md]] (line 2)\n\n> First line\n>\n> Last line\n\n';
- assert.equal(f.view.getState().draft,'My question\n\n'+cited);assert.equal(input.value,f.view.getState().draft);assert.equal(bar.dom.hidden,true);
+ assert.equal(f.view.getState().draft,'My question\n\n'+cited);assert.equal(input.value,f.view.getState().draft);assert.equal(bar.shown(),false);
  bar.update();bar.press('Cite');assert.equal(f.view.getState().draft,'My question\n\n'+cited+cited);
  assert.equal(other.view.getState().draft,'Other draft');assert.equal(f.sent.length,0);assert.deepEqual(f.notices,[]);
 });
 test('the selection bar has only actions that can work',async()=>{
  const f=await fixture(),leaves:any[]=[],bar=noteSelection(f,leaves,'Some text',0,4);
- assert.equal(bar.dom.hidden,true,'no chat is open');
+ assert.equal(bar.shown(),false,'no chat is open');
  leaves.push(Object.assign(visible(f),{getRoot:()=>f.app.workspace.rightSplit}));bar.update();assert.deepEqual(bar.labels(),['Cite'],'the chat is still connecting');
  await f.snapshot({session:{status:'ready',activeTurnId:null}});bar.update();assert.deepEqual(bar.labels(),['Cite','Ask in side chat']);
  let sent!:()=>void;f.owner.transport.send=()=>new Promise<void>(resolve=>{sent=resolve;});f.input('Question');const sending=f.view.send();bar.update();assert.deepEqual(bar.labels(),['Ask in side chat'],'a send holds the message box');
  sent();await sending;bar.update();assert.deepEqual(bar.labels(),['Cite','Ask in side chat']);
- leaves.pop();bar.press('Cite');assert.equal(f.view.getState().draft,'');assert.equal(bar.dom.hidden,true);assert.deepEqual(f.notices,[]);
+ leaves.pop();bar.press('Cite');assert.equal(f.view.getState().draft,'');assert.equal(bar.shown(),false);assert.deepEqual(f.notices,[]);
  const side=await fixture('side-chat');await side.snapshot({session:{status:'ready',activeTurnId:null}});
  assert.deepEqual(noteSelection(side,[visible(side)],'Some text',0,4).labels(),['Cite'],'side chats do not nest');
  f.view.connect();await f.snapshot({turns:{run:{turnId:'run',state:'running'}}});assert.equal(f.view.canAsk,false,'the worktree of the first run is not ready');
  f.view.connect();await f.snapshot({turns:{run:{turnId:'run',state:'running',startedAt:'2026-01-01T00:00:00Z'}}});assert.equal(f.view.canAsk,true);
- for(const lineage of [{sideChat:true},{relationshipToParent:'subagent'}]){
-  const nested=await fixture();await nested.snapshot({lineage});assert.deepEqual([nested.view.canCite,nested.view.canAsk,nested.view.branchButton.hidden],[true,false,true],'opened as the source of a subagent');
+ for(const source of [{lineage:{sideChat:true}},{lineage:{relationshipToParent:'subagent'}},{delegatedFrom:{environmentId:'other'}}]){
+  const nested=await fixture();await nested.snapshot(source);assert.deepEqual([nested.view.canCite,nested.view.canAsk,nested.view.branchButton.hidden],[true,false,true],'T3 refuses a side chat of it');
+  const own=await fixture();await own.snapshot({lineage:{},delegatedFrom:null});assert.equal(own.view.canAsk,true);
  }
- const long=noteSelection(f,[visible(f)],'x'.repeat(8_001),0,8_001);assert.deepEqual(long.labels(),['Shorten selection','Ask in side chat']);assert.ok(Array.from(long.dom.querySelectorAll('button')).every(button=>button.disabled));
+ const long=noteSelection(f,[visible(f)],'x'.repeat(8_001),0,8_001);assert.deepEqual(long.labels(),['Shorten selection','Ask in side chat']);assert.ok(long.buttons().every(button=>button.disabled));
 });
 test('text in a table cell is cited with the line of its table',async()=>{
  const f=await fixture(),bar=noteSelection(f,[visible(f)],'Red wine',0,3);messageBox(f);
  const outer=f.window.document.createElement('div');outer.className='cm-editor';outer.appendChild(bar.editor.dom);
- const find=EditorView.findFromDOM,main:any={state:EditorState.create({doc:'One\n\n| Fruit |\n| --- |\n| Red wine |'}),posAtDOM:(node:unknown)=>{assert.equal(node,bar.editor.dom);return 5;}};
+ const find=EditorView.findFromDOM,main:any={state:EditorState.create({doc:'One\n\n| Fruit |\n| --- |\n| Red wine |'}),dom:outer,scrollDOM:bar.editor.scrollDOM,posAtDOM:(node:unknown)=>{assert.ok(node===bar.editor.dom);return 5;}};
  EditorView.findFromDOM=dom=>dom===outer?main:null;try{bar.press('Cite');}finally{EditorView.findFromDOM=find;}
  assert.equal(f.view.getState().draft,'Source: [[Synthetic.md]] (table at line 3)\n\n> Red\n\n');
 });
-test('the bar stays inside the note when the end of the selection is out of sight',async()=>{
- const f=await fixture(),bar=noteSelection(f,[visible(f)],'Some text',0,4),{editor}=bar;
- Object.defineProperties(bar.dom,{offsetWidth:{value:200},offsetHeight:{value:36}});editor.scrollDOM={getBoundingClientRect:()=>({left:100,right:500,top:50,bottom:600})};
- const at=(coords:unknown)=>{editor.coordsAtPos=()=>coords;const {left,top,bottom}=bar.coords(4);return [left,top,bottom];};
- assert.deepEqual(at({left:200,top:300,bottom:320}),[200,300,320]);assert.deepEqual(at({left:450,top:300,bottom:320}),[292,300,320]);
- assert.deepEqual(at(null),[108,94,94]);assert.deepEqual(at({left:200,top:-900,bottom:-880}),[200,94,94]);assert.deepEqual(at({left:200,top:900,bottom:920}),[200,592,920]);
+test('the bar is beside the part of the selection that is in sight, and inside the note',async()=>{
+ const f=await fixture(),bar=noteSelection(f,[visible(f)],'Some text',0,4),{at,rect}=bar,box=(...value:Parameters<typeof rect>)=>{at.text=rect(...value);return bar.update();};
+ at.pane=rect(100,50,500,600);
+ assert.deepEqual(box(200,300,250,320),[200,262],'above the text');assert.deepEqual(box(450,300,480,320),[292,262],'at the right edge');
+ assert.deepEqual(box(200,60,250,80),[200,88],'below the first line');assert.deepEqual(box(110,-900,480,3000),[110,58],'Select all in a long note');
+ assert.equal(box(200,-40,250,-20),undefined,'scrolled up');assert.equal(box(200,700,250,720),undefined,'scrolled down');assert.deepEqual(box(200,300,250,320),[200,262],'scrolled back');
+ bar.editor.root.activeElement=null;bar.update();assert.equal(bar.shown(),false,'the focus is somewhere else');
+ bar.editor.root.activeElement=bar.editor.contentDOM;bar.update();assert.equal(bar.shown(),true);bar.destroy();assert.equal(bar.shown(),false);
 });
 test('with two visible chats, Cite uses the last used one',async()=>{
  const first=await fixture(),last=await fixture();messageBox(first);messageBox(last);await last.view.setState({...last.view.getState()},{});messageBox(last);

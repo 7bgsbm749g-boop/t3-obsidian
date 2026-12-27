@@ -1,5 +1,5 @@
 import type {Extension} from '@codemirror/state';
-import {EditorView,showTooltip,type TooltipView} from '@codemirror/view';
+import {EditorView,ViewPlugin} from '@codemirror/view';
 import {editorInfoField,setIcon} from 'obsidian';
 
 /** T3 takes no longer selection. */
@@ -19,13 +19,21 @@ class SelectionBar {
     // A press must not move the focus, or the selection is gone before the click.
     el.addEventListener('mousedown',event=>event.preventDefault());
   }
-  update(length:number){
+  private update(length:number){
     const chat=this.chat(),tooLong=length>MAX_SELECTION,cite=!!chat?.canCite,ask=!!chat?.canAsk,shown=JSON.stringify([tooLong,cite,ask]);
     this.el.hidden=!length||!cite&&!ask;
     if(this.shown===shown)return;
     this.shown=shown;this.el.empty();
     if(cite)this.button(tooLong?'Shorten selection':'Cite','quote',tooLong,now=>{if(now.canCite)now.cite(this.quote());});
     if(ask)this.button('Ask in side chat','messages-square',tooLong,now=>{if(now.canAsk)now.ask(this.quote());});
+  }
+  /** Above `box`, below it without room above, and always inside `area`. It is hidden while no part of `box` is in sight. */
+  show(length:number,box:DOMRect,area:DOMRect,origin={left:0,top:0}){
+    const inSight=box.width>0&&box.bottom>area.top&&box.top<area.bottom;this.update(inSight?length:0);
+    const {offsetWidth:width,offsetHeight:height}=this.el,top=area.top+MARGIN,above=box.top-MARGIN-height,below=box.bottom+MARGIN;
+    const y=above>=top?above:below+height<=area.bottom-MARGIN?below:top,x=Math.max(area.left+MARGIN,Math.min(box.left,area.right-MARGIN-width));
+    this.el.setCssProps({'--t3-selection-x':x-origin.left+'px','--t3-selection-y':y-origin.top+'px'});
+    return inSight;
   }
   private button(text:string,icon:string,disabled:boolean,run:(chat:SelectionChat)=>void){
     const button=this.el.createEl('button',{cls:'clickable-icon',attr:{type:'button'}});button.disabled=disabled;
@@ -36,29 +44,26 @@ class SelectionBar {
 
 /** Text selected in a note goes to `chat`, with the note's path and line. */
 export function noteSelectionActions(chat:()=>SelectionChat|undefined):Extension {
-  const create=(view:EditorView):TooltipView=>{
-    const dom=view.dom.ownerDocument.win.createDiv(),selected=()=>{const {from,to}=view.state.selection.main;return view.state.sliceDoc(from,to);};
+  return ViewPlugin.define(view=>{
+    const selected=()=>{const {from,to}=view.state.selection.main;return view.state.sliceDoc(from,to);},file=()=>view.state.field(editorInfoField,false)?.file;
     // Obsidian edits a table cell in an editor of its own inside the note's editor. It has only the text of the cell.
     const around=()=>{const outer=view.dom.parentElement?.closest<HTMLElement>('.cm-editor');return outer?EditorView.findFromDOM(outer)??undefined:undefined;};
-    const bar=new SelectionBar(dom,chat,()=>{
+    let watch:AbortController|undefined;
+    const hide=()=>{watch?.abort();watch=undefined;bar.el.remove();};
+    const bar=new SelectionBar(view.dom.ownerDocument.win.createDiv(),chat,()=>{
       const {state}=view,note=around(),line=(note??view).state.doc.lineAt(note?note.posAtDOM(view.dom):state.selection.main.from).number;
-      return `Source: [[${state.field(editorInfoField,false)?.file?.path??''}]] (${note?'table at line':'line'} ${line})\n\n`+quoted(selected());
-    },()=>{dom.hidden=true;});
-    const update=()=>{const active=view.root.activeElement;bar.update(active===view.contentDOM||dom.contains(active)?selected().length:0);};
-    dom.addEventListener('focusout',event=>{if(event.relatedTarget!==view.contentDOM&&!dom.contains(event.relatedTarget as Node|null))dom.hidden=true;});
-    update();
-    return {dom,offset:{x:0,y:4},update,
-      // The note's pane clips the bar, so the bar must end inside it.
-      getCoords:pos=>{
-        const at=view.coordsAtPos(pos),pane=(around()??view).scrollDOM.getBoundingClientRect(),inside=(value:number,min:number,max:number)=>Math.max(min,Math.min(value,max));
-        const left=inside(at?.left??pane.left,pane.left+MARGIN,pane.right-MARGIN-dom.offsetWidth),top=inside(at?.top??pane.top,pane.top+MARGIN+dom.offsetHeight,pane.bottom-MARGIN);
-        return {left,right:left,top,bottom:Math.max(top,at?.bottom??top)};
-      }};
-  };
-  return showTooltip.compute(['doc','selection',editorInfoField],state=>{
-    const range=state.selection.main,file=state.field(editorInfoField,false)?.file;
-    if(range.empty||file?.extension.toLowerCase()!=='md'||!state.sliceDoc(range.from,range.to).trim())return null;
-    return {pos:range.head,above:true,create};
+      return `Source: [[${file()?.path??''}]] (${note?'table at line':'line'} ${line})\n\n`+quoted(selected());
+    },hide);
+    // Tables and the note's pane clip what is inside them, so the bar is in the body.
+    const place=()=>{
+      const doc=view.dom.ownerDocument,text=selected(),selection=doc.getSelection();
+      if(view.root.activeElement!==view.contentDOM||file()?.extension.toLowerCase()!=='md'||!text.trim()||!selection?.rangeCount){hide();return;}
+      const pane=around()??view;
+      if(!watch){watch=new AbortController();pane.dom.addEventListener('scroll',place,{capture:true,signal:watch.signal});}
+      if(bar.el.parentElement!==doc.body)doc.body.appendChild(bar.el);
+      bar.show(text.length,selection.getRangeAt(0).getBoundingClientRect(),pane.scrollDOM.getBoundingClientRect());
+    };
+    return {update(){if(watch||!view.state.selection.main.empty)view.requestMeasure({key:bar,read:place});},destroy:hide};
   });
 }
 
@@ -67,15 +72,7 @@ export function replySelectionActions(body:HTMLElement,transcript:HTMLElement,ch
   let watch:AbortController|undefined,range:Range|undefined,text='';
   const hide=()=>{watch?.abort();watch=undefined;range=undefined;bar.el.hidden=true;};
   const bar=new SelectionBar(body.createDiv(),()=>chat,()=>quoted(text),()=>{body.ownerDocument.getSelection()?.removeAllRanges();hide();});
-  const place=()=>{
-    if(!range)return;
-    const box=range.getBoundingClientRect(),area=transcript.getBoundingClientRect(),origin=body.getBoundingClientRect();
-    if(box.bottom<=area.top||box.top>=area.bottom||!box.width){hide();return;}
-    bar.update(text.length);
-    const {offsetWidth:width,offsetHeight:height}=bar.el,top=area.top+MARGIN,above=box.top-MARGIN-height,below=box.bottom+MARGIN;
-    const y=above>=top?above:below+height<=area.bottom-MARGIN?below:top,x=Math.max(area.left+MARGIN,Math.min(box.left,area.right-MARGIN-width));
-    bar.el.setCssProps({'--t3-selection-x':x-origin.left+'px','--t3-selection-y':y-origin.top+'px'});
-  };
+  const place=()=>{if(range&&!bar.show(text.length,range.getBoundingClientRect(),transcript.getBoundingClientRect(),body.getBoundingClientRect()))hide();};
   const select=()=>{
     const selection=body.ownerDocument.getSelection(),found=selection?.rangeCount?selection.getRangeAt(0):undefined,start=found?.startContainer;
     const reply=(start?.nodeType===1?start as Element:start?.parentElement)?.closest('.t3-chat-answer');

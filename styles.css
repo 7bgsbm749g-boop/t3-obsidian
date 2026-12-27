@@ -899,8 +899,11 @@ body .t3-note-inbox-explorer [hidden] { display:none; }
 .t3-composer-launcher { --t3-launcher-bottom: calc(var(--size-4-4) + var(--t3-composer-bottom-inset, var(--status-bar-height, 28px))); position: absolute; z-index: 5; right: var(--size-4-4); bottom: var(--t3-launcher-bottom); border-radius: 50%; background: transparent; box-shadow: none; }
 @media (hover: hover) { .t3-composer-launcher:hover { background: var(--background-modifier-hover); box-shadow: none; } }
 .t3-composer-launcher:focus-visible { box-shadow: 0 0 0 2px var(--background-modifier-border-focus); }
-.t3-chat-body > .t3-selection-actions { position: absolute; z-index: 5; left: var(--t3-selection-x, 0); top: var(--t3-selection-y, 0); }
-.t3-selection-actions, .cm-tooltip.t3-selection-actions {
+.t3-chat-body > .t3-selection-actions { position: absolute; z-index: 5; }
+body > .t3-selection-actions { position: fixed; z-index: var(--layer-popover); }
+.t3-selection-actions {
+  left: var(--t3-selection-x, 0);
+  top: var(--t3-selection-y, 0);
   display: flex;
   align-items: center;
   gap: 2px;
@@ -910,7 +913,7 @@ body .t3-note-inbox-explorer [hidden] { display:none; }
   background: var(--background-primary);
   box-shadow: var(--shadow-s);
 }
-.t3-selection-actions[hidden], .cm-tooltip.t3-selection-actions[hidden] { display: none; }
+.t3-selection-actions[hidden] { display: none; }
 .t3-selection-actions button.clickable-icon {
   display: inline-flex;
   gap: 5px;

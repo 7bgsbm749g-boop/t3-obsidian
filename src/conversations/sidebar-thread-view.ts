@@ -351,8 +351,8 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     if(typeof sequence==='number'){if(sequence<this.sequence||item.kind==='event'&&sequence===this.sequence)return;this.sequence=sequence;}
     if(item.kind==='snapshot'){
       const thread=item.snapshot.thread;if(thread.id!==target.threadId||thread.projectId!==target.projectId||thread.archivedAt||thread.deletedAt){this.unavailable();return;}
-      const metadata=thread as typeof thread&{worktreePath?:string;lineage?:ThreadChoice['lineage']};
-      this.nested=metadata.lineage?.sideChat===true||metadata.lineage?.relationshipToParent==='subagent';
+      const metadata=thread as typeof thread&{worktreePath?:string;lineage?:ThreadChoice['lineage'];delegatedFrom?:unknown};
+      this.nested=metadata.lineage?.sideChat===true||metadata.lineage?.relationshipToParent==='subagent'||!!metadata.delegatedFrom;
       this.settings={...this.settings,...readComposerSettings(metadata)};
       this.root=metadata.worktreePath??this.owner.host.projects().find(project=>project.projectId===target.projectId&&project.environmentId===target.environmentId)?.workspaceRoot;
       const first=!this.online;this.online=true;this.setStatus();if(first)void this.composer?.refreshModels().catch(()=>{});
