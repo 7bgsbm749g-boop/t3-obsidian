@@ -173,6 +173,21 @@ export async function rememberResponse(data:SmartSendData,path:string,id:string,
   if(JSON.stringify(data.responses[key])===JSON.stringify(next))return false;
   data.responses[key]=next;historyChanged(data);return true;
 }
+/** Recover unique top-level canonical replies while skipping prose inside work folds. */
+export async function rememberRecoveredResponses(data:SmartSendData,path:string,idPrefix:string,document:string,messages:ReadonlyArray<{id:string;role:string;streaming:boolean;text:string}>,candidates:(text:string)=>Iterable<string>,beforeMessage?:()=>void){
+  const blocks=streamBlocks(document);
+  for(const message of messages){
+    beforeMessage?.();
+    if(message.role!=='assistant'||message.streaming||!message.text.trim())continue;
+    for(const body of new Set(candidates(message.text))){
+      const at=document.indexOf(body);if(at<0)continue;
+      // Require a unique canonical response on complete lines outside work folds.
+      if(at>0&&document[at-1]!=='\n'||at+body.length<document.length&&document[at+body.length]!=='\n'||document.indexOf(body,at+body.length)>=0)continue;
+      if(blocks.some(block=>at<block.to&&at+body.length>block.from))continue;
+      await rememberResponse(data,path,`${idPrefix}:${message.id}`,body,document.slice(0,at),document.slice(at+body.length),at);
+    }
+  }
+}
 function uniqueTextOffset(document:string,text:string){
   if(!text.trim())return -1;
   const at=document.indexOf(text);return at>=0&&document.lastIndexOf(text)===at?at:-1;

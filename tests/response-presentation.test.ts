@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {unified} from 'unified';
 import remarkParse from 'remark-parse';
 import {parseHTML} from 'linkedom';
@@ -32,7 +33,7 @@ test('default-closed fold bounds nested headings, tables, fences and out-of-orde
   assert.match(text,/^> \[!t3-progress\]- \*\*Bounded history · Worked for\*\*/);
   assert.doesNotMatch(text,/spinner/);
   const folds=foldsOf(text);assert.equal(folds.length,1);assert.doesNotMatch(folds[0],/Final visible answer|Following user/);
-  assert.match(text,/> > Checking\./);assert.match(text,/> ## Nested heading/);assert.match(text,/> ```md/);
+  assert.match(text,/\n> Checking\.\n/);assert.doesNotMatch(text,/> > Checking\./);assert.match(text,/> ## Nested heading/);assert.match(text,/> ```md/);
   assert.equal(text.split('Final visible answer.').length-1,1);
 });
 
@@ -44,11 +45,11 @@ test('a stale commentary checkpoint cannot hide newer final prose created before
   ];
   const snapshot={...state,messages,latestTurn:{...state.latestTurn!,assistantMessageId:'commentary'}};
   const text=render(snapshot);
-  assert.match(text,/\n\n> FINAL ANSWER\n/);
+  assert.match(text,/\n\nFINAL ANSWER\n/);
   for(const fold of foldsOf(text))assert.doesNotMatch(fold,/FINAL ANSWER/);
-  assert.equal(renderInlineTurn(snapshot,'turn','thread','complete','remove'),'> FINAL ANSWER\n');
+  assert.equal(renderInlineTurn(snapshot,'turn','thread','complete','remove'),'FINAL ANSWER\n');
   const afterCompletion={...snapshot,messages:[...messages,{...messages[1],id:'late',text:'LATE UNVERIFIED PROGRESS',createdAt:'2026-10-02T10:04:00Z'}]};
-  assert.equal(renderInlineTurn(afterCompletion,'turn','thread','complete','remove'),'> FINAL ANSWER\n');
+  assert.equal(renderInlineTurn(afterCompletion,'turn','thread','complete','remove'),'FINAL ANSWER\n');
 });
 
 function assertOneRun(text:string){
@@ -185,7 +186,7 @@ test('a growing final-message prefix stays before steering; only its completed s
   assert.equal(foldsOf(text).length,1);
   assert.match(foldsOf(text)[0],/Before steering\.[\s\S]*Change direction\./);
   assert.doesNotMatch(foldsOf(text)[0],/After steering final/);
-  assert.match(text,/\n\n> After steering final\.\n$/);
+  assert.match(text,/\n\nAfter steering final\.\n$/);
 });
 
 test('sender labels, user Markdown and open input fences stay bounded within one native fold',()=>{
@@ -375,6 +376,25 @@ test('presentation processes mounted folds without rescanning the document and s
     await new Promise(resolve=>setTimeout(resolve,1100));
     assert.equal(timer.textContent,'2s','an ended timer shows its final time');
   }finally{dispose();globalThis.MutationObserver=savedObserver;}
+});
+
+test('progress fold stylesheet aligns flush with sidebar chat typography and drops retired format toggle rules',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  assert.doesNotMatch(css,/!important/);
+  assert.doesNotMatch(css,/:has\(/);
+  assert.doesNotMatch(css,/\.t3-send-format/);
+  assert.doesNotMatch(css,/\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content::before/);
+  const contentRule=/\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content\s*\{([^}]*)\}/.exec(css)?.[1]??'';
+  assert.match(contentRule,/padding:\s*var\(--size-4-2\)\s+0\s+0/);
+  assert.match(contentRule,/border-inline-start:\s*0/);
+  assert.match(contentRule,/font-size:\s*var\(--font-ui-small\)/);
+  assert.match(contentRule,/line-height:\s*1\.55/);
+  const listRule=/\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content\s*>\s*ul,\s*\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content\s*>\s*ol\s*\{([^}]*)\}/.exec(css)?.[1]??'';
+  assert.match(listRule,/margin-block:\s*var\(--size-4-2\)/);
+  assert.doesNotMatch(listRule,/padding-inline-start|margin:/);
+  const itemRule=/\.callout\[data-callout="t3-progress"\]\s*>\s*\.callout-content\s+li\s*\{([^}]*)\}/.exec(css)?.[1]??'';
+  assert.match(itemRule,/margin-block:\s*var\(--size-2-1\)/);
+  assert.doesNotMatch(itemRule,/margin:|margin-inline|margin-left/);
 });
 
 test('scrolling between two completed replies never swaps Reply X history into Reply Y',async()=>{

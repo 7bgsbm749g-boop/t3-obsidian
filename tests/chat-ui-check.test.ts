@@ -59,21 +59,23 @@ test('busy changes and duplicate submissions cannot dispatch twice or lose a dra
 test('unavailable previous thread cannot submit, but New thread is still available',async()=>{
  const h=await fixture({steering:true});h.type('Ask');h.checks[0].resolve({label:'Unavailable',unavailable:true,detail:'Missing thread'});await h.modal.ready;assert.equal(h.button('Send message').disabled,true);await h.modal.choose();assert.equal(h.sent.length,0);assert.match(h.notices[0],/Missing thread/);h.modal.select('new');await h.modal.choose();assert.equal(h.sent[0].target,'new');
 });
-test('switches resolve per send, disable formatting when streaming is off, and preserve defaults',async()=>{
- const h=await fixture();const stream=h.button('Composer mode');assert.equal(stream.querySelector('span')?.textContent,'Editor stream');h.button('Final answer format: Quoted Markdown').click();stream.click();assert.equal(stream.querySelector('span')?.textContent,'Inline agent');assert.equal(h.button('Final answer format: Raw Markdown').disabled,true);stream.click();h.type('Ask');await h.modal.choose();assert.equal(h.sent[0].options.inline.finalAnswerFormat,'raw-markdown');assert.equal(h.sent[0].options.inline.enabled,true);assert.equal(h.host.getInlineDefaults().enabled,true);
+test('switches resolve per send, omit the retired format toggle, and preserve defaults',async()=>{
+ const h=await fixture();const stream=h.button('Composer mode');assert.equal(stream.querySelector('span')?.textContent,'Editor stream');
+ assert.equal(h.modal.contentEl.querySelector('.t3-send-format'),null);
+ assert.equal(h.button('Final answer format: Quoted Markdown'),undefined);
+ stream.click();assert.equal(stream.querySelector('span')?.textContent,'Inline agent');
+ stream.click();h.type('Ask');await h.modal.choose();
+ assert.equal(h.sent[0].options.inline.finalAnswerFormat,'raw-markdown');assert.equal(h.sent[0].options.inline.enabled,true);assert.equal(h.host.getInlineDefaults().enabled,true);
 });
-test('format switch keeps its accessible name without an Obsidian hover tooltip',async()=>{
- const h=await fixture();const format=h.button('Final answer format: Quoted Markdown');assert.ok(format);assert.equal(format.hasAttribute('aria-label'),false);assert.equal(format.hasAttribute('title'),false);format.click();assert.equal(h.button('Final answer format: Raw Markdown'),format);
+test('composer mode switch keeps its accessible name without an Obsidian hover tooltip',async()=>{
+ const h=await fixture();
  assert.equal(h.modal.modalEl.hasAttribute('aria-label'),false);assert.equal(h.document.getElementById(h.modal.modalEl.getAttribute('aria-labelledby'))?.textContent,'Send composer');assert.equal(h.modal.field.hasAttribute('aria-label'),false);assert.equal(h.document.getElementById(h.modal.field.getAttribute('aria-labelledby'))?.textContent,'Ask about this note or selection');const stream=h.button('Composer mode');assert.equal(stream.hasAttribute('aria-label'),false);assert.equal(stream.hasAttribute('title'),false);h.modal.close();
-});
-test('format icons identify quoted and raw Markdown before hover and retain the label while typing',async()=>{
- const h=await fixture();const format=h.button('Final answer format: Quoted Markdown');assert.equal(format.getAttribute('data-icon'),'quote');format.click();assert.equal(format.getAttribute('data-icon'),'code');assert.equal(format.querySelector('span')?.textContent,'Raw Markdown');const label=format.querySelector('span');h.type('Keep typing');assert.equal(format.querySelector('span'),label);format.click();assert.equal(format.getAttribute('data-icon'),'quote');assert.equal(format.querySelector('span')?.textContent,'Quoted Markdown');h.modal.close();
 });
 test('a model choice is resolved into the submitted request and survives UI redraw',async()=>{
  const h=await fixture();h.type('Question');h.modal.overrides.modelSelection={instanceId:'p',model:'chosen',options:[{id:'effort',value:'high'}]};h.modal.onOpen();assert.match(h.button('Choose model').textContent!,/chosen/);await h.modal.choose();assert.equal(h.sent[0].options.modelSelection.model,'chosen');assert.equal(h.sent[0].text,'Question');
 });
 test('failed sends restore the exact draft and choices for correction',async()=>{
- const h=await fixture();h.type('Keep me');h.button('Final answer format: Quoted Markdown').click();h.setFail(true);await h.modal.choose();assert.equal(h.modal.opened,true);assert.equal(h.modal.field.value,'Keep me');assert.equal(h.modal.overrides.inline.finalAnswerFormat,'raw-markdown');assert.match(h.notices[0],/Synthetic failure/);h.modal.close();
+ const h=await fixture();h.type('Keep me');h.button('Composer mode').click();h.setFail(true);await h.modal.choose();assert.equal(h.modal.opened,true);assert.equal(h.modal.field.value,'Keep me');assert.equal(h.modal.overrides.inline.enabled,false);assert.match(h.notices[0],/Synthetic failure/);h.modal.close();
 });
 test('1:1 restrictions keep continuation and inline switches but block destination changes',async()=>{
  const h=await fixture({remembered:true,restriction:'1:1 mode keeps the linked thread.'});assert.equal(h.button('Choose thread').disabled,true);assert.equal(h.button('Change project').disabled,true);assert.equal(h.button('Composer mode').disabled,false);h.checks[0].resolve(continuation);await h.modal.ready;h.type('Ask');await h.modal.choose();assert.equal(h.sent[0].destination.threadId,'checked');
@@ -153,7 +155,7 @@ test('closing synchronously before the deferred check avoids starting network wo
 });
 test('a running response keeps its presentation policy and disables conflicting switches',async()=>{
  const h=await fixture({steering:true});h.checks[0].resolve({...continuation,responseId:'active-response'});await h.modal.ready;
- assert.equal(h.button('Composer mode').disabled,true);assert.equal(h.button('Final answer format: Quoted Markdown').disabled,true);assert.match(h.button('Composer mode').getAttribute('aria-description')??'',/keeps its streaming choices/);h.modal.close();
+ assert.equal(h.button('Composer mode').disabled,true);assert.equal(h.modal.contentEl.querySelector('.t3-send-format'),null);assert.match(h.button('Composer mode').getAttribute('aria-description')??'',/keeps its streaming choices/);h.modal.close();
 });
 
 test('a response-derived project updates the visible selector without losing its draft',async()=>{
@@ -254,9 +256,9 @@ test('cancelled machine selection retains the previous project, model and draft'
 });
 
 test('cancelling the workspace picker reopens the same composer with its draft, machine and options',async()=>{
- const h=await fixture();await h.modal.modelReady;h.modal.projectKey='folder:new:vps';h.type('Keep this unsent question');h.modal.overrides.modelSelection={instanceId:'vps-provider',model:'chosen-model'};h.modal.overrides.inline={enabled:true,finalAnswerFormat:'raw-markdown'};
+ const h=await fixture();await h.modal.modelReady;h.modal.projectKey='folder:new:vps';h.type('Keep this unsent question');h.modal.overrides.modelSelection={instanceId:'vps-provider',model:'chosen-model'};h.modal.overrides.inline={enabled:true};
  h.host.sendToNew=async()=>{throw new h.exports.ProjectCreationCancelled();};await h.modal.choose();
- assert.equal(h.modal.opened,true);assert.equal(h.modals.at(-1),h.modal);assert.equal(h.modal.field.value,'Keep this unsent question');assert.equal(h.modal.projectKey,'folder:new:vps');assert.equal(h.modal.overrides.modelSelection.model,'chosen-model');assert.equal(h.modal.overrides.inline.enabled,true);assert.equal(h.modal.overrides.inline.finalAnswerFormat,'raw-markdown');assert.equal(h.notices.length,0);assert.equal(h.sent.length,0);assert.equal(h.button('Send message').disabled,false);h.modal.close();
+ assert.equal(h.modal.opened,true);assert.equal(h.modals.at(-1),h.modal);assert.equal(h.modal.field.value,'Keep this unsent question');assert.equal(h.modal.projectKey,'folder:new:vps');assert.equal(h.modal.overrides.modelSelection.model,'chosen-model');assert.equal(h.modal.overrides.inline.enabled,true);assert.equal(h.notices.length,0);assert.equal(h.sent.length,0);assert.equal(h.button('Send message').disabled,false);h.modal.close();
 });
 
 test('advertised commands retain command routing after whitespace accepted by the suggestion trigger',async()=>{

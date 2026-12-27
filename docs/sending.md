@@ -14,12 +14,10 @@ The composer captures the note or selection as context.
 - The thread button starts at the previous thread of the note, or at New thread. A
   selected thread changes the destination; it does not send. In 1:1 mode, the linked
   thread is fixed.
-- The first switch chooses between **Editor stream**, which adds a reply block, and
+- The switch chooses between **Editor stream**, which adds a reply block, and
   **Inline agent**, which types Markdown at the caret or replaces the selection.
   Inline agent stays open and shows the activity. It stops when the editor text
   changes in another way.
-- The format switch changes the final answer between Quoted Markdown and Raw
-  Markdown. It needs the editor stream.
 - The model button shows the models and options of the selected machine. A choice
   applies to this send. **Use destination default** resets it. The permissions of the
   destination do not change.
@@ -67,7 +65,7 @@ active streaming block can be dragged to another position between Markdown block
 
 Before a new stream is added, every send compares the machine, project, thread and
 active turn with the responses in the destination note. A match is steered in place
-and keeps its streaming and format choices. Mirrored notes use their own matching
+and keeps its streaming choice. Mirrored notes use their own matching
 streams. A completed response and an explicit new thread get a new block. After a
 reload, an attached response without proof of its turn must reconnect before another
 send. Several matching streams ask for a choice.

@@ -38,14 +38,14 @@ import {randomId} from '../shared/uuid';
 import {scheduleTimeout as setTimeout,cancelTimeout as clearTimeout} from '../shared/clock';
 import {SendPreviews} from '../responses/send-preview';
 import {savedToDisplay} from '../responses/native-response-projection';
-import {clearSmartSendPreparation,smartRecovery,hasSmartRecovery,rememberSmartRecovery,snapshotSmartSend,loadSmartSend,mergeSmartSend,smartDestination,prepareSmartSend,explicitSelectionText,rememberResponse,rememberNoteEdits,confirmSmartSend,moveSmartNotes,sourceProjection,smartNote,unpackText,type SmartSendData,type SmartCapture,type Span} from '../notes/smart-send';
+import {clearSmartSendPreparation,smartRecovery,hasSmartRecovery,rememberSmartRecovery,rememberRecoveredResponses,snapshotSmartSend,loadSmartSend,mergeSmartSend,smartDestination,prepareSmartSend,explicitSelectionText,rememberResponse,rememberNoteEdits,confirmSmartSend,moveSmartNotes,sourceProjection,smartNote,unpackText,type SmartSendData,type SmartCapture,type Span} from '../notes/smart-send';
 import {noteIdentityRanges,withoutNoteIdentity} from '../notes/note-identity';
 import {retainedLocalFinal,restoredLocalFinal,localFinalIdentity} from '../responses/local-final-cache';
 import {ImageResultStore} from '../responses/image-result-store';
 import {installImageResults} from '../responses/image-result-view';
 import {HtmlResultStore} from '../responses/html-result-store';
 import {HtmlResultViews} from '../responses/html-result-view';
-import {hasResponseMarkers,snapshotState,quoteResponse,type InlineThreadState,activeInlineIds,inlineTargetAt,inlineSteeringTarget,selectionOverlapsInlineResponse,selectionAnchor,initialRegion,insertionOffset,endInsertionOffset,failedInlineIds,regionBody,finalizeRegion,type SelectionAnchor} from '../conversations/inline-thread';
+import {hasResponseMarkers,snapshotState,recoveredReplyCandidates,type InlineThreadState,activeInlineIds,inlineTargetAt,inlineSteeringTarget,selectionOverlapsInlineResponse,selectionAnchor,initialRegion,insertionOffset,endInsertionOffset,failedInlineIds,regionBody,finalizeRegion,type SelectionAnchor} from '../conversations/inline-thread';
 import {responseIds,responseFrame} from '../responses/response-container';
 import {noteSteeringTarget} from '../notes/note-steering';
 import {interruptStoppedResponse} from '../responses/response-stop';
@@ -54,7 +54,6 @@ import {loadResponseBindingData,mergeResponseBindingData,updateResponseBindingDa
 import {localSyncEvidence} from '../storage/local-sync-state';
 import {replyReferences} from '../responses/reply-assets';
 import {isClientCommand} from './client-command';
-import {escapeReplyHtml} from '../responses/reply-html';
 import pluginManifest from '../../manifest.json';
 import {appendSendFailure,sendFailureLog,type SendFailure} from '../responses/send-failures';
 import {PLUGIN_PERMISSIONS,AGENT_SETUP_PERMISSIONS,hasPluginPermissions} from '../connection/environment-permissions';
@@ -170,7 +169,7 @@ interface DeviceSettings {connectionMethod?:ConnectionMethod;routeOrder?:string[
 function storedSettings(value:unknown):StoredSettings|null{return isRecord(value)?value:null;}
 function readSharedSettings(data:StoredSettings|null,newVaultId:string):SharedSettings {
   return {noteInbox:mergeNoteInbox(data?.noteInbox),threadNoteMode:threadNoteMode(data?.threadNoteMode),projectCreationLocations:loadProjectCreationLocations(data?.projectCreationLocations),noteContexts:mergeNoteContexts(data?.noteContexts),codebase:data?.codebase,threadTitleGeneration:threadTitleGeneration(data?.threadTitleGeneration),paired:data?.paired??[],vaultHost:loadVaultHost(data?.vaultHost),
-    inlineStreaming:{finalAnswerFormat:finalAnswerFormat(data?.inlineStreaming?.finalAnswerFormat),enabled:data?.inlineStreaming?.enabled??(data?.inlineStreaming?.askT3!==false&&data?.inlineStreaming?.sendToT3!==false),keepIntermediate:data?.inlineStreaming?.keepIntermediate===true,...(data?.inlineStreaming?.intermediateMode?{intermediateMode:intermediateMode(data.inlineStreaming.intermediateMode,data.inlineStreaming.keepIntermediate)}:{})},
+    inlineStreaming:{enabled:data?.inlineStreaming?.enabled??(data?.inlineStreaming?.askT3!==false&&data?.inlineStreaming?.sendToT3!==false),keepIntermediate:data?.inlineStreaming?.keepIntermediate===true,...(data?.inlineStreaming?.intermediateMode?{intermediateMode:intermediateMode(data.inlineStreaming.intermediateMode,data.inlineStreaming.keepIntermediate)}:{}),...(data?.inlineStreaming?.finalAnswerFormat?{finalAnswerFormat:finalAnswerFormat(data.inlineStreaming.finalAnswerFormat)}:{})},
     autoSettleThreads:data?.autoSettleThreads===true,smartSendEnabled:data?.smartSendEnabled===true,hideObsidianThreads:threadHiding(data?.hideObsidianThreads),folderLinks:loadFolderLinks(data),folderLinkChanges:loadFolderLinkChanges(data?.folderLinkChanges),noteThreads:loadNoteThreads(data?.noteThreads),vaultId:vaultIdentity(data)??newVaultId,vaultLocations:loadVaultLocations(data)};
 }
 interface VisibilityFailure { environmentId:string; message:string }
@@ -1460,16 +1459,7 @@ export default class SendToT3 extends Plugin {
         await readImportAccess(()=>this.inlineThreadAccess(source.environment),async access=>{
           const snapshot=await readInlineSnapshot(access,source.thread,source.project,undefined,true,false,undefined,signal);
           const state=snapshotState(snapshot);
-          for(const message of state.messages){
-            requestAborted(signal);
-            if(message.role!=='assistant'||message.streaming||!message.text.trim())continue;
-            for(const body of new Set([quoteResponse(message.text.trim()),escapeReplyHtml(message.text.replace(/\n+$/,''))])){
-              const at=document.indexOf(body);if(at<0)continue;
-              // Require a unique canonical response on complete lines.
-              if(at>0&&document[at-1]!=='\n'||at+body.length<document.length&&document[at+body.length]!=='\n'||document.indexOf(body,at+body.length)>=0)continue;
-              await rememberResponse(staged,path,`history:${identity.noteId}:${contentHash(JSON.stringify([source.environment,source.project,source.thread]))}:${message.id}`,body,document.slice(0,at),document.slice(at+body.length),at);
-            }
-          }
+          await rememberRecoveredResponses(staged,path,`history:${identity.noteId}:${contentHash(JSON.stringify([source.environment,source.project,source.thread]))}`,document,state.messages,recoveredReplyCandidates,()=>requestAborted(signal));
         },signal);
         requestAborted(signal);check();
         const current=this.smartData(),note=current.notes[identity.noteId];
@@ -2500,7 +2490,7 @@ export default class SendToT3 extends Plugin {
       validateDestination:async path=>{const text=await deviceNoteIO(this.app).readNote(path);if(text===undefined)throw Error('Destination note unavailable.');endInsertionOffset(text);},
       responseBindings:target=>this.displayResponseBindings(target),
       readThread:async target=>snapshotState(await this.eventThreadSnapshot(target)),
-      prepareDisplay:async(display,destination,input)=>{const host=await this.inlineHostTarget(),id=commandId(display.id,`response:${input.id}:${destination.id}`);return {localOnly:true,nativeProjection:true,responseContainer:true,destinationSection:destination.section,version:4,finalAnswerFormat:finalAnswerFormat(this.settings.inlineStreaming.finalAnswerFormat),independent:true,id,initialInput:{messageId:input.id,text:input.text,label:incomingLabel(input)},initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath:destination.path,threadId:display.threadId,messageId:input.id,projectId:display.projectId,threadEnvironmentId:display.environmentId,initialHash:initialRegion(id,{messageId:input.id,text:input.text,label:incomingLabel(input)},undefined,'collapse',{startedAt:input.createdAt??display.createdAt}).bodyHash,createdAt:input.createdAt??display.createdAt,keepIntermediate:true,intermediateMode:'collapse'};},
+      prepareDisplay:async(display,destination,input)=>{const host=await this.inlineHostTarget(),id=commandId(display.id,`response:${input.id}:${destination.id}`);return {localOnly:true,nativeProjection:true,responseContainer:true,destinationSection:destination.section,version:4,finalAnswerFormat:'raw-markdown',independent:true,id,initialInput:{messageId:input.id,text:input.text,label:incomingLabel(input)},initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath:destination.path,threadId:display.threadId,messageId:input.id,projectId:display.projectId,threadEnvironmentId:display.environmentId,initialHash:initialRegion(id,{messageId:input.id,text:input.text,label:incomingLabel(input)},undefined,'collapse',{startedAt:input.createdAt??display.createdAt}).bodyHash,createdAt:input.createdAt??display.createdAt,keepIntermediate:true,intermediateMode:'collapse'};},
       attachDisplay:async(request,path)=>{
         if(this.stopped||!this.deviceInline)throw Error('The reply client is unavailable.');
         await this.confirmModeRelation({threadId:request.threadId,projectId:request.projectId,environmentId:request.threadEnvironmentId},[path]);
@@ -3892,7 +3882,6 @@ export class T3Settings extends PluginSettingTab {
   private replyDefinitions():SettingDefinition[]{
     return [
       {name:'Stream replies into the editor',desc:'Insert replies from note sends into the note. The composer has its own mode. Selection replies appear below the selection; other replies use the captured cursor position or follow its paragraph.',render:setting=>{setting.addToggle(t=>t.setValue(this.plugin.settings.inlineStreaming.enabled).onChange(async enabled=>{this.plugin.settings.inlineStreaming.enabled=enabled;await this.plugin.save();}));}},
-      {name:'Final answer format',desc:'Applies to new responses. Both formats support images and files.',render:setting=>{setting.addDropdown(dropdown=>dropdown.addOptions({formatted:'Quoted Markdown','raw-markdown':'Raw Markdown'}).setValue(finalAnswerFormat(this.plugin.settings.inlineStreaming.finalAnswerFormat)).onChange(async value=>{this.plugin.settings.inlineStreaming.finalAnswerFormat=finalAnswerFormat(value);await this.plugin.save();}));}},
       {name:'Thread title generation',desc:'Use note titles by default, or let T3 name every new thread. Existing titles stay the same.',render:setting=>{setting.addDropdown(d=>d.addOption('untitled-only','Only for untitled notes').addOption('always','Always use T3').setValue(this.plugin.settings.threadTitleGeneration).onChange(async value=>{this.plugin.settings.threadTitleGeneration=threadTitleGeneration(value);await this.plugin.save();}));}},
       {name:'Hide Obsidian threads in T3',desc:'Off by default. Tag new threads t3-obsidian and hide them across all connected T3 environments and clients. Enables T3’s hidden-tag filter. Turning off removes only this tag from that filter.',render:setting=>{
         const status=setting.descEl.createDiv({text:this.plugin.threadVisibilityStatus(),attr:{role:'status'}});

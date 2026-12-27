@@ -18,7 +18,7 @@ test('multiple steering quotes retain their position as one assistant message gr
   const prose=mergeProse([message('old','Previous turn.')],[message('new','Final.',false,'next')],['turn','next']);
   assert.equal(prose.length,2);
   const body=renderInlineTurn({messages:prose,activities:[]},'next','thread','complete','remove',undefined,{messages:prose,steering:[{messageId:'one',text:'Continue differently.',before:[prose[0]],confirmed:true}]});
-  assert.match(body,/> Previous turn\.[\s\S]*> \[!t3-steering\] You[\s\S]*> Continue differently\.[\s\S]*> Final\./);
+  assert.match(body,/Previous turn\.[\s\S]*> \[!t3-steering\] You[\s\S]*> Continue differently\.[\s\S]*Final\./);
   assert.doesNotMatch(body,/T3 · Working/);
 });
 
@@ -41,10 +41,10 @@ test('snapshot recovery places missed commentary before the already received fin
   assert.deepEqual(prose.map(m=>m.id),['progress','ack','final']);
 });
 
-test('continued prose quotes its paragraph gaps and respects final-only preference without steering',()=>{
+test('continued prose preserves paragraph gaps and respects final-only preference without steering',()=>{
   const prose=[message('old','Old progress.'),message('next','New progress.',false,'next'),message('final','Final.',false,'next')];
   const state={messages:prose,activities:[],latestTurn:{turnId:'next',state:'completed',assistantMessageId:'final'}};
   const conversation={messages:prose,steering:[]};
-  assert.equal(renderInlineTurn(state,'next','thread','complete','keep',undefined,conversation),'> Old progress.\n>\n> New progress.\n>\n> Final.\n');
-  assert.equal(renderInlineTurn(state,'next','thread','complete','remove',undefined,conversation),'> Final.\n');
+  assert.equal(renderInlineTurn(state,'next','thread','complete','keep',undefined,conversation),'Old progress.\n\nNew progress.\n\nFinal.\n');
+  assert.equal(renderInlineTurn(state,'next','thread','complete','remove',undefined,conversation),'Final.\n');
 });
