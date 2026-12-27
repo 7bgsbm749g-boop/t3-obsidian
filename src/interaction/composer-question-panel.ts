@@ -171,6 +171,9 @@ export class ComposerQuestionPanel {
     return this.isMac()?'\u2325':'Alt+';
   }
 
+  /** The draft message that the question replaced in the message box. */
+  get prompt(){return this.savedPrompt;}
+
   setSavedPrompt(value:string){
     this.savedPrompt=value;
   }

@@ -4,18 +4,23 @@ import {composerModel,composerModelLabel,type ComposerModel,type ComposerSetting
 import {ComposerModelPicker} from './composer-model-picker';
 import {clockForDocument,type TimerHandle} from '../shared/clock';
 import {renderProviderIcon} from './provider-icons';
+import {SpeechSetupError} from '../connection/speech';
 import {errorText} from '../shared/values';
 import {ComposerQuestionPanel,type ComposerQuestionOptions} from '../interaction/composer-question-panel';
 import type {QuestionController} from '../interaction/question-controller';
 import type {QuestionTarget} from '../interaction/questions';
+import {VoiceRecorder} from './voice-recorder';
+import {VoiceOrb} from './voice-orb';
 
-interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>;app?:App;isActive?(target:EventTarget|null):boolean}
+export type Transcriber=(samples:Float32Array,signal:AbortSignal)=>Promise<string>;
+interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>;app?:App;isActive?(target:EventTarget|null):boolean;/** Undefined when the user declines the service. */transcriber?(signal:AbortSignal):Promise<Transcriber|undefined>}
 interface SpeechResult {results:ArrayLike<ArrayLike<{transcript:string}>>}
 interface Speech {interimResults:boolean;onresult:((event:SpeechResult)=>void)|null;onend:(()=>void)|null;onerror:(()=>void)|null;start():void;abort():void}
+interface VoiceInput {state:'starting'|'recording'|'transcribing'|'failed';controller:AbortController;service?:Promise<Transcriber|undefined>;recorder?:VoiceRecorder}
 export class ChatComposer extends Component {
- readonly input:HTMLTextAreaElement;private submit:HTMLButtonElement;private modelButton:HTMLButtonElement;private mic:HTMLButtonElement;private attach:HTMLButtonElement;private chips:HTMLElement;private suggestions:HTMLElement;private fileInput:HTMLInputElement;
+ readonly input:HTMLTextAreaElement;private submit:HTMLButtonElement;private modelButton:HTMLButtonElement;private mic:HTMLButtonElement;private discard:HTMLButtonElement;private attach:HTMLButtonElement;private chips:HTMLElement;private suggestions:HTMLElement;private fileInput:HTMLInputElement;
  private drawerSlot:HTMLElement;private questionFooter:HTMLElement;private questionPanel:ComposerQuestionPanel;
- private picker?:ComposerModelPicker;private opening=false;private catalog:ComposerModel[]=[];private settings:ComposerSettings={};private running=false;private busy=false;private available=false;private recognition?:Speech;private timer?:TimerHandle;private dead=false;private readers=new Set<FileReader>();private locked=false;private search=0;private references=new Map<string,Record<string,unknown>>();private candidates:string[]=[];private selection=0;private token?:RegExpMatchArray;
+ private picker?:ComposerModelPicker;private opening=false;private catalog:ComposerModel[]=[];private settings:ComposerSettings={};private running=false;private busy=false;private available=false;private recognition?:Speech;private voice?:VoiceInput;private orb?:VoiceOrb;private timer?:TimerHandle;private dead=false;private readers=new Set<FileReader>();private locked=false;private search=0;private references=new Map<string,Record<string,unknown>>();private candidates:string[]=[];private selection=0;private token?:RegExpMatchArray;
  attachments:OutgoingAttachment[]=[];
  private resizer?:ResizeObserver;
  constructor(readonly el:HTMLElement,private host:ComposerHost,draft:string){
@@ -27,6 +32,7 @@ export class ChatComposer extends Component {
   const controls=surface.createDiv({cls:'t3-composer-controls'});this.attach=this.icon(controls,'paperclip','Attach images',()=>this.fileInput.click());
   const spacer=controls.createSpan({cls:'t3-composer-spacer'});spacer.setAttribute('aria-hidden','true');
   this.modelButton=controls.createEl('button',{cls:'clickable-icon t3-composer-model',attr:{type:'button','aria-label':'Choose model and permissions'}});this.modelButton.addEventListener('click',()=>{void this.openSettings();});
+  this.discard=this.icon(controls,'x','Discard recording',()=>{if(this.voice)this.discardVoice(this.voice);});
   this.mic=this.icon(controls,'mic','Voice input',()=>this.speech());this.submit=this.icon(controls,'arrow-up','Send message',()=>{void (this.running&&!this.hasInput()?this.host.stop():this.host.send()).catch(error=>this.failure(error));});this.submit.classList.add('t3-composer-submit');
   this.questionFooter=controls.createDiv({cls:'t3-question-footer'});
   this.questionPanel=new ComposerQuestionPanel({
@@ -80,28 +86,76 @@ export class ChatComposer extends Component {
   }catch(error){this.failure(error);}finally{this.opening=false;}
  }
  private speechConstructor(){const owner=this.el.ownerDocument.defaultView as unknown as {SpeechRecognition?:new()=>Speech;webkitSpeechRecognition?:new()=>Speech};return owner?.SpeechRecognition??owner?.webkitSpeechRecognition;}
+ private canSpeak(){return !!this.host.transcriber||!!this.speechConstructor();}
+ private addSpeech(text:string){
+  // A question that opened after the recording started uses the message box now. The words belong to the draft behind it.
+  const asking=this.questionPanel.isActive,draft=asking?this.questionPanel.prompt:this.input.value,next=draft+(draft?' ':'')+text;
+  if(asking)this.questionPanel.setSavedPrompt(next);else this.input.value=next;
+  this.host.changed(next);this.resizeInput();this.controls();
+ }
  private speech(){
+  if(this.host.transcriber){void this.record();return;}
   if(this.recognition){this.recognition.abort();this.recognition=undefined;this.controls();return;}
   const Speech=this.speechConstructor();if(!Speech)return;const recognition=this.recognition=new Speech();recognition.interimResults=false;
   recognition.onresult=event=>{const text=Array.from(event.results).map(result=>result[0]?.transcript??'').join(' ');this.input.value+=(this.input.value?' ':'')+text;if(!this.questionPanel.handleInput())this.host.changed(this.input.value);this.resizeInput();this.controls();};
   recognition.onend=()=>{this.recognition=undefined;this.controls();};recognition.onerror=()=>{this.recognition=undefined;this.controls();this.failure(Error('Voice input is unavailable. Check microphone access on this device.'));};
   try{recognition.start();this.controls();}catch(error){this.recognition=undefined;this.controls();this.failure(error);}
  }
+ /** The first click records, the second transcribes on the connected T3 machine. The service is checked,
+  * and allowed by the user if needed, while recording: a slow machine must not cost the first words.
+  * It is needed only when the recording ends, so a failed check does not stop the recording and is done again then.
+  * After a failed transcription the recording is kept, and the next click tries again. */
+ private async record(){
+  const current=this.voice;
+  if(current){if(current.state==='recording'||current.state==='failed')await this.transcribe(current);return;}
+  const controller=new AbortController(),service=this.host.transcriber!(controller.signal),voice:VoiceInput=this.voice={state:'starting',controller,service};this.controls();
+  service.then(allowed=>{if(!allowed)this.discardVoice(voice);},error=>{
+   if(error instanceof SpeechSetupError&&(voice.state==='starting'||voice.state==='recording'))this.discardVoice(voice,error);else voice.service=undefined;
+  });
+  try{
+   const recorder=await VoiceRecorder.start();
+   if(this.voice!==voice){recorder.cancel();return;}voice.recorder=recorder;voice.state='recording';this.controls();
+  }catch(error){this.discardVoice(voice,error);}
+ }
+ private async transcribe(voice:VoiceInput){
+  voice.state='transcribing';this.controls();
+  try{
+   const samples=await voice.recorder!.finish();if(this.voice!==voice)return;
+   const service=await (voice.service??=this.host.transcriber!(voice.controller.signal));if(this.voice!==voice)return;
+   if(!service){this.discardVoice(voice);return;}
+   const text=samples.length?await service(samples,voice.controller.signal):'';if(this.voice!==voice)return;
+   this.voice=undefined;if(text)this.addSpeech(text);else{this.controls();new Notice('No speech was heard.');}
+  }catch(error){
+   if(this.voice!==voice)return;
+   voice.service=undefined;voice.state='failed';this.controls();
+   this.failure(Error(errorText(error).replace(/[^.!?]$/,'$&.')+' Your recording is kept until you close this chat. Click the microphone to try again, or the cross to discard it.',{cause:error}));
+  }
+ }
+ private discardVoice(voice:VoiceInput,error?:unknown){
+  if(this.voice!==voice)return;
+  this.voice=undefined;voice.controller.abort();voice.recorder?.cancel();if(this.dead){this.orb?.stop();this.orb=undefined;return;}this.controls();if(error)this.failure(error);
+ }
  private controls(){
   const answering=this.questionPanel.isActive;
   this.el.classList.toggle('t3-has-question-drawer',answering);
   this.chips.hidden=answering;
-  this.attach.hidden=answering;this.modelButton.hidden=answering;this.mic.hidden=answering;this.submit.hidden=answering;
+  this.attach.hidden=answering;this.modelButton.hidden=answering;this.mic.hidden=answering&&!this.voice;this.submit.hidden=answering;
+  this.drawMic();
   if(answering){this.questionPanel.syncStop();return;}
   this.input.disabled=false;
   this.input.readOnly=this.busy||this.locked;
   this.submit.disabled=this.busy||!this.available||!this.running&&!this.hasInput();this.attach.disabled=this.busy||this.locked||!this.available;this.modelButton.disabled=this.busy||this.locked||!this.available;
-  this.mic.disabled=this.busy||this.locked||!this.available||!this.speechConstructor();this.mic.title=this.speechConstructor()?'Voice input':'Voice input is not available on this device';
   setIcon(this.submit,this.running&&!this.hasInput()?'square':'arrow-up');this.submit.setAttribute('aria-label',this.running&&!this.hasInput()?'Stop response':this.running?'Steer response':'Send message');this.submit.title=this.submit.getAttribute('aria-label')!;
-  setIcon(this.mic,this.recognition?'mic-off':'mic');this.modelButton.empty();
+  this.modelButton.empty();
   const selection=this.settings.modelSelection,provider=this.catalog.find(model=>model.selection.instanceId===selection?.instanceId);
   renderProviderIcon(this.modelButton,provider?.driver,provider?.provider??selection?.instanceId??'');
   this.modelButton.createSpan({text:composerModelLabel(selection,this.catalog)});
+ }
+ private drawMic(){
+  const voice=this.voice,recording=voice?.state==='recording',failed=voice?.state==='failed';this.discard.hidden=!voice;
+  this.mic.disabled=voice?!recording&&!failed:this.busy||this.locked||!this.available||!this.canSpeak();this.mic.title=recording?'Stop recording':failed?'Try the transcription again':voice?.state==='transcribing'?'Transcribing…':this.canSpeak()?'Voice input':'Voice input is not available on this device';this.mic.setAttribute('aria-label',this.mic.title);
+  if(voice?.recorder&&!failed){this.orb??=new VoiceOrb(this.mic,()=>voice.recorder!.level());this.orb.busy=voice.state==='transcribing';return;}
+  this.orb?.stop();this.orb=undefined;setIcon(this.mic,failed?'rotate-cw':this.recognition?'mic-off':'mic');
  }
  private hasInput(){return !!this.input.value.trim()||this.attachments.length>0;}
  async addFiles(files:File[]){
@@ -114,16 +168,16 @@ export class ChatComposer extends Component {
   }catch(error){this.failure(error);}
  }
  private drawAttachments(){this.chips.empty();for(const item of this.attachments){const chip=this.chips.createSpan({cls:'t3-composer-attachment',text:item.name});if(item.dataUrl)chip.createEl('img',{cls:'t3-composer-thumbnail',attr:{src:item.dataUrl,alt:item.name??'Attached image'}});this.icon(chip,'x','Remove '+item.name,()=>{if(this.busy||this.locked)return;this.attachments=this.attachments.filter(value=>value.id!==item.id);this.host.changed(this.input.value);this.drawAttachments();this.controls();});}}
- options(){const records=[...this.references.values()].filter(record=>this.input.value.includes(record.kind==='mention'?'@'+String(record.path):'$'+String(record.name))||this.input.value.includes('/'+String(record.name)));for(const item of this.attachments)records.push({version:1,contextId:item.id,label:(item.name??'Image').slice(0,200),kind:'image',attachmentId:item.id,name:item.name,mimeType:item.mimeType,sizeBytes:item.sizeBytes});return {...this.settings,attachments:this.attachments.map(item=>({...item})),...(records.length?{context:{version:1,records}}:{})};}
+ options(){const draft=this.questionPanel.isActive?this.questionPanel.prompt:this.input.value,records=[...this.references.values()].filter(record=>draft.includes(record.kind==='mention'?'@'+String(record.path):'$'+String(record.name))||draft.includes('/'+String(record.name)));for(const item of this.attachments)records.push({version:1,contextId:item.id,label:(item.name??'Image').slice(0,200),kind:'image',attachmentId:item.id,name:item.name,mimeType:item.mimeType,sizeBytes:item.sizeBytes});return {...this.settings,attachments:this.attachments.map(item=>({...item})),...(records.length?{context:{version:1,records}}:{})};}
  restoreContext(context?:OutgoingContext){for(const record of context?.records??[])if((record.kind==='mention'||record.kind==='skill')&&typeof record.contextId==='string')this.references.set(record.contextId,{...record});}
  restoreAttachments(attachments:OutgoingAttachment[]){this.attachments=attachments.map(item=>({...item}));this.drawAttachments();this.controls();}
- clear(){
+ clear(draft=''){
   if(this.questionPanel.isActive){
-   this.questionPanel.setSavedPrompt('');
+   this.questionPanel.setSavedPrompt(draft);
   }else{
-   this.input.value='';
+   this.input.value=draft;
   }
-  this.attachments=[];this.references.clear();this.host.changed('');
+  this.attachments=[];this.references.clear();this.host.changed(draft);
   if(!this.questionPanel.isActive)this.resizeInput();
   this.drawAttachments();this.hideSuggestions();this.controls();
   if(!this.questionPanel.isActive)this.questionPanel.notifySend();
@@ -141,5 +195,5 @@ export class ChatComposer extends Component {
  }
  private drawSuggestions(){this.suggestions.empty();this.suggestions.hidden=!this.candidates.length;for(const [index,text] of this.candidates.entries()){const button=this.suggestions.createEl('button',{cls:'suggestion-item',text:(this.token?.[1]??'')+text,attr:{type:'button',role:'option','aria-selected':String(index===this.selection)}});button.addEventListener('mousedown',event=>{event.preventDefault();this.insertCandidate(text);});}}
  private insertCandidate(text:string){const token=this.token;if(!token)return;if(token[1]==='@'||token[1]==='$'){const id=this.host.uuid();if(this.references.size<100)this.references.set(id,{version:1,contextId:id,label:text.slice(0,200),kind:token[1]==='@'?'mention':'skill',...(token[1]==='@'?{path:text}:{name:text})});}const end=this.input.selectionStart??this.input.value.length,start=end-token[2].length;this.input.setRangeText(text+' ',start,end,'end');this.host.changed(this.input.value);this.resizeInput();this.hideSuggestions();this.input.focus();this.controls();}
- onunload(){this.dead=true;this.questionPanel.dispose();this.closePicker();this.resizer?.disconnect();for(const reader of this.readers)reader.abort();this.readers.clear();this.recognition?.abort();clockForDocument(this.el.ownerDocument).clearTimeout(this.timer);this.search++;}
+ onunload(){this.dead=true;this.questionPanel.dispose();this.closePicker();this.resizer?.disconnect();for(const reader of this.readers)reader.abort();this.readers.clear();this.recognition?.abort();if(this.voice)this.discardVoice(this.voice);clockForDocument(this.el.ownerDocument).clearTimeout(this.timer);this.search++;}
 }

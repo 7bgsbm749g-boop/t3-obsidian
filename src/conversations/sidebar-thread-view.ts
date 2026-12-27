@@ -1,9 +1,9 @@
 import type {OutgoingAttachment,OutgoingContext} from '../connection/send-contracts';
 import type {ThreadStreamItem} from '../connection/thread-events';
 import type {ThreadSnapshot} from '../connection/wire-types';
-import {FuzzySuggestModal,ItemView,Modal,Notice,Platform,Setting,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
+import {FuzzySuggestModal,ItemView,Modal,Notice,Platform,Setting,getLanguage,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
 import {ChatTranscript} from './chat-transcript';
-import {ChatComposer} from './chat-composer';
+import {ChatComposer,type Transcriber} from './chat-composer';
 import {readChatObservations,type ChatObservations} from './chat-observations';
 import {readComposerSettings,type ComposerSettings} from './composer-models';
 import {applyThreadItem,type InlineThreadState} from './inline-thread';
@@ -181,6 +181,19 @@ class DeleteSideChat extends Modal {
   onOpen(){this.titleEl.setText('Delete side chat?');this.contentEl.createEl('p',{text:'This permanently deletes this side chat and its conversation history.'});new Setting(this.contentEl).addButton(button=>button.setButtonText('Cancel').onClick(()=>this.close())).addButton(button=>button.setButtonText('Delete side chat').setDestructive().onClick(async()=>{button.setDisabled(true);try{await this.remove();this.close();}catch(error){new Notice(errorText(error));button.setDisabled(false);}}));}
 }
 
+class AllowCloudSpeech extends Modal {
+  private allowed=false;
+  constructor(app:App,private cloud:string,private done:(allowed:boolean)=>void){super(app);}
+  onOpen(){this.titleEl.setText(`Transcribe with ${this.cloud}?`);this.contentEl.createEl('p',{text:`This T3 machine has no speech model of its own. It will send your voice recordings to ${this.cloud}.`});new Setting(this.contentEl).addButton(button=>button.setButtonText('Cancel').onClick(()=>this.close())).addButton(button=>button.setButtonText(`Use ${this.cloud}`).setCta().onClick(()=>{this.allowed=true;this.close();}));}
+  onClose(){this.done(this.allowed);}
+}
+/** Asked once per machine and company, for this vault on this device. A key saved in T3 is not consent to send audio. */
+async function allowCloudSpeech(app:App,environmentId:string,cloud:string){
+  const key=`t3-code-cloud-speech:${environmentId}:${cloud}`;if(app.loadLocalStorage(key)===true)return true;
+  const allowed=await new Promise<boolean>(resolve=>new AllowCloudSpeech(app,cloud,resolve).open());
+  if(allowed)app.saveLocalStorage(key,true);return allowed;
+}
+
 /** Native workspace shell; note streams own their own editor/save adapters. */
 export class SidebarThreadView extends ItemView {
   target?:SidebarTarget;
@@ -239,6 +252,8 @@ export class SidebarThreadView extends ItemView {
           if(this.app.workspace?.getActiveViewOfType?.(SidebarThreadView)===this)return true;
           return Boolean(this.contentEl.closest?.('.workspace-leaf.mod-active'));
         },
+        // Electron ships browser speech recognition without the service behind it, so it always fails there.
+        ...(Platform.isDesktopApp?{transcriber:(signal:AbortSignal)=>this.transcriber(signal)}:{}),
       },this.draft);this.addChild(this.composer);this.composer.restoreContext(this.pending?.options?.context??this.draftContext);this.composer.restoreAttachments(this.pending?.options?.attachments??this.draftAttachments);
       this.unwatchWindow=this.contentEl.onWindowMigrated?.(()=>{this.composer?.rebindDocument();});
       const questions=this.owner.host.questions?.();
@@ -254,6 +269,12 @@ export class SidebarThreadView extends ItemView {
     this.composer.setPendingQuestion(next?questions:undefined,next,{onFinished:()=>{this.syncComposerQuestion();}});
   }
   private draftTarget():SidebarTarget|undefined{return this.project?{kind:'thread',threadId:'draft',environmentId:this.project.environmentId,projectId:this.project.projectId,title:'New thread'}:undefined;}
+  private async transcriber(signal:AbortSignal):Promise<Transcriber|undefined>{
+    const target=this.target??this.draftTarget();if(!target)throw Error('Choose a connected T3 thread.');
+    const service=await this.owner.transport.speechService(target,getLanguage(),signal);
+    if(service.cloud&&!await allowCloudSpeech(this.app,target.environmentId,service.cloud))return;
+    return (samples,signal)=>this.owner.transport.transcribe(target,service,samples,signal);
+  }
   private setStatus(text?:string){if(this.status){this.status.hidden=!text;this.status.setText(text??'');}}
   private applyItem(target:SidebarTarget,epoch:number,item:ThreadStreamItem){
     if(this.closed||epoch!==this.epoch)return;
@@ -318,11 +339,13 @@ export class SidebarThreadView extends ItemView {
     this.sending=true;this.updateControls();
     try{
       if(this.target&&!this.online)throw Error('Wait for this thread to reconnect.');
-      if(this.pending&&(this.pending.text!==text||JSON.stringify(this.pending.options?.attachments??[])!==JSON.stringify(options.attachments??[])))throw Error('The previous send is unconfirmed. Retry its unchanged draft before sending another message.');
+      if(this.pending&&(!text.startsWith(this.pending.text)||JSON.stringify(this.pending.options?.attachments??[])!==JSON.stringify(options.attachments??[])))throw Error('The previous send is unconfirmed. Retry its unchanged draft before sending another message.');
       this.pending??={text,commandId:this.owner.host.uuid(),messageId:this.owner.host.uuid(),threadId:this.owner.host.uuid(),options};this.app.workspace.requestSaveLayout();
-      if(this.target)await this.owner.transport.send(this.target,text,this.pending.commandId,this.pending.messageId,this.pending.options);
-      else{this.target=await this.owner.transport.launch(this.project!,text,this.pending.commandId,this.pending.threadId,this.pending.messageId,this.pending.options);this.project=undefined;this.owner.host.created?.(this.target);this.connect();}
-      this.pending=undefined;this.draftContext=undefined;this.draftAttachments=[];this.draft='';this.composer?.clear();this.app.workspace.requestSaveLayout();
+      if(this.target)await this.owner.transport.send(this.target,this.pending.text,this.pending.commandId,this.pending.messageId,this.pending.options);
+      else{this.target=await this.owner.transport.launch(this.project!,this.pending.text,this.pending.commandId,this.pending.threadId,this.pending.messageId,this.pending.options);this.project=undefined;this.owner.host.created?.(this.target);this.connect();}
+      // Speech can add words behind the message while it is on its way. They stay in the draft.
+      const added=this.draft.slice(this.pending.text.length).trimStart();
+      this.pending=undefined;this.draftContext=undefined;this.draftAttachments=[];this.draft=added;this.composer?.clear(added);this.app.workspace.requestSaveLayout();
     }catch(error){this.owner.report(error);}finally{this.sending=false;this.updateControls();}
   }
 }
