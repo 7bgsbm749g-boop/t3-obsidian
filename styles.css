@@ -831,6 +831,8 @@ a.send-to-t3-subagent:focus-visible { outline:2px solid var(--interactive-accent
   float: inline-end;
   width: calc(var(--t3-actions-width) + 2 * var(--size-4-3));
   height: calc(100% + var(--t3-notes-scroll, 0px));
+  /* Account for wrapping before the grid has resolved the row height. */
+  min-height: var(--t3-actions-height);
   shape-outside: inset(calc(100% - var(--t3-actions-height) - var(--size-4-1)) 0 0);
   pointer-events: none;
 }
