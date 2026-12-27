@@ -127,12 +127,11 @@ export function splitInlineNote(insertedNote:string,value:string):{intact:boolea
   if(!insertedNote)return {intact:false,draft:normalized};
   if(normalized===insertedNote)return {intact:true,draft:''};
   if(normalized.startsWith(`${insertedNote}\n`))return {intact:true,draft:normalized.slice(insertedNote.length).replace(/^\n+/,'').replace(/\n+$/,'')};
-  return {intact:false,draft:normalized};
+  return {intact:false,draft:inlineNoteDispatchPrompt(normalized)};
 }
 
-export function inlineNoteDispatchPrompt(prompt:string,insertedNote?:string|null):string {
-  const intact=Boolean(insertedNote&&splitInlineNote(insertedNote,prompt).intact);
-  return intact&&/^\s*\/[^\s/]+(?:\s|$)/.test(prompt)?`Note contents:\n\n${prompt}`:prompt;
+export function inlineNoteDispatchPrompt(prompt:string):string {
+  return prompt.trimStart().startsWith('/')?`Note contents:\n\n${prompt}`:prompt;
 }
 
 /** One draft and one submit action for notes, selections, questions and steering. */
@@ -198,8 +197,7 @@ export class SendComposer extends NoteTabPanel {
   }
   private resolvedOptions(){
     const state=this.inlineNoteState();
-    const noteIntact=this.inlineNote&&Boolean(this.insertedNote)&&state.intact;
-    const command=!noteIntact?this.prompt.trimStart().match(/^\/(\S+)/)?.[1]?.toLowerCase():undefined;
+    const command=!this.inlineNote?this.prompt.trimStart().match(/^\/(\S+)/)?.[1]?.toLowerCase():undefined;
     const inlineUserPrompt=this.inlineNote&&(state.intact||!this.insertedNote)?state.draft:undefined;
     return resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},{...this.overrides,...(this.inlineNote?{inlineNote:true,inlineUserPrompt}:{}),modelSelection:this.overrides.modelSelection??this.defaultSelection,...(command&&this.selectedModel()?.commands.some(item=>item.name.replace(/^\//,'').toLowerCase()===command)?{providerCommand:command}:{})});
   }
@@ -252,7 +250,7 @@ export class SendComposer extends NoteTabPanel {
       if(this.opened&&revision===this.revision)new Notice(`T3 Code: ${errorText(error)}`);
     }finally{
       if(toggle===this.noteToggleRevision)this.loadingNote=false;
-      if(this.opened&&revision===this.revision)this.refreshAvailability?.();
+      if(this.opened)this.refreshAvailability?.();
     }
   }
   private async changeProject(key:string){
@@ -278,7 +276,7 @@ export class SendComposer extends NoteTabPanel {
     const sourceLabel=this.host.contextLabel??this.host.getNotePath().split('/').at(-1)??'Note';
     let noteToggle:HTMLButtonElement|undefined,noteIcon:HTMLSpanElement|undefined,noteLabel:HTMLSpanElement|undefined;
     if(this.host.getNoteContent){
-      noteToggle=this.button(context,'Insert note contents into composer','file-text',()=>{void this.toggleInlineNote();},'t3-send-source-toggle');
+      noteToggle=this.button(context,`Insert ${sourceLabel} contents into composer`,'file-text',()=>{void this.toggleInlineNote();},'t3-send-source-toggle');
       noteToggle.empty();
       noteIcon=noteToggle.createSpan({cls:'t3-send-source-icon'});setIcon(noteIcon,'file-text');
       noteLabel=noteToggle.createSpan({text:sourceLabel,cls:'t3-send-source'});
@@ -335,11 +333,11 @@ export class SendComposer extends NoteTabPanel {
     this.refreshAvailability=()=>{
       const disabled=Boolean(this.host.busy||this.choosing),inline=resolved().inline,continuing=Boolean(this.target==='default'&&this.destination?.responseId);
       const attachable=this.canAttachNote();
-      if(!this.choosing&&!attachable&&(this.inlineNote||this.loadingNote)){this.noteToggleRevision++;this.loadingNote=false;if(this.inlineNote)this.exitInlineNote(false,false,inline.enabled?'Switched to note attachment. Kept your edited text in the composer.':'Switched to Inline agent. Kept your edited text in the composer.');}
+      if(!this.choosing&&!attachable&&(this.inlineNote||this.loadingNote)){this.noteToggleRevision++;this.loadingNote=false;if(this.inlineNote)this.exitInlineNote(false,false,inline.enabled?'This thread is running, so the note is not attached. Kept your edited text in the composer; Send will steer without attaching the note.':'Switched to Inline agent. Kept your edited text in the composer.');}
       if(noteToggle&&noteIcon&&noteLabel){
         noteToggle.disabled=disabled||this.loadingNote||!attachable;
         noteToggle.dataset.inlineNote=String(this.inlineNote);
-        const toggleLabel=this.inlineNote?'Send note as attachment':'Insert note contents into composer';
+        const toggleLabel=this.inlineNote?`Send note as attachment (${sourceLabel})`:`Insert ${sourceLabel} contents into composer`;
         noteToggle.setAttribute('aria-label',toggleLabel);noteToggle.title=toggleLabel;
         setIcon(noteIcon,this.inlineNote?'paperclip':'file-text');
         noteLabel.setText(this.inlineNote?'Send note as attachment':sourceLabel);
@@ -443,17 +441,16 @@ export class SendComposer extends NoteTabPanel {
       }
       const keepOpen=!resolve().inline.enabled;
       if(!keepOpen)this.close();
-      const prompt=this.inlineNote?inlineNoteDispatchPrompt(this.prompt,this.insertedNote):this.prompt;
+      const prompt=this.inlineNote?inlineNoteDispatchPrompt(this.prompt):this.prompt;
       if(target==='new')await this.host.sendToNew(prompt,this.projectKey,resolve);
       else await this.host.sendChat(prompt,this.projectKey,resolve,{...destination!,preparation:undefined});
-      this.clearMessage();
       if(keepOpen){
-        const accepted=this.host.acceptedDestination?.();
+        this.clearMessage();const accepted=this.host.acceptedDestination?.();
         if(accepted){this.target=this.host.getThreadChoiceRestriction?.()?'default':'existing';this.projectKey=accepted.projectKey;this.destination=accepted;this.ready=Promise.resolve(accepted);}
       }
     }catch(error){
       if(!(error instanceof ProjectCreationCancelled))new Notice(`T3 Code: ${errorText(error)}`,10000);
-      if(!this.opened&&!(error instanceof RequestDeliveryError&&error.terminal))this.open();
+      if(!this.opened&&!(error instanceof RequestDeliveryError&&(this.inlineNote?error.deliveryUnconfirmed:error.terminal)))this.open();
     }finally{finishPreview?.();finishPreparing?.();this.choosing=false;this.refreshAvailability?.();}
   }
 }

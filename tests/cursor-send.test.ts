@@ -374,12 +374,22 @@ test('noteComposerHost exposes canonical note content only for whole-note compos
  h.plugin.prepareNoteSteering=async()=>{};
  h.plugin.save=async()=>{};
  h.plugin.dispatch=async(request:any)=>{dispatched.push(request);return 'thread-1';};
- await h.plugin.sendChat('Inline note body\n\nUser question',{path:h.file.path},{jobOptions:{version:1,inlineNote:true,inline:{enabled:true,intermediateMode:'collapse',finalAnswerFormat:'formatted'}}});
+ await h.plugin.sendChat('Inline note body\n\nUser question',{path:h.file.path},{jobOptions:{version:1,inlineNote:true,inlineUserPrompt:'User question',inline:{enabled:true,intermediateMode:'collapse',finalAnswerFormat:'formatted'}}});
  assert.equal(attachmentReads,0);
  assert.equal(dispatched.length,1);
  assert.equal(dispatched[0].attachments,undefined);
  assert.equal(discarded.length,1);
  assert.equal(await discarded[0].kept.then((v:any)=>v?.file),undefined);
+ assert.equal(storage['send-to-t3-code-chat-draft-v1'],'');
+
+ // A newer palette draft that happens to be a suffix of the sent question is preserved.
+ storage['send-to-t3-code-chat-draft-v1']='this';
+ await h.plugin.sendChat('Inline note body\n\nSummarize this',{path:h.file.path},{jobOptions:{version:1,inlineNote:true,inlineUserPrompt:'Summarize this',inline:{enabled:true,intermediateMode:'collapse',finalAnswerFormat:'formatted'}}});
+ assert.equal(storage['send-to-t3-code-chat-draft-v1'],'this');
+
+ // A sent question with trailing space matches its saved draft and is cleared.
+ storage['send-to-t3-code-chat-draft-v1']='Summarize this ';
+ await h.plugin.sendChat('Inline note body\n\nSummarize this ',{path:h.file.path},{jobOptions:{version:1,inlineNote:true,inlineUserPrompt:'Summarize this ',inline:{enabled:true,intermediateMode:'collapse',finalAnswerFormat:'formatted'}}});
  assert.equal(storage['send-to-t3-code-chat-draft-v1'],'');
 });
 
@@ -444,7 +454,7 @@ for(const userAsk of ['Summarize this',''])test(`openAsk in inline-note mode dis
  plugin.openAsk(file,'',{editor,view});
  const composer=plugin.composerPanel;
  await composer.modelReady;
- const toggle=Array.from(composer.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')==='Insert note contents into composer')!;
+ const toggle=Array.from(composer.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')==='Insert Note.md contents into composer')!;
  assert.ok(toggle);
  toggle.click();
  await new Promise(resolve=>setImmediate(resolve));
@@ -505,7 +515,7 @@ test('inline-note send with cached Idle status rejects a live running thread in 
 
  const responseId=randomUUID(),threadId='live-running-thread';
  const activeBlock=initialRegion(responseId).text;
- const initialDoc=`# Secret Note\n\nBody text that must not steer.\n\n${activeBlock}`;
+ const initialDoc=`# Secret Note\n\nRemove this secret line.\nKeep this public line.\n\n${activeBlock}`;
  let value=initialDoc;
  const file={path:'Note.md',name:'Note.md',extension:'md'};
  const editor={getValue:()=>value,getCursor:()=>0,getSelection:()=>'',posToOffset:(p:number)=>p,offsetToPos:(o:number)=>o,replaceRange:(text:string,from:number,to=from)=>{value=value.slice(0,from)+text+value.slice(to);}};
@@ -530,8 +540,8 @@ test('inline-note send with cached Idle status rejects a live running thread in 
  plugin.vaultConnection=()=>undefined;
  plugin.requestTitle=async()=>'Cached idle thread';
  plugin.prepareImages=async(markdown:string)=>({markdown,attachments:[]});
- let liveThreadReads=0;
- plugin.readChatThread=async()=>{liveThreadReads++;return {id:threadId,projectId:'p',title:'Cached idle thread',session:{status:'running',activeTurnId:'turn-1'}};};
+ let liveThreadReads=0,liveStatus:'running'|'idle'='running';
+ plugin.readChatThread=async()=>{liveThreadReads++;return {id:threadId,projectId:'p',title:'Cached idle thread',session:{status:liveStatus,...(liveStatus==='running'?{activeTurnId:'turn-1'}:{})}};};
  plugin.recordSendFailure=()=>{};
  plugin.save=async()=>{};
  const dispatched:any[]=[];
@@ -541,11 +551,11 @@ test('inline-note send with cached Idle status rejects a live running thread in 
  const composer=plugin.composerPanel;
  await composer.ready;
  await composer.modelReady;
- const toggle=Array.from(composer.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')==='Insert note contents into composer')!;
+ const toggle=Array.from(composer.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')==='Insert Note.md contents into composer')!;
  assert.ok(toggle&&!toggle.disabled,'cached Idle destination allows entering inline-note mode');
  toggle.click();
  await new Promise(resolve=>setImmediate(resolve));
- composer.field.value+='User ask';
+ composer.field.value='# Secret Note\n\nKeep this public line.\n\nUser ask';
  composer.field.dispatchEvent(new window.Event('input'));
  await composer.choose();
 
@@ -554,6 +564,18 @@ test('inline-note send with cached Idle status rejects a live running thread in 
  assert.equal(plugin.settings.pending.length,0,'failed preparation must not leave a pending request');
  assert.equal(value,initialDoc,'must not echo the inline note or create a steering bubble');
  assert.ok(notices.some(text=>/Steering a running thread cannot send inline note contents/.test(text)),`must show actionable running-thread notice; got: ${notices.join(' | ')}`);
+ // Confirmed refusal reopens the same inline-note composer so retrying after idle does not re-attach removed lines.
+ assert.equal(composer.opened,true,'same inline composer must reopen after confirmed refusal');
+ assert.equal(composer.field.value,'# Secret Note\n\nKeep this public line.\n\nUser ask');
+ const reopenedToggle=Array.from(composer.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')==='Send note as attachment (Note.md)')!;
+ assert.ok(reopenedToggle&&reopenedToggle.dataset.inlineNote==='true','reopened composer must keep inline-note mode active');
+ liveStatus='idle';
+ await composer.ready;
+ await composer.choose();
+ assert.equal(dispatched.length,1,'retry after idle must dispatch');
+ assert.equal(dispatched[0].attachments,undefined,'retry must send zero attachments so removed lines are not re-attached');
+ assert.ok(dispatched[0].prompt.includes('Keep this public line.'));
+ assert.equal(dispatched[0].prompt.includes('Remove this secret line.'),false,'removed lines must stay absent on retry');
  manager.dispose();
 
  // 2. Direct dispatch rejects a live running thread before saving a plan when no local steering block exists.
@@ -563,7 +585,11 @@ test('inline-note send with cached Idle status rejects a live running thread in 
   if(path.includes('controlOnly'))return {thread:{id:threadId,projectId:'p',title:'Cached idle thread',session:{status:'running',activeTurnId:'turn-1'}}};
   dispatches++;return {sequence:1};
  };
- await assert.rejects(sendDirect(directRequest,undefined,async()=>{saves++;},undefined,{api:directApi,origin:'https://synthetic.example'} as any),/running.*inline note contents/i);
+ await assert.rejects(sendDirect(directRequest,undefined,async()=>{saves++;},undefined,{api:directApi,origin:'https://synthetic.example'} as any),error=>{
+  assert.match(String(error),/running.*inline note contents/i);
+  assert.doesNotMatch(String(error),/choose another thread/i);
+  return true;
+ });
  assert.equal(directRequest.directPlan,undefined,'must reject before constructing or saving directPlan');
  assert.equal(saves,0,'must not persist a plan for a rejected inline-note send');
  assert.equal(dispatches,0,'must not dispatch a turn to a running thread');

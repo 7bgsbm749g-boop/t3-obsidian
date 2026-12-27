@@ -5,7 +5,7 @@ import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
-const compiled=build({stdin:{contents:"export * from './src/conversations/chat-ui'; export {ProjectCreationCancelled} from './src/projects/project-create-ui';",resolveDir:process.cwd(),sourcefile:'chat-ui-fixture.ts'},bundle:true,platform:'node',format:'cjs',write:false});
+const compiled=build({stdin:{contents:"export * from './src/conversations/chat-ui'; export {ProjectCreationCancelled} from './src/projects/project-create-ui'; export {RequestDeliveryError} from './src/app/bridge';",resolveDir:process.cwd(),sourcefile:'chat-ui-fixture.ts'},bundle:true,platform:'node',format:'cjs',write:false});
 interface FixtureOptions {automatic?:boolean;remembered?:boolean;steering?:boolean;busy?:boolean;restriction?:string;noteContent?:string|(()=>Promise<string>);drafts?:string[];contextLabel?:string}
 async function fixture({automatic=false,remembered=false,steering=false,busy=false,restriction='',noteContent,drafts,contextLabel}:FixtureOptions={}){
  const {document,window}=parseHTML('<html><body></body></html>'),modals:any[]=[],notices:string[]=[],sent:any[]=[],checks:any[]=[],previews:string[]=[],preparing:string[]=[];
@@ -267,7 +267,7 @@ test('advertised commands retain command routing after whitespace accepted by th
 test('attachment chip toggles note contents inline above user text and restores typed text on toggle back',async()=>{
  const drafts:string[]=[];
  const h=await fixture({noteContent:'# My Note\n\nParagraph one.',drafts});
- const toggle=h.button('Insert note contents into composer');
+ const toggle=h.button('Insert Synthetic.md contents into composer');
  assert.ok(toggle);assert.equal(toggle.tagName,'BUTTON');assert.equal(toggle.type,'button');
  assert.equal(toggle.querySelector('.t3-send-source')?.textContent,'Synthetic.md');
  assert.equal(toggle.querySelector('.t3-send-source-icon')?.getAttribute('data-icon'),'file-text');
@@ -277,7 +277,7 @@ test('attachment chip toggles note contents inline above user text and restores 
  toggle.click();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(h.modal.field.value,'# My Note\n\nParagraph one.\n\nSummarize this');
  assert.deepEqual(selection,[h.modal.field.value.length,h.modal.field.value.length]);
- assert.equal(h.button('Send note as attachment'),toggle);
+ assert.ok(h.button('Send note as attachment (Synthetic.md)')===toggle);
  assert.equal(toggle.querySelector('.t3-send-source')?.textContent,'Send note as attachment');
  assert.equal(toggle.querySelector('.t3-send-source-icon')?.getAttribute('data-icon'),'paperclip');
  assert.equal(toggle.dataset.inlineNote,'true');
@@ -288,7 +288,7 @@ test('attachment chip toggles note contents inline above user text and restores 
  // Clicking "Send note as attachment" restores user text including additions typed below.
  toggle.click();
  assert.equal(h.modal.field.value,'Summarize this in 3 bullets');
- assert.equal(h.button('Insert note contents into composer'),toggle);
+ assert.ok(h.button('Insert Synthetic.md contents into composer')===toggle);
  assert.equal(toggle.querySelector('.t3-send-source')?.textContent,'Synthetic.md');
  assert.equal(toggle.querySelector('.t3-send-source-icon')?.getAttribute('data-icon'),'file-text');
  assert.equal(toggle.dataset.inlineNote,'false');
@@ -298,7 +298,7 @@ test('attachment chip toggles note contents inline above user text and restores 
 
 test('switching between attachment and inline-note modes repeatedly preserves user text',async()=>{
  const h=await fixture({noteContent:'Line A\nLine B\n'});
- const toggle=h.button('Insert note contents into composer');
+ const toggle=h.button('Insert Synthetic.md contents into composer');
  h.type('Initial ask');
  for(let step=1;step<=3;step++){
   toggle.click();await new Promise(resolve=>setImmediate(resolve));
@@ -365,10 +365,10 @@ test('switching back from inline-note mode restores intact drafts silently and k
   const drafts:string[]=[];
   const h=await fixture({noteContent:note,drafts});
   if(initial)h.type(initial);
-  h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+  h.button('Insert Synthetic.md contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
   h.type(edited);
   assert.equal(drafts.at(-1),expected,`draftChanged failed for: ${label}`);
-  h.button('Send note as attachment').click();
+  h.button('Send note as attachment (Synthetic.md)').click();
   assert.equal(h.modal.field.value,expected,`toggle back failed for: ${label}`);
   assert.equal(drafts.at(-1),expected,`toggle back draftChanged failed for: ${label}`);
   if(expectNotice){
@@ -382,7 +382,7 @@ test('switching back from inline-note mode restores intact drafts silently and k
  // Edited inline note omits inlineUserPrompt on send so the reply You quote never echoes the note.
  const editedSend=await fixture({noteContent:'# Heading\n\nBody'});
  await editedSend.modal.modelReady;
- editedSend.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+ editedSend.button('Insert Synthetic.md contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
  editedSend.type('# Heading\n\nEdited body\n\nSummarize this');
  await editedSend.modal.choose();
  assert.equal(editedSend.sent.length,1);
@@ -394,7 +394,7 @@ test('switching back from inline-note mode restores intact drafts silently and k
  const drafts:string[]=[];
  const h=await fixture({noteContent:'# Heading\n\nBody',drafts});
  h.type('Stale ask');
- h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+ h.button('Insert Synthetic.md contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
  h.type('Brand new inline instruction');
  h.button('Composer mode').click();
  assert.equal(h.modal.field.value,'Brand new inline instruction');
@@ -412,24 +412,24 @@ test('inline-note mode normalizes CRLF and CR note content so toggle back keeps 
   const drafts:string[]=[];
   const h=await fixture({noteContent:note,drafts});
   h.type('Initial ask');
-  h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+  h.button('Insert Synthetic.md contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(h.modal.field.value,expectedPrefix+'Initial ask',`${label} should normalize line endings`);
   assert.equal(h.modal.field.value.includes('\r'),false);
   // Simulate browser textarea normalizing line endings and user typing below.
   h.type(expectedPrefix+'Initial ask + added');
   assert.equal(drafts.at(-1),'Initial ask + added');
-  h.button('Send note as attachment').click();
+  h.button('Send note as attachment (Synthetic.md)').click();
   assert.equal(h.modal.field.value,'Initial ask + added',`${label} toggle back should keep typed text`);
   h.modal.close();
  }
 });
 
-test('sending in inline-note mode sets inlineNote true, avoids slash-command misrouting, and clears draft on success',async()=>{
+test('sending in inline-note mode sets inlineNote true, treats leading slash text as text, and leaves shared draft cleanup to dispatch',async()=>{
  const drafts:string[]=[];
  const h=await fixture({noteContent:'/compact is documented here.',drafts});
  await h.modal.modelReady;
  h.type('Explain this note');
- h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+ h.button('Insert Synthetic.md contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
  // Failed send must not duplicate the neutral prefix in the composer field.
  h.setFail(true);
  await h.modal.choose();
@@ -443,31 +443,134 @@ test('sending in inline-note mode sets inlineNote true, avoids slash-command mis
  assert.equal(h.sent[1].options.inlineNote,true);
  assert.equal(h.sent[1].options.inlineUserPrompt,'Explain this note');
  assert.equal(h.sent[1].options.providerCommand,undefined);
- assert.equal(drafts.at(-1),'');
+ assert.equal(drafts.at(-1),'Explain this note');
 
- // Leading whitespace before /word is guarded only when the inserted note is intact; normal notes and paths stay unchanged.
- assert.equal(h.exports.inlineNoteDispatchPrompt('  \n/compact note\n\n','  \n/compact note'),'Note contents:\n\n  \n/compact note\n\n');
- assert.equal(h.exports.inlineNoteDispatchPrompt('/compact','# Heading\n\nBody'),'/compact');
- assert.equal(h.exports.inlineNoteDispatchPrompt('# Regular heading\n\n/compact','# Regular heading'),'# Regular heading\n\n/compact');
- assert.equal(h.exports.inlineNoteDispatchPrompt('/path/to/file\n\nAsk','/path/to/file'),'/path/to/file\n\nAsk');
+ // Any leading-slash prompt in inline-note mode receives the visible label; normal notes stay unchanged.
+ assert.equal(h.exports.inlineNoteDispatchPrompt('  \n/compact note\n\n'),'Note contents:\n\n  \n/compact note\n\n');
+ assert.equal(h.exports.inlineNoteDispatchPrompt('/compact'),'Note contents:\n\n/compact');
+ assert.equal(h.exports.inlineNoteDispatchPrompt('/git/hello'),'Note contents:\n\n/git/hello');
+ assert.equal(h.exports.inlineNoteDispatchPrompt('# Regular heading\n\n/compact'),'# Regular heading\n\n/compact');
 
- // Clearing the inserted note and typing /compact routes normally as a provider command without prepending Note contents.
- const cleared=await fixture({noteContent:'# Heading\n\nBody'});
- await cleared.modal.modelReady;
- cleared.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
- cleared.type('/compact');
- await cleared.modal.choose();
- assert.equal(cleared.sent.length,1);
- assert.equal(cleared.sent[0].text,'/compact');
- assert.equal(cleared.sent[0].options.providerCommand,'compact');
- cleared.modal.close();
+ // Grouped slash commands and trimmed /compact stay text while inline-note mode is active.
+ for(const slashText of ['/git/hello','  /compact']){
+  const inlineSlash=await fixture({noteContent:'# Heading\n\nBody'});
+  await inlineSlash.modal.modelReady;
+  inlineSlash.modal.models[0].commands.push({name:'git/hello'});
+  inlineSlash.button('Insert Synthetic.md contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+  inlineSlash.type(slashText);
+  await inlineSlash.modal.choose();
+  assert.equal(inlineSlash.sent.length,1);
+  assert.equal(inlineSlash.sent[0].text,`Note contents:\n\n${slashText}`);
+  assert.equal(inlineSlash.sent[0].options.providerCommand,undefined);
+  inlineSlash.modal.close();
+ }
+});
+
+test('edited leading-slash note stays text across send, active thread, inline agent, chip toggle, and reopen paths',async()=>{
+ const note='/feedback original heading\n\nBody text.';
+ const edited='/feedback edited body';
+ const labeled=`Note contents:\n\n${edited}`;
+ const withFeedback=async(drafts?:string[])=>{
+  const h=await fixture({noteContent:note,drafts});
+  await h.modal.modelReady;
+  h.modal.models[0].commands.push({name:'feedback'});
+  h.button('Insert Synthetic.md contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+  h.type(edited);
+  return h;
+ };
+
+ // 1. Send inline.
+ const sendInline=await withFeedback();
+ await sendInline.modal.choose();
+ assert.equal(sendInline.sent.length,1);
+ assert.equal(sendInline.sent[0].text,labeled);
+ assert.equal(sendInline.sent[0].options.providerCommand,undefined);
+ sendInline.modal.close();
+
+ // 2. Pick an Active thread.
+ const activeThread=await withFeedback();
+ await activeThread.modal.pickExisting();
+ activeThread.pick().choose({...continuation,status:'Active'});
+ assert.equal(activeThread.modal.field.value,labeled);
+ assert.equal(activeThread.notices.length,1);
+ assert.match(activeThread.notices[0],/thread is running/i);
+ assert.match(activeThread.notices[0],/note is not attached/i);
+ assert.match(activeThread.notices[0],/Send will steer without attaching the note/i);
+ await activeThread.modal.choose();
+ assert.equal(activeThread.sent.length,1);
+ assert.equal(activeThread.sent[0].text,labeled);
+ assert.equal(activeThread.sent[0].options.providerCommand,undefined);
+ activeThread.modal.close();
+
+ // 3. Switch to Inline agent.
+ const inlineAgent=await withFeedback();
+ inlineAgent.button('Composer mode').click();
+ assert.equal(inlineAgent.modal.field.value,labeled);
+ await inlineAgent.modal.choose();
+ assert.equal(inlineAgent.sent.length,1);
+ assert.equal(inlineAgent.sent[0].text,labeled);
+ assert.equal(inlineAgent.sent[0].options.providerCommand,undefined);
+ inlineAgent.modal.close();
+
+ // 4. Toggle chip off; removing the visible label afterward allows running the command.
+ const toggleOff=await withFeedback();
+ toggleOff.button('Send note as attachment (Synthetic.md)').click();
+ assert.equal(toggleOff.modal.field.value,labeled);
+ await toggleOff.modal.choose();
+ assert.equal(toggleOff.sent.length,1);
+ assert.equal(toggleOff.sent[0].text,labeled);
+ assert.equal(toggleOff.sent[0].options.providerCommand,undefined);
+ const afterLabelRemoved=await withFeedback();
+ afterLabelRemoved.button('Send note as attachment (Synthetic.md)').click();
+ afterLabelRemoved.type(edited);
+ await afterLabelRemoved.modal.choose();
+ assert.equal(afterLabelRemoved.sent.length,1);
+ assert.equal(afterLabelRemoved.sent[0].text,edited);
+ assert.equal(afterLabelRemoved.sent[0].options.providerCommand,'feedback');
+ toggleOff.modal.close();
+ afterLabelRemoved.modal.close();
+
+ // 5. Close and reopen from saved draft.
+ const drafts:string[]=[];
+ const reopened=await withFeedback(drafts);
+ reopened.modal.close();
+ assert.equal(drafts.at(-1),labeled);
+ const fresh=new reopened.exports.SendComposer(reopened.app,reopened.host,drafts.at(-1));
+ fresh.open();
+ await fresh.modelReady;
+ fresh.models[0].commands.push({name:'feedback'});
+ assert.equal(fresh.field.value,labeled);
+ await fresh.choose();
+ assert.equal(reopened.sent.length,1);
+ assert.equal(reopened.sent[0].text,labeled);
+ assert.equal(reopened.sent[0].options.providerCommand,undefined);
+ fresh.close();
+});
+
+test('reselecting destination during a slow note read re-enables Send and the note chip once the read settles',async()=>{
+ let resolveNote!:(text:string)=>void;
+ const h=await fixture({noteContent:()=>new Promise<string>(resolve=>{resolveNote=resolve;})});
+ await h.modal.modelReady;
+ h.type('Question');
+ h.button('Insert Synthetic.md contents into composer').click();
+ assert.equal(h.button('Send message').disabled,true);
+ assert.equal(h.button('Insert Synthetic.md contents into composer').disabled,true);
+ // Destination changes while the note read is still in flight.
+ h.modal.select('existing',continuation);
+ resolveNote('# Late Note Content');
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.modal.field.value,'Question');
+ assert.equal(h.button('Send message').disabled,false);
+ assert.equal(h.button('Insert Synthetic.md contents into composer').disabled,false);
+ assert.equal(h.button('Insert Synthetic.md contents into composer').dataset.inlineNote,'false');
+ h.modal.close();
 });
 
 test('running-thread inline-note abort in 1:1 mode omits New thread and states whether note text was removed or kept',async()=>{
  for(const edited of [false,true]){
   const h=await fixture({remembered:true,restriction:'1:1 mode keeps the linked thread.',noteContent:'# Important Note\n\nBody'});
   h.type('User ask');
-  h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+  h.button('Insert Synthetic.md contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
   if(edited)h.type('# Important Note\n\nEdited body\n\nUser ask');
   const sending=h.modal.choose();
   h.checks[0].resolve({...continuation,status:'Running'});
@@ -495,7 +598,7 @@ test('sending inline-note while previous thread check resolves to Running aborts
   const drafts:string[]=[];
   const h=await fixture({remembered:true,noteContent:'# Important Note\n\nBody',drafts});
   h.type('User ask');
-  const toggle=h.button('Insert note contents into composer');
+  const toggle=h.button('Insert Synthetic.md contents into composer');
   toggle.click();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(h.modal.field.value,'# Important Note\n\nBody\n\nUser ask');
   assert.equal(h.checks.length,1);
@@ -518,17 +621,27 @@ test('sending inline-note while previous thread check resolves to Running aborts
  }
 });
 
-test('failed send in inline-note mode reopens with inline-note state intact',async()=>{
+test('failed send in inline-note mode reopens on confirmed refusal and stays closed on unconfirmed delivery',async()=>{
  const h=await fixture({noteContent:'# Draft Note'});
  await h.modal.modelReady;
  h.type('Question');
- h.button('Insert note contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
+ h.button('Insert Synthetic.md contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
  h.setFail(true);
  await h.modal.choose();
  assert.equal(h.modal.opened,true);
  assert.equal(h.modal.field.value,'# Draft Note\n\nQuestion');
- assert.equal(h.button('Send note as attachment').dataset.inlineNote,'true');
- h.button('Send note as attachment').click();
+ assert.equal(h.button('Send note as attachment (Synthetic.md)').dataset.inlineNote,'true');
+ // Terminal confirmed refusal still reopens the same inline composer.
+ h.host.sendToNew=async()=>{throw new h.exports.RequestDeliveryError('Refused before dispatch.',true,false);};
+ await h.modal.choose();
+ assert.equal(h.modal.opened,true);
+ assert.equal(h.button('Send note as attachment (Synthetic.md)').dataset.inlineNote,'true');
+ // Unconfirmed delivery keeps the composer closed so the user does not double-send.
+ h.host.sendToNew=async()=>{throw new h.exports.RequestDeliveryError('Delivery unconfirmed.',true,true);};
+ await h.modal.choose();
+ assert.equal(h.modal.opened,false);
+ h.modal.open();
+ h.button('Send note as attachment (Synthetic.md)').click();
  assert.equal(h.modal.field.value,'Question');
  h.modal.close();
 });
@@ -537,7 +650,7 @@ test('switching to Inline agent mode reverts inline-note mode and disables the t
  const drafts:string[]=[];
  const h=await fixture({noteContent:'# Private Note\n\nSecret body',drafts});
  h.type('Make the heading clearer');
- const toggle=h.button('Insert note contents into composer');
+ const toggle=h.button('Insert Synthetic.md contents into composer');
  toggle.click();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(h.modal.field.value,'# Private Note\n\nSecret body\n\nMake the heading clearer');
  h.button('Composer mode').click();
@@ -563,13 +676,13 @@ test('selection mode keeps a static chip and steering a running thread disables 
  selectionComposer.modal.close();
 
  const steeringComposer=await fixture({steering:true,noteContent:'# Note'});
- const toggle=steeringComposer.button('Insert note contents into composer');
+ const toggle=steeringComposer.button('Insert Synthetic.md contents into composer');
  assert.equal(toggle.disabled,true);
  steeringComposer.checks[0].resolve({...continuation,responseId:'active-response',status:'Running'});
  await steeringComposer.modal.ready;
  assert.equal(toggle.disabled,true);
  // Switching to New thread re-enables the toggle.
  steeringComposer.modal.select('new');
- assert.equal(steeringComposer.button('Insert note contents into composer').disabled,false);
+ assert.equal(steeringComposer.button('Insert Synthetic.md contents into composer').disabled,false);
  steeringComposer.modal.close();
 });

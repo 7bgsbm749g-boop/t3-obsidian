@@ -12,7 +12,10 @@ stream mode, click the note chip at the top of the composer to insert the note
 contents as editable prompt text instead of attaching the file, and click **Send note
 as attachment** to switch back while keeping your draft. If you edited the inserted
 note text, switching back to attachment mode keeps your edited text in the composer
-with a notice.
+with a notice. While note contents are inserted, a leading `/command` is sent as
+text (and edited leading-slash text keeps its `Note contents:` label when leaving
+inline mode); click **Send note as attachment** (or remove the label) to run a
+command.
 
 - Leave the question empty to send the note or selection. Type a question to ask
   about it.

@@ -2679,9 +2679,10 @@ export default class SendToT3 extends Plugin {
       use=this.noteFileUse(request,noteFile);
       if(accepted)options?.onAccepted?.(request,accepted);
       try{
-        if(options?.sourceContext?.smartQuestion||options?.jobOptions?.inlineNote)this.app.saveLocalStorage(this.chatDraftKey,'');
+        if(options?.sourceContext?.smartQuestion)this.app.saveLocalStorage(this.chatDraftKey,'');
         const draft:unknown=this.app.loadLocalStorage(this.chatDraftKey);
-        if(typeof draft==='string'&&draft&&(draft===prompt||prompt.endsWith(`\n\n**USER ASKS:**\n${draft}`)))this.app.saveLocalStorage(this.chatDraftKey,'');
+        const submitted=options?.jobOptions?.inlineNote?(options.jobOptions.inlineUserPrompt??prompt):prompt;
+        if(typeof draft==='string'&&draft&&(draft===submitted||!options?.jobOptions?.inlineNote&&prompt.endsWith(`\n\n**USER ASKS:**\n${draft}`)))this.app.saveLocalStorage(this.chatDraftKey,'');
       }catch(error){this.recordSendFailure(request,error,'draft-cleanup',startedAt);}
     }catch(e){if(request)await this.failRequest(request,e,'preparation',startedAt);else if(!(e instanceof ProjectCreationCancelled))this.recordSendFailure(undefined,e,'preparation',startedAt);if(e instanceof ProjectCreationCancelled||e instanceof RequestDeliveryError)throw e;throw new RequestDeliveryError(`${message(e)} No message was sent or queued.`,Boolean(request));}
     finally{clearSmartSendPreparation(this.smartData());this.busy=false;if(early&&note)this.discardUnusedUpload(early,Promise.resolve(use));}
