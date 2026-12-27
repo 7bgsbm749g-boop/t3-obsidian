@@ -8,6 +8,21 @@ const compiled=build({entryPoints:['src/notes/note-inbox-view.ts','src/projects/
 export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:boolean;dragManager?:boolean}){
   const {document,window}=parseHTML('<html><body><div class="workspace-tab-header-container"><div class="workspace-tab-header is-active" data-type="file-explorer"></div><div class="workspace-tab-header" data-type="t3-codebase"></div></div><div data-type="file-explorer" class="workspace-leaf-content"><div class="nav-header"><div class="nav-buttons-container"><button>Native button</button></div></div><div class="nav-files-container"><div class="nav-folder mod-root"><div class="nav-file"><div class="nav-file-title" data-path="Docs/Unbound.md"><div class="nav-file-title-content">Unbound</div></div></div></div></div></div></body></html>');
   installElementHelpers(window);
+  const captured=new WeakMap<object,Map<string,Set<any>>>(),proto=window.EventTarget.prototype as any,addListener=proto.addEventListener,removeListener=proto.removeEventListener,dispatch=proto.dispatchEvent;
+  proto.addEventListener=function(type:string,fn:any,options?:any){const cap=options===true||!!options?.capture;if(!cap)return addListener.call(this,type,fn,options);let map=captured.get(this);if(!map)captured.set(this,map=new Map());let set=map.get(type);if(!set)map.set(type,set=new Set());set.add(fn);};
+  proto.removeEventListener=function(type:string,fn:any,options?:any){const cap=options===true||!!options?.capture;if(!cap)return removeListener.call(this,type,fn,options);captured.get(this)?.get(type)?.delete(fn);};
+  proto.dispatchEvent=function(event:any){
+    const chain:any[]=[];for(let node:any=this;node;node=node._getParent?.())chain.push(node);
+    event.target=this;
+    for(let i=chain.length-1;i>=0&&!event.cancelBubble;i--){
+      const node=chain[i],set=captured.get(node)?.get(event.type);if(!set)continue;
+      event.currentTarget=node;event.eventPhase=i===0?2:1;
+      for(const fn of [...set]){if(typeof fn==='function')fn.call(node,event);else fn.handleEvent(event);if(event._stopImmediatePropagationFlag)break;}
+    }
+    delete event.currentTarget;
+    if(event.cancelBubble)return !event.defaultPrevented;
+    return dispatch.call(this,event);
+  };
   class TFile {
     basename:string;
     extension:string;
@@ -65,6 +80,7 @@ export async function nativeInboxFixture(saved?:unknown,options?:{existingLeaf?:
       return this;
     }
     showAtMouseEvent(event:any){this.shownAt=event;menus.push({items:this.items,shownAt:event});return this;}
+    showAtPosition(position:any){this.shownAt=position;menus.push({items:this.items,shownAt:position});return this;}
   }
 
   const tabs=document.querySelector<HTMLElement>('.workspace-tab-header-container')!;

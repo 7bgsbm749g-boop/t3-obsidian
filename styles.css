@@ -827,6 +827,17 @@ body .t3-note-inbox-explorer [hidden] { display:none; }
 .t3-note-inbox-chevron { display:flex; flex:none; }
 .t3-note-inbox-chevron .svg-icon { width:12px; height:12px; }
 .t3-note-inbox-heading[aria-expanded="false"] .t3-note-inbox-chevron { transform:rotate(-90deg); }
+.t3-note-inbox-explorer .nav-file-title { position:relative; }
+.t3-note-inbox-row-actions { position:absolute; inset-block:0; inset-inline-end:0; display:inline-flex; align-items:center; gap:2px; padding-inline:16px 4px; border-radius:0 var(--radius-s) var(--radius-s) 0; background:linear-gradient(90deg, transparent, var(--nav-item-background-hover, var(--background-modifier-hover)) 14px), linear-gradient(90deg, transparent, var(--background-secondary) 14px); opacity:0; pointer-events:none; transition:opacity 0.12s ease; }
+.t3-note-inbox-explorer .nav-file-title.is-active > .t3-note-inbox-row-actions { background:linear-gradient(90deg, transparent, var(--nav-item-background-active, var(--background-modifier-hover)) 14px), linear-gradient(90deg, transparent, var(--background-secondary) 14px); }
+.t3-note-inbox-explorer .nav-file-title:focus-within > .t3-note-inbox-row-actions { opacity:1; pointer-events:auto; }
+@media (hover: hover) {
+  .t3-note-inbox-explorer .nav-file-title:hover > .t3-note-inbox-row-actions { opacity:1; pointer-events:auto; }
+}
+.t3-note-inbox-explorer .nav-file-title.is-being-renamed > .t3-note-inbox-row-actions { opacity:0; pointer-events:none; }
+.t3-note-inbox-row-actions .t3-note-inbox-row-action { width:22px; height:22px; padding:2px; border-radius:var(--radius-s); color:var(--text-muted); }
+.t3-note-inbox-row-actions .t3-note-inbox-row-action .svg-icon { width:14px; height:14px; }
+.t3-note-inbox-row-actions .t3-note-inbox-row-action:disabled { opacity:0.4; cursor:default; background:transparent; color:var(--text-faint); pointer-events:none; }
 .t3-update-banner {
   position: fixed;
   top: calc(env(safe-area-inset-top, 0px) + var(--header-height));

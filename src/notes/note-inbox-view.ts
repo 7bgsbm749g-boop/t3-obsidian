@@ -8,6 +8,9 @@ export const NOTE_INBOX_ICON='t3-note-inbox';
 const SHELVES=['working','snoozed','settled'] as const;
 type Shelf=typeof SHELVES[number];
 const labels:Record<Shelf,string>={working:'Working',snoozed:'Snoozed',settled:'Settled'};
+const SNOOZE_PRESETS=[['Snooze for 1 hour',60*60_000],['Snooze until tomorrow',24*60*60_000],['Snooze for 1 week',7*24*60*60_000]] as const;
+type RowActionMode='active'|'settled'|'snoozed';
+interface RowActions {el:HTMLElement;path:string;mode:RowActionMode;busy:boolean;note:InboxNote;buttons:HTMLButtonElement[]}
 // T3 Code's wordmark, MIT © 2026 T3 Tools Inc. See THIRD_PARTY_NOTICES.md.
 const T3_PATH='M33.4509 93V47.56H15.5309V37H64.3309V47.56H46.4109V93H33.4509ZM86.7253 93.96C82.832 93.96 78.9653 93.4533 75.1253 92.44C71.2853 91.3733 68.032 89.88 65.3653 87.96L70.4053 78.04C72.5386 79.5867 75.0186 80.8133 77.8453 81.72C80.672 82.6267 83.5253 83.08 86.4053 83.08C89.6586 83.08 92.2186 82.44 94.0853 81.16C95.952 79.88 96.8853 78.12 96.8853 75.88C96.8853 73.7467 96.0586 72.0667 94.4053 70.84C92.752 69.6133 90.0853 69 86.4053 69H80.4853V60.44L96.0853 42.76L97.5253 47.4H68.1653V37H107.365V45.4L91.8453 63.08L85.2853 59.32H89.0453C95.9253 59.32 101.125 60.8667 104.645 63.96C108.165 67.0533 109.925 71.0267 109.925 75.88C109.925 79.0267 109.099 81.9867 107.445 84.76C105.792 87.48 103.259 89.6933 99.8453 91.4C96.432 93.1067 92.0586 93.96 86.7253 93.96Z';
 const T3_ICON_SVG=`<g transform="translate(-8.09 -10.63) scale(0.926)"><path d="${T3_PATH}" fill="currentColor" stroke="none"/></g>`;
@@ -36,6 +39,9 @@ type ObsidianDragManager={
 export class NoteInboxView extends ItemView {
   private rows=new Map<string,Row>();
   private headers=new Map<Shelf,HTMLButtonElement>();
+  private rowActions=new Map<HTMLElement,RowActions>();
+  private pressed?:HTMLElement;
+  private disposePress?:()=>void;
   private selectedPaths=new Set<string>();
   private anchorPath?:string;
   private list?:HTMLElement;
@@ -60,6 +66,9 @@ export class NoteInboxView extends ItemView {
     this.owner.detach(this);
     this.drag?.dispose();
     this.drag=undefined;
+    this.disposePress?.();
+    this.disposePress=undefined;
+    this.clearRowActions();
     this.rows.clear();
     this.headers.clear();
     this.selectedPaths.clear();
@@ -86,6 +95,85 @@ export class NoteInboxView extends ItemView {
       change:async(note,action)=>{await this.owner.host.change(note,action);this.owner.refresh();},
       error:error=>this.owner.report(error),
     });
+    const tree=this.contentEl,doc=tree.ownerDocument;
+    const onPointerDown=(event:PointerEvent)=>{
+      const raw=event.target as (HTMLElement&{parentElement?:HTMLElement|null})|null;
+      const target=typeof raw?.closest==='function'?raw:raw?.parentElement;
+      this.pressed=event.pointerType==='touch'?undefined:target?.closest<HTMLElement>('.t3-note-inbox-row-actions')??undefined;
+    };
+    const onPointerUp=(event:PointerEvent)=>{if(this.pressed&&(!event.target||!tree.contains(event.target as Node)))this.clearPress();};
+    const onPointerCancel=()=>{this.clearPress();};
+    const suppressRowClick=(event:MouseEvent&{pointerType?:string})=>{
+      const pressed=this.pressed;
+      if(!pressed||event.pointerType==='touch'||event.detail===0||(!!event.target&&pressed.contains(event.target as Node)))return;
+      this.clearPress();event.preventDefault();event.stopPropagation();
+    };
+    tree.addEventListener('pointerdown',onPointerDown,true);
+    for(const name of ['click','auxclick'] as const)tree.addEventListener(name,suppressRowClick,true);
+    doc.addEventListener('pointerup',onPointerUp,true);
+    doc.addEventListener('pointercancel',onPointerCancel,true);
+    this.disposePress=()=>{
+      this.clearPress();
+      tree.removeEventListener('pointerdown',onPointerDown,true);
+      for(const name of ['click','auxclick'] as const)tree.removeEventListener(name,suppressRowClick,true);
+      doc.removeEventListener('pointerup',onPointerUp,true);
+      doc.removeEventListener('pointercancel',onPointerCancel,true);
+    };
+  }
+  private clearPress(){this.pressed=undefined;}
+  private clearRowActions(){
+    this.clearPress();
+    for(const entry of this.rowActions.values())entry.el.remove();
+    this.rowActions.clear();
+    for(const stale of Array.from(this.contentEl.querySelectorAll('.t3-note-inbox-row-actions')))stale.remove();
+  }
+  private snoozeMenu(note:InboxNote,button:HTMLElement){
+    const busy=!!note.indicator?.active||!!note.indicator?.input,menu=new Menu();
+    for(const [label,delay] of SNOOZE_PRESETS)menu.addItem(item=>item.setTitle(label).setIcon('alarm-clock').setDisabled(busy).onClick(()=>this.owner.runChange([note],{kind:'snoozed',until:Date.now()+delay})));
+    const rect=button.getBoundingClientRect();
+    menu.showAtPosition({x:rect.left,y:rect.bottom});
+  }
+  private syncRowActions(visibleRows:Row[]){
+    const seen=new Set<HTMLElement>();
+    for(const row of visibleRows){
+      const elParent=row.title,note=row.note;seen.add(elParent);
+      const mode:RowActionMode=note.section==='settled'?'settled':note.section==='snoozed'?'snoozed':'active';
+      const busy=mode==='active'&&(!!note.indicator?.active||!!note.indicator?.input);
+      const existing=this.rowActions.get(elParent);
+      if(existing&&existing.el.parentElement===elParent&&existing.mode===mode){
+        existing.note=note;existing.path=note.path;
+        if(existing.busy!==busy){
+          existing.busy=busy;
+          for(const button of existing.buttons)if(button.disabled!==busy)button.disabled=busy;
+        }
+        continue;
+      }
+      if(existing){existing.el.remove();this.rowActions.delete(elParent);}
+      for(const stale of Array.from(elParent.querySelectorAll('.t3-note-inbox-row-actions')))stale.remove();
+      const el=elParent.ownerDocument.win.createDiv({cls:'t3-note-inbox-row-actions'});
+      const allowClick=(event:MouseEvent&{pointerType?:string})=>event.pointerType!=='touch'&&(!(event.detail>0)||this.pressed===el);
+      el.addEventListener('mousedown',event=>{event.preventDefault();});
+      el.addEventListener('click',event=>{const allowed=allowClick(event);this.clearPress();if(allowed)event.stopPropagation();});
+      for(const name of ['auxclick','dragstart'] as const)el.addEventListener(name,event=>{if(name==='auxclick')this.clearPress();event.preventDefault();event.stopPropagation();});
+      const entry:RowActions={el,path:note.path,mode,busy,note,buttons:[]};
+      const addButton=(icon:string,label:string,disabled:boolean,action:(button:HTMLButtonElement)=>void)=>{
+        const button=el.createEl('button',{cls:'clickable-icon t3-note-inbox-row-action',attr:{type:'button','aria-label':label,draggable:'false'}});
+        button.disabled=disabled;
+        setIcon(button,icon);
+        button.addEventListener('click',event=>{if(allowClick(event)&&!button.disabled)action(button);});
+        entry.buttons.push(button);
+      };
+      if(mode==='active'){
+        addButton('check','Settle note',busy,()=>this.owner.runChange([entry.note],{kind:'settled'}));
+        addButton('alarm-clock','Snooze note',busy,button=>this.snoozeMenu(entry.note,button));
+      }else addButton('undo-2',mode==='snoozed'?'Wake note':'Reopen note',false,()=>this.owner.runChange([entry.note],{kind:'regular'}));
+      elParent.appendChild(el);
+      this.rowActions.set(elParent,entry);
+    }
+    for(const [elParent,entry] of this.rowActions){
+      if(seen.has(elParent))continue;
+      entry.el.remove();this.rowActions.delete(elParent);
+    }
   }
   private attribute(element:HTMLElement,name:string,value:string){
     if(element.getAttribute(name)!==value)element.setAttribute(name,value);
@@ -162,6 +250,9 @@ export class NoteInboxView extends ItemView {
     const dragManager=(this.app as App&{dragManager?:ObsidianDragManager}).dragManager;
     if(!dragManager?.handleDrag||!dragManager.dragFile)return;
     dragManager.handleDrag(title,event=>{
+      const raw=event.target as (HTMLElement&{parentElement?:HTMLElement|null})|null;
+      const target=typeof raw?.closest==='function'?raw:raw?.parentElement;
+      if(target?.closest('button,.t3-note-inbox-row-actions'))return null;
       const paths=this.selectedPathsFor(row.path);
       if(paths.length>1&&dragManager.dragFiles){
         const files=paths.map(path=>this.app.vault.getAbstractFileByPath(path)).filter((item):item is TFile=>item instanceof TFile);
@@ -209,6 +300,9 @@ export class NoteInboxView extends ItemView {
     return Array.from(this.list?.querySelectorAll<HTMLElement>('.nav-file-title[role="treeitem"]')??[]);
   }
   private onRowKeydown(event:KeyboardEvent,row:Row){
+    const raw=event.target as (HTMLElement&{parentElement?:HTMLElement|null})|null;
+    const el=typeof raw?.closest==='function'?raw:raw?.parentElement;
+    if(el?.closest('.t3-note-inbox-row-actions'))return;
     const items=this.visibleRowTitles(),index=items.indexOf(row.title);
     let target:HTMLElement|undefined;
     if(event.key==='ArrowDown')target=items[index+1];
@@ -301,6 +395,7 @@ export class NoteInboxView extends ItemView {
       previous=element;
     }
     const visibleRows=[...this.rows.values()].filter(row=>desired.includes(row.node));
+    this.syncRowActions(visibleRows);
     const tabTarget=visibleRows.find(row=>row.path===activePath)??visibleRows[0];
     for(const row of visibleRows){
       const index=row===tabTarget?0:-1;
@@ -366,7 +461,7 @@ export class NoteInboxController {
     const now=Date.now(),next=Math.min(...notes.flatMap(note=>note.until&&note.until>now?[note.until]:[]));
     if(Number.isFinite(next))this.wake=window.setTimeout(()=>this.refresh(),Math.min(2_147_483_647,Math.max(1,next-now+1)));
   }
-  private runChange(notes:InboxNote[],action:InboxAction){
+  runChange(notes:InboxNote[],action:InboxAction){
     void (async()=>{for(const note of notes)await this.host.change(note,action);})().then(()=>this.refresh(),error=>{this.refresh();this.report(error);});
   }
   addMenuItems(menu:Menu,target:InboxNote|InboxNote[]){
@@ -374,13 +469,13 @@ export class NoteInboxController {
     const allPinned=notes.every(note=>note.pinned);
     const restorable=notes.filter(note=>note.section==='settled'||note.section==='snoozed');
     const active=notes.filter(note=>note.section!=='settled'&&note.section!=='snoozed');
-    const eligible=active.filter(note=>!note.indicator.active&&!note.indicator.input);
+    const eligible=active.filter(note=>!note.indicator?.active&&!note.indicator?.input);
     menu.addItem(item=>item.setTitle(allPinned?`Unpin ${unit}`:`Pin ${unit}`).setIcon(allPinned?'pin-off':'pin').onClick(()=>this.runChange(notes,{kind:'pin',value:!allPinned})));
     if(restorable.length)menu.addItem(item=>item.setTitle(restorable.every(note=>note.section==='snoozed')?`Wake ${unit}`:`Reopen ${unit}`).setIcon('undo-2').onClick(()=>this.runChange(restorable,{kind:'regular'})));
     if(active.length){
       const disabled=!eligible.length;
       menu.addItem(item=>item.setTitle(`Settle ${unit}`).setIcon('check').setDisabled(disabled).onClick(()=>this.runChange(eligible,{kind:'settled'})));
-      for(const [label,delay] of [['Snooze for 1 hour',60*60_000],['Snooze until tomorrow',24*60*60_000],['Snooze for 1 week',7*24*60*60_000]] as const)menu.addItem(item=>item.setTitle(label).setIcon('alarm-clock').setDisabled(disabled).onClick(()=>this.runChange(eligible,{kind:'snoozed',until:Date.now()+delay})));
+      for(const [label,delay] of SNOOZE_PRESETS)menu.addItem(item=>item.setTitle(label).setIcon('alarm-clock').setDisabled(disabled).onClick(()=>this.runChange(eligible,{kind:'snoozed',until:Date.now()+delay})));
     }
   }
   report(error:unknown){new Notice(errorText(error));}

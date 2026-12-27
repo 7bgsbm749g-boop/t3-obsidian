@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {nativeInboxFixture as fixture} from './native-inbox-fixture';
@@ -509,4 +510,264 @@ test('optimistic settle hides the row immediately before host persistence settle
   assert.deepEqual(f.visiblePaths(),['Docs/Pinned.md','Docs/Regular.md'],'failed settle snaps row back into active section');
   assert.equal(f.view().contentEl.querySelector('[data-t3-inbox-shelf="settled"] .t3-note-inbox-count')!.textContent,'1');
   assert.match(f.notices[0],/network failed/);
+});
+
+test('hover row actions mount for each inbox section, enforce busy state, and isolate clicks and drags',async(t)=>{
+  const f=await fixture();t.after(()=>f.controller.dispose());
+  for(const header of Array.from(f.view().contentEl.querySelectorAll<HTMLButtonElement>('.t3-note-inbox-heading')))header.click();
+  const row=(path:string)=>f.view().contentEl.querySelector<HTMLElement>(`.nav-file-title[data-path="${path}"]`)!;
+  const buttons=(path:string)=>Array.from(row(path).querySelectorAll('.t3-note-inbox-row-actions button')) as HTMLButtonElement[];
+
+  const regular=buttons('Docs/Regular.md');
+  assert.deepEqual(regular.map(b=>[b.getAttribute('data-icon'),b.getAttribute('aria-label'),b.getAttribute('title'),b.disabled]),[
+    ['check','Settle note',null,false],
+    ['alarm-clock','Snooze note',null,false],
+  ]);
+  assert.deepEqual(buttons('Docs/Pinned.md').map(b=>[b.getAttribute('data-icon'),b.disabled]),[['check',false],['alarm-clock',false]]);
+  assert.deepEqual(buttons('Docs/Working.md').map(b=>[b.getAttribute('data-icon'),b.disabled]),[['check',true],['alarm-clock',true]]);
+  assert.deepEqual(buttons('Docs/Snoozed.md').map(b=>[b.getAttribute('data-icon'),b.getAttribute('aria-label'),b.getAttribute('title'),b.disabled]),[['undo-2','Wake note',null,false]]);
+  assert.deepEqual(buttons('Docs/Settled.md').map(b=>[b.getAttribute('data-icon'),b.getAttribute('aria-label'),b.getAttribute('title'),b.disabled]),[['undo-2','Reopen note',null,false]]);
+
+  const rowEvents:string[]=[];
+  for(const type of ['click','auxclick','dragstart'])row('Docs/Regular.md').addEventListener(type,()=>rowEvents.push(type));
+  const pointerDown=Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'mouse'});
+  const mouseDown=new f.window.Event('mousedown',{bubbles:true,cancelable:true});
+  regular[0].dispatchEvent(pointerDown);regular[0].dispatchEvent(mouseDown);
+  assert.equal(mouseDown.defaultPrevented,true);
+  regular[0].dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'mouse'}));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(rowEvents,[]);assert.deepEqual(f.opened,[]);
+  assert.equal(f.changes.length,1);assert.equal(f.changes[0].note.path,'Docs/Regular.md');assert.equal(f.changes[0].action.kind,'settled');
+
+  regular[1].getBoundingClientRect=()=>({left:120,bottom:64,top:42,right:142,width:22,height:22,x:120,y:42,toJSON(){return {};}});
+  regular[1].click();
+  assert.deepEqual(f.opened,[]);assert.equal(f.menus.length,1);
+  assert.deepEqual({...f.menus[0].shownAt},{x:120,y:64});
+  assert.deepEqual(f.menus[0].items.map((item:any)=>[item.title,item.icon,item.disabled]),[
+    ['Snooze for 1 hour','alarm-clock',false],
+    ['Snooze until tomorrow','alarm-clock',false],
+    ['Snooze for 1 week','alarm-clock',false],
+  ]);
+  const beforeSnooze=Date.now();
+  f.menus[0].items[1].click();await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(f.changes.length,2);assert.equal(f.changes[1].note.path,'Docs/Regular.md');assert.equal(f.changes[1].action.kind,'snoozed');
+  assert.ok(f.changes[1].action.until>=beforeSnooze+24*60*60_000-5000);
+
+  const working=buttons('Docs/Working.md');
+  working[0].click();working[1].click();await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(f.changes.length,2,'busy notes do not settle or snooze via hover buttons');
+  assert.equal(f.menus.length,1);assert.deepEqual(f.opened,[]);
+
+  buttons('Docs/Snoozed.md')[0].click();buttons('Docs/Settled.md')[0].click();await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(f.changes.slice(2).map(c=>[c.note.path,c.action.kind]),[['Docs/Snoozed.md','regular'],['Docs/Settled.md','regular']]);
+  assert.deepEqual(f.opened,[]);
+
+  const dragEvent=new f.window.Event('dragstart',{bubbles:true,cancelable:true});
+  regular[0].dispatchEvent(dragEvent);
+  assert.equal(dragEvent.defaultPrevented,true);
+  assert.equal(f.view().contentEl.querySelector('[data-t3-inbox-drop]'),null,'dragging an action button must not start an inbox drag');
+  assert.deepEqual(f.draggedFiles,[]);assert.deepEqual(rowEvents,[]);
+  const iconChild=regular[0].createSpan({cls:'svg-icon'});
+  const childDrag=new f.window.Event('dragstart',{bubbles:true,cancelable:true});
+  iconChild.dispatchEvent(childDrag);
+  assert.equal(childDrag.defaultPrevented,true);
+  assert.equal(f.view().contentEl.querySelector('[data-t3-inbox-drop]'),null);
+  const containerDrag=new f.window.Event('dragstart',{bubbles:true,cancelable:true});
+  row('Docs/Regular.md').querySelector('.t3-note-inbox-row-actions')!.dispatchEvent(containerDrag);
+  assert.equal(containerDrag.defaultPrevented,true);
+  assert.equal(f.view().contentEl.querySelector('[data-t3-inbox-drop]'),null);
+  assert.deepEqual(f.draggedFiles,[]);
+});
+
+test('hover row actions diff idempotently and clean up when rows leave the view',async(t)=>{
+  const f=await fixture();t.after(()=>f.controller.dispose());
+  const row=(path:string)=>f.view().contentEl.querySelector<HTMLElement>(`.nav-file-title[data-path="${path}"]`)!;
+  const container=row('Docs/Regular.md').querySelector('.t3-note-inbox-row-actions')!;
+  const [settle,snooze]=Array.from(container.querySelectorAll('button')) as HTMLButtonElement[];
+  f.controller.refresh();f.controller.refresh();
+  assert.equal(row('Docs/Regular.md').querySelector('.t3-note-inbox-row-actions'),container);
+  assert.equal(container.querySelectorAll('button')[0],settle);
+  assert.equal(container.querySelectorAll('button')[1],snooze);
+
+  f.setNotes([
+    {path:'Docs/Regular.md',ids:['Docs/Regular.md'],activity:'updated-activity',updatedAt:2,section:'regular',pinned:false,indicator:{active:0,input:1,total:1,complete:0}},
+    {path:'Docs/Settled.md',ids:['Docs/Settled.md'],activity:'a',updatedAt:1,section:'settled',pinned:false,indicator:{active:0,input:0,total:1,complete:0}},
+  ]);
+  f.controller.refresh();
+  assert.equal(row('Docs/Regular.md').querySelector('.t3-note-inbox-row-actions'),container,'busy transition keeps exact DOM nodes');
+  assert.equal(settle.disabled,true);assert.equal(snooze.disabled,true);
+
+  f.setNotes([
+    {path:'Docs/Regular.md',ids:['Docs/Regular.md'],activity:'updated-activity',updatedAt:3,section:'regular',pinned:false,indicator:{active:0,input:0,total:1,complete:1}},
+    {path:'Docs/Settled.md',ids:['Docs/Settled.md'],activity:'a',updatedAt:1,section:'settled',pinned:false,indicator:{active:0,input:0,total:1,complete:0}},
+  ]);
+  f.controller.refresh();
+  assert.equal(row('Docs/Regular.md').querySelector('.t3-note-inbox-row-actions'),container);
+  assert.equal(settle.disabled,false);assert.equal(snooze.disabled,false);
+  settle.click();await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(f.changes[0].note.activity,'updated-activity','reused buttons invoke change with latest note metadata');
+
+  f.view().contentEl.querySelector<HTMLButtonElement>('[data-t3-inbox-shelf="settled"]')!.click();
+  assert.equal(row('Docs/Settled.md').querySelectorAll('.t3-note-inbox-row-actions').length,1);
+  f.setNotes([
+    {path:'Docs/Regular.md',ids:['Docs/Regular.md'],activity:'updated-activity',updatedAt:3,section:'settled',pinned:false,indicator:{active:0,input:0,total:1,complete:1}},
+    {path:'Docs/Settled.md',ids:['Docs/Settled.md'],activity:'a',updatedAt:1,section:'settled',pinned:false,indicator:{active:0,input:0,total:1,complete:0}},
+  ]);
+  f.controller.refresh();
+  assert.deepEqual(Array.from(row('Docs/Regular.md').querySelectorAll('.t3-note-inbox-row-actions button')).map((b:any)=>[b.getAttribute('data-icon'),b.getAttribute('aria-label')]),[['undo-2','Reopen note']]);
+  f.view().contentEl.querySelector<HTMLButtonElement>('[data-t3-inbox-shelf="settled"]')!.click();
+  assert.equal(f.view().contentEl.querySelector('.t3-note-inbox-row-actions'),null,'collapsing a shelf removes its row actions');
+
+  f.setNotes([]);f.controller.refresh();
+  assert.equal(f.view().contentEl.querySelector('.t3-note-inbox-row-actions'),null,'emptying the inbox removes all row actions');
+});
+
+test('hover row action styles gate hover reveal behind @media (hover: hover) and disable pointer events on disabled buttons',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  const hoverMediaBlocks:string[]=[];
+  let outsideHoverMedia='',cursor=0;
+  for(const match of css.matchAll(/@media\s*\(\s*hover\s*:\s*hover\s*\)\s*\{/g)){
+    const start=match.index!,bodyStart=start+match[0].length;
+    let depth=1,i=bodyStart;
+    while(i<css.length&&depth>0){if(css[i]==='{')depth++;else if(css[i]==='}')depth--;i++;}
+    outsideHoverMedia+=css.slice(cursor,start);
+    hoverMediaBlocks.push(css.slice(bodyStart,i-1));
+    cursor=i;
+  }
+  outsideHoverMedia+=css.slice(cursor);
+  assert.match(hoverMediaBlocks.join('\n'),/\.t3-note-inbox-explorer\s+\.nav-file-title:hover\s*>\s*\.t3-note-inbox-row-actions\s*\{[^}]*opacity\s*:\s*1[^}]*pointer-events\s*:\s*auto/);
+  assert.doesNotMatch(outsideHoverMedia,/:hover[^{]*\.t3-note-inbox-row-actions/,'hover reveal must stay inside @media (hover: hover)');
+  assert.match(css,/\.t3-note-inbox-row-action:disabled\s*\{[^}]*pointer-events\s*:\s*none/);
+});
+
+test('hover row actions let touch taps open the note while allowing mouse and keyboard clicks',async(t)=>{
+  const f=await fixture();t.after(()=>f.controller.dispose());
+  const overlay=f.view().contentEl.querySelector<HTMLElement>('.nav-file-title[data-path="Docs/Regular.md"] .t3-note-inbox-row-actions')!;
+  const [settle,snooze]=Array.from(overlay.querySelectorAll('button')) as HTMLButtonElement[];
+
+  settle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1}));
+  snooze.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1}));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(f.changes.length,0,'synthetic touch click without mouse pointerdown must not settle');
+  assert.equal(f.menus.length,0,'synthetic touch click without mouse pointerdown must not open snooze menu');
+  assert.deepEqual(f.opened.map(entry=>entry.path),['Docs/Regular.md','Docs/Regular.md'],'synthetic touch clicks on buttons must bubble and open the note');
+
+  settle.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'touch'}));
+  settle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'touch'}));
+  overlay.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'touch'}));
+  overlay.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'touch'}));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(f.changes.length,0,'touch pointerdown + click must not settle');
+  assert.deepEqual(f.opened.map(entry=>entry.path),['Docs/Regular.md','Docs/Regular.md','Docs/Regular.md','Docs/Regular.md'],'touch clicks on button and overlay must bubble and open the note');
+
+  settle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:0}));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(f.changes.length,1,'keyboard Enter/Space click (detail 0) still triggers settle');
+  assert.equal(f.opened.length,4,'keyboard click on action button must not open the note');
+
+  snooze.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+  overlay.dispatchEvent(new f.window.Event('pointerleave',{bubbles:false}));
+  snooze.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'mouse'}));
+  assert.equal(f.menus.length,1,'mouse pointerdown + pointerleave + click still opens snooze menu');
+  assert.equal(f.opened.length,4,'mouse click on action button must not open the note');
+});
+
+test('hover row actions suppress slide-off click and auxclick on row title without breaking normal clicks',async(t)=>{
+  const f=await fixture();t.after(()=>f.controller.dispose());
+  f.view().contentEl.querySelector<HTMLButtonElement>('[data-t3-inbox-shelf="working"]')!.click();
+  const regularTitle=f.view().contentEl.querySelector<HTMLElement>('.nav-file-title[data-path="Docs/Regular.md"]')!;
+  const [settle]=Array.from(regularTitle.querySelectorAll('.t3-note-inbox-row-actions button')) as HTMLButtonElement[];
+  const workingTitle=f.view().contentEl.querySelector<HTMLElement>('.nav-file-title[data-path="Docs/Working.md"]')!;
+  const [disabledSettle]=Array.from(workingTitle.querySelectorAll('.t3-note-inbox-row-actions button')) as HTMLButtonElement[];
+
+  const auxHits:string[]=[];
+  regularTitle.addEventListener('auxclick',()=>auxHits.push('Docs/Regular.md'));
+  workingTitle.addEventListener('auxclick',()=>auxHits.push('Docs/Working.md'));
+
+  for(const [button,title] of [[settle,regularTitle],[disabledSettle,workingTitle]] as const){
+    button.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+    title.dispatchEvent(Object.assign(new f.window.Event('pointerup',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+    const click=Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'mouse'});
+    title.dispatchEvent(click);
+    assert.equal(click.defaultPrevented,true,'slide-off click on row title must be suppressed');
+
+    button.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+    title.dispatchEvent(Object.assign(new f.window.Event('pointerup',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+    const aux=Object.assign(new f.window.Event('auxclick',{bubbles:true,cancelable:true}),{button:1,pointerType:'mouse'});
+    title.dispatchEvent(aux);
+    assert.equal(aux.defaultPrevented,true,'slide-off auxclick on row title must be suppressed');
+  }
+  assert.equal(f.opened.length,0,'slide-off clicks from enabled or disabled hover buttons must not open the note');
+  assert.deepEqual(auxHits,[],'slide-off auxclicks from enabled or disabled hover buttons must not reach row title');
+  assert.equal(f.changes.length,0,'slide-off releases must not trigger hover actions');
+
+  regularTitle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'mouse'}));
+  workingTitle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'mouse'}));
+  assert.deepEqual(f.opened.map(entry=>entry.path),['Docs/Regular.md','Docs/Working.md'],'subsequent normal clicks on row titles still open notes');
+
+  settle.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+  f.document.body.dispatchEvent(Object.assign(new f.window.Event('pointerup',{bubbles:true,cancelable:true}),{pointerType:'mouse'}));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  regularTitle.click();
+  assert.deepEqual(f.opened.map(entry=>entry.path),['Docs/Regular.md','Docs/Working.md','Docs/Regular.md'],'releasing pointer outside the tree clears suppression on the next tick');
+});
+
+test('hover row actions prevent drag on mousedown while bubbling mousedown/pointerdown to window and stopping auxclick',async(t)=>{
+  const f=await fixture();t.after(()=>f.controller.dispose());
+  f.view().contentEl.querySelector<HTMLButtonElement>('[data-t3-inbox-shelf="working"]')!.click();
+  const regularTitle=f.view().contentEl.querySelector<HTMLElement>('.nav-file-title[data-path="Docs/Regular.md"]')!;
+  const regularOverlay=regularTitle.querySelector<HTMLElement>('.t3-note-inbox-row-actions')!;
+  const [settle]=Array.from(regularOverlay.querySelectorAll('button')) as HTMLButtonElement[];
+  const workingTitle=f.view().contentEl.querySelector<HTMLElement>('.nav-file-title[data-path="Docs/Working.md"]')!;
+  const workingOverlay=workingTitle.querySelector<HTMLElement>('.t3-note-inbox-row-actions')!;
+  const [disabledSettle]=Array.from(workingOverlay.querySelectorAll('button')) as HTMLButtonElement[];
+
+  const windowEvents:Array<{type:string;defaultPrevented:boolean}>=[];
+  for(const type of ['pointerdown','mousedown'])f.window.addEventListener(type,(event:Event)=>windowEvents.push({type,defaultPrevented:event.defaultPrevented}));
+
+  for(const target of [settle,regularOverlay,disabledSettle,workingOverlay]){
+    const pd=Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'mouse'});
+    const md=new f.window.Event('mousedown',{bubbles:true,cancelable:true});
+    target.dispatchEvent(pd);target.dispatchEvent(md);
+    assert.equal(md.defaultPrevented,true,'mousedown on overlay or button must call preventDefault to block drag and focus retention');
+  }
+  assert.deepEqual(windowEvents,[
+    {type:'pointerdown',defaultPrevented:false},{type:'mousedown',defaultPrevented:true},
+    {type:'pointerdown',defaultPrevented:false},{type:'mousedown',defaultPrevented:true},
+    {type:'pointerdown',defaultPrevented:false},{type:'mousedown',defaultPrevented:true},
+    {type:'pointerdown',defaultPrevented:false},{type:'mousedown',defaultPrevented:true},
+  ],'pointerdown and mousedown must bubble to window so open Obsidian menus close');
+
+  const titleAuxClicks:string[]=[];
+  regularTitle.addEventListener('auxclick',()=>titleAuxClicks.push('regular'));
+  workingTitle.addEventListener('auxclick',()=>titleAuxClicks.push('working'));
+  for(const target of [settle,regularOverlay,disabledSettle,workingOverlay]){
+    const aux=Object.assign(new f.window.Event('auxclick',{bubbles:true,cancelable:true}),{button:1});
+    target.dispatchEvent(aux);
+    assert.equal(aux.defaultPrevented,true,'auxclick must call preventDefault');
+  }
+  assert.deepEqual(titleAuxClicks,[],'auxclick on overlay or buttons must never reach .nav-file-title');
+});
+
+test('hover row actions handle delayed pen activation and delayed pen slide-off without timer expiry',async(t)=>{
+  const f=await fixture();t.after(()=>f.controller.dispose());
+  const regularTitle=f.view().contentEl.querySelector<HTMLElement>('.nav-file-title[data-path="Docs/Regular.md"]')!;
+  const [settle,snooze]=Array.from(regularTitle.querySelectorAll('.t3-note-inbox-row-actions button')) as HTMLButtonElement[];
+
+  settle.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'pen'}));
+  settle.dispatchEvent(Object.assign(new f.window.Event('pointerup',{bubbles:true,cancelable:true}),{pointerType:'pen'}));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  settle.dispatchEvent(Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'pen'}));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(f.changes.length,1,'delayed pen click on Settle must trigger action');
+  assert.deepEqual(f.opened,[],'delayed pen click on Settle must not open note');
+
+  snooze.dispatchEvent(Object.assign(new f.window.Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'pen'}));
+  regularTitle.dispatchEvent(Object.assign(new f.window.Event('pointerup',{bubbles:true,cancelable:true}),{pointerType:'pen'}));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  const slideClick=Object.assign(new f.window.Event('click',{bubbles:true,cancelable:true}),{detail:1,pointerType:'pen'});
+  regularTitle.dispatchEvent(slideClick);
+  assert.equal(slideClick.defaultPrevented,true,'delayed pen slide-off click on row title must be suppressed');
+  assert.equal(f.menus.length,0,'delayed pen slide-off must not trigger Snooze menu');
+  assert.deepEqual(f.opened,[],'delayed pen slide-off must not open note');
 });

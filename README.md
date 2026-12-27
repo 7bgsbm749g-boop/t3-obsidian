@@ -59,7 +59,9 @@ Drag a note (or a multi-selected group) onto **Pinned** at the top or
 **Settled** at the bottom of the inbox. These drop targets appear only while
 dragging. Drop onto a regular note to unpin or reopen work, or drag notes out
 to editors, folders, tabs, or canvases as normal Obsidian file drags. The note
-context menu offers the same inbox actions, plus snooze and wake.
+context menu offers the same inbox actions, plus snooze and wake. On desktop,
+hovering a note row also shows quick buttons to settle, snooze, wake, or reopen
+it; on touch devices, use the long-press menu.
 Running responses and notes that need input must finish before you can settle
 or snooze them. New sends return settled work to the inbox; snoozed notes return
 when their wake time passes. Completing a response does not settle its note by
