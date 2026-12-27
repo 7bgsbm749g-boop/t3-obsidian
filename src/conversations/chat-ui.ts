@@ -30,6 +30,7 @@ export interface ChatHost {
   renderInlineRequests?(element:HTMLElement):(()=>void)|undefined;
   composerActivity?():ComposerActivity|undefined;
   draftChanged?(text:string):void;
+  getNoteContent?():Promise<string>;
   contextLabel?:string;
   chooseProject?(key:string):Promise<string>;
   chooseExisting?(projectKey:string|undefined,choose:(destination:ChatDestination)=>void,back:()=>void,signal?:AbortSignal):Promise<void>;
@@ -111,12 +112,38 @@ export class NoteSendDestination extends NoteTabPanel {
 
 type Destination='default'|'new'|'existing';
 
+export function normalizeInlineNote(noteContent:string):string {
+  return noteContent.replace(/\r\n?/g,'\n').replace(/\n+$/,'');
+}
+
+export function composeInlineNote(noteContent:string,userDraft:string):{insertedNote:string;value:string} {
+  const insertedNote=normalizeInlineNote(noteContent);
+  const draft=userDraft.replace(/\r\n?/g,'\n');
+  return {insertedNote,value:insertedNote?`${insertedNote}\n\n${draft}`:draft};
+}
+
+export function splitInlineNote(insertedNote:string,value:string):{intact:boolean;draft:string} {
+  const normalized=value.replace(/\r\n?/g,'\n');
+  if(!insertedNote)return {intact:false,draft:normalized};
+  if(normalized===insertedNote)return {intact:true,draft:''};
+  if(normalized.startsWith(`${insertedNote}\n`))return {intact:true,draft:normalized.slice(insertedNote.length).replace(/^\n+/,'').replace(/\n+$/,'')};
+  return {intact:false,draft:inlineNoteDispatchPrompt(normalized)};
+}
+
+export function inlineNoteDispatchPrompt(prompt:string):string {
+  return prompt.trimStart().startsWith('/')?`Note contents:\n\n${prompt}`:prompt;
+}
+
 /** One draft and one submit action for notes, selections, questions and steering. */
 export class SendComposer extends NoteTabPanel {
   ready:Promise<ChatDestination|undefined>=Promise.resolve(undefined);
   private revision=0;
   private opened=false;
   private choosing=false;
+  private inlineNote=false;
+  private insertedNote:string|null=null;
+  private loadingNote=false;
+  private noteToggleRevision=0;
   private disposeRequests?:()=>void;
   private unwatchBusy?:()=>void;
   private refreshAvailability?:()=>void;
@@ -154,11 +181,78 @@ export class SendComposer extends NoteTabPanel {
     const button=parent.createEl('button',{cls:`clickable-icon t3-send-control ${cls}`,attr:{type:'button','aria-label':label,title:label}});setIcon(button,icon);button.addEventListener('click',run);return button;
   }
   private selectedModel(){return composerModel(this.models,this.overrides.modelSelection??this.defaultSelection);}
-  private resolvedOptions(){
-    const command=this.prompt.trimStart().match(/^\/(\S+)/)?.[1]?.toLowerCase();
-    return resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},{...this.overrides,modelSelection:this.overrides.modelSelection??this.defaultSelection,...(command&&this.selectedModel()?.commands.some(item=>item.name.replace(/^\//,'').toLowerCase()===command)?{providerCommand:command}:{})});
+  private canAttachNote():boolean {
+    if(!this.host.getNoteContent)return false;
+    const inline=resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},this.overrides).inline;
+    if(!inline.enabled||this.host.composerActivity?.()?.running)return false;
+    if(this.inlineNote&&this.insertedNote&&!this.inlineNoteState().intact)return true;
+    if(this.target==='default'&&this.destination?.responseId)return false;
+    if(this.host.steering&&this.target==='default'&&!this.destination)return false;
+    if(this.target!=='new'&&this.destination?.status&&['Active','Running'].includes(this.destination.status))return false;
+    return true;
   }
-  private capture(){if(this.field){this.prompt=this.field.value;if(this.suggestions)this.overrides.context=this.suggestions.context();this.host.draftChanged?.(this.prompt);}}
+  private inlineNoteState():{intact:boolean;draft:string} {
+    if(!this.inlineNote||!this.insertedNote)return {intact:false,draft:this.prompt.replace(/\r\n?/g,'\n')};
+    return splitInlineNote(this.insertedNote,this.prompt);
+  }
+  private resolvedOptions(){
+    const state=this.inlineNoteState();
+    const command=!this.inlineNote?this.prompt.trimStart().match(/^\/(\S+)/)?.[1]?.toLowerCase():undefined;
+    const inlineUserPrompt=this.inlineNote&&(state.intact||!this.insertedNote)?state.draft:undefined;
+    return resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},{...this.overrides,...(this.inlineNote?{inlineNote:true,inlineUserPrompt}:{}),modelSelection:this.overrides.modelSelection??this.defaultSelection,...(command&&this.selectedModel()?.commands.some(item=>item.name.replace(/^\//,'').toLowerCase()===command)?{providerCommand:command}:{})});
+  }
+  private userDraft():string {
+    return this.inlineNote?this.inlineNoteState().draft:this.prompt;
+  }
+  private capture(){
+    if(this.field){
+      this.prompt=this.field.value;
+      if(this.suggestions)this.overrides.context=this.suggestions.context();
+      this.host.draftChanged?.(this.userDraft());
+    }
+  }
+  private exitInlineNote(focus=true,refresh=true,notice='Switched to note attachment. Kept your edited text in the composer.'):boolean {
+    if(!this.inlineNote)return false;
+    if(this.field)this.prompt=this.field.value;
+    const {intact,draft}=this.inlineNoteState();
+    const keptEdited=Boolean(this.insertedNote&&!intact&&draft.trim());
+    this.inlineNote=false;this.insertedNote=null;this.prompt=draft;
+    if(this.field){
+      this.field.value=draft;
+      if(this.suggestions)this.overrides.context=this.suggestions.context();
+      if(focus){this.field.focus();this.field.setSelectionRange?.(draft.length,draft.length);}
+    }
+    this.host.draftChanged?.(draft);
+    if(keptEdited&&notice)new Notice(notice);
+    if(refresh)this.refreshAvailability?.();
+    return keptEdited;
+  }
+  private async toggleInlineNote(){
+    if(!this.opened||this.choosing||this.host.busy||this.loadingNote||!this.canAttachNote())return;
+    if(this.inlineNote){this.exitInlineNote();return;}
+    if(!this.host.getNoteContent)return;
+    this.capture();
+    const revision=this.revision,toggle=++this.noteToggleRevision;
+    this.loadingNote=true;this.refreshAvailability?.();
+    try{
+      const content=await this.host.getNoteContent();
+      if(!this.opened||revision!==this.revision||toggle!==this.noteToggleRevision||this.choosing||this.host.busy||!this.canAttachNote())return;
+      const latestUser=this.field?this.field.value:this.prompt;
+      const composed=composeInlineNote(content,latestUser);
+      this.inlineNote=true;this.insertedNote=composed.insertedNote;this.prompt=composed.value;
+      if(this.field){
+        this.field.value=composed.value;
+        if(this.suggestions)this.overrides.context=this.suggestions.context();
+        this.field.focus();
+        this.field.setSelectionRange?.(composed.value.length,composed.value.length);
+      }
+    }catch(error){
+      if(this.opened&&revision===this.revision)new Notice(`T3 Code: ${errorText(error)}`);
+    }finally{
+      if(toggle===this.noteToggleRevision)this.loadingNote=false;
+      if(this.opened)this.refreshAvailability?.();
+    }
+  }
   private async changeProject(key:string){
     if(!this.opened||this.choosing||this.host.busy)return;
     this.capture();this.choosing=true;this.refreshAvailability?.();
@@ -179,7 +273,16 @@ export class SendComposer extends NoteTabPanel {
     this.titleEl.id||=`t3-send-title-${crypto.randomUUID()}`;this.modalEl.setAttribute('aria-labelledby',this.titleEl.id);this.modalEl.removeAttribute('aria-label');
     const composer=this.contentEl.createDiv({cls:'t3-send-composer'});
     const context=composer.createDiv({cls:'t3-send-context'});
-    setIcon(context.createSpan(),'file-text');context.createSpan({text:this.host.contextLabel??this.host.getNotePath().split('/').at(-1)??'Note',cls:'t3-send-source'});
+    const sourceLabel=this.host.contextLabel??this.host.getNotePath().split('/').at(-1)??'Note';
+    let noteToggle:HTMLButtonElement|undefined,noteIcon:HTMLSpanElement|undefined,noteLabel:HTMLSpanElement|undefined;
+    if(this.host.getNoteContent){
+      noteToggle=this.button(context,`Insert ${sourceLabel} contents into composer`,'file-text',()=>{void this.toggleInlineNote();},'t3-send-source-toggle');
+      noteToggle.empty();
+      noteIcon=noteToggle.createSpan({cls:'t3-send-source-icon'});setIcon(noteIcon,'file-text');
+      noteLabel=noteToggle.createSpan({text:sourceLabel,cls:'t3-send-source'});
+    }else{
+      setIcon(context.createSpan(),'file-text');context.createSpan({text:sourceLabel,cls:'t3-send-source'});
+    }
     const project=this.button(context,'Change project','folder',()=>{
       this.capture();new ChatProjectModal(this.app,()=>this.host.getProjectChoices(),key=>this.changeProject(key),this.host.onProjectChange?.bind(this.host)).open();
     },'t3-send-project');
@@ -225,6 +328,16 @@ export class SendComposer extends NoteTabPanel {
     }
     this.refreshAvailability=()=>{
       const disabled=Boolean(this.host.busy||this.choosing),inline=resolved().inline,continuing=Boolean(this.target==='default'&&this.destination?.responseId);
+      const attachable=this.canAttachNote();
+      if(!this.choosing&&!attachable&&(this.inlineNote||this.loadingNote)){this.noteToggleRevision++;this.loadingNote=false;if(this.inlineNote)this.exitInlineNote(false,false,'Switched to Inline agent. Kept your edited text in the composer.');}
+      if(noteToggle&&noteIcon&&noteLabel){
+        noteToggle.disabled=disabled||this.loadingNote||!attachable;
+        noteToggle.dataset.inlineNote=String(this.inlineNote);
+        const toggleLabel=this.inlineNote?`Send note as attachment (${sourceLabel})`:`Insert ${sourceLabel} contents into composer`;
+        noteToggle.setAttribute('aria-label',toggleLabel);noteToggle.title=toggleLabel;
+        setIcon(noteIcon,this.inlineNote?'paperclip':'file-text');
+        noteLabel.setText(this.inlineNote?'Send note as attachment':sourceLabel);
+      }
       const run=this.host.composerActivity?.();
       activity.hidden=!run;runStatus.setText(run?.status??'');const log=run?.lines.join('\n')??'';if(events.textContent!==log){events.setText(log);events.scrollTop=events.scrollHeight;}
       if(requestKey!==(run?.requestKey??'')){this.disposeRequests?.();requests.empty();this.disposeRequests=this.host.renderInlineRequests?.(requests);requestKey=run?.requestKey??'';}
@@ -238,7 +351,7 @@ export class SendComposer extends NoteTabPanel {
       threadLabel.setText(this.target==='new'?'New thread':this.destination?.label??'Previous thread');
       const status=this.destination?.status;thread.dataset.state=this.target==='new'?'new':this.destination?.unavailable?'unavailable':status?.toLowerCase()??'idle';setIcon(threadIcon,status&&['Active','Running'].includes(status)?'loader-circle':'message-circle');
       thread.title=this.target==='new'?'Send to a new thread':this.destination?.unavailable?this.destination.detail??'Thread unavailable':[threadLabel.textContent,status].filter(Boolean).join(' · ');thread.setAttribute('aria-description',status??'');
-      send.disabled=disabled||!this.prompt.trim()||!run?.running&&this.target!=='new'&&Boolean(this.destination?.unavailable);
+      send.disabled=disabled||this.loadingNote||!this.prompt.trim()||!run?.running&&this.target!=='new'&&Boolean(this.destination?.unavailable);
       const label=run?.running?'Steer run':'Send message';send.setAttribute('aria-label',label);send.title=label;
       this.field!.readOnly=disabled;busyDetail.hidden=!this.host.busy;
       detail.setText(restriction??(this.destination?.unavailable?this.destination.detail??'Thread unavailable':''));detail.hidden=!detail.textContent;
@@ -291,13 +404,15 @@ export class SendComposer extends NoteTabPanel {
     catch(error){new Notice(`T3 Code: ${errorText(error)}`);}
     finally{this.choosing=false;this.refreshAvailability?.();}
   }
-  onClose(){this.disposeRequests?.();this.disposeRequests=undefined;this.modelPicker?.close(false);this.picker?.abort();this.capture();this.suggestions?.dispose();this.suggestions=undefined;this.opened=false;this.unwatchBusy?.();this.unwatchBusy=undefined;this.cancelCheck();}
-  private clearMessage(){this.prompt='';if(this.field)this.field.value='';this.host.draftChanged?.('');}
+  onClose(){this.noteToggleRevision++;this.loadingNote=false;this.disposeRequests?.();this.disposeRequests=undefined;this.modelPicker?.close(false);this.picker?.abort();this.capture();this.suggestions?.dispose();this.suggestions=undefined;this.opened=false;this.unwatchBusy?.();this.unwatchBusy=undefined;this.cancelCheck();}
+  private clearMessage(){this.prompt='';this.inlineNote=false;this.insertedNote=null;if(this.field)this.field.value='';this.host.draftChanged?.('');}
   private async choose(){
-    if(this.choosing||this.host.busy||!this.opened)return;
+    if(this.choosing||this.loadingNote||this.host.busy||!this.opened)return;
     this.capture();if(!this.prompt.trim())return;
     const steer=this.host.composerActivity?.()?.running;
-    const target=this.target,revision=this.revision;this.choosing=true;this.refreshAvailability?.();
+    const target=this.target,revision=this.revision;
+    const staleRunning=this.inlineNote&&target==='default'&&Boolean(this.host.getDefaultDestination&&(this.destination?.responseId||this.destination?.status&&['Active','Running'].includes(this.destination.status)));
+    this.choosing=true;this.refreshAvailability?.();
     const resolve=()=>this.resolvedOptions();
     let finishPreview:(()=>void)|undefined;let finishPreparing:(()=>void)|undefined;
     try{
@@ -308,20 +423,31 @@ export class SendComposer extends NoteTabPanel {
       if(this.modelError&&!this.overrides.modelSelection)throw Error(this.modelError);
       const restriction=this.host.getThreadChoiceRestriction?.();if(target!=='default'&&restriction)throw new RequestDeliveryError(restriction);
       if(target!=='default'&&this.projectKey===undefined&&this.host.steering){this.projectKey=this.host.getAlternativeProjectKey?.();if(this.projectKey===undefined)throw Error('Choose a project before selecting another conversation.');}
+      if(staleRunning){this.cancelCheck();this.ready=this.checkDestination();}
       const destination=target==='default'?await this.ready:this.destination;
       if(!this.opened||revision!==this.revision)return;
+      if(target==='default'&&destination)this.destination={...destination,preparation:undefined};
       if(target!=='new'&&(!destination||destination.unavailable))throw Error(destination?.detail??'Choose an available thread.');
+      const runningDestination=target!=='new'&&Boolean(destination?.responseId||target==='default'&&destination?.status&&['Active','Running'].includes(destination.status));
+      if(this.inlineNote&&(runningDestination||this.host.composerActivity?.()?.running)){
+        if(this.insertedNote&&!this.inlineNoteState().intact&&!this.host.composerActivity?.()?.running){
+          throw Error(`Steering a running thread cannot send inline note contents. Wait for the run to finish${restriction?'':' or choose New thread'}.`);
+        }
+        const kept=this.exitInlineNote(false,false,'');
+        throw Error(`Steering a running thread cannot send inline note contents. ${kept?'Kept your edited text in the composer.':'Removed the note text from the composer.'} ${restriction?'Wait for the run to finish or send only your message.':'Choose New thread or confirm your message before sending.'}`);
+      }
       const keepOpen=!resolve().inline.enabled;
       if(!keepOpen)this.close();
-      if(target==='new')await this.host.sendToNew(this.prompt,this.projectKey,resolve);
-      else await this.host.sendChat(this.prompt,this.projectKey,resolve,{...destination!,preparation:undefined});
+      const prompt=this.inlineNote?inlineNoteDispatchPrompt(this.prompt):this.prompt;
+      if(target==='new')await this.host.sendToNew(prompt,this.projectKey,resolve);
+      else await this.host.sendChat(prompt,this.projectKey,resolve,{...destination!,preparation:undefined});
       if(keepOpen){
         this.clearMessage();const accepted=this.host.acceptedDestination?.();
         if(accepted){this.target=this.host.getThreadChoiceRestriction?.()?'default':'existing';this.projectKey=accepted.projectKey;this.destination=accepted;this.ready=Promise.resolve(accepted);}
       }
     }catch(error){
       if(!(error instanceof ProjectCreationCancelled))new Notice(`T3 Code: ${errorText(error)}`,10000);
-      if(!this.opened&&!(error instanceof RequestDeliveryError&&error.terminal))this.open();
+      if(!this.opened&&!(error instanceof RequestDeliveryError&&(this.inlineNote?error.deliveryUnconfirmed:error.terminal)))this.open();
     }finally{finishPreview?.();finishPreparing?.();this.choosing=false;this.refreshAvailability?.();}
   }
 }

@@ -23,6 +23,15 @@ test('model selections are frozen with the resolved job without mutating the com
  assert.equal(resolved.modelSelection?.options?.[0].value,'high');
 });
 
+test('inlineNote option is preserved only when enabled',()=>{
+ assert.equal(resolveJobOptions({enabled:true}).inlineNote,undefined);
+ assert.equal(resolveJobOptions({enabled:true},{inlineNote:false,inlineUserPrompt:'Ask'}).inlineNote,undefined);
+ assert.equal(resolveJobOptions({enabled:true},{inlineNote:false,inlineUserPrompt:'Ask'}).inlineUserPrompt,undefined);
+ assert.equal(resolveJobOptions({enabled:true},{inlineNote:true}).inlineNote,true);
+ assert.equal(resolveJobOptions({enabled:true},{inlineNote:true,inlineUserPrompt:'   '}).inlineUserPrompt,undefined);
+ assert.equal(resolveJobOptions({enabled:true},{inlineNote:true,inlineUserPrompt:'Ask'}).inlineUserPrompt,'Ask');
+});
+
 test('composer catalogs mark unavailable models so sends can expose only available models and advertised options',async()=>{
  const {composerModels,composerModelLabel}=await import('../src/conversations/composer-models');
  const catalog=composerModels({providers:[{enabled:false,instanceId:'disabled',models:[{slug:'wrong'}]},{enabled:true,availability:'unavailable',instanceId:'offline',models:[{slug:'wrong'}]},{enabled:true,instanceId:'active',displayName:'Provider',slashCommands:[{name:'compact'},{name:'usage-limits'}],models:[{slug:'model',shortName:'Model',capabilities:{optionDescriptors:[{id:'reasoningEffort',label:'Effort',role:'reasoning',type:'select',options:[{id:'high',label:'High'}]}]}}]}]});

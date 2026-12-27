@@ -1534,7 +1534,8 @@ export default class SendToT3 extends Plugin {
       if(options?.providerCommand)return newThread?base.sendToNew(text,key,()=>options):base.sendChat(text,key,()=>options,destination);
       if(options?.inline.enabled!==false){
         const selected=context?.canonicalAnchor?.text??selection;
-        return this.sendResolvedChat(selected?'Selected text:\n'+selected+'\n\n'+text:text,{path:file.path},context?{...context,initialQuestion:text}:undefined,route);
+        const initialQuestion=options?.inlineNote?options.inlineUserPrompt:text;
+        return this.sendResolvedChat(selected?'Selected text:\n'+selected+'\n\n'+text:text,{path:file.path},context?{...context,initialQuestion}:undefined,route);
       }
       if(!context||(context.view as MarkdownView).getMode?.()==='preview')throw Error('Open the note in editing view to use Inline agent.');
       const range={document:context.editor.getValue(),from:context.editor.posToOffset(context.editor.getCursor('from')),to:context.editor.posToOffset(context.editor.getCursor('to'))};
@@ -1616,7 +1617,8 @@ export default class SendToT3 extends Plugin {
     captured=this.captureChatContext(file,selection,captured);
     // A note composer is about to send this note: start its upload now. A
     // selection composer sends only the selection.
-    if(!selection.trim()&&!scopedSend(captured))this.preUploadNote(file.path,captured?.view);
+    const attachesWholeNote=!selection.trim()&&!scopedSend(captured);
+    if(attachesWholeNote)this.preUploadNote(file.path,captured?.view);
     const send=async(text:string,key:string|undefined,options:ResolvedJobOptions|undefined,destination?:ChatDestination,newThread=false)=>{
       if(options?.providerCommand==='feedback'){
         if(newThread||!destination?.threadId)throw Error('Start a Codex thread first, then choose it before sending feedback.');
@@ -1635,6 +1637,7 @@ export default class SendToT3 extends Plugin {
     };
     return this.withSendAvailability({...this.destinationContext({path:file.path},captured),
       contextLabel:selection.trim()?`Selection · ${file.name}`:file.name,
+      ...(attachesWholeNote?{getNoteContent:()=>this.readNoteContent(file.path,captured?.view)}:{}),
       draftChanged:text=>this.app.saveLocalStorage(this.chatDraftKey,text),
       beginSend:options=>this.previewSend(file.path,captured,insertion,options.inline.enabled),
       hasNewContent:destination=>selection.trim()?Promise.resolve(true):this.hasSmartContent(file,destination,captured),
@@ -1866,7 +1869,8 @@ export default class SendToT3 extends Plugin {
     const selected=selection.trim();
     let context:EditorChatContext|undefined;
     if(view?.file?.path===file.path&&editor){
-      context={...captured,editor,view,...(prompt.trim()?{initialQuestion:prompt}:{})};
+      const initialQuestion=route?.options?.inlineNote?route.options.inlineUserPrompt:(prompt.trim()?prompt:undefined);
+      context={...captured,editor,view,...(initialQuestion?{initialQuestion}:{})};
       if(selected&&!context.anchor){
         if(editor.getSelection()!==selection)throw Error('The selected text changed. Select it again before sending.');
         context.anchor=captureEditorSelection(editor);
@@ -1876,7 +1880,7 @@ export default class SendToT3 extends Plugin {
     // before the chooser/network waits: streaming may replace its surroundings.
     if(context?.anchor)context=this.canonicalChatContext(context);
     const canonicalSelected=context?.canonicalAnchor?.text??selection;
-    if(context&&this.settings.smartSendEnabled){
+    if(context&&this.settings.smartSendEnabled&&!route?.options?.inlineNote){
       const document=this.notePromptDocument(context.view),anchor=context.canonicalAnchor;
       const range=anchor?selectionRange(document,anchor):undefined;
       if(anchor&&!range)throw Error('The selected text changed. Select it again before sending.');
@@ -1910,15 +1914,16 @@ export default class SendToT3 extends Plugin {
     return this.sendPreviews.begin(view as MarkdownView,offset);
   }
   private notePromptDocument(view:MarkdownView|MarkdownFileInfo){return nativeResponses(this.app).view(view as MarkdownView)?.canonicalDisplayed()??view.editor?.getValue()??'';}
+  private async readNoteContent(path:string,source?:MarkdownView|MarkdownFileInfo):Promise<string>{
+    const file=this.app.vault.getFileByPath(path);if(!file||file.extension!=='md')return '';
+    // The pane the user sends from wins over another pane of the same note.
+    const view=source?.file?.path===path?source:this.noteView(path);
+    return view?this.notePromptDocument(view):await this.app.vault.read(file);
+  }
   /** The note's current text as the user sees it, for its file attachment.
    * The attachment is a convenience: failing to read it never blocks a send. */
   private async noteAttachment(path:string,source?:MarkdownView|MarkdownFileInfo):Promise<NoteFileAttachment|undefined>{
-    try{
-      const file=this.app.vault.getFileByPath(path);if(!file||file.extension!=='md')return;
-      // The pane the user sends from wins over another pane of the same note.
-      const view=source?.file?.path===path?source:this.noteView(path);
-      return noteFileAttachment(path,view?this.notePromptDocument(view):await this.app.vault.read(file));
-    }catch{return;}
+    try{return noteFileAttachment(path,await this.readNoteContent(path,source));}catch{return;}
   }
   /** Start the note upload as soon as its composer opens, to the composer's
    * default destination, so the send reuses it. A failure only means the send
@@ -2762,7 +2767,7 @@ export default class SendToT3 extends Plugin {
       const title=await this.requestTitle(connection,project,threadId,note?.path,options?.preparation);
       // An Inline agent edit carries its own text window around the caret.
       const context=options?.sourceContext;
-      const noteFile=note&&attachesNote({providerCommand:!!options?.jobOptions?.providerCommand,steer:!!options?.responseId,selection:scopedSend(context,prompt),inlineAgent:!!options?.inlineAgent})?await this.noteAttachment(note.path,context?.view):undefined;
+      const noteFile=note&&attachesNote({providerCommand:!!options?.jobOptions?.providerCommand,steer:!!options?.responseId,selection:scopedSend(context,prompt),inlineAgent:!!options?.inlineAgent,inlineNote:!!options?.jobOptions?.inlineNote})?await this.noteAttachment(note.path,context?.view):undefined;
       if(note){early=this.takeEarlyUpload(note.path);use={environmentId:connection.environmentId,file:noteFile};}
       const attachments=[...(images?.attachments??[]),...(noteFile?[noteFile]:[])];
       request={...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(options?.inlineAgent&&note?{inlineAgentPath:note.path}:{}),...(smartCapture?{smartSend:smartCapture}:{}),...(options?.jobOptions?{jobOptions:options.jobOptions}:{}),id:options?.requestId??randomId(),project:{...project},title,prompt:text,connection,...(attachments.length?{attachments}:{}),...(images?.attachments.length?{context:images.context}:{}),...(threadId?{threadId}:{}),...(note?{noteThread:this.noteThreadIntent(note.path,project,connection)}:{}),...this.folderLinkIntent(link)};
@@ -2777,7 +2782,8 @@ export default class SendToT3 extends Plugin {
       try{
         if(options?.sourceContext?.smartQuestion)this.app.saveLocalStorage(this.chatDraftKey,'');
         const draft:unknown=this.app.loadLocalStorage(this.chatDraftKey);
-        if(typeof draft==='string'&&draft&&(draft===prompt||prompt.endsWith(`\n\n**USER ASKS:**\n${draft}`)))this.app.saveLocalStorage(this.chatDraftKey,'');
+        const submitted=options?.jobOptions?.inlineNote?(options.jobOptions.inlineUserPrompt??prompt):prompt;
+        if(typeof draft==='string'&&draft&&(draft===submitted||!options?.jobOptions?.inlineNote&&prompt.endsWith(`\n\n**USER ASKS:**\n${draft}`)))this.app.saveLocalStorage(this.chatDraftKey,'');
       }catch(error){this.recordSendFailure(request,error,'draft-cleanup',startedAt);}
     }catch(e){if(request)await this.failRequest(request,e,'preparation',startedAt);else if(!(e instanceof ProjectCreationCancelled))this.recordSendFailure(undefined,e,'preparation',startedAt);if(e instanceof ProjectCreationCancelled||e instanceof RequestDeliveryError)throw e;throw new RequestDeliveryError(`${message(e)} No message was sent or queued.`,Boolean(request));}
     finally{clearSmartSendPreparation(this.smartData());this.busy=false;if(early&&note)this.discardUnusedUpload(early,Promise.resolve(use));}
@@ -3339,6 +3345,7 @@ export default class SendToT3 extends Plugin {
     if(!candidates.length)return false;
     const thread=await this.readChatThread(request.connection,request.project,request.threadId);
     const target=noteSteeringTarget(thread,{notePath:path,threadId:request.threadId,projectId:request.project.id,environmentId:environment},candidates,preferredId);
+    if(request.jobOptions?.inlineNote&&(target||thread.session?.status==='running'))throw Error(this.settings.threadNoteMode==='one-to-one'?'Steering a running thread cannot send inline note contents. Wait for the run to finish or send only your message.':'Steering a running thread cannot send inline note contents. Choose New thread or wait for the run to finish.');
     if(!target)return false;
     if(target.binding&&target.binding.vaultId!==this.settings.vaultId)throw Error('This response belongs to another vault.');
     if(!target.hosted)throw Error('The active response is reconnecting. Wait before sending again.');

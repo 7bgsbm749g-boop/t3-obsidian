@@ -33,8 +33,9 @@ const uploadKey=(origin:string,file:NoteFileAttachment)=>JSON.stringify([origin,
  * edit sends only its text (docs/smart-send.md). A steer of a running reply
  * sends only text: T3 restarts a running turn for a message with files, and
  * sendDirect also leaves the note out for any running thread. Provider
- * commands are commands, not questions about the note. */
-export function attachesNote(send:{providerCommand?:boolean;steer?:boolean;selection?:boolean;inlineAgent?:boolean}):boolean {return !send.providerCommand&&!send.steer&&!send.selection&&!send.inlineAgent;}
+ * commands are commands, not questions about the note. Inline note sends carry
+ * the note contents directly in the prompt text. */
+export function attachesNote(send:{providerCommand?:boolean;steer?:boolean;selection?:boolean;inlineAgent?:boolean;inlineNote?:boolean}):boolean {return !send.providerCommand&&!send.steer&&!send.selection&&!send.inlineAgent&&!send.inlineNote;}
 export function isNoteFileAttachment(value:unknown):value is NoteFileAttachment {
   return isRecord(value)&&value.type==='file'&&typeof value.text==='string'&&typeof value.notePath==='string'&&typeof value.name==='string';
 }

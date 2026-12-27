@@ -16,7 +16,9 @@ full note. [Sending from a note](sending.md) describes the send itself.
 
 Other note sends attach the whole note as a T3 file (see
 [Checked note edits](checked-note-edits.md#sent-note-attachment)); the agent opens it
-only when it needs more than the message. Selections, Inline agent edits, messages to
+only when it needs more than the message. Clicking the note chip in the composer
+instead inserts the note contents inline as editable prompt text and sends them
+without attaching the file. Selections, Inline agent edits, messages to
 a running thread and provider commands do not attach it. Private tracking comments
 are never sent; the same text inside code is ordinary text.
 

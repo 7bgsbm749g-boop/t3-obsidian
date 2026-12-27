@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {parseHTML} from 'linkedom';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
@@ -379,4 +380,264 @@ test('a renewed session of one machine keeps the retry pause of the others',asyn
  for(const machine of ['renewed','offline'])plugin.commandRetries.failed(machine);
  plugin.replacePairedSession('connection',{environmentId:'renewed'});
  assert.deepEqual(['renewed','offline'].map(machine=>plugin.commandRetries.ready(machine)),[true,false]);
+});
+
+test('noteComposerHost exposes canonical note content only for whole-note composers and inlineNote sends skip attachment and discard early uploads',async()=>{
+ const h=await fixture();
+ h.plugin.destinationContext=()=>({});h.plugin.withSendAvailability=(host:any)=>host;
+ const wholeHost=h.plugin.noteComposerHost(h.file,'',{view:h.view,editor:h.editor});
+ assert.equal(typeof wholeHost.getNoteContent,'function');
+ assert.equal(await wholeHost.getNoteContent(),h.value());
+ h.select(0,'First paragraph.'.length);
+ const selectionHost=h.plugin.noteComposerHost(h.file,'First paragraph.',{view:h.view,editor:h.editor});
+ assert.equal(selectionHost.getNoteContent,undefined);
+
+ // Verify sendChat with inlineNote: true skips noteAttachment, discards any pre-uploaded attachment, and clears saved draft.
+ let attachmentReads=0;const discarded:any[]=[],dispatched:any[]=[];const storage:Record<string,unknown>={'send-to-t3-code-chat-draft-v1':'User question'};
+ (h.app as any).loadLocalStorage=(key:string)=>storage[key];
+ (h.app as any).saveLocalStorage=(key:string,value:unknown)=>{storage[key]=value;};
+ h.plugin.noteAttachment=async()=>{attachmentReads++;return {type:'file',id:'note-1',name:'Note.md',mimeType:'text/markdown',sizeBytes:10,text:'Note',notePath:h.file.path};};
+ h.plugin.discardUnusedUpload=(early:any,kept:any)=>{discarded.push({early,kept});};
+ const early=Promise.resolve({environmentId:'env-1',origin:'https://synthetic.example',file:{type:'file',id:'note-1',name:'Note.md',mimeType:'text/markdown',sizeBytes:10,text:'Note',notePath:h.file.path}});
+ h.plugin.earlyNoteUploads.set(h.file.path,early);
+ h.plugin.settings={...h.plugin.settings,pending:[],directProjects:[],paired:[{id:'conn',environmentId:'env-1',url:'https://synthetic.example'}],noteThreads:[],folderLinks:[],vaultLocations:[],inlineStreaming:{enabled:true,keepIntermediate:false},threadTitleGeneration:'note-name'};
+ h.plugin.chatTarget=async()=>({project:{id:'p',title:'P',workspaceRoot:'/',connectionId:'conn'},link:{id:'link'}});
+ h.plugin.projectReadinessError=()=>undefined;
+ h.plugin.connection=()=>({transport:'direct',host:'direct',url:'https://synthetic.example',connectionId:'conn',environmentId:'env-1'});
+ h.plugin.assertNoteMode=async()=>{};
+ h.plugin.sessionFor=async()=>({token:'tok',expiresAt:Date.now()+600_000,environmentId:'env-1'});
+ h.plugin.vaultConnection=()=>undefined;
+ h.plugin.requestTitle=async()=>'Note';
+ h.plugin.prepareImages=async(markdown:string)=>({markdown,attachments:[]});
+ h.plugin.prepareNoteSteering=async()=>{};
+ h.plugin.save=async()=>{};
+ h.plugin.dispatch=async(request:any)=>{dispatched.push(request);return 'thread-1';};
+ await h.plugin.sendChat('Inline note body\n\nUser question',{path:h.file.path},{jobOptions:{version:1,inlineNote:true,inlineUserPrompt:'User question',inline:{enabled:true,intermediateMode:'collapse',finalAnswerFormat:'formatted'}}});
+ assert.equal(attachmentReads,0);
+ assert.equal(dispatched.length,1);
+ assert.equal(dispatched[0].attachments,undefined);
+ assert.equal(discarded.length,1);
+ assert.equal(await discarded[0].kept.then((v:any)=>v?.file),undefined);
+ assert.equal(storage['send-to-t3-code-chat-draft-v1'],'');
+
+ // A newer palette draft that happens to be a suffix of the sent question is preserved.
+ storage['send-to-t3-code-chat-draft-v1']='this';
+ await h.plugin.sendChat('Inline note body\n\nSummarize this',{path:h.file.path},{jobOptions:{version:1,inlineNote:true,inlineUserPrompt:'Summarize this',inline:{enabled:true,intermediateMode:'collapse',finalAnswerFormat:'formatted'}}});
+ assert.equal(storage['send-to-t3-code-chat-draft-v1'],'this');
+
+ // A sent question with trailing space matches its saved draft and is cleared.
+ storage['send-to-t3-code-chat-draft-v1']='Summarize this ';
+ await h.plugin.sendChat('Inline note body\n\nSummarize this ',{path:h.file.path},{jobOptions:{version:1,inlineNote:true,inlineUserPrompt:'Summarize this ',inline:{enabled:true,intermediateMode:'collapse',finalAnswerFormat:'formatted'}}});
+ assert.equal(storage['send-to-t3-code-chat-draft-v1'],'');
+});
+
+for(const userAsk of ['Summarize this',''])test(`openAsk in inline-note mode dispatches note+ask but echoes ${userAsk?'only the user ask':'no You quote'} in the reply block`,async()=>{
+ const {document,window}=parseHTML('<html><body></body></html>');
+ const proto=window.HTMLElement.prototype as any;
+ proto.createEl=function(tag:string,o:any={}){const el=document.createElement(tag);el.textContent=o.text??'';el.className=o.cls??'';for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};
+ proto.createSvg=function(tag:string,o:any={}){const el=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};
+ proto.createDiv=function(o:any){return this.createEl('div',o);};
+ proto.createSpan=function(o:any){return this.createEl('span',o);};
+ proto.empty=function(){this.replaceChildren();};
+ proto.setText=function(t:string){this.textContent=t;};
+ proto.setRangeText=function(text:string,start:number,end:number){this.value=this.value.slice(0,start)+text+this.value.slice(end);};
+ proto.setCssProps=function(props:Record<string,string>){for(const [name,value] of Object.entries(props))this.style.setProperty(name,value);};
+ window.SVGElement.prototype.createSvg=proto.createSvg;
+ class Base{}
+ class Plugin extends Base{async loadData(){return null;}}
+ class Modal{
+  titleEl=document.createElement('h2');contentEl=document.createElement('div');modalEl=document.createElement('div');
+  constructor(public app:any){this.modalEl.className='modal';this.contentEl.className='modal-content';this.modalEl.append(this.titleEl,this.contentEl);}
+  open(){document.body.append(this.modalEl);(this as any).onOpen?.();}
+  close(){this.modalEl.remove();(this as any).onClose?.();}
+  onOpen(){}onClose(){}setPlaceholder(){}
+ }
+ class Component{load(){}unload(){}registerDomEvent(){}}
+ const notices:string[]=[];
+ class Notice{constructor(text:string){notices.push(text);}}
+ const api={Plugin,MarkdownView:Base,Modal,FuzzySuggestModal:Modal,Component,ItemView:Base,PluginSettingTab:Base,Notice,Platform:{isMobile:false,isMacOS:false},setIcon:(el:any,icon:string)=>{el.setAttribute('data-icon',icon);}};
+ const hostWindow={document,HTMLElement:window.HTMLElement,Event:window.Event,addEventListener:()=>{},removeEventListener:()=>{},setInterval,clearInterval};
+ const module={exports:{} as any};
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?api:require(id),document,window:hostWindow,HTMLElement:window.HTMLElement,Event:window.Event,process,Buffer,Uint8Array,console,TextEncoder,TextDecoder,crypto:webcrypto,URL,URLSearchParams,setTimeout,clearTimeout,setInterval,clearInterval,performance,AbortController,DOMException,structuredClone});
+
+ const noteText='# Secret Note\n\nBody paragraph that must not echo.';
+ let value=noteText;
+ const cursor=noteText.length,file={path:'Note.md',name:'Note.md',extension:'md'};
+ const editor={getValue:()=>value,getCursor:()=>cursor,getSelection:()=>'',posToOffset:(p:number)=>p,offsetToPos:(o:number)=>o,replaceRange:(text:string,from:number,to=from)=>{value=value.slice(0,from)+text+value.slice(to);}};
+ const view={file,editor,getViewData:()=>value,setViewData:(text:string)=>{value=text;},getMode:()=>'source',requestSave:()=>{},save:async()=>{}};
+ const storage:Record<string,unknown>={};
+ const app={loadLocalStorage:(key:string)=>storage[key],saveLocalStorage:(key:string,v:unknown)=>{storage[key]=v;},workspace:{getActiveFile:()=>file,getActiveViewOfType:()=>view,getLeavesOfType:()=>[{view}]},vault:{adapter:{getFullPath:(path:string)=>'/vault/'+path},getName:()=>'Synthetic',getFileByPath:()=>file,read:async()=>value}};
+ const plugin=new module.exports.default();
+ const manager=new module.exports.InlineChatManager(app,'jobs');
+ manager.prepare=async()=>{};
+ plugin.app=app;
+ plugin.inlineChat=manager;
+ plugin.sendPreviews={preparing:()=>()=>{},begin:()=>()=>{},hide:()=>{}};
+ plugin.settings={pending:[],directProjects:[],paired:[{id:'conn',environmentId:'env-1',url:'https://synthetic.example'}],noteThreads:[],folderLinks:[],vaultLocations:[],inlineStreaming:{enabled:true,keepIntermediate:false},threadTitleGeneration:'note-name'};
+ plugin.preUploadNote=()=>{};
+ plugin.destinationContext=()=>({getNotePath:()=>file.path,getDefaultProjectKey:()=>'project',getProjectName:()=>'Project',getTargetDescription:()=>'Project',getProjectChoices:()=>[],getDefaultThread:()=>undefined,getModels:async()=>({selection:{instanceId:'p',model:'m'},models:[]})});
+ plugin.chatTarget=async()=>({project:{id:'p',title:'P',workspaceRoot:'/',connectionId:'conn'},link:{id:'link'}});
+ plugin.projectReadinessError=()=>undefined;
+ plugin.connection=()=>({transport:'direct',host:'direct',url:'https://synthetic.example',connectionId:'conn',environmentId:'env-1'});
+ plugin.assertNoteMode=async()=>{};
+ plugin.sessionFor=async()=>({token:'tok',expiresAt:Date.now()+600_000,environmentId:'env-1'});
+ plugin.vaultConnection=()=>undefined;
+ plugin.requestTitle=async()=>'Note';
+ plugin.prepareImages=async(markdown:string)=>({markdown,attachments:[]});
+ plugin.prepareNoteSteering=async()=>{};
+ plugin.save=async()=>{};
+ const dispatched:any[]=[];
+ plugin.dispatch=async(request:any)=>{dispatched.push(request);return 'thread-1';};
+
+ plugin.openAsk(file,'',{editor,view});
+ const composer=plugin.composerPanel;
+ await composer.modelReady;
+ const toggle=Array.from(composer.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')==='Insert Note.md contents into composer')!;
+ assert.ok(toggle);
+ toggle.click();
+ await new Promise(resolve=>setImmediate(resolve));
+ if(userAsk){
+  composer.field.value+=userAsk;
+  composer.field.dispatchEvent(new window.Event('input'));
+ }
+ await composer.choose();
+
+ assert.equal(dispatched.length,1);
+ assert.ok(dispatched[0].prompt.includes(noteText),'dispatched prompt must include note contents');
+ if(userAsk)assert.ok(dispatched[0].prompt.includes(userAsk),'dispatched prompt must include user ask');
+ assert.equal(dispatched[0].attachments,undefined);
+ const startIdx=value.indexOf('<!-- t3-inline:start:');
+ const endIdx=value.indexOf('<!-- t3-inline:end:');
+ assert.ok(startIdx>=0&&endIdx>startIdx,'reply block must be reserved in the note');
+ const replyBlock=value.slice(startIdx,endIdx);
+ assert.equal(replyBlock.includes('Secret Note'),false,'reply block must never echo the note heading');
+ assert.equal(replyBlock.includes('Body paragraph that must not echo.'),false,'reply block must never echo the note body');
+ if(userAsk){
+  assert.ok(replyBlock.includes('[!t3-steering] You'),'reply block should show the You quote for a non-empty ask');
+  assert.ok(replyBlock.includes(userAsk),'reply block must contain the user ask');
+ }else{
+  assert.equal(replyBlock.includes('[!t3-steering] You'),false,'empty user ask must omit the You quote like whole-note sends');
+ }
+ manager.dispose();
+});
+
+test('inline-note send with cached Idle status rejects a live running thread in prepareNoteSteering and sendDirect before steering or echoing',async()=>{
+ // 1. End-to-end composer cached as Idle while live thread is running with an active response block in the note.
+ const {document,window}=parseHTML('<html><body></body></html>');
+ const proto=window.HTMLElement.prototype as any;
+ proto.createEl=function(tag:string,o:any={}){const el=document.createElement(tag);el.textContent=o.text??'';el.className=o.cls??'';for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};
+ proto.createSvg=function(tag:string,o:any={}){const el=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};
+ proto.createDiv=function(o:any){return this.createEl('div',o);};
+ proto.createSpan=function(o:any){return this.createEl('span',o);};
+ proto.empty=function(){this.replaceChildren();};
+ proto.setText=function(t:string){this.textContent=t;};
+ proto.setRangeText=function(text:string,start:number,end:number){this.value=this.value.slice(0,start)+text+this.value.slice(end);};
+ proto.setCssProps=function(props:Record<string,string>){for(const [name,value] of Object.entries(props))this.style.setProperty(name,value);};
+ window.SVGElement.prototype.createSvg=proto.createSvg;
+ class Base{}
+ class Plugin extends Base{async loadData(){return null;}}
+ class Modal{
+  titleEl=document.createElement('h2');contentEl=document.createElement('div');modalEl=document.createElement('div');
+  constructor(public app:any){this.modalEl.className='modal';this.contentEl.className='modal-content';this.modalEl.append(this.titleEl,this.contentEl);}
+  open(){document.body.append(this.modalEl);(this as any).onOpen?.();}
+  close(){this.modalEl.remove();(this as any).onClose?.();}
+  onOpen(){}onClose(){}setPlaceholder(){}
+ }
+ class Component{load(){}unload(){}registerDomEvent(){}}
+ const notices:string[]=[];
+ class Notice{constructor(text:string){notices.push(text);}}
+ const api={Plugin,MarkdownView:Base,Modal,FuzzySuggestModal:Modal,Component,ItemView:Base,PluginSettingTab:Base,Notice,Platform:{isMobile:false,isMacOS:false},setIcon:(el:any,icon:string)=>{el.setAttribute('data-icon',icon);}};
+ const hostWindow={document,HTMLElement:window.HTMLElement,Event:window.Event,addEventListener:()=>{},removeEventListener:()=>{},setInterval,clearInterval};
+ const module={exports:{} as any};
+ runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?api:require(id),document,window:hostWindow,HTMLElement:window.HTMLElement,Event:window.Event,process,Buffer,Uint8Array,console,TextEncoder,TextDecoder,crypto:webcrypto,URL,URLSearchParams,setTimeout,clearTimeout,setInterval,clearInterval,performance,AbortController,DOMException,structuredClone});
+
+ const responseId=randomUUID(),threadId='live-running-thread';
+ const activeBlock=initialRegion(responseId).text;
+ const initialDoc=`# Secret Note\n\nRemove this secret line.\nKeep this public line.\n\n${activeBlock}`;
+ let value=initialDoc;
+ const file={path:'Note.md',name:'Note.md',extension:'md'};
+ const editor={getValue:()=>value,getCursor:()=>0,getSelection:()=>'',posToOffset:(p:number)=>p,offsetToPos:(o:number)=>o,replaceRange:(text:string,from:number,to=from)=>{value=value.slice(0,from)+text+value.slice(to);}};
+ const view={file,editor,getViewData:()=>value,setViewData:(text:string)=>{value=text;},getMode:()=>'source',requestSave:()=>{},save:async()=>{}};
+ const app={loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},workspace:{getActiveFile:()=>file,getActiveViewOfType:()=>view,getLeavesOfType:()=>[{view}]},vault:{adapter:{getFullPath:(path:string)=>'/vault/'+path},getName:()=>'Synthetic',getFileByPath:()=>file,read:async()=>value}};
+ const plugin=new module.exports.default();
+ const manager=new module.exports.InlineChatManager(app,'jobs');
+ manager.prepare=async()=>{};
+ plugin.app=app;
+ plugin.inlineChat=manager;
+ plugin.sendPreviews={preparing:()=>()=>{},begin:()=>()=>{},hide:()=>{}};
+ const bindingRequest={id:responseId,vaultId:'vault-1',notePath:file.path,threadId,projectId:'p',threadEnvironmentId:'env-1',finalAnswerFormat:'formatted'};
+ plugin.settings={vaultId:'vault-1',pending:[],directProjects:[],paired:[{id:'conn',environmentId:'env-1',url:'https://synthetic.example'}],noteThreads:[],folderLinks:[],vaultLocations:[],inlineStreaming:{enabled:true,keepIntermediate:false},threadTitleGeneration:'note-name',responseBindings:{[responseId]:{request:bindingRequest}}};
+ plugin.deviceInline={localResponse:(id:string)=>id===responseId?{host:{environmentId:'env-1',workspaceRoot:'/vault',directory:'.obsidian/inline'},record:{request:bindingRequest,state:{turnId:'turn-1',status:'streaming',notePath:file.path}}}:undefined};
+ plugin.preUploadNote=()=>{};
+ let defaultStatus:'Idle'|'Running'='Idle';
+ plugin.destinationContext=()=>({getNotePath:()=>file.path,getDefaultProjectKey:()=>'conn:p',getProjectName:()=>'Project',getTargetDescription:()=>'Project',getProjectChoices:()=>[],getDefaultThread:()=>threadId,getDefaultDestination:async()=>({label:'Cached idle thread',threadId,projectKey:'conn:p',status:defaultStatus}),getModels:async()=>({selection:{instanceId:'p',model:'m'},models:[]})});
+ plugin.chatTarget=async()=>({project:{id:'p',title:'P',workspaceRoot:'/',connectionId:'conn'},link:{id:'link'}});
+ plugin.projectReadinessError=()=>undefined;
+ plugin.connection=()=>({transport:'direct',host:'direct',url:'https://synthetic.example',connectionId:'conn',environmentId:'env-1'});
+ plugin.assertNoteMode=async()=>{};
+ plugin.sessionFor=async()=>({token:'tok',expiresAt:Date.now()+600_000,environmentId:'env-1'});
+ plugin.vaultConnection=()=>undefined;
+ plugin.requestTitle=async()=>'Cached idle thread';
+ plugin.prepareImages=async(markdown:string)=>({markdown,attachments:[]});
+ let liveThreadReads=0,liveStatus:'running'|'idle'='running';
+ plugin.readChatThread=async()=>{liveThreadReads++;return {id:threadId,projectId:'p',title:'Cached idle thread',session:{status:liveStatus,...(liveStatus==='running'?{activeTurnId:'turn-1'}:{})}};};
+ plugin.recordSendFailure=()=>{};
+ plugin.save=async()=>{};
+ const dispatched:any[]=[];
+ plugin.dispatch=async(request:any)=>{dispatched.push(request);return threadId;};
+
+ plugin.openAsk(file,'',{editor,view});
+ const composer=plugin.composerPanel;
+ await composer.ready;
+ await composer.modelReady;
+ const toggle=Array.from(composer.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')==='Insert Note.md contents into composer')!;
+ assert.ok(toggle&&!toggle.disabled,'cached Idle destination allows entering inline-note mode');
+ toggle.click();
+ await new Promise(resolve=>setImmediate(resolve));
+ composer.field.value='# Secret Note\n\nKeep this public line.\n\nUser ask';
+ composer.field.dispatchEvent(new window.Event('input'));
+ // Reopening after the live refusal sees getDefaultDestination report Running while the run is still active.
+ defaultStatus='Running';
+ await composer.choose();
+
+ assert.equal(liveThreadReads,1,'must read live thread in prepareNoteSteering');
+ assert.equal(dispatched.length,0,'live running thread must reject before dispatch');
+ assert.equal(plugin.settings.pending.length,0,'failed preparation must not leave a pending request');
+ assert.equal(value,initialDoc,'must not echo the inline note or create a steering bubble');
+ assert.ok(notices.some(text=>/Steering a running thread cannot send inline note contents/.test(text)),`must show actionable running-thread notice; got: ${notices.join(' | ')}`);
+ // Confirmed refusal reopens the same inline-note composer; even when getDefaultDestination returns Running, edited text stays in inline mode.
+ assert.equal(composer.opened,true,'same inline composer must reopen after confirmed refusal');
+ await composer.ready;
+ assert.equal(composer.field.value,'# Secret Note\n\nKeep this public line.\n\nUser ask');
+ const reopenedToggle=Array.from(composer.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')==='Send note as attachment (Note.md)')!;
+ assert.ok(reopenedToggle&&reopenedToggle.dataset.inlineNote==='true'&&!reopenedToggle.disabled,'reopened composer must keep inline-note mode active and chip clickable even when destination reports Running');
+ // Retrying while still Running refuses without exiting inline-note mode.
+ await composer.choose();
+ assert.equal(dispatched.length,0,'still-running retry must not dispatch');
+ assert.equal(reopenedToggle.dataset.inlineNote,'true','still-running retry must keep inline-note mode active');
+ // Once the thread goes idle, Send re-checks the destination and dispatches with zero attachments.
+ defaultStatus='Idle';
+ liveStatus='idle';
+ await composer.choose();
+ assert.equal(dispatched.length,1,'retry after idle must dispatch');
+ assert.equal(dispatched[0].attachments,undefined,'retry must send zero attachments so removed lines are not re-attached');
+ assert.ok(dispatched[0].prompt.includes('Keep this public line.'));
+ assert.equal(dispatched[0].prompt.includes('Remove this secret line.'),false,'removed lines must stay absent on retry');
+ manager.dispose();
+
+ // 2. Direct dispatch rejects a live running thread before saving a plan when no local steering block exists.
+ let saves=0,dispatches=0;
+ const directRequest:any={id:randomUUID(),project:{id:'p',title:'P',workspaceRoot:'/'},connection:{transport:'direct',url:'https://synthetic.example',environmentId:'env-1',host:'direct'},title:'Cached idle thread',prompt:'# Secret Note\n\nUser ask',threadId,jobOptions:resolveJobOptions({enabled:true},{inlineNote:true,inlineUserPrompt:'User ask'})};
+ const directApi:any=async(path:string)=>{
+  if(path.includes('controlOnly'))return {thread:{id:threadId,projectId:'p',title:'Cached idle thread',session:{status:'running',activeTurnId:'turn-1'}}};
+  dispatches++;return {sequence:1};
+ };
+ await assert.rejects(sendDirect(directRequest,undefined,async()=>{saves++;},undefined,{api:directApi,origin:'https://synthetic.example'} as any),error=>{
+  assert.match(String(error),/running.*inline note contents/i);
+  assert.doesNotMatch(String(error),/choose another thread/i);
+  return true;
+ });
+ assert.equal(directRequest.directPlan,undefined,'must reject before constructing or saving directPlan');
+ assert.equal(saves,0,'must not persist a plan for a rejected inline-note send');
+ assert.equal(dispatches,0,'must not dispatch a turn to a running thread');
 });
