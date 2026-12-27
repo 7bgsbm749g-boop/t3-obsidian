@@ -14,7 +14,7 @@ async function fixture(kind='thread',parentRunning=false){
  const origProtoFocus=window.HTMLElement.prototype.focus;
  window.HTMLElement.prototype.focus=function(){activeEl=this;origProtoFocus?.call(this);};
  class Component{addChild(){}removeChild(){}}
- class ItemView extends Component{app:any;contentEl:any;constructor(leaf:any){super();this.app=app;this.contentEl=leaf.contentEl;}async setState(){}}
+ class ItemView extends Component{app:any;contentEl:any;constructor(leaf:any){super();this.app=app;this.contentEl=leaf.contentEl;}async setState(){}setEphemeralState(){}}
  const choices:any[]=[];
  class FuzzySuggestModal{placeholder='';setPlaceholder(value:string){this.placeholder=value;}open(){choices.push(this);}}
  const Platform={isMobile:false};
@@ -164,7 +164,7 @@ test('opening a subagent preserves editor focus across splits, activates same-sp
  await owner.open({...parent,threadId:'side-1',title:'Side chat',kind:'side-chat',parent});
  assert.equal(viewStates[0].active,true,'Side chat must activate normally');
  assert.ok(activeLeaf!==editorLeaf,'Side chat must move activeLeaf to the sidebar');
- assert.equal(activated.length,0);
+ assert.equal(activated.length,1);assert.ok(activated[0].leaf===createdLeaves.at(-1),'Side chat must focus its own leaf');assert.equal(activated[0].params?.focus,true);
 });
 
 test('opening a subagent in another main-area tab group preserves editor focus while nested sidebar splits still activate',async()=>{
@@ -295,18 +295,30 @@ test('all sidebar modes and a new-thread draft use tabs in the existing sidebar 
  const f=await fixture(),created:any[]=[],revealed:any[]=[],splits:boolean[]=[];
  f.app.workspace.getRightLeaf=(split:boolean)=>{splits.push(split);const leaf={async setViewState(state:any){created.push(state);}};return leaf;};
  f.app.workspace.revealLeaf=async(leaf:any)=>{revealed.push(leaf);};
+ const focused:any[]=[];f.app.workspace.setActiveLeaf=(leaf:any,options:any)=>{assert.ok(leaf===revealed.at(-1),'must focus the leaf that was just revealed');focused.push(options?.focus);};
  const owner=new f.exports.SidebarThreads(f.app,{},{});
  const parent={threadId:'parent',projectId:'project',environmentId:'env'};
  for(const kind of ['thread','side-chat','subagent'])await owner.open({...parent,threadId:kind,title:kind,kind,...(kind==='thread'?{}:{parent})});
  await owner.openDraft({key:'project',label:'Project',projectId:'project',environmentId:'env'});
  assert.deepEqual(splits,[false,false,false,false]);assert.equal(revealed.length,4);
+ assert.deepEqual(focused,[true,true,true],'the thread, side chat and draft are focused; a subagent opened from elsewhere is not');
  assert.deepEqual(created.map(state=>state.type),['t3-thread','t3-side-chat','t3-subagent','t3-thread']);
  assert.equal(created[3].state.project.key,'project');
 });
 test('opening an existing exact thread selects its tab without creating another sidebar leaf',async()=>{
  const f=await fixture(),leaf={view:f.view},revealed:any[]=[];
  f.app.workspace.getLeavesOfType=()=>[leaf];f.app.workspace.getRightLeaf=()=>assert.fail('must reuse existing tab');f.app.workspace.revealLeaf=async(value:any)=>{revealed.push(value);};
- const owner=new f.exports.SidebarThreads(f.app,{},{});await owner.open(f.view.target);assert.equal(revealed.length,1);assert.ok(revealed[0]===leaf,'must reveal existing leaf');
+ const focused:any[]=[];f.app.workspace.setActiveLeaf=(value:any,options:any)=>{assert.ok(value===leaf,'must focus the existing leaf');focused.push(options?.focus);};
+ const owner=new f.exports.SidebarThreads(f.app,{},{});await owner.open(f.view.target);assert.equal(revealed.length,1);assert.ok(revealed[0]===leaf,'must reveal existing leaf');assert.deepEqual(focused,[true]);
+});
+test('moving to a chat tab puts the cursor in its message box, except on mobile and in a subagent page',async()=>{
+ const focuses=async(kind:string,state:unknown,isMobile=false)=>{
+  const f=await fixture(kind);f.Platform.isMobile=isMobile;await f.snapshot();let count=0;const field=f.contentEl.querySelector('textarea');if(field)field.focus=()=>{count++;};
+  f.view.setEphemeralState(state);return count;
+ };
+ assert.equal(await focuses('thread',{focus:true}),1);assert.equal(await focuses('side-chat',{focus:true}),1);
+ assert.equal(await focuses('thread',{}),0);assert.equal(await focuses('thread',undefined),0);
+ assert.equal(await focuses('thread',{focus:true},true),0);assert.equal(await focuses('subagent',{focus:true}),0);
 });
 
 test('sidebar uses input bubbles, chronological work and bottom activity',async()=>{

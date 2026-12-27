@@ -127,8 +127,10 @@ export class SidebarThreads {
       }
     }
     if(preserveFocus)await this.restoreFocus(previousLeaf,previousFocus,leaf);
-    else if(target.kind==='subagent')this.app.workspace.setActiveLeaf?.(leaf,{focus:true});
+    else this.focusLeaf(leaf);
   }
+  /** Focusing the leaf calls setEphemeralState, which puts the cursor in the message box. */
+  private focusLeaf(leaf:WorkspaceLeaf){this.app.workspace.setActiveLeaf?.(leaf,{focus:true});}
   async openSubagent(reference:SubagentReference){
     const access=await this.host.access(reference.environmentId);
     const {thread}=await readUnhydratedSnapshot(access,reference.threadId,{subagentId:reference.subagentId});
@@ -155,7 +157,7 @@ export class SidebarThreads {
   }
   private async openDraft(project:SidebarProject){
     const leaf=this.app.workspace.getRightLeaf(false);if(!leaf)return;
-    await leaf.setViewState({type:TYPES.thread,state:{project},active:true});await this.app.workspace.revealLeaf(leaf);
+    await leaf.setViewState({type:TYPES.thread,state:{project},active:true});await this.app.workspace.revealLeaf(leaf);this.focusLeaf(leaf);
   }
   async startSideChat(source:SidebarTarget){
     const key=JSON.stringify([source.environmentId,source.threadId]);if(this.forking.has(key))return;this.forking.add(key);
@@ -203,6 +205,8 @@ export class SidebarThreadView extends ItemView {
     this.pending=isRecord(state.pending)&&typeof state.pending.text==='string'&&typeof state.pending.commandId==='string'&&typeof state.pending.messageId==='string'?state.pending as unknown as typeof this.pending:undefined;
     await super.setState(state,result);if(!this.closed){this.layout();this.connect();}
   }
+  /** Obsidian passes `focus` when a command or a tab click moves to this leaf, not when its content is clicked. On mobile it would open the keyboard. */
+  setEphemeralState(state:unknown){super.setEphemeralState(state);if(isRecord(state)&&state.focus&&!Platform.isMobile)this.composer?.input.focus({preventScroll:true});}
   async onOpen(){this.closed=false;this.layout();this.connect();}
   async onClose(){this.closed=true;this.epoch++;this.monitor?.stop();this.parentMonitor?.stop();this.clearComponents();}
   private clearComponents(){this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';}
