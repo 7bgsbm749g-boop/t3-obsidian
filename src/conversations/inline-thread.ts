@@ -50,20 +50,12 @@ export function endInsertionOffset(document:string):number {
 }
 
 function safeInsertionOffset(document:string,offset:number):number {
-  const fence=openFence(document.slice(0,offset));
-  if(fence){
-    const remaining=document.slice(offset);
-    const linesAfter=remaining.split('\n');
-    let consumed=0,closed=false;
-    for(const line of linesAfter){
-      const match=/^ {0,3}(`{3,}|~{3,})/.exec(line);
-      consumed+=line.length+(consumed+line.length<remaining.length?1:0);
-      if(match&&match[1][0]===fence.character&&match[1].length>=fence.length&&line.slice(match[0].length).trim()===''){closed=true;break;}
-    }
-    if(!closed)throw Error('The selection is inside an unclosed Markdown code fence. Close the fence and try again.');
-    offset+=consumed;
-  }
-  return offset;
+  const open=unclosedTailFence(document.slice(0,offset));
+  if(!open)return offset;
+  const closed=offset<document.length?codeFences(document).find(fence=>fence.start===open.start&&fence.fences>=2):undefined;
+  if(!closed)throw Error('The selection is inside an unclosed Markdown code fence. Close the fence and try again.');
+  const lineEnd=document.indexOf('\n',closed.end);
+  return lineEnd<0?document.length:lineEnd+1;
 }
 
 export function startMarker(id:string){return `<!-- t3-inline:start:${id} -->`;}
@@ -293,28 +285,23 @@ export function turnForMessage(state:InlineThreadState,messageId:string):string|
 }
 
 function safeStatus(value:string){return value.replace(/[\r\n\t]+/g,' ').replace(/[\\`*_{}[\]()#+.!>|]/g,'\\$&').slice(0,180);}
-function openFence(text:string){
-  let fence:{character:string;length:number}|undefined;
-  for(const line of text.split('\n')){
-    const match=/^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if(!match)continue;
-    if(!fence)fence={character:match[1][0],length:match[1].length};
-    else if(match[1][0]===fence.character&&match[1].length>=fence.length&&line.slice(match[0].length).trim()==='')fence=undefined;
-  }
-  return fence;
-}
-function unclosedTailFence(text:string):{prefix:string;sequence:string}|undefined {
-  if(!text.includes('```')&&!text.includes('~~~'))return;
-  let open:{start:number;sequence?:string;fences:number}|undefined,last:{start:number;end:number;sequence:string;fences:number}|undefined;
+function codeFences(text:string):Array<{start:number;end:number;sequence:string;fences:number}> {
+  if(!text.includes('```')&&!text.includes('~~~'))return [];
+  const result:Array<{start:number;end:number;sequence:string;fences:number}>=[];
+  let open:{start:number;sequence?:string;fences:number}|undefined;
   for(const [kind,token] of markdownFlowEvents(text)){
     if(kind==='enter'&&token.type==='codeFenced')open={start:token.start.offset,fences:0};
     else if(kind==='enter'&&token.type==='codeFencedFence'&&open)open.fences++;
     else if(kind==='enter'&&token.type==='codeFencedFenceSequence'&&open&&!open.sequence)open.sequence=text.slice(token.start.offset,token.end.offset);
-    else if(kind==='exit'&&token.type==='codeFenced'&&open){if(open.sequence)last={start:open.start,end:token.end.offset,sequence:open.sequence,fences:open.fences};open=undefined;}
+    else if(kind==='exit'&&token.type==='codeFenced'&&open){if(open.sequence)result.push({start:open.start,end:token.end.offset,sequence:open.sequence,fences:open.fences});open=undefined;}
   }
+  return result;
+}
+function unclosedTailFence(text:string):{start:number;prefix:string;sequence:string}|undefined {
+  const last=codeFences(text).at(-1);
   if(!last||last.fences>=2||last.end<text.length&&/\S|\n\r?\n/.test(text.slice(last.end)))return;
   const lineStart=last.start?text.lastIndexOf('\n',last.start-1)+1:0;
-  return {prefix:text.slice(lineStart,last.start).replace(/[^>\t]/g,' '),sequence:last.sequence};
+  return {start:last.start,prefix:text.slice(lineStart,last.start).replace(/[^>\t]/g,' '),sequence:last.sequence};
 }
 function closeOpenFence(text:string):string {
   let result=text;
@@ -477,7 +464,7 @@ export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:
   const quotedFinal=(id?:string)=>format==='formatted'&&!!id&&finalIds.has(id);
   const growing=(id?:string)=>phase==='running'&&!!all.find(message=>message.id===id)?.streaming;
   const formatProse=(text:string)=>closeOpenFence(escapeReplyHtml(text.replace(/\n+$/,'')));
-  const assistant=(text:string,id?:string)=>quotedFinal(id)?quoteResponse(closeOpenFence(text.trim())):growing(id)?streamingResponse(text):formatProse(text);
+  const assistant=(text:string,id?:string)=>quotedFinal(id)?closeOpenFence(quoteResponse(text.trim())):growing(id)?streamingResponse(text):formatProse(text);
   const label=inlineThreadLabel(state.title??threadTitle);
   const delegated=delegatedWork(state,[turnId]),waiting=phase==='running'&&delegated.paused;
   const handoffError=phase==='error'&&delegated.handoffFailed?'Worktree continuation failed. The response output has been kept.':'';

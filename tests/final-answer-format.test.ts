@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {unified} from 'unified';
 import remarkParse from 'remark-parse';
-import {recoveredReplyCandidates,renderInlineTurn,initialRegion,type InlineThreadState} from '../src/conversations/inline-thread';
+import {endInsertionOffset,insertionOffset,recoveredReplyCandidates,renderInlineTurn,initialRegion,selectionAnchor,type InlineThreadState} from '../src/conversations/inline-thread';
 import {finalAnswerFormat,type IntermediateMode} from '../src/responses/response-presentation';
 import {validateResponseRequest,type ResponseRequest} from '../src/responses/response-model';
 import {markdownCodeRanges} from '../src/responses/reply-html';
@@ -156,6 +156,38 @@ test('unclosed and column-zero fences inside list items stay closed without swal
       const ast=unified().use(remarkParse).parse(combined);
       assert.ok(ast.children.some(node=>node.type==='heading'),`${sample.name} (${mode}) parses heading as heading`);
       assert.ok(ast.children.some(node=>node.type==='paragraph'&&combined.slice(node.position!.start.offset!,node.position!.end.offset!).includes('Following user text.')),`${sample.name} (${mode}) parses following text as paragraph`);
+    }
+  }
+});
+
+test('raw and formatted replies with unclosed or column-zero list fences keep projection and subsequent sends valid',()=>{
+  const samples=[
+    {name:'truncated 3-space list fence',text:'1. Run this:\n   ```sh\n   npm test'},
+    {name:'3-space list fence closed at column zero',text:'1. Run this:\n   ```sh\n   npm test\n```'},
+    {name:'truncated 4-space list fence',text:'10. Run this:\n    ```sh\n    npm test'},
+    {name:'4-space list fence closed at column zero',text:'10. Run this:\n    ```sh\n    npm test\n```'},
+    {name:'unclosed top-level fence',text:'Intro\n\n```ts\nconst x = 1'},
+  ];
+  const id=randomUUID();
+  for(const sample of samples){
+    const turnState:InlineThreadState={
+      messages:[{id:'final',role:'assistant',turnId:'turn',text:sample.text,streaming:false,createdAt:'2026-10-02T10:00:02Z'}],
+      activities:[],
+      latestTurn:{turnId:'turn',state:'completed',assistantMessageId:'final',completedAt:'2026-10-02T10:00:03Z'},
+    };
+    for(const format of ['raw-markdown','formatted'] as const){
+      const body=renderInlineTurn(turnState,'turn','thread','complete','remove','environment',undefined,undefined,undefined,{startedAt:'2026-10-02T10:00:00Z'},format).trimEnd();
+      const saved=`User opening.\n\n${responseAnchor(id)}\n\n# Next Heading\n\nFollowing user text.`;
+      const projected=projectResponses(saved,[{id,body}]);
+      assert.ok(projected.display.includes(body),`${sample.name} (${format}) projects cleanly`);
+      const combined=`${body}\n\n# Next Heading\n\nFollowing user text.`;
+      const code=markdownCodeRanges(combined);
+      const headingAt=combined.indexOf('# Next Heading'),afterAt=combined.indexOf('Following user text.');
+      assert.equal(code.some(([from,to])=>headingAt>=from&&headingAt<to),false,`${sample.name} (${format}) keeps heading outside code`);
+      assert.equal(code.some(([from,to])=>afterAt>=from&&afterAt<to),false,`${sample.name} (${format}) keeps user text outside code`);
+      assert.equal(endInsertionOffset(body),body.length,`${sample.name} (${format}) allows end-of-note send after reply`);
+      assert.equal(endInsertionOffset(combined),combined.length,`${sample.name} (${format}) allows end-of-note send after following text`);
+      assert.equal(insertionOffset(combined,selectionAnchor(combined,'Following user text.',afterAt,afterAt+'Following user text.'.length)),combined.length,`${sample.name} (${format}) allows selection send after reply`);
     }
   }
 });

@@ -59,6 +59,27 @@ test('end-of-note insertion rejects an unclosed Markdown fence',()=>{
   assert.throws(()=>endInsertionOffset('A note\n```ts\ncode'),/unclosed Markdown code fence/);
 });
 
+test('insertion fence checks follow Markdown flow across list items, blockquotes, and indented code',()=>{
+  const closedListTail='1. Run this:\n   ```sh\n   npm test\n```\n```\n\nFollowing text';
+  assert.equal(endInsertionOffset(closedListTail),closedListTail.length);
+  const followStart=closedListTail.indexOf('Following text');
+  assert.equal(insertionOffset(closedListTail,selectionAnchor(closedListTail,'Following text',followStart,closedListTail.length)),closedListTail.length);
+
+  const indented='Intro\n\n    ```sh\n    not a fence\n';
+  assert.equal(endInsertionOffset(indented),indented.length);
+
+  assert.throws(()=>endInsertionOffset('> ```ts\n> const x = 1;'),/unclosed Markdown code fence/);
+  assert.throws(()=>endInsertionOffset('10. Run this:\n    ```sh\n    npm test'),/unclosed Markdown code fence/);
+
+  const quoted='> ```ts\n> const x = 1;\n> ```\n> After';
+  const qStart=quoted.indexOf('const x = 1;');
+  assert.equal(insertionOffset(quoted,selectionAnchor(quoted,'const x = 1;',qStart,qStart+'const x = 1;'.length)),quoted.indexOf('> After'));
+
+  const nested='10. Run this:\n    ```sh\n    npm test\n    ```\n    After';
+  const nStart=nested.indexOf('npm test');
+  assert.equal(insertionOffset(nested,selectionAnchor(nested,'npm test',nStart,nStart+'npm test'.length)),nested.indexOf('    After'));
+});
+
 test('inline markers permit edits outside the response but stop on edits inside it',()=>{
   const id='abc',hash=contentHash('First paragraph');let document=withBody('Source\n'+initialRegion(id).text+'After',id,'First paragraph');
   assert.equal(regionBody(document,id)?.body,'First paragraph');
