@@ -2,7 +2,7 @@ import {outgoingMessage,type OutgoingAttachment,type OutgoingMessage} from './se
 import {readRawSnapshot,readHistory,readThreadList} from './wire-readers';
 import type {WireSnapshot,WireMessage,WireTurnItem} from './wire-types';
 import {toError,isRecord,isUuid} from '../shared/values';
-import {T3UnaryRpcPool,type T3UnaryRpcOwner,connectT3Rpc,type T3Api,type T3RpcConnection,type SocketFactory} from './t3-rpc';
+import {HYDRATE_CONCURRENCY,T3UnaryRpcPool,type T3UnaryRpcOwner,connectT3Rpc,type T3Api,type T3RpcConnection,type SocketFactory} from './t3-rpc';
 import {normalizeV2Snapshot,restoreCompactSnapshot,terminal,v2Command} from './orchestration-v2';
 import {htmlRenderFromToolItem} from '../responses/html-results';
 import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
@@ -153,23 +153,34 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
     // HTML references contribute to saved replies. Handoff output supplies
     // continuation ownership. Neither is optional historical display detail.
     const needed=[...new Map([...omitted.slice(-40).filter(item=>!historical.has(item.runId??'')||/^(?:(?:mcp__t3[-_]code__|t3[-_]code[.]))?html_render$/.test(item.toolName??'')),...omitted.filter(item=>/(?:^|[._])t3_worktree_handoff$/.test(item.toolName??'')).slice(-32)].map(item=>[item.id,item])).values()];
-    const hydrated=new Map<string,WireTurnItem>();let rpc:T3RpcConnection|undefined;
+    const hydrated=new Map<string,WireTurnItem>();
+    const uncached:Array<{item:WireTurnItem;key:string}>=[];
+    for(const item of needed){
+      const key=JSON.stringify([snapshot.projection.thread.id,item.id,item.updatedAt]);
+      const cached=outputs.get(key);
+      if(cached)hydrated.set(key,cached);
+      else uncached.push({item,key});
+    }
     try{
-      for(const item of needed){
-        requestAborted(signal);
-        const key=JSON.stringify([snapshot.projection.thread.id,item.id,item.updatedAt]);
-        if(outputs.has(key)){hydrated.set(key,outputs.get(key)!);continue;}
-        rpc??=await unary.acquire(signal);
-        const result=await rpc.call('orchestration.getTurnItem',{threadId:snapshot.projection.thread.id,itemId:item.id,revision:item.updatedAt});
-        requestAborted(signal);
-        if(isRecord(result)&&isRecord(result.item)&&result.item.id===item.id&&result.item.updatedAt===item.updatedAt){
-          const full=result.item as unknown as WireTurnItem;hydrated.set(key,full);const characters=JSON.stringify(full).length;
-          if(characters<=2_000_000){outputCharacters+=characters-(outputSizes.get(key)??0);outputs.set(key,full);outputSizes.set(key,characters);}
-        }
+      if(uncached.length){
+        let cursor=0,stop=false;
+        const worker=async()=>{
+          while(!stop){
+            requestAborted(signal);
+            const entry=uncached[cursor++];if(!entry)return;
+            const result=await unary.hydrate(rpc=>rpc.call('orchestration.getTurnItem',{threadId:snapshot.projection.thread.id,itemId:entry.item.id,revision:entry.item.updatedAt}),signal);
+            requestAborted(signal);
+            if(stop)return;
+            if(isRecord(result)&&isRecord(result.item)&&result.item.id===entry.item.id&&result.item.updatedAt===entry.item.updatedAt){
+              const full=result.item as unknown as WireTurnItem;hydrated.set(entry.key,full);const characters=JSON.stringify(full).length;
+              if(characters<=2_000_000){outputCharacters+=characters-(outputSizes.get(entry.key)??0);outputs.set(entry.key,full);outputSizes.set(entry.key,characters);}
+            }
+          }
+        };
+        await Promise.all(Array.from({length:Math.min(HYDRATE_CONCURRENCY,uncached.length)},()=>worker().catch(error=>{stop=true;throw error;})));
       }
     }catch{requestAborted(signal);/* A missing tool detail must not block canonical reply recovery. */}
     finally{
-      rpc?.close();
       // Cancellation must leave the shared cache bounded too.
       while(outputs.size>256||outputCharacters>2_000_000){const key=outputs.keys().next().value!;outputs.delete(key);outputCharacters-=outputSizes.get(key)??0;outputSizes.delete(key);}
     }
@@ -226,7 +237,7 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
     // V2 full reads are authoritative; bounded and history endpoints use
     // opaque paging cursors.
     if(/^\/api\/orchestration\/threads\/[^/?]+(?:\?|$)/.test(path)){
-      const root=path.split('?')[0],query=new URLSearchParams(path.split('?')[1]),controlOnly=query.get('controlOnly')==='true',importOnly=query.get('importRuns')==='true',importRunId=query.get('importRunId');
+      const root=path.split('?')[0],query=new URLSearchParams(path.split('?')[1]),controlOnly=query.get('controlOnly')==='true',importOnly=query.get('importRuns')==='true',importRunId=query.get('importRunId'),skipHydration=query.get('skipHydration')==='true',findSubagent=query.get('subagentId')??undefined;
       let rawSnapshot=readRawSnapshot(await raw(root+'/bounded?compactTurnItems=1'+(importOnly?'&deferWork=1&dedupeBodies=1':''),payload,{...options,...(importOnly?{compactImport:true}:{})}));
       if(!('projection' in rawSnapshot)||!rawSnapshot.projection)return normalizeV2Snapshot(rawSnapshot);
       const relevant=(item:WireTurnItem)=>['user_message','assistant_message','error','approval_request','user_input_request','run_interrupt_request'].includes(item.type)||!!htmlRenderFromToolItem(item);
@@ -246,7 +257,12 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
         normalized.thread.backgroundLiveness||=localItems.some(item=>['subagent','background_task','background_command','monitor'].includes(item.type)&&!terminal(item.status));
         return normalized;
       }
-      if(path.includes('turnLimit=')&&!importRunId)return normalizeV2Snapshot(await hydrate(snapshot,options?.deferHistoricalDetails,options?.signal));
+      if(findSubagent){
+        const p=snapshot.projection;
+        const hasSubagent=Boolean(p.subagents?.some(item=>item.id===findSubagent))||(p.turnItems??[]).some(item=>item.type==='subagent'&&(item.subagentId??item.id)===findSubagent);
+        if(p.thread.deletedAt||hasSubagent||snapshot.hasMoreHistory!==true)return normalizeV2Snapshot(snapshot);
+      }
+      if(path.includes('turnLimit=')&&!importRunId)return normalizeV2Snapshot(skipHydration?snapshot:await hydrate(snapshot,options?.deferHistoricalDetails,options?.signal));
       // Full recovery follows opaque cursors rather than asking for one
       // unbounded HTTP body. Keep the initial control-plane watermark so live
       // events committed during pagination still replay after this snapshot.
@@ -269,12 +285,13 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
         cursors.add(cursor);
         const page=readHistory(await raw(root+'/history?cursor='+encodeURIComponent(cursor)+(importOnly?'&view=conversation&deferWork=1':''),undefined,{...options,...(importOnly?{compactImport:true}:{})}));
         rows.unshift(...page.items.filter(row=>needed(row.item)));cursor=page.nextCursor;more=page.hasMoreHistory===true;
+        if(findSubagent&&page.items.some(row=>row.sourceThreadId===snapshot.projection.thread.id&&row.item.type==='subagent'&&(row.item.subagentId??row.item.id)===findSubagent))break;
         // New roots make more runs usable. Tool-only pages do not need to
         // rebuild and publish the same conversation on every network chunk.
         if(importOnly&&options?.onImportSnapshot&&more&&page.items.some(row=>row.item.type==='user_message'))options.onImportSnapshot(importedSnapshot());
       }
       if(importOnly)return importedSnapshot();
-      return normalizeV2Snapshot(await hydrate(recoveredSnapshot(),options?.deferHistoricalDetails,options?.signal));
+      return normalizeV2Snapshot(skipHydration?recoveredSnapshot():await hydrate(recoveredSnapshot(),options?.deferHistoricalDetails,options?.signal));
     }
     return normalizeV2Snapshot(await request(path,payload));
   };

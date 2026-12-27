@@ -1,16 +1,19 @@
 import type {OutgoingAttachment,OutgoingContext} from '../connection/send-contracts';
-import {FuzzySuggestModal,ItemView,Modal,Notice,Setting,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
+import type {ThreadStreamItem} from '../connection/thread-events';
+import type {ThreadSnapshot} from '../connection/wire-types';
+import {FuzzySuggestModal,ItemView,Modal,Notice,Platform,Setting,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
 import {ChatTranscript} from './chat-transcript';
 import {ChatComposer} from './chat-composer';
 import {readChatObservations,type ChatObservations} from './chat-observations';
 import {readComposerSettings,type ComposerSettings} from './composer-models';
 import {applyThreadItem,type InlineThreadState} from './inline-thread';
 import {turnsFor} from './inline-delegation';
-import {readInlineSnapshot,type ThreadStreamCallbacks,type ThreadAccess} from './thread-stream';
+import {readUnhydratedSnapshot,type ThreadStreamCallbacks,type ThreadAccess} from './thread-stream';
 import {SidebarThreadTransport,sidebarTarget,sidebarRunning,subagentTarget,type SidebarKind,type SidebarProject,type SidebarSendOptions,type SidebarTarget} from './sidebar-thread-model';
 import type {SubagentReference} from '../responses/response-subagents';
 import type {ThreadChoice} from './thread-target';
 import {errorText,isRecord} from '../shared/values';
+import {scheduleTimeout,cancelTimeout} from '../shared/clock';
 
 const TYPES:Record<SidebarKind,string>={thread:'t3-thread','side-chat':'t3-side-chat',subagent:'t3-subagent'};
 const LABELS:Record<SidebarKind,string>={thread:'T3 thread','side-chat':'Side chat',subagent:'Subagent'};
@@ -44,6 +47,7 @@ class Choice<T> extends FuzzySuggestModal<T>{
 export class SidebarThreads {
   readonly transport:SidebarThreadTransport;
   private forking=new Set<string>();
+  private seededSnapshots=new Map<string,ThreadSnapshot>();
   constructor(readonly app:App,private plugin:Plugin,readonly host:SidebarHost){this.transport=new SidebarThreadTransport(environmentId=>host.access(environmentId),()=>host.uuid());}
   install(){
     for(const kind of Object.keys(TYPES) as SidebarKind[])this.plugin.registerView(TYPES[kind],leaf=>new SidebarThreadView(leaf,this,kind));
@@ -53,16 +57,78 @@ export class SidebarThreads {
   }
   source(){const active=this.app.workspace.getActiveViewOfType(SidebarThreadView);return active?.target??this.host.source();}
   report(error:unknown){new Notice(errorText(error),10000);}
-  async open(target:SidebarTarget){
+  private snapshotKey(target:SidebarTarget){return JSON.stringify([target.environmentId,target.projectId,target.threadId]);}
+  takeSeededSnapshot(target:SidebarTarget):ThreadSnapshot|undefined{const key=this.snapshotKey(target),snapshot=this.seededSnapshots.get(key);this.seededSnapshots.delete(key);return snapshot;}
+  private activeLeaf():WorkspaceLeaf|undefined{return this.app.workspace.getActiveViewOfType?.(ItemView)?.leaf??this.app.workspace.getMostRecentLeaf?.()??undefined;}
+  private focusedElement(leaf?:WorkspaceLeaf):HTMLElement|undefined{
+    const doc=leaf?.view?.containerEl?.ownerDocument??this.app.workspace.containerEl?.ownerDocument??(typeof activeDocument!=='undefined'?activeDocument:undefined);
+    const element=doc?.activeElement;
+    return element&&element!==doc?.body&&typeof (element as HTMLElement).focus==='function'?element as HTMLElement:undefined;
+  }
+  private sameSplit(a?:WorkspaceLeaf,b?:WorkspaceLeaf){
+    if(!a||!b)return false;
+    if(a===b||a.parent!=null&&a.parent===b.parent)return true;
+    const root=typeof a.getRoot==='function'&&typeof b.getRoot==='function'?a.getRoot():undefined;
+    return !!root&&root===b.getRoot()&&(root===this.app.workspace.leftSplit||root===this.app.workspace.rightSplit);
+  }
+  private focusLost(element?:HTMLElement){
+    return !!element&&element.isConnected&&(element.ownerDocument?.activeElement!==element||typeof element.ownerDocument?.hasFocus==='function'&&!element.ownerDocument.hasFocus());
+  }
+  private restoreFocus(previousLeaf:WorkspaceLeaf|undefined,previousFocus:HTMLElement|undefined,leaf?:WorkspaceLeaf){
+    const crossWindow=!!previousLeaf&&!!leaf&&typeof previousLeaf.getContainer==='function'&&typeof leaf.getContainer==='function'&&previousLeaf.getContainer()!==leaf.getContainer();
+    const previousWin=crossWindow?(previousFocus?.ownerDocument?.defaultView??previousLeaf.getContainer()?.win):undefined;
+    const winBlurred=()=>typeof previousWin?.document?.hasFocus==='function'&&!previousWin.document.hasFocus();
+    const apply=(force=false)=>{
+      const lost=force||this.focusLost(previousFocus)||winBlurred();
+      if(previousLeaf)this.app.workspace.setActiveLeaf?.(previousLeaf,{focus:lost});
+      if(previousFocus?.isConnected&&(force||this.focusLost(previousFocus)))previousFocus.focus({preventScroll:true});
+    };
+    const stillFocused=!!previousWin&&typeof previousWin.addEventListener==='function'&&!this.focusLost(previousFocus)&&!winBlurred();
+    if(!stillFocused){apply();return;}
+    return new Promise<void>(resolve=>{
+      let settled=false,winTimer:number|undefined,fallbackTimer:ReturnType<typeof scheduleTimeout>|undefined;
+      const timerWin=typeof previousWin.setTimeout==='function'&&typeof previousWin.clearTimeout==='function'?previousWin:undefined;
+      const onBlur=()=>finish(true);
+      const finish=(blurred:boolean)=>{
+        if(settled)return;settled=true;
+        previousWin.removeEventListener('blur',onBlur);
+        if(winTimer!==undefined)timerWin?.clearTimeout(winTimer);
+        if(fallbackTimer!==undefined)cancelTimeout(fallbackTimer);
+        apply(blurred);
+        resolve();
+      };
+      previousWin.addEventListener('blur',onBlur,{once:true});
+      if(timerWin)winTimer=timerWin.setTimeout(()=>finish(false),250);
+      else fallbackTimer=scheduleTimeout(()=>finish(false),250);
+    });
+  }
+  async open(target:SidebarTarget,initialSnapshot?:ThreadSnapshot){
     if(!sidebarTarget(target))throw Error('Choose an available T3 thread.');
+    const capture=target.kind==='subagent'&&!Platform.isMobile;
+    const previousLeaf=capture?this.activeLeaf():undefined;
+    const previousFocus=capture?this.focusedElement(previousLeaf):undefined;
     const existing=this.app.workspace.getLeavesOfType(TYPES[target.kind]).find(leaf=>{const view=leaf.view;return view instanceof SidebarThreadView&&view.target?.environmentId===target.environmentId&&view.target.threadId===target.threadId;});
     const leaf=existing??this.app.workspace.getRightLeaf(false);if(!leaf)throw Error('The right sidebar is unavailable.');
-    if(!existing)await leaf.setViewState({type:TYPES[target.kind],state:{target},active:true});
-    await this.app.workspace.revealLeaf(leaf);
+    const preserveFocus=capture&&!this.sameSplit(previousLeaf,leaf);
+    const key=initialSnapshot?this.snapshotKey(target):undefined;
+    if(existing){
+      if(initialSnapshot&&existing.view instanceof SidebarThreadView)existing.view.seedSnapshot(initialSnapshot);
+      await this.app.workspace.revealLeaf(leaf);
+    }else{
+      if(key&&initialSnapshot)this.seededSnapshots.set(key,initialSnapshot);
+      try{
+        await leaf.setViewState({type:TYPES[target.kind],state:{target},active:!preserveFocus});
+        await this.app.workspace.revealLeaf(leaf);
+      }finally{
+        if(key)this.seededSnapshots.delete(key);
+      }
+    }
+    if(preserveFocus)await this.restoreFocus(previousLeaf,previousFocus,leaf);
+    else if(target.kind==='subagent')this.app.workspace.setActiveLeaf?.(leaf,{focus:true});
   }
   async openSubagent(reference:SubagentReference){
     const access=await this.host.access(reference.environmentId);
-    const {thread}=await readInlineSnapshot(access,reference.threadId,undefined,{messageIds:[],turnIds:[reference.runId]});
+    const {thread}=await readUnhydratedSnapshot(access,reference.threadId,{subagentId:reference.subagentId});
     if(thread.deletedAt)throw Error('The parent thread is no longer available.');
     const child=thread.subagents?.[reference.subagentId];
     if(!child||child.runId!==reference.runId)throw Error('This subagent is no longer available in the parent thread.');
@@ -72,9 +138,9 @@ export class SidebarThreads {
     const threadId=child.childThreadId??(typeof remote?.threadId==='string'?remote.threadId:undefined);
     if(!threadId)throw Error('This subagent has no thread to open.');
     const childAccess=await this.host.access(environmentId);
-    const snapshot=await readInlineSnapshot(childAccess,threadId);
+    const snapshot=await readUnhydratedSnapshot(childAccess,threadId);
     if(snapshot.thread.deletedAt)throw Error('This subagent thread is no longer available.');
-    await this.open({kind:'subagent',environmentId,threadId,projectId:snapshot.thread.projectId,title:child.title||snapshot.thread.title||'Subagent',parent});
+    await this.open({kind:'subagent',environmentId,threadId,projectId:snapshot.thread.projectId,title:child.title||snapshot.thread.title||'Subagent',parent},snapshot);
   }
   chooseThread(){new Choice(this.app,this.host.projects(),project=>project.label,project=>{void this.chooseProjectThread(project).catch(error=>this.report(error));},'Choose a T3 project').open();}
   private async chooseProjectThread(project:SidebarProject){
@@ -94,9 +160,13 @@ export class SidebarThreads {
   }
   async chooseSubagent(source:SidebarTarget){
     try{
-      const {thread}=await this.transport.snapshot(source),targets=Object.values(thread.subagents??{}).flatMap(child=>{const target=subagentTarget(source,child);return target?[{target,status:child.status}]:[];});
-      if(!targets.length){new Notice('This thread has no subagent thread to open.');return;}
-      new Choice(this.app,targets,item=>`${item.target.title} · ${item.status}`,item=>{void this.open(item.target).catch(error=>this.report(error));},'Choose a subagent thread').open();
+      const access=await this.host.access(source.environmentId);
+      const {thread}=await readUnhydratedSnapshot(access,source.threadId,{projectId:source.projectId});
+      if(thread.archivedAt||thread.deletedAt)throw Error('This thread is no longer available.');
+      const parent={...source,title:thread.title||source.title};
+      const items=Object.values(thread.subagents??{}).flatMap(child=>{const target=subagentTarget(parent,child);return target?[{child,target}]:[];});
+      if(!items.length){new Notice('This thread has no subagent thread to open.');return;}
+      new Choice(this.app,items,item=>`${item.target.title} · ${item.child.status}`,item=>{void this.openSubagent({version:1,environmentId:source.environmentId,threadId:source.threadId,runId:item.child.runId,subagentId:item.child.id}).catch(error=>this.report(error));},'Choose a subagent thread').open();
     }catch(error){this.report(error);}
   }
 }
@@ -143,7 +213,11 @@ export class SidebarThreadView extends ItemView {
     }else if(this.kind==='thread')this.action(header,'Start side chat','messages-square',()=>{if(this.target)return this.owner.startSideChat(this.target);});
     this.action(header,'Close '+LABELS[this.kind],'x',()=>this.leaf.detach());
     const body=this.contentEl.createDiv({cls:'t3-chat-body'});
-    if(this.target?.parent){const context=body.createDiv({cls:'t3-chat-context'});setIcon(context.createSpan(),'messages-square');this.breadcrumb=this.action(context,'Context from parent thread',undefined,()=>this.owner.open({...this.target!.parent!,title:'Parent thread',kind:'thread'}));}
+    if(this.target?.parent){
+      const context=body.createDiv({cls:'t3-chat-context'});setIcon(context.createSpan(),'messages-square');
+      const parentTitle=typeof this.target.parent.title==='string'&&this.target.parent.title.trim()?this.target.parent.title.trim():undefined;
+      this.breadcrumb=this.action(context,parentTitle?'Context from \u00b7 '+parentTitle:'Context from parent thread',undefined,()=>this.owner.open({...this.target!.parent!,title:parentTitle??'Parent thread',kind:'thread'}));
+    }
     this.status=body.createDiv({cls:'t3-chat-status',attr:{role:'status','aria-live':'polite'}});this.status.hidden=true;
     const transcript=body.createDiv({cls:'t3-chat-transcript',attr:{role:'log','aria-label':`${LABELS[this.kind]} messages`}});
     this.transcript=new ChatTranscript(this.app,transcript,error=>this.owner.report(error));this.addChild(this.transcript);
@@ -159,31 +233,38 @@ export class SidebarThreadView extends ItemView {
   }
   private draftTarget():SidebarTarget|undefined{return this.project?{kind:'thread',threadId:'draft',environmentId:this.project.environmentId,projectId:this.project.projectId,title:'New thread'}:undefined;}
   private setStatus(text?:string){if(this.status){this.status.hidden=!text;this.status.setText(text??'');}}
+  private applyItem(target:SidebarTarget,epoch:number,item:ThreadStreamItem){
+    if(this.closed||epoch!==this.epoch)return;
+    const sequence=item.kind==='snapshot'?item.snapshot.snapshotSequence:item.kind==='event'?item.event.sequence:undefined;
+    if(typeof sequence==='number'){if(sequence<this.sequence||item.kind==='event'&&sequence===this.sequence)return;this.sequence=sequence;}
+    if(item.kind==='snapshot'){
+      const thread=item.snapshot.thread;if(thread.id!==target.threadId||thread.projectId!==target.projectId||thread.archivedAt||thread.deletedAt){this.online=false;this.setStatus('This thread is no longer available.');this.monitor?.stop();this.updateControls();return;}
+      const metadata=thread as typeof thread&{worktreePath?:string};this.settings={...this.settings,...readComposerSettings(metadata)};
+      this.root=metadata.worktreePath??this.owner.host.projects().find(project=>project.projectId===target.projectId&&project.environmentId===target.environmentId)?.workspaceRoot;
+      const first=!this.online;this.online=true;this.setStatus();if(first)void this.composer?.refreshModels().catch(()=>{});
+    }
+    if(item.kind==='event'&&item.event.type==='thread.metadata-updated')this.settings={...this.settings,...readComposerSettings(item.event.payload)};
+    const boundaries=this.state.inputBoundaries;this.state=applyThreadItem(this.state,item).state;this.transcript?.update(this.state,target);
+    if(boundaries!==this.state.inputBoundaries)this.app.workspace.requestSaveLayout();
+    const key=JSON.stringify(this.state.activities.filter(activity=>/approval|user-input/.test(activity.kind)));if(key!==this.requestKey){this.requestKey=key;this.disposeRequests?.();this.requests?.empty();if(this.requests)this.disposeRequests=this.owner.host.renderRequests?.(this.requests,target,this.state);}
+    this.updateControls();
+  }
+  seedSnapshot(snapshot:ThreadSnapshot){
+    if(this.closed||!this.target||this.online)return;
+    this.applyItem(this.target,this.epoch,{kind:'snapshot',snapshot});
+  }
   private connect(){
-    this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;
+    this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=this.kind==='side-chat'&&!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;
     if(!this.target){this.root=this.project?.workspaceRoot;this.setStatus(this.project?undefined:'Choose a connected T3 thread.');if(this.project&&!this.settings.modelSelection)void this.owner.transport.defaults(this.project).then(defaults=>{if(this.closed||epoch!==this.epoch||this.settings.modelSelection)return;this.settings=defaults;this.updateControls();void this.composer?.refreshModels().catch(()=>{});}).catch(()=>{});this.updateControls();return;}
     this.setStatus('Connecting…');const target=this.target;
+    const seeded=this.owner.takeSeededSnapshot?.(target);
+    if(seeded){this.applyItem(target,epoch,{kind:'snapshot',snapshot:seeded});if(!this.online)return;}
     const callbacks:ThreadStreamCallbacks={
-      item:item=>{
-        if(this.closed||epoch!==this.epoch)return;
-        const sequence=item.kind==='snapshot'?item.snapshot.snapshotSequence:item.kind==='event'?item.event.sequence:undefined;
-        if(typeof sequence==='number'){if(sequence<this.sequence||item.kind==='event'&&sequence===this.sequence)return;this.sequence=sequence;}
-        if(item.kind==='snapshot'){
-          const thread=item.snapshot.thread;if(thread.id!==target.threadId||thread.projectId!==target.projectId||thread.archivedAt||thread.deletedAt){this.online=false;this.setStatus('This thread is no longer available.');this.monitor?.stop();this.updateControls();return;}
-          const metadata=thread as typeof thread&{worktreePath?:string};this.settings={...this.settings,...readComposerSettings(metadata)};
-          this.root=metadata.worktreePath??this.owner.host.projects().find(project=>project.projectId===target.projectId&&project.environmentId===target.environmentId)?.workspaceRoot;
-          const first=!this.online;this.online=true;this.setStatus();if(first)void this.composer?.refreshModels().catch(()=>{});
-        }
-        if(item.kind==='event'&&item.event.type==='thread.metadata-updated')this.settings={...this.settings,...readComposerSettings(item.event.payload)};
-        const boundaries=this.state.inputBoundaries;this.state=applyThreadItem(this.state,item).state;this.transcript?.update(this.state,target);
-        if(boundaries!==this.state.inputBoundaries)this.app.workspace.requestSaveLayout();
-        const key=JSON.stringify(this.state.activities.filter(activity=>/approval|user-input/.test(activity.kind)));if(key!==this.requestKey){this.requestKey=key;this.disposeRequests?.();this.requests?.empty();if(this.requests)this.disposeRequests=this.owner.host.renderRequests?.(this.requests,target,this.state);}
-        this.updateControls();
-      },
+      item:item=>this.applyItem(target,epoch,item),
       reconnecting:error=>{if(!this.closed&&epoch===this.epoch){this.online=false;this.setStatus('Reconnecting · '+error.message);this.updateControls();}},
     };
     this.monitor=this.owner.host.watch(target,callbacks);
-    if(target.parent){
+    if(target.parent&&this.kind==='side-chat'){
       const parent:SidebarTarget={...target.parent,kind:'thread',title:'Parent thread'};
       let state:InlineThreadState={messages:[],activities:[]},sequence=-1,parentOnline=false;
       const unavailable=()=>{if(this.closed||epoch!==this.epoch)return;parentOnline=false;this.parentBusy=true;this.updateControls();};
