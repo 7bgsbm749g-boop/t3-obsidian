@@ -1370,7 +1370,7 @@ export default class SendToT3 extends Plugin {
       const project=noteThread?this.projectForNoteThread(noteThread):folderLink?this.projectForLink(folderLink):undefined;
       if(!project)return;
       const environmentId=this.connection(project).environmentId;
-      return this.sidebarProjects().find(choice=>choice.key===projectKey(project)&&choice.environmentId===environmentId);
+      return this.sidebarProjects().find(choice=>choice.projectId===project.id&&choice.environmentId===environmentId);
     }catch{return;}
   }
   private localVaultPath(path=''){

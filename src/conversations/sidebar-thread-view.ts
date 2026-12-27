@@ -59,6 +59,7 @@ export class SidebarThreads {
     for(const kind of Object.keys(TYPES) as SidebarKind[])this.plugin.registerView(TYPES[kind],leaf=>new SidebarThreadView(leaf,this,kind));
     // A phone shows its own menu on selected text, and its sidebar covers the note.
     if(!Platform.isMobile)this.plugin.registerEditorExtension(noteSelectionActions(()=>this.selectionChat()));
+    this.plugin.registerEvent(this.app.vault.on('rename',(file,from)=>{for(const {view} of this.app.workspace.getLeavesOfType(TYPES.thread))if(view instanceof SidebarThreadView)view.noteMoved(from,file.path);}));
     this.plugin.addCommand({id:'sidebar-thread',name:'Open thread in right sidebar…',checkCallback:checking=>{if(!this.host.ready())return false;if(!checking)this.chooseThread();return true;}});
     this.plugin.addCommand({id:'sidebar-new-chat',name:'New chat in right sidebar',checkCallback:checking=>{if(!this.host.ready())return false;if(!checking)void this.startNewChat(this.source()).catch(error=>this.report(error));return true;}});
     this.plugin.addCommand({id:'sidebar-side-chat',name:'Branch a thread into a side chat',checkCallback:checking=>{const source=this.source();if(!this.host.ready()||!source)return false;if(!checking)void this.startSideChat(source);return true;}});
@@ -231,10 +232,10 @@ async function allowCloudSpeech(app:App,environmentId:string,cloud:string){
 export class SidebarThreadView extends ItemView implements SelectionChat {
   target?:SidebarTarget;
   private project?:SidebarProject;private notePath?:string;private state:InlineThreadState={messages:[],activities:[]};
-  private monitor?:{stop():void};private parentMonitor?:{stop():void};private parentBusy=false;private epoch=0;private closed=true;private sending=false;private online=false;
+  private monitor?:{stop():void};private parentMonitor?:{stop():void};private parentBusy=false;private epoch=0;private closed=true;private sending=false;private online=false;private gone=false;private nested=false;
   private draftContext?:OutgoingContext;private draftAttachments:OutgoingAttachment[]=[];private draft='';private sequence=-1;private settings:ComposerSettings={};private root?:string;
-  private pending?:{text:string;commandId:string;messageId:string;threadId:string;options:SidebarSendOptions};
-  private transcript?:ChatTranscript;private composer?:ChatComposer;private status?:HTMLElement;private title?:HTMLElement;private useReplyButton?:HTMLButtonElement;private branchButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;
+  private pending?:{text:string;commandId:string;messageId:string;threadId:string;options:SidebarSendOptions;note?:string};
+  private transcript?:ChatTranscript;private composer?:ChatComposer;private status?:HTMLElement;private title?:HTMLElement;private useReplyButton?:HTMLButtonElement;private branchButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;private sourceNote?:HTMLElement;
   private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;private unwatchQuestions?:()=>void;private unwatchWindow?:()=>void;private unwatchSelection?:()=>void;
   private observations?:ChatObservations;
   constructor(leaf:WorkspaceLeaf,readonly owner:SidebarThreads,private kind:SidebarKind){super(leaf);}
@@ -244,7 +245,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   async setState(state:Record<string,unknown>,result:import('obsidian').ViewStateResult){
     this.target=sidebarTarget(state.target);if(this.target?.kind!==this.kind)this.target=undefined;
     this.observations=readChatObservations(state.observations,this.observationSource());
-    const project=state.project;this.project=isRecord(project)?this.owner.host.projects().find(choice=>choice.key===project.key):undefined;
+    const project=state.project;this.project=isRecord(project)?this.owner.host.projects().find(choice=>choice.projectId===project.projectId&&choice.environmentId===project.environmentId):undefined;
     const notePath=state.notePath;
     this.notePath=this.kind==='thread'&&typeof notePath==='string'&&notePath.length<=2048&&notePath.toLowerCase().endsWith('.md')&&!hasControlCharacters(notePath,true)&&notePath.split('/').every(part=>part&&part!=='.'&&part!=='..')?notePath:undefined;
     const newNoteDraft=this.notePath&&typeof state.draft!=='string'&&!this.target?this.notePath:undefined;
@@ -282,7 +283,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
       }
     }else if(this.notePath){
       const context=body.createDiv({cls:'t3-chat-context'});setIcon(context.createSpan(),'file-text');
-      context.createSpan({cls:'t3-chat-source-note',text:'Source note · '+this.notePath,attr:{title:this.notePath,'aria-label':'Source note · '+this.notePath}});
+      this.sourceNote=context.createSpan({cls:'t3-chat-source-note'});this.nameSource();
     }
     this.status=body.createDiv({cls:'t3-chat-status',attr:{role:'status','aria-live':'polite'}});this.status.hidden=true;
     const transcript=body.createDiv({cls:'t3-chat-transcript',attr:{role:'log','aria-label':`${LABELS[this.kind]} messages`}});
@@ -322,6 +323,15 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     if(service.cloud&&!await allowCloudSpeech(this.app,target.environmentId,service.cloud))return;
     return (samples,signal)=>this.owner.transport.transcribe(target,service,samples,signal);
   }
+  private nameSource(){const path=this.notePath??'';this.sourceNote?.setText('Source note · '+path);this.sourceNote?.setAttribute('title',path);this.sourceNote?.setAttribute('aria-label','Source note · '+path);}
+  /** The note or a folder above it has another path. An unconfirmed message keeps its text, so that its retry is the same. */
+  noteMoved(from:string,to:string){
+    const old=this.notePath;if(!old||old!==from&&!old.startsWith(from+'/'))return;
+    this.notePath=to+old.slice(from.length);this.nameSource();
+    if(this.pending?.note)this.pending.note=this.notePath;
+    else if(!this.target)this.composer?.moveReference(old,this.notePath);
+    this.app.workspace.requestSaveLayout();
+  }
   private nameOriginal(title?:string){
     if(!this.breadcrumb)return;
     const name=title?.trim(),sideChat=this.kind==='side-chat';
@@ -331,13 +341,19 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     this.breadcrumb.setAttribute('aria-label',label);this.breadcrumb.title=label;
   }
   private setStatus(text?:string){if(this.status){this.status.hidden=!text;this.status.setText(text??'');}}
+  private unavailable(){
+    this.online=false;this.gone=true;this.monitor?.stop();
+    this.setStatus(this.kind==='side-chat'?'This side chat is no longer available. Start a new chat or open the original chat.':'This thread is no longer available.');this.updateControls();
+  }
   private applyItem(target:SidebarTarget,epoch:number,item:ThreadStreamItem){
     if(this.closed||epoch!==this.epoch)return;
     const sequence=item.kind==='snapshot'?item.snapshot.snapshotSequence:item.kind==='event'?item.event.sequence:undefined;
     if(typeof sequence==='number'){if(sequence<this.sequence||item.kind==='event'&&sequence===this.sequence)return;this.sequence=sequence;}
     if(item.kind==='snapshot'){
-      const thread=item.snapshot.thread;if(thread.id!==target.threadId||thread.projectId!==target.projectId||thread.archivedAt||thread.deletedAt){this.online=false;this.setStatus('This thread is no longer available.');this.monitor?.stop();this.updateControls();return;}
-      const metadata=thread as typeof thread&{worktreePath?:string};this.settings={...this.settings,...readComposerSettings(metadata)};
+      const thread=item.snapshot.thread;if(thread.id!==target.threadId||thread.projectId!==target.projectId||thread.archivedAt||thread.deletedAt){this.unavailable();return;}
+      const metadata=thread as typeof thread&{worktreePath?:string;lineage?:ThreadChoice['lineage']};
+      this.nested=metadata.lineage?.sideChat===true||metadata.lineage?.relationshipToParent==='subagent';
+      this.settings={...this.settings,...readComposerSettings(metadata)};
       this.root=metadata.worktreePath??this.owner.host.projects().find(project=>project.projectId===target.projectId&&project.environmentId===target.environmentId)?.workspaceRoot;
       const first=!this.online;this.online=true;this.setStatus();if(first)void this.composer?.refreshModels().catch(()=>{});
     }
@@ -352,24 +368,22 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     this.applyItem(this.target,this.epoch,{kind:'snapshot',snapshot});
   }
   private connect(){
-    this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=this.kind==='side-chat'&&!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;
+    this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=this.kind==='side-chat'&&!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;this.gone=false;
     if(!this.target){
       this.root=this.project?.workspaceRoot;
       this.setStatus(!this.project?'Choose a connected T3 project.':this.notePath?'Remove the @ reference to leave the note out of your message.':undefined);
       if(this.project&&!this.settings.modelSelection)void this.owner.transport.defaults(this.project).then(defaults=>{if(this.closed||epoch!==this.epoch||this.settings.modelSelection)return;this.settings=defaults;this.updateControls();void this.composer?.refreshModels().catch(()=>{});}).catch(()=>{});
       this.updateControls();return;
     }
-    this.setStatus('Connecting…');const target=this.target;let missing=false;
+    this.setStatus('Connecting…');const target=this.target;
     const seeded=this.owner.takeSeededSnapshot?.(target);
     if(seeded){this.applyItem(target,epoch,{kind:'snapshot',snapshot:seeded});if(!this.online)return;}
     const callbacks:ThreadStreamCallbacks={
-      item:item=>{if(!missing)this.applyItem(target,epoch,item);},
+      item:item=>{if(!this.gone)this.applyItem(target,epoch,item);},
       reconnecting:error=>{
-        if(this.closed||epoch!==this.epoch||missing)return;
-        this.online=false;missing=target.kind==='side-chat'&&error instanceof PendingThreadError&&error.threadId===target.threadId;
-        if(missing){this.setStatus('This side chat is no longer available. Start a new chat or open the original chat.');this.monitor?.stop();}
-        else this.setStatus('Reconnecting · '+error.message);
-        this.updateControls();
+        if(this.closed||epoch!==this.epoch||this.gone)return;
+        if(target.kind==='side-chat'&&error instanceof PendingThreadError&&error.threadId===target.threadId){this.unavailable();return;}
+        this.online=false;this.setStatus('Reconnecting · '+error.message);this.updateControls();
       },
     };
     this.monitor=this.owner.host.watch(target,callbacks);
@@ -398,7 +412,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     const available=!!this.target&&this.online;
     if(this.state.title&&this.target){this.target.title=this.state.title;this.title?.setText(this.state.title);}
     this.composer?.update(available||!!this.project,sidebarRunning(this.state),this.sending,this.settings,!!this.pending);
-    if(this.branchButton)this.branchButton.hidden=!this.target;
+    if(this.branchButton)this.branchButton.hidden=!this.target||this.nested;
     if(this.useReplyButton){
       const finished=Object.values(turnsFor(this.state)).some(turn=>turn.state==='completed');
       const busy=this.parentBusy||sidebarRunning(this.state);
@@ -406,9 +420,9 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
       this.useReplyButton.title=!available?'This side chat is unavailable.':busy?'Wait for both chats to finish.':!finished?'Finish a reply first.':'Adds the finished reply as context for your next message in the original chat. It does not send that message.';
     }
   }
-  get canCite(){return !this.closed&&!!(this.target||this.project)&&!!this.composer?.canInsert;}
-  /** Side chats do not nest, and they start after the first message. */
-  get canAsk(){return !this.closed&&this.kind==='thread'&&!!this.target&&this.online;}
+  get canCite(){return !this.closed&&!this.gone&&!!(this.target||this.project)&&!!this.composer?.canInsert;}
+  /** Side chats do not nest. T3 refuses one until the thread's first run starts, because its worktree is not ready before that. */
+  get canAsk(){const runs=Object.values(turnsFor(this.state));return !this.closed&&this.kind==='thread'&&!!this.target&&this.online&&!this.nested&&(!runs.length||runs.some(run=>run.startedAt));}
   cite(quote:string){
     const input=this.composer?.input;if(!input)return;
     const end=input.value.length;input.setRangeText((!end||input.value.endsWith('\n\n')?'':'\n\n')+quote,end,end,'end');
@@ -422,11 +436,12 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     try{
       if(this.target&&!this.online)throw Error('Wait for this thread to reconnect.');
       if(this.pending&&(!text.startsWith(this.pending.text)||JSON.stringify(this.pending.options?.attachments??[])!==JSON.stringify(options.attachments??[])))throw Error('The previous send is unconfirmed. Retry its unchanged draft before sending another message.');
-      this.pending??={text,commandId:this.owner.host.uuid(),messageId:this.owner.host.uuid(),threadId:this.owner.host.uuid(),options};this.app.workspace.requestSaveLayout();
+      const note=!this.target&&this.notePath&&text.includes('@'+this.notePath)?this.notePath:undefined;
+      if(!this.pending&&note&&!this.app.vault.getFileByPath(note))throw Error(`“${note}” is no longer in this vault. Remove its @ reference, or start a new chat from the note.`);
+      this.pending??={text,commandId:this.owner.host.uuid(),messageId:this.owner.host.uuid(),threadId:this.owner.host.uuid(),options,note};this.app.workspace.requestSaveLayout();
       if(this.target)await this.owner.transport.send(this.target,this.pending.text,this.pending.commandId,this.pending.messageId,this.pending.options);
       else{
-        const note=this.notePath&&this.pending.text.includes('@'+this.notePath)?await this.owner.host.noteContext?.(this.notePath):undefined;
-        this.target=await this.owner.transport.launch(this.project!,this.pending.text,this.pending.commandId,this.pending.threadId,this.pending.messageId,this.pending.options,note);this.project=undefined;this.owner.host.created?.(this.target);this.connect();
+        this.target=await this.owner.transport.launch(this.project!,this.pending.text,this.pending.commandId,this.pending.threadId,this.pending.messageId,this.pending.options,this.pending.note?await this.owner.host.noteContext?.(this.pending.note):undefined);this.project=undefined;this.owner.host.created?.(this.target);this.connect();
       }
       // Speech can add words behind the message while it is on its way. They stay in the draft.
       const added=this.draft.slice(this.pending.text.length).trimStart();

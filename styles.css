@@ -667,7 +667,7 @@ body.is-mobile .modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-bottom: cal
 .t3-chat-context { display: flex; align-items: center; gap: var(--size-4-1); margin: var(--size-4-2) var(--size-4-3) 0; color: var(--text-muted); font-size: var(--font-ui-smaller); }
 .t3-chat-context > span svg { display: block; width: 12px; height: 12px; }
 .t3-chat-context button { color: inherit; font-size: inherit; }
-.t3-chat-original, .t3-chat-source-note { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
+.t3-chat-original, .t3-chat-source-note { display: block; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
 .t3-chat-use-reply { flex: none; white-space: nowrap; }
 .t3-chat-status { color: var(--text-muted); font-size: var(--font-ui-small); padding: var(--size-4-2) var(--size-4-4); }
 .t3-chat-transcript { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; overflow-wrap: anywhere; padding: var(--size-4-3) clamp(var(--size-4-4), 5%, 32px) var(--size-4-2); font-size: var(--font-ui-small); line-height: 1.55; user-select: text; }

@@ -159,6 +159,12 @@ export class ChatComposer extends Component {
  }
  /** False while a send holds the text, and while a question uses the message box. */
  get canInsert(){return this.input.isConnected&&!this.busy&&!this.locked&&!this.questionPanel.isActive;}
+ /** Keeps the references to a file that has another path now. */
+ moveReference(from:string,to:string){
+  for(const record of this.references.values())if(record.kind==='mention'&&record.path===from){record.path=to;record.label=to.slice(-200);}
+  for(let at=this.input.value.indexOf('@'+from);at>=0;at=this.input.value.indexOf('@'+from,at+to.length+1))this.input.setRangeText('@'+to,at,at+from.length+1,'preserve');
+  this.host.changed(this.input.value);this.resizeInput();
+ }
  private hasInput(){return !!this.input.value.trim()||this.attachments.length>0;}
  async addFiles(files:File[]){
   try{

@@ -90,13 +90,15 @@ Use **New T3 chat in right sidebar** from a note’s file or editor menu, or
 If the note has a connected T3 project, the draft starts in that project.
 Otherwise, choose a connected project. If none are available, connect to T3
 first. The first message carries the note's text as a file, so the agent can read
-it in every project. Remove the reference before sending to leave the note out.
+it in every project. If you rename or move the note before that, the draft follows it.
+Remove the reference before sending to leave the note out.
 Sidebar replies stay in T3 and do not create note response bindings or stream
 into the note.
 
-On desktop, select text in a note or in a sidebar reply to get T3's two actions.
-**Cite** puts the text into the message box of the open sidebar chat, with the
-note's path and line. **Ask in side chat** opens a new side chat with the text in
+On desktop, select text in a note's editor (not in Reading view) or in a sidebar
+reply to get T3's two actions. **Cite** puts the text into the message box of the
+open sidebar chat, with the note's path and line. For text in a table, the line is
+the first line of the table. **Ask in side chat** opens a new side chat with the text in
 its message box, and the draft of the open chat stays as it is. Nothing is sent
 until you send it. The actions appear while a chat is visible in the right
 sidebar; **Ask in side chat** needs a chat that has its first message.

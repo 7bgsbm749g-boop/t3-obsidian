@@ -1,5 +1,5 @@
 import type {Extension} from '@codemirror/state';
-import {showTooltip,type EditorView,type TooltipView} from '@codemirror/view';
+import {EditorView,showTooltip,type TooltipView} from '@codemirror/view';
 import {editorInfoField,setIcon} from 'obsidian';
 
 /** T3 takes no longer selection. */
@@ -38,9 +38,11 @@ class SelectionBar {
 export function noteSelectionActions(chat:()=>SelectionChat|undefined):Extension {
   const create=(view:EditorView):TooltipView=>{
     const dom=view.dom.ownerDocument.win.createDiv(),selected=()=>{const {from,to}=view.state.selection.main;return view.state.sliceDoc(from,to);};
+    // Obsidian edits a table cell in an editor of its own inside the note's editor. It has only the text of the cell.
+    const around=()=>{const outer=view.dom.parentElement?.closest<HTMLElement>('.cm-editor');return outer?EditorView.findFromDOM(outer)??undefined:undefined;};
     const bar=new SelectionBar(dom,chat,()=>{
-      const {state}=view,line=state.doc.lineAt(state.selection.main.from).number;
-      return `Source: [[${state.field(editorInfoField,false)?.file?.path??''}]] (line ${line})\n\n`+quoted(selected());
+      const {state}=view,note=around(),line=(note??view).state.doc.lineAt(note?note.posAtDOM(view.dom):state.selection.main.from).number;
+      return `Source: [[${state.field(editorInfoField,false)?.file?.path??''}]] (${note?'table at line':'line'} ${line})\n\n`+quoted(selected());
     },()=>{dom.hidden=true;});
     const update=()=>{const active=view.root.activeElement;bar.update(active===view.contentDOM||dom.contains(active)?selected().length:0);};
     dom.addEventListener('focusout',event=>{if(event.relatedTarget!==view.contentDOM&&!dom.contains(event.relatedTarget as Node|null))dom.hidden=true;});
@@ -48,9 +50,9 @@ export function noteSelectionActions(chat:()=>SelectionChat|undefined):Extension
     return {dom,offset:{x:0,y:4},update,
       // The note's pane clips the bar, so the bar must end inside it.
       getCoords:pos=>{
-        const at=view.coordsAtPos(pos)??view.dom.getBoundingClientRect(),pane=view.scrollDOM.getBoundingClientRect();
-        const left=Math.max(pane.left+MARGIN,Math.min(at.left,pane.right-MARGIN-dom.offsetWidth));
-        return {left,right:left,top:at.top,bottom:at.bottom};
+        const at=view.coordsAtPos(pos),pane=(around()??view).scrollDOM.getBoundingClientRect(),inside=(value:number,min:number,max:number)=>Math.max(min,Math.min(value,max));
+        const left=inside(at?.left??pane.left,pane.left+MARGIN,pane.right-MARGIN-dom.offsetWidth),top=inside(at?.top??pane.top,pane.top+MARGIN+dom.offsetHeight,pane.bottom-MARGIN);
+        return {left,right:left,top,bottom:Math.max(top,at?.bottom??top)};
       }};
   };
   return showTooltip.compute(['doc','selection',editorInfoField],state=>{
