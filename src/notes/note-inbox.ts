@@ -6,10 +6,10 @@ import {contentHash} from '../responses/completion';
 export type InboxSection='pinned'|'working'|'regular'|'snoozed'|'settled';
 export const INBOX_SECTIONS:readonly InboxSection[]=['pinned','regular','working','snoozed','settled'];
 type Register<T>={value:T;clock:number;actor:string};
-export interface InboxEntry {pinned?:Register<boolean>;shelf?:Register<{kind:'regular'|'settled'|'snoozed';activity:string;until?:number}>}
+interface InboxEntry {pinned?:Register<boolean>;shelf?:Register<{kind:'regular'|'settled'|'snoozed';activity:string;until?:number}>}
 /** Stream IDs retain note choices through moves and response removal. No note text. */
 export type NoteInboxData=Record<string,InboxEntry>;
-export interface InboxNote {path:string;ids:string[];title:string;folder:string;activity:string;updatedAt:number;section:InboxSection;pinned:boolean;indicator:NoteIndicator;until?:number}
+export interface InboxNote {path:string;ids:string[];activity:string;updatedAt:number;section:InboxSection;pinned:boolean;indicator:NoteIndicator;until?:number}
 const newer=<T>(a:Register<T>|undefined,b:Register<T>|undefined):Register<T>|undefined=>!a?b:!b?a:b.clock>a.clock||b.clock===a.clock&&(b.actor>a.actor||b.actor===a.actor&&JSON.stringify(b.value)>JSON.stringify(a.value))?b:a;
 export function mergeNoteInbox(...sources:unknown[]):NoteInboxData {
   const result:NoteInboxData=Object.create(null) as NoteInboxData;
@@ -56,14 +56,14 @@ export function inboxNotes(bindings:readonly ResponseRequest[],responses:readonl
   for(const binding of bindings)if(binding.vaultId===vaultId){
     known.add(binding.id);add(binding.notePath,binding.id,JSON.stringify([binding.messageId,binding.localMessageId,...binding.localSteering?.map(input=>input.messageId)??[]]),Date.parse(binding.createdAt));
   }
-  for(const response of responses)if(!known.has(response.id)&&!response.deleted)add(response.notePath,response.id,response.completionId??response.id);
+  for(const response of responses)if(!known.has(response.id))add(response.notePath,response.id,response.completionId);
   const result:InboxNote[]=[];
   for(const [path,group] of groups){
     const ids=[...group.ids].sort(),activity=contentHash(JSON.stringify([...group.activity].sort(([a],[b])=>a.localeCompare(b)))),state=choices(data,ids),indicator=indicators.get(path)??{active:0,input:0,complete:0,total:ids.length};
     const shelf=state.shelf?.value,sameActivity=shelf?.activity===activity,pinned=state.pinned?.value??false;
     // A new send or pending input wakes old work. A finished run alone never settles it.
     const section:InboxSection=sameActivity&&!indicator.active&&!indicator.input&&shelf?.kind==='snoozed'&&(shelf.until??0)>now?'snoozed':sameActivity&&!indicator.active&&!indicator.input&&shelf?.kind==='settled'?'settled':pinned?'pinned':indicator.active?'working':'regular';
-    result.push({path,ids,title:path.slice(path.lastIndexOf('/')+1,-3),folder:path.includes('/')?path.slice(0,path.lastIndexOf('/')):'',activity,updatedAt:group.updatedAt,section,pinned,indicator,...(section==='snoozed'?{until:shelf?.until}:{})});
+    result.push({path,ids,activity,updatedAt:group.updatedAt,section,pinned,indicator,...(section==='snoozed'?{until:shelf?.until}:{})});
   }
   return result.sort((a,b)=>a.section==='snoozed'&&b.section==='snoozed'?(a.until??0)-(b.until??0):b.updatedAt-a.updatedAt||a.path.localeCompare(b.path));
 }

@@ -1,11 +1,9 @@
-import * as cmView from '@codemirror/view';
-import {editorLivePreviewField} from 'obsidian';
-import {Notice} from 'obsidian';
+import {Decoration,EditorView,ViewPlugin,WidgetType,type DecorationSet,type ViewUpdate} from '@codemirror/view';
+import {Notice,editorLivePreviewField} from 'obsidian';
 import type {Extension} from '@codemirror/state';
-import type {DecorationSet,EditorView,ViewUpdate} from '@codemirror/view';
-import {approvalOptions,approvalKey,parseApprovalUrl,type ApprovalTarget,type ApprovalDecision} from './approvals';
+import {approvalLinks,approvalOptions,type ApprovalTarget,type ApprovalDecision} from './approvals';
+import {questionKey} from './questions';
 import {ApprovalController} from './approval-controller';
-import {markdownCodeRanges} from '../responses/reply-html';
 
 export function approvalButton(controller:ApprovalController,target:ApprovalTarget,decision:ApprovalDecision,doc:Document=activeDocument){
   const button=doc.win.createEl('button');button.className=`send-to-t3-approval-button${decision==='accept'?' mod-cta':''}`;
@@ -26,24 +24,16 @@ export function approvalButton(controller:ApprovalController,target:ApprovalTarg
 
 /** Source mode retains links; Live Preview replaces only valid approval controls. */
 export function approvalEditorExtension(controller:ApprovalController):Extension {
-  const {Decoration,EditorView,ViewPlugin,WidgetType}=cmView;
   class ApprovalWidget extends WidgetType {
     private unsubscribe?:()=>void;
     constructor(readonly target:ApprovalTarget,readonly decision:ApprovalDecision){super();}
-    eq(other:ApprovalWidget){return approvalKey(this.target)===approvalKey(other.target)&&this.decision===other.decision;}
-    toDOM(view?:EditorView){const result=approvalButton(controller,this.target,this.decision,view?.dom.ownerDocument);this.unsubscribe=result.unsubscribe;return result.button;}
+    eq(other:ApprovalWidget){return questionKey(this.target)===questionKey(other.target)&&this.decision===other.decision;}
+    toDOM(view:EditorView){const result=approvalButton(controller,this.target,this.decision,view.dom.ownerDocument);this.unsubscribe=result.unsubscribe;return result.button;}
     destroy(){this.unsubscribe?.();}
-    ignoreEvent(){return true;}
   }
   const build=(view:EditorView)=>{
-    if(!view.contentDOM?.closest('.markdown-source-view')?.classList.contains('is-live-preview'))return Decoration.none;
-    const doc=view.state.doc.toString();if(!doc.includes('t3-approval:'))return Decoration.none;
-    const code=markdownCodeRanges(doc),ranges=[];
-    for(const match of doc.matchAll(/\[[^\]\n]+\]\((t3-approval:[^\s)]+)\)/g)){
-      if(code.some(([from,to])=>match.index>=from&&match.index<to))continue;
-      const parsed=parseApprovalUrl(match[1]);if(parsed)ranges.push(Decoration.replace({widget:new ApprovalWidget(parsed.target,parsed.decision)}).range(match.index,match.index+match[0].length));
-    }
-    return Decoration.set(ranges);
+    if(!view.contentDOM.closest('.markdown-source-view')?.classList.contains('is-live-preview'))return Decoration.none;
+    return Decoration.set(approvalLinks(view.state.doc.toString()).map(link=>Decoration.replace({widget:new ApprovalWidget(link.target,link.decision)}).range(link.from,link.to)));
   };
   const plugin=ViewPlugin.fromClass(class {
     decorations:DecorationSet;

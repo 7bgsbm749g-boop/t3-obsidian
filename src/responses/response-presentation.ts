@@ -1,8 +1,9 @@
 import {clockForDocument} from '../shared/clock';
 import type {InlineThreadState} from '../conversations/inline-thread';
+import {currentTurn} from '../conversations/inline-delegation';
 import {reconcileResponseDOM} from './response-dom';
 import {setupDuration} from '../projects/worktree-setup';
-import {observeDocumentChanges,pluginMarkupIn,isProgressFold,isThoughtFold,type DomBatch,type ElementTest} from '../ui/dom-changes';
+import {observeDocumentChanges,pluginMarkupIn,PROGRESS_FOLD,isProgressFold,isThoughtFold,type DomBatch,type ElementTest} from '../ui/dom-changes';
 
 const has=(element:Element,name:string)=>element.classList.contains(name);
 // Each selector below has an equivalent test for scoped passes, which
@@ -10,8 +11,9 @@ const has=(element:Element,name:string)=>element.classList.contains(name);
 const LEGACY_TOOL:[string,ElementTest]=['details.send-to-t3-tool',element=>element.tagName==='DETAILS'&&has(element,'send-to-t3-tool')];
 const TIMERS:[string,ElementTest]=['[data-t3-setup-start], .send-to-t3-run-timer[data-t3-start]',element=>element.hasAttribute('data-t3-setup-start')||has(element,'send-to-t3-run-timer')&&element.hasAttribute('data-t3-start')];
 const TIMES:[string,ElementTest]=['.send-to-t3-thought-time[data-t3-thought-at], .send-to-t3-notification-time[data-t3-notification-at]',element=>has(element,'send-to-t3-thought-time')&&element.hasAttribute('data-t3-thought-at')||has(element,'send-to-t3-notification-time')&&element.hasAttribute('data-t3-notification-at')];
-const FOLDS:Array<[string,ElementTest]>=[['.callout[data-callout="t3-progress"]',isProgressFold],['.callout[data-callout="t3-thought"]',isThoughtFold]];
-const GROUPS:[string,ElementTest]=['details[data-t3-tool-group], details[data-t3-answer-id], details[data-t3-tasks-id], details[data-t3-plan-id], div[data-t3-worktree-setup]',element=>element.tagName==='DETAILS'&&(element.hasAttribute('data-t3-tool-group')||element.hasAttribute('data-t3-answer-id')||element.hasAttribute('data-t3-tasks-id')||element.hasAttribute('data-t3-plan-id'))||element.tagName==='DIV'&&element.hasAttribute('data-t3-worktree-setup')];
+const FOLDS:Array<[string,ElementTest]>=[[PROGRESS_FOLD,isProgressFold],['.callout[data-callout="t3-thought"]',isThoughtFold]];
+const isHistory=(element:Element)=>has(element,'send-to-t3-response-history');
+const GROUPS:[string,ElementTest]=['details[data-t3-tool-group]:not(.send-to-t3-response-history), details[data-t3-answer-id], details[data-t3-tasks-id], details[data-t3-plan-id], div[data-t3-worktree-setup]',element=>element.tagName==='DETAILS'&&(!isHistory(element)&&element.hasAttribute('data-t3-tool-group')||element.hasAttribute('data-t3-answer-id')||element.hasAttribute('data-t3-tasks-id')||element.hasAttribute('data-t3-plan-id'))||element.tagName==='DIV'&&element.hasAttribute('data-t3-worktree-setup')];
 const ICONS:[string,ElementTest]=['[data-t3-tool-icon]',element=>element.hasAttribute('data-t3-tool-icon')];
 const foldOrThought:ElementTest=element=>isProgressFold(element)||isThoughtFold(element);
 
@@ -19,7 +21,7 @@ export type IntermediateMode='remove'|'keep'|'collapse';
 export type FinalAnswerFormat='formatted'|'raw-markdown';
 /** Resolve legacy preferences without changing immutable response requests. */
 export function finalAnswerFormat(value:unknown):FinalAnswerFormat {
-  return value==='raw-markdown'?'raw-markdown':'formatted';
+  return value==='formatted'?'formatted':'raw-markdown';
 }
 /** Old saved responses keep their original boolean preference. */
 export function intermediateMode(value:unknown,legacy?:boolean):IntermediateMode {
@@ -40,8 +42,8 @@ export function runTimer(timing:RunTiming):string {
   return `<span class="send-to-t3-run-timer" data-t3-start="${start}"${Number.isFinite(end)?` data-t3-end="${end}"`:''} aria-label="Elapsed run time">${elapsedRun(timing, start)}</span>`;
 }
 export function completionTime(state:InlineThreadState,turnId:string):string {
-  const turn=state.latestTurn?.turnId===turnId?state.latestTurn:state.turns?.[turnId];
-  const completedAt=turn?.completedAt??state.checkpoints?.find(item=>item.turnId===turnId&&item.status==='ready')?.completedAt;
+  const turn=currentTurn(state,turnId);
+  const completedAt=turn?.completedAt;
   return completedAt&&Number.isFinite(Date.parse(completedAt))?completedAt:new Date().toISOString();
 }
 
@@ -53,7 +55,7 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
     const button=(event.target as Element)?.closest?.<HTMLElement>('[data-t3-open-tool-group]');if(!button)return;
     const id=decodeURIComponent(button.dataset.t3OpenToolGroup??'');
     const container=button.closest('.workspace-leaf-content')??root;
-    const group=Array.from(container.querySelectorAll<HTMLDetailsElement>('details[data-t3-tool-group]')).find(group=>group.dataset.t3ToolGroup===id);
+    const group=Array.from(container.querySelectorAll<HTMLDetailsElement>('details[data-t3-tool-group]:not(.send-to-t3-response-history)')).find(group=>group.dataset.t3ToolGroup===id);
     if(!group)return;
     event.preventDefault();group.open=true;
     for(let parent=group.parentElement;parent;parent=parent.parentElement){
@@ -70,13 +72,13 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
   // A rendered element stays in its pane; recheck containment, not selectors.
   const owners=new WeakMap<Element,Element>();
   const owner=(element:Element)=>{
-    const cached=owners.get(element);if(cached&&cached!==root.documentElement&&cached.contains?.(element))return cached;
+    const cached=owners.get(element);if(cached?.contains(element))return cached;
     const found=element.closest('.workspace-leaf-content')??root.documentElement;
     if(found!==root.documentElement)owners.set(element,found);else owners.delete(element);
     return found;
   };
-  const detailSelector='details[data-t3-tool-group], details[data-t3-tool-key], details[data-t3-answer-id], details[data-t3-tasks-id], details[data-t3-plan-id]';
-  const detailId=(element:Element)=>element.getAttribute('data-t3-tool-group')??element.getAttribute('data-t3-tool-key')??(element.hasAttribute('data-t3-worktree-setup')?`setup:${element.getAttribute('data-t3-worktree-setup')}`:element.hasAttribute('data-t3-answer-id')?`answer:${element.getAttribute('data-t3-answer-id')}`:element.hasAttribute('data-t3-tasks-id')?`tasks:${element.getAttribute('data-t3-tasks-id')}`:element.hasAttribute('data-t3-plan-id')?`plan:${element.getAttribute('data-t3-plan-id')}`:undefined);
+  const detailSelector='details[data-t3-tool-group]:not(.send-to-t3-response-history), details[data-t3-tool-key], details[data-t3-answer-id], details[data-t3-tasks-id], details[data-t3-plan-id]';
+  const detailId=(element:Element)=>(isHistory(element)?undefined:element.getAttribute('data-t3-tool-group'))??element.getAttribute('data-t3-tool-key')??(element.hasAttribute('data-t3-worktree-setup')?`setup:${element.getAttribute('data-t3-worktree-setup')}`:element.hasAttribute('data-t3-answer-id')?`answer:${element.getAttribute('data-t3-answer-id')}`:element.hasAttribute('data-t3-tasks-id')?`tasks:${element.getAttribute('data-t3-tasks-id')}`:element.hasAttribute('data-t3-plan-id')?`plan:${element.getAttribute('data-t3-plan-id')}`:undefined);
   const key=(element:Element)=>element.querySelector<HTMLElement>('.send-to-t3-fold-key')?.dataset.t3Fold;
   const title=(element:Element)=>element.querySelector<HTMLElement>(':scope > .callout-title');
   const seen=new WeakMap<Element,{heading:HTMLElement;key:string|undefined}>();
@@ -150,7 +152,7 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
       const thought=id?.startsWith('thought:');
       // Reconcile before the next paint. Only active responses retain ordinary
       // Markdown nodes; native embeds keep their fresh render children.
-      if(id?.endsWith(':active')&&fold.isConnected&&typeof fold.replaceWith==='function'){
+      if(id?.endsWith(':active')&&fold.isConnected){
         const surface=fold.closest('.cm-content, .markdown-preview-view')??container;
         let cache=retained.get(surface);if(!cache){cache=new Map();retained.set(surface,cache);}
         const previous=cache.get(id);
@@ -209,7 +211,7 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
     }
     // Keep tool and submitted-answer disclosures through native renders.
     for(let group of select<HTMLElement>(GROUPS)){
-      const id=detailId(group)!;
+      const id=detailId(group);if(!id)continue;
       const surface=group.closest('.cm-content, .markdown-preview-view')??owner(group);
       let cache=retainedTools.get(surface);if(!cache){cache=new Map();retainedTools.set(surface,cache);}
       const previous=cache.get(id);
@@ -231,7 +233,6 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
   };
   const schedule=()=>{full=true;if(!queued&&!disposed){queued=true;queueMicrotask(refresh);}};
   const changed=(batch:DomBatch)=>{
-    if(batch.opaque){schedule();return;}
     if(!batch.elements)return;
     const before=scopes.size;
     for(const element of batch.scopes())scopes.add(element);
@@ -243,11 +244,11 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
   const remember=(event:Event)=>{
     if(restoring)return;
     const target=event.target instanceof Element?event.target.closest('.callout-title'):null;
-    const fold=target?.closest('.callout[data-callout="t3-thought"]')??target?.closest('.callout[data-callout="t3-progress"]');if(!fold||target!==title(fold))return;
+    const fold=target?.closest('.callout[data-callout="t3-thought"]')??target?.closest(PROGRESS_FOLD);if(!fold||target!==title(fold))return;
     const id=key(fold);if(!id)return;
     const container=owner(fold);let saved=choices.get(container);if(!saved){saved=new Map();choices.set(container,saved);}
     const expanded=fold.classList.contains('is-collapsed');saved.set(id,expanded);
-    if((id.endsWith(':active')||id.startsWith('thought:'))&&typeof fold.classList.toggle==='function'){
+    if(id.endsWith(':active')||id.startsWith('thought:')){
       // A retained title no longer belongs to the discarded native render
       // child. Handle its toggle directly, without a transient close animation.
       event.preventDefault();event.stopImmediatePropagation();
@@ -265,7 +266,7 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
   };
   const rememberTool=(event:Event)=>{
     const detail=event.target as HTMLElement;
-    if(!detail.matches?.(detailSelector)||!detail.isConnected)return;
+    if(!detail.matches(detailSelector)||!detail.isConnected)return;
     const id=detailId(detail);if(!id)return;
     const container=owner(detail);let saved=toolChoices.get(container);if(!saved){saved=new Map();toolChoices.set(container,saved);}
     saved.set(id,detail.hasAttribute('open'));
@@ -275,7 +276,7 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
     if(detail?.matches(detailSelector)){
       // A native editor can replace the HTML widget before the asynchronous
       // toggle event arrives. Record the user's next choice before that render.
-      const id=detailId(detail)!;
+      const id=detailId(detail);if(!id)return;
       const container=owner(detail);let saved=toolChoices.get(container);if(!saved){saved=new Map();toolChoices.set(container,saved);}
       const expanded=!detail.hasAttribute('open');saved.set(id,expanded);detail.toggleAttribute('open',expanded);
       event.preventDefault();event.stopImmediatePropagation();return;

@@ -1,7 +1,7 @@
 import {installDomFactories} from './dom-factories';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activeResponseFolders,activityLeafPath,decorateActivityTabs,decorateMobileActivityTabs} from '../src/ui/activity-titles';
+import {noteFolders,activityLeafPath,decorateActivityTabs,decorateMobileActivityTabs} from '../src/ui/activity-titles';
 import {decorateNoteIndicators} from '../src/projects/folder-indicator';
 import type {NoteIndicator} from '../src/responses/explorer-responses';
 
@@ -15,7 +15,6 @@ class Element {
   setAttribute(name:string,value:string){this.attrs.set(name,value);}
   removeAttribute(name:string){this.attrs.delete(name);}
   appendChild(child:Element){child.parent=this;this.children.push(child);}
-  replaceChildren(...children:Element[]){this.children=[];children.forEach(child=>this.appendChild(child));}
   querySelector(selector:string){return this.children.find(child=>child.className===selector.slice(1))??null;}
   remove(){if(this.parent)this.parent.children=this.parent.children.filter(child=>child!==this);}
 }
@@ -29,7 +28,7 @@ test('active notes shine through ancestors without matching sibling folder prefi
   const file=title('App/Nested/Note.md'),parent=title('App',true),nested=title('App/Nested',true),sibling=title('Application',true);
   const root={querySelectorAll:()=>[file.row,parent.row,nested.row,sibling.row]};
   const notes=new Map([['App/Nested/Note.md',note(1,1)],['Application/Other.md',note(0)]]);
-  assert.deepEqual([...activeResponseFolders(notes)],['App/Nested','App']);
+  assert.deepEqual([...noteFolders(notes,'active')],['App/Nested','App']);
   decorateNoteIndicators(root as any,notes);
   for(const item of [file,parent,nested])assert.equal(item.label.getAttribute('data-t3-active-title'),'true');
   assert.equal(sibling.label.hasAttribute('data-t3-active-title'),false);

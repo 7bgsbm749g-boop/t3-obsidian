@@ -1,4 +1,3 @@
-import importlib.util
 import json
 from pathlib import Path
 import tempfile
@@ -10,10 +9,10 @@ from unittest.mock import patch
 from scripts import connect_commands as transport
 
 class ConnectCommandTests(unittest.TestCase):
-    def ready(self, root, name='Synthetic', client=None, vault=None):
-        client, vault = client or str(uuid.uuid4()), vault or str(uuid.uuid4())
+    def ready(self, root, vault=None):
+        client, vault = str(uuid.uuid4()), vault or str(uuid.uuid4())
         base = root / '.t3-obsidian/clients' / vault / client
-        item = dict(version=1, vaultId=vault, vaultName=name, clientId=client, instanceId=str(uuid.uuid4()), token='a'*64, expiresAt=time.time()*1000+30_000, workspaceRoot=str(root), base=base.relative_to(root).as_posix(), vaultPath='/synthetic/vault')
+        item = dict(version=1, vaultId=vault, vaultName='Synthetic', clientId=client, instanceId=str(uuid.uuid4()), token='a'*64, expiresAt=time.time()*1000+30_000, workspaceRoot=str(root), base=base.relative_to(root).as_posix(), vaultPath='/synthetic/vault')
         transport.atomic_text(base/'ready.json', json.dumps(item))
         return base, item
 
@@ -76,4 +75,6 @@ class ConnectCommandTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'different input'):
                 transport.send_command('Synthetic',{**command,'kind':'reload-client'},root=root,timeout=.01)
 
-if __name__=='__main__': unittest.main()
+
+if __name__ == '__main__':
+    unittest.main()

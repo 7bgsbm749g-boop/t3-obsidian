@@ -24,7 +24,7 @@ test('Tasks precedes chronological public reasoning and stays outside final pros
   state.messages.push({id:'final',role:'assistant',turnId:'run',text:'Final answer.',streaming:false,createdAt:at(7)});
   state.turns!['run'].state='completed';state.turns!['run'].assistantMessageId='final';state.latestTurn=state.turns!['run'];state.session={status:'ready',activeTurnId:null};
   const completed=renderInlineTurn(state,'run','thread','complete','collapse');
-  assert.ok(completed.indexOf('Public summary')<completed.indexOf('\n\n> Final answer.'));
+  assert.ok(completed.indexOf('Public summary')<completed.indexOf('\n\nFinal answer.'));
   assert.doesNotMatch(renderInlineTurn(state,'run','thread','complete','remove'),/Public summary|t3-thought|send-to-t3-tasks/);
 });
 
@@ -111,7 +111,7 @@ test('provider errors keep their timeline position and clock while plain notices
   const body=renderInlineTurn(state,'run','thread','error','collapse');
   assert.match(body,/data-t3-tool-icon="circle-alert"/);assert.match(body,/data-t3-notification-at="3000" datetime="1970-01-01T00:00:03.000Z"/);
   assert.ok(body.indexOf('Selected model')<body.indexOf('Checking.')&&body.indexOf('Checking.')<body.indexOf('A useful notice.'));
-  assert.match(body,/\[!t3-notification\] Notice/);assert.doesNotMatch(body,/inline-spinner|\[!t3-notification\] Error/);
+  assert.match(body,/\[!t3-notification\] Notice\n> >\n> > A useful notice\./);assert.doesNotMatch(body,/inline-spinner|\[!t3-notification\] Error/);
 });
 
 test('provider error text and IDs cannot inject HTML, Markdown callouts or controls',()=>{
@@ -157,7 +157,7 @@ test('Tasks stays at timeline depth and does not swallow adjacent prose',()=>{
  assert.equal(state.messages.find(message=>message.id==='prose')?.text,'Checking.');
 });
 
-test('v2 compaction keeps token counts and completed timing while live time is client-local',()=>{
+test('v2 compaction keeps token counts and completed timing',()=>{
  const state=fixture([{id:'compact',type:'compaction',status:'completed',startedAt:at(1),completedAt:at(5),beforeTokenCount:128000,afterTokenCount:32000}]);
  const body=responseEmissions(state,['run'],text=>text)[0].body;
  assert.match(body,/Context compacted 128K → 32K tokens/);

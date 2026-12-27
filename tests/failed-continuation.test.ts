@@ -9,7 +9,7 @@ function fixture():InlineThreadState{return {protocolVersion:2,messages:[{id:'re
 test('the next exact human run joins a failed response without changing the original binding',()=>{
  const state=fixture(),result=failedContinuations(state,['source']);
  assert.deepEqual(result.turnIds,['source','retry']);assert.deepEqual([...result.messageIds],['retry-input']);assert.equal(result.continued,true);
- assert.deepEqual(result.state.failedContinuations?.source,{sourceTurnId:'source',turnId:'retry',messageId:'retry-input'});assert.equal(state.failedContinuations,undefined);
+ assert.deepEqual(result.state.failedContinuations?.source,{turnId:'retry',messageId:'retry-input'});assert.equal(state.failedContinuations,undefined);
 });
 
 test('completion, Stop, missing lifecycle, gaps, agent work and ambiguous ordinals cannot attach',()=>{

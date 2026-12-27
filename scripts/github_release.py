@@ -10,12 +10,11 @@ from pathlib import Path
 import re
 import subprocess
 
-from release_policy import bump, release_title, require_target
+from release_policy import bump, require_target, version_key
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = {'main.js': 'dist/main.js', 'manifest.json': 'manifest.json', 'styles.css': 'styles.css'}
 VERSION_FILES = ('manifest.json', 'package.json', 'package-lock.json', 'versions.json')
-NUMERIC_VERSION = re.compile(r'0\.0\.(0|[1-9][0-9]*)\Z')
 
 
 def command(*args: str) -> str:
@@ -35,26 +34,14 @@ def api(path: str, *, missing: bool = False, payload: dict | None = None, method
     return json.loads(result.stdout) if result.stdout.strip() else None
 
 
-def base_version(reference: str) -> str:
-    source = command('git', 'rev-parse', '--verify', '--end-of-options', reference + '^{commit}')
-    if not re.fullmatch(r'[a-f0-9]{40}', source):
-        raise ValueError('Invalid base commit.')
-    previous = json.loads(command('git', 'show', source + ':manifest.json'))['version']
-    require_target(ROOT, previous)
-    return previous
-
-
-def version(base: str | None = None) -> str:
-    selected = metadata_version({name: json.loads((ROOT / name).read_text()) for name in VERSION_FILES})
-    if base is not None and int(selected.rsplit('.', 1)[1]) <= int(base_version(base).rsplit('.', 1)[1]):
-        raise ValueError('Explicit base validation requires a newer 0.0.BUILD than its target.')
-    return selected
+def version() -> str:
+    return metadata_version({name: json.loads((ROOT / name).read_text()) for name in VERSION_FILES})
 
 
 def metadata_version(values: dict) -> str:
     manifest, package, lock, history = (values[name] for name in VERSION_FILES)
     selected = manifest['version']
-    require_target(ROOT, selected)
+    require_target(selected)
     if not selected == package['version'] == lock['version'] == lock['packages']['']['version']:
         raise ValueError('Align manifest.json, package.json and package-lock.json before releasing.')
     if history.get(selected) != manifest['minAppVersion']:
@@ -62,29 +49,10 @@ def metadata_version(values: dict) -> str:
     return selected
 
 
-def bump_version(base: str) -> str:
-    """Update only version metadata; never create a tag or publish."""
-    values = {name: json.loads((ROOT / name).read_text()) for name in VERSION_FILES}
-    manifest, package, lock, history = (values[name] for name in VERSION_FILES)
-    candidates = [base_version(base), manifest['version'], package['version'], lock['version'], lock['packages']['']['version']]
-    candidates.extend(item for item in history if re.fullmatch(r'0\.0\.(0|[1-9][0-9]*)', item))
-    for candidate in candidates:
-        require_target(ROOT, candidate)
-    selected = bump(ROOT, max(candidates, key=lambda item: int(item.rsplit('.', 1)[1])), 'patch')
-    write_version(values, selected)
-    return selected
-
-
 def set_version(values: dict, selected: str) -> None:
     manifest, package, lock, history = (values[name] for name in VERSION_FILES)
     manifest['version'] = package['version'] = lock['version'] = lock['packages']['']['version'] = selected
     history[selected] = manifest['minAppVersion']
-
-
-def write_version(values: dict, selected: str) -> None:
-    set_version(values, selected)
-    for name, value in values.items():
-        (ROOT / name).write_text(json.dumps(value, indent=2) + '\n')
 
 
 def pages(path: str) -> list:
@@ -102,7 +70,7 @@ def pages(path: str) -> list:
 def remote_json(repo: str, source: str, name: str) -> dict:
     if not re.fullmatch(r'[\w.-]+/[\w.-]+', repo) or not re.fullmatch(r'[a-f0-9]{40}', source):
         raise ValueError('Invalid version source identity.')
-    if name not in (*VERSION_FILES, 'pr-versions.json'):
+    if name not in VERSION_FILES:
         raise ValueError('Unexpected version metadata path.')
     value = api(f'repos/{repo}/contents/{name}?ref={source}')
     if (not isinstance(value, dict) or value.get('type') != 'file' or value.get('encoding') != 'base64'
@@ -143,15 +111,78 @@ def find_release(repo: str, selected: str):
     raise ValueError('Release lookup exceeded 5,000 entries; refusing to create a duplicate draft.')
 
 
+def written_notes(repo: str) -> dict | None:
+    """Find the draft release whose text replaces the generated notes."""
+    # The build creates its own drafts with generated notes. After a failed
+    # upload one can remain, and its text belongs to that version only.
+    drafts = [row for row in pages(f'repos/{repo}/releases')
+              if row['draft'] and row['author']['login'] != 'github-actions[bot]' and (row['body'] or '').strip()]
+    if len(drafts) > 1:
+        raise ValueError('Several draft releases have notes. Keep one and delete the others: '
+                         + ', '.join(row['html_url'] for row in drafts))
+    return drafts[0] if drafts else None
+
+
+def parsed_version(value: str) -> tuple[int, int, int] | None:
+    try:
+        return version_key(value)
+    except ValueError:
+        return None
+
+
+def next_version(repo: str, values: dict, part: str = 'patch') -> str:
+    used = [metadata_version(values), *values['versions.json'], *(row['name'] for row in pages(f'repos/{repo}/tags'))]
+    candidates = [(key, value) for value in used if (key := parsed_version(value)) is not None]
+    return bump(max(candidates)[1], part)
+
+
+def commit_version(repo: str, source: str, values: dict, selected: str) -> str:
+    parent = api(f'repos/{repo}/git/commits/{source}')
+    entries = [{'path': name, 'mode': '100644', 'type': 'blob', 'content': json.dumps(values[name], indent=2) + '\n'}
+               for name in VERSION_FILES]
+    tree = api(f'repos/{repo}/git/trees', payload={'base_tree': parent['tree']['sha'], 'tree': entries})
+    created = api(f'repos/{repo}/git/commits', payload={
+        'message': f'chore(release): {selected}', 'tree': tree['sha'], 'parents': [source]})
+    # Without force this is a compare-and-swap: a merge that arrives now is
+    # never overwritten, and all version files become visible at once.
+    api(f'repos/{repo}/git/refs/heads/main', method='PATCH', payload={'sha': created['sha'], 'force': False})
+    return created['sha']
+
+
+def start(repo: str, part: str = 'patch') -> None:
+    """Release everything on main under one new version."""
+    notes = written_notes(repo)
+    print('Release notes: ' + (notes['html_url'] if notes else 'generated list of the merged PRs'))
+    for attempt in range(5):
+        source = api(f'repos/{repo}/git/ref/heads/main')['object']['sha']
+        values = {name: remote_json(repo, source, name) for name in VERSION_FILES}
+        selected = metadata_version(values)
+        # An untagged version comes from an interrupted run, and a version tagged
+        # at this commit has no later changes. Both continue without a new number.
+        if tag_commit(repo, selected) not in (None, source):
+            selected = next_version(repo, values, part)
+            set_version(values, selected)
+            try:
+                source = commit_version(repo, source, values, selected)
+            except RuntimeError as error:
+                # Only a confirmed concurrent merge is safe to repeat. After a
+                # lost response, the next run finds the version already on main.
+                if attempt == 4 or 'HTTP 422' not in str(error) or not re.search(r'not a fast[- ]forward', str(error), re.I):
+                    raise
+                continue
+        prepare(repo, selected, source)
+        return
+
+
 def prepare(repo: str, selected: str, source: str) -> None:
-    """Release the completed assignment without changing source versions."""
+    """Tag the version commit and start its build."""
     existing = tag_commit(repo, selected)
     if existing is not None and existing != source:
-        raise ValueError('This version already belongs to another commit. Repair post-merge assignment; never move a release tag.')
+        raise ValueError('This version already belongs to another commit. Never move a release tag.')
     latest = api(f'repos/{repo}/releases/latest', missing=True)
-    if (latest is not None and re.fullmatch(r'0\.0\.(0|[1-9][0-9]*)', latest['tag_name'])
-            and int(selected.rsplit('.', 1)[1]) < int(latest['tag_name'].rsplit('.', 1)[1])):
-        raise ValueError('The assigned version is older than the latest release. Update main before releasing.')
+    latest_key = parsed_version(latest['tag_name']) if latest is not None else None
+    if latest_key is not None and version_key(selected) < latest_key:
+        raise ValueError('The version on main is older than the latest release. Update main before releasing.')
     if existing is not None:
         release = find_release(repo, selected)
         if release is not None and not release['draft']:
@@ -176,10 +207,12 @@ def publish(repo: str, selected: str, source: str) -> None:
     if tag_commit(repo, selected) != source:
         raise ValueError('The remote release tag no longer matches this build.')
     release = find_release(repo, selected)
+    if release is None and (notes := written_notes(repo)) is not None:
+        release = api(f'repos/{repo}/releases/{notes["id"]}', method='PATCH',
+                      payload={'tag_name': selected, 'target_commitish': source})
     if release is None:
         command('gh', 'release', 'create', selected, '--repo', repo, '--verify-tag', '--target', source,
-                '--title', release_title(ROOT, selected), '--notes', 'Source commit: ' + source,
-                '--generate-notes', '--draft', *ASSETS.values())
+                '--title', 't3-obsidian ' + selected, '--generate-notes', '--draft', *ASSETS.values())
         release = find_release(repo, selected)
     else:
         present = {asset['name'] for asset in release['assets']}
@@ -201,43 +234,36 @@ def publish(repo: str, selected: str, source: str) -> None:
     if release['draft']:
         # An older slow build must not replace a newer release as Latest.
         latest = api(f'repos/{repo}/releases/latest', missing=True)
-        newer = (latest is None or not re.fullmatch(r'0\.0\.(0|[1-9][0-9]*)', latest['tag_name'])
-                 or int(selected.rsplit('.', 1)[1]) > int(latest['tag_name'].rsplit('.', 1)[1]))
-        command('gh', 'release', 'edit', selected, '--repo', repo, '--draft=false',
-                '--prerelease=false', '--latest=' + str(newer).lower())
+        latest_key = parsed_version(latest['tag_name']) if latest is not None else None
+        newer = latest_key is None or version_key(selected) > latest_key
+        command('gh', 'release', 'edit', selected, '--repo', repo, '--title', 't3-obsidian ' + selected,
+                '--draft=false', '--prerelease=false', '--latest=' + str(newer).lower())
     print('Published and verified: ' + release['html_url'])
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['validate', 'bump', 'prepare', 'publish'])
-    parser.add_argument('--base', help='Optional comparison reference; low-level bump defaults to origin/main.')
+    parser.add_argument('action', choices=['validate', 'start', 'publish'])
+    parser.add_argument('--bump', choices=['patch', 'minor'], default=os.environ.get('T3_RELEASE_BUMP') or 'patch')
     args = parser.parse_args()
-    if args.base is not None and args.action not in ('validate', 'bump'):
-        parser.error('--base applies only to validation or version allocation.')
-    if args.action == 'bump':
-        print(bump_version(args.base or 'origin/main'))
-        return
-    selected = version(args.base)
+    selected = version()
     if args.action == 'validate':
         print(selected)
         return
     repo = os.environ['GITHUB_REPOSITORY']
-    source = command('git', 'rev-parse', 'HEAD') if args.action == 'prepare' else os.environ['GITHUB_SHA']
+    if args.action == 'start':
+        if os.environ['GITHUB_REF'] != 'refs/heads/main':
+            raise ValueError('Start a release from main.')
+        start(repo, args.bump)
+        return
+    source = os.environ['GITHUB_SHA']
     if not re.fullmatch(r'[\w.-]+/[\w.-]+', repo) or not re.fullmatch(r'[a-f0-9]{40}', source):
         raise ValueError('Invalid GitHub source identity.')
     if command('git', 'rev-parse', 'HEAD') != source:
         raise ValueError('Checkout does not match the event source commit.')
-    expected = 'refs/heads/main' if args.action == 'prepare' else 'refs/tags/' + selected
-    if os.environ['GITHUB_REF'] != expected:
+    if os.environ['GITHUB_REF'] != 'refs/tags/' + selected:
         raise ValueError('Release action does not match the event ref.')
-    if args.action == 'prepare' and os.environ.get('GITHUB_EVENT_NAME') not in ('push', 'workflow_dispatch'):
-        raise ValueError('Only post-merge assignment or manual recovery can prepare a release.')
-    if args.action == 'prepare':
-        from merge_versions import versioned_snapshot
-        versioned_snapshot(ROOT, source)
-        command('git', 'merge-base', '--is-ancestor', source, 'origin/main')
-    (prepare if args.action == 'prepare' else publish)(repo, selected, source)
+    publish(repo, selected, source)
 
 
 if __name__ == '__main__':

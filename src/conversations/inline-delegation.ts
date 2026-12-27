@@ -1,8 +1,11 @@
 import type {InlineThreadState,InlineTurn} from './inline-thread';
 import {worktreeWork} from './inline-worktree';
+import {terminal} from '../connection/orchestration-v2';
 
-const terminal=(status:string)=>['completed','failed','interrupted','cancelled','rolled_back','expired'].includes(status);
-const turnsFor=(state:InlineThreadState):Record<string,InlineTurn>=>({...state.turns,...(state.latestTurn?{[state.latestTurn.turnId]:state.latestTurn}:{})});
+export const turnsFor=(state:InlineThreadState):Record<string,InlineTurn>=>({...state.turns,...(state.latestTurn?{[state.latestTurn.turnId]:state.latestTurn}:{})});
+type Turns=Pick<InlineThreadState,'turns'|'latestTurn'>;
+export const turnById=(state:Turns,id:string):InlineTurn|undefined=>state.turns?.[id]??(state.latestTurn?.turnId===id?state.latestTurn:undefined);
+export const currentTurn=(state:Turns,id:string):InlineTurn|undefined=>state.latestTurn?.turnId===id?state.latestTurn:state.turns?.[id];
 
 /** T3 supplies exact parent/delivery identities. A newer ordinary thread run
  * or a child's own run is never a continuation of this response. */
@@ -65,6 +68,6 @@ export function delegatedWork(state:InlineThreadState,tracked:string[]){
   const worktree=worktreeWork(state,turnIds);
   const waiting=active.length>0||pendingResults||delivery||worktree.waiting;
   const turnId=turnIds.at(-1);
-  return {turnIds,turnId,waiting,running,moving:worktree.waiting,handoffFailed:worktree.failed,label:worktree.waiting?'Moving to worktree':active.length?`Waiting for ${active.length} subagent${active.length===1?'':'s'}`:'Waiting for subagent results',
+  return {turnId,waiting,running,moving:worktree.waiting,handoffFailed:worktree.failed,label:worktree.waiting?'Moving to worktree':active.length?`Waiting for ${active.length} subagent${active.length===1?'':'s'}`:'Waiting for subagent results',
     paused:waiting&&!running&&!!turnId&&['completed','interrupted'].includes(turns[turnId]?.state)};
 }

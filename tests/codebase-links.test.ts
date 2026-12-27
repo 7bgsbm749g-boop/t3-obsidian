@@ -2,8 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {filesystemReference,relativeFilesystemReference,projectLink,projectMarkdownLink,projectPathRoutes} from '../src/projects/codebase-links';
 import {replyReferences} from '../src/responses/reply-assets';
-const main={environmentId:'a',projectId:'p',title:'Project',root:'/home/ubuntu/projects/code'};
-const worktree={...main,root:'/home/ubuntu/worktrees/code',threadId:'thread'};
+const main={environmentId:'a',projectId:'p',title:'Project',root:'/work/projects/code'};
+const worktree={...main,root:'/work/worktrees/code',threadId:'thread'};
 test('machine file references separate absolute parents from names without accepting traversal or network paths',()=>{
  for(const [value,root,path] of [['/srv/reports/a%20b.md:4#Heading','/srv/reports','a b.md'],['/srv/a%23b%3Fc%25d/report.md','/srv/a#b?c%d','report.md'],['file:///C:/Reports/a.md','C:/Reports','a.md'],['/report.md','/','report.md'],['C:/report.md','C:/','report.md']]){
   const reference=filesystemReference(value,'env')!;assert.ok(reference);assert.equal(reference.scope.root,root);assert.equal(reference.path,path);assert.equal(reference.scope.filesystem,true);
@@ -29,7 +29,7 @@ test('relative filesystem links cross cwd parents while retaining machine and ex
  assert.equal(relativeFilesystemReference('../other.md',main,'report.md'),undefined,'Project scopes keep their workspace boundary');
 });
 test('exact absolute paths, slashless Obsidian paths and file URLs resolve without rewriting',()=>{
- for(const value of ['/home/ubuntu/projects/code/docs/a.md','home/ubuntu/projects/code/docs/a.md','file:///home/ubuntu/projects/code/docs/a.md','sandbox:/home/ubuntu/projects/code/docs/a.md'])assert.deepEqual(projectPathRoutes(value,[main,worktree]).matches,[{scope:main,path:'docs/a.md'}]);
+ for(const value of ['/work/projects/code/docs/a.md','work/projects/code/docs/a.md','file:///work/projects/code/docs/a.md','sandbox:/work/projects/code/docs/a.md'])assert.deepEqual(projectPathRoutes(value,[main,worktree]).matches,[{scope:main,path:'docs/a.md'}]);
  assert.deepEqual(projectPathRoutes(worktree.root+'/a.ts',[main,worktree]).matches,[{scope:worktree,path:'a.ts'}]);
  assert.equal(projectPathRoutes(main.root+'-other/a.md',[main]).owned,false);
 });

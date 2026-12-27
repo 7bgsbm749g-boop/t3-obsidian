@@ -34,14 +34,12 @@ test('a batch narrows changes to added plugin subtrees and changed parents',()=>
     {type:'childList',target:content,addedNodes:[line,block] as any,removedNodes:[] as any},
     {type:'childList',target:root.getElementById('content')!,addedNodes:[para] as any,removedNodes:[root.createElement('p')] as any},
   ] as any);
-  assert.equal(batch.opaque,false);assert.equal(batch.removed,true);assert.equal(batch.elements,true);
+  assert.equal(batch.removed,true);assert.equal(batch.elements,true);
   assert.deepEqual(batch.scopes().map(element=>element.id),['block'],'an ordinary editor line holds no plugin markup');
   assert.equal(queries,1);batch.scopes();assert.equal(queries,1,'scopes are computed once per batch');
   assert.deepEqual(batch.within(isProgressFold).map(element=>element.id),['fold']);
   assert.equal(batch.within(isProgressFold),batch.within(isProgressFold),'listeners share one classification');
   assert.deepEqual(batch.containing(isProgressFold).map(element=>element.id),['fold'],'a changed parent maps to its fold');
-  assert.equal(new DomBatch([{type:'childList',target:content,addedNodes:[{nodeType:1}] as any,removedNodes:[] as any}] as any).opaque,true,'an uninspectable node asks for a full scan');
-  assert.equal(new DomBatch([]).opaque,true);
 });
 
 test('the markup test without selectors agrees with the plugin markup selector',()=>{

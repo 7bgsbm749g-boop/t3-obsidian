@@ -9,7 +9,7 @@ export interface WireRun {
 }
 export interface WireRuntimeRequest {
   id:string;kind:string;status:string;responseCapability?:{type:string};
-  decision?:unknown;answers?:unknown;resolvedAt?:string;
+  answers?:unknown;resolvedAt?:string;
 }
 export interface WireTurnItem {
   id:string;type:string;status:string;ordinal:number;updatedAt?:string;runId?:string|null;nodeId?:string;
@@ -33,8 +33,8 @@ export interface WireThread {
   latestRunRequestedAt?:string;latestRunCompletedAt?:string;pendingRuntimeRequest?:WireRuntimeRequest;
   pendingBackgroundTasks?:unknown[];session?:NormalizedThread['session'];latestTurn?:InlineTurn;hasPendingApprovals?:boolean;hasPendingUserInput?:boolean;backgroundLiveness?:boolean;settledOverride?:string;lastVisitedAt?:string;updatedAt?:string;worktreePath?:string|null;branch?:string|null;
 }
-export interface WireVisibleItem {sourceThreadId:string;visibility?:string;item:WireTurnItem}
-export interface WireProjection {
+interface WireVisibleItem {sourceThreadId:string;visibility?:string;item:WireTurnItem}
+interface WireProjection {
   thread:WireThread;messages:WireMessage[];runs:WireRun[];turnItems?:WireTurnItem[];
   visibleTurnItems?:WireVisibleItem[];runtimeRequests?:WireRuntimeRequest[];subagents?:InlineSubagent[];
 }
@@ -42,7 +42,6 @@ export interface WireSnapshot {
   projection:WireProjection;snapshotSequence:number;hasMoreHistory?:boolean;historyCursor?:string|null;turnItemsOmitLocalVisible?:boolean;
 }
 export interface WireProject {id:string;title:string;workspaceRoot:string;deletedAt?:string|null;defaultModelSelection?:ModelSelection|null;defaultThreadEnvMode?:'local'|'worktree'|null}
-export interface WireShell {projects:WireProject[];threads:WireThread[];archivedThreads?:WireThread[]}
 export interface WireHistory {items:WireVisibleItem[];hasMoreHistory:boolean;nextCursor?:string|null}
 export interface NormalizedThread extends InlineThreadState {
   id:string;projectId:string;deletedAt?:string|null;archivedAt?:string|null;

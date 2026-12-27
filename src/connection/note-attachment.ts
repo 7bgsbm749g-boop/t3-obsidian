@@ -7,9 +7,9 @@ import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
  * device that can be offline. The note text stays in the saved request until
  * T3 has the file; T3 receives only the pending file identity. */
 export interface NoteFileAttachment {type:'file';id:string;name:string;mimeType:'text/markdown';sizeBytes:number;text:string;notePath:string}
-export interface UploadedFileAttachment {type:'file';id:string;name:string;mimeType:string;sizeBytes:number}
-export type BinaryPost=(url:string,body:ArrayBuffer,contentType:string)=>Promise<{status:number}>;
-export type CreateUploadUrl=(input:{type:'file';name:string;mimeType:string;sizeBytes:number})=>Promise<unknown>;
+interface UploadedFileAttachment {type:'file';id:string;name:string;mimeType:string;sizeBytes:number}
+type BinaryPost=(url:string,body:ArrayBuffer,contentType:string)=>Promise<{status:number}>;
+type CreateUploadUrl=(input:{type:'file';name:string;mimeType:string;sizeBytes:number})=>Promise<unknown>;
 
 export const MAX_NOTE_ATTACHMENT_BYTES=1_000_000;
 const UPLOAD_PREFIX='/api/attachments/upload/';
@@ -17,7 +17,7 @@ const UPLOAD_PREFIX='/api/attachments/upload/';
 // that claims it. Reuse stays well inside that window.
 const REUSE_MS=12*60*60_000;
 // The note is optional: a stalled upload must not hold the message.
-export const NOTE_UPLOAD_DEADLINE_MS=20_000;
+const NOTE_UPLOAD_DEADLINE_MS=20_000;
 
 let post:BinaryPost|undefined;
 /** The app supplies Obsidian's native HTTP transport. Without it, notes are
@@ -33,8 +33,9 @@ const uploadKey=(origin:string,file:NoteFileAttachment)=>JSON.stringify([origin,
  * edit sends only its text (docs/smart-send.md). A steer of a running reply
  * sends only text: T3 restarts a running turn for a message with files, and
  * sendDirect also leaves the note out for any running thread. Provider
- * commands are commands, not questions about the note. */
-export function attachesNote(send:{providerCommand?:boolean;steer?:boolean;selection?:boolean;inlineAgent?:boolean}):boolean {return !send.providerCommand&&!send.steer&&!send.selection&&!send.inlineAgent;}
+ * commands are commands, not questions about the note. Inline note sends carry
+ * the note contents directly in the prompt text. */
+export function attachesNote(send:{providerCommand?:boolean;steer?:boolean;selection?:boolean;inlineAgent?:boolean;inlineNote?:boolean}):boolean {return !send.providerCommand&&!send.steer&&!send.selection&&!send.inlineAgent&&!send.inlineNote;}
 export function isNoteFileAttachment(value:unknown):value is NoteFileAttachment {
   return isRecord(value)&&value.type==='file'&&typeof value.text==='string'&&typeof value.notePath==='string'&&typeof value.name==='string';
 }
@@ -70,14 +71,14 @@ export function uploadNoteFile(createUrl:CreateUploadUrl,origin:string,file:Note
 
 /** Replaces note files with uploaded T3 files. A note that cannot be uploaded
  * is left out: the message still sends, and its footer names the note. */
-export async function uploadNoteFiles<T extends {attachments:unknown[]}>(message:T,createUrl:CreateUploadUrl,origin:string,failed?:(error:unknown)=>void,deadlineMs=NOTE_UPLOAD_DEADLINE_MS):Promise<T> {
+export async function uploadNoteFiles<T extends {attachments:unknown[]}>(message:T,createUrl:CreateUploadUrl,origin:string,deadlineMs=NOTE_UPLOAD_DEADLINE_MS):Promise<T> {
   if(!message.attachments.some(isNoteFileAttachment))return message;
   const attachments:unknown[]=[];
   for(const attachment of message.attachments){
     if(!isNoteFileAttachment(attachment)){attachments.push(attachment);continue;}
     let timer:TimerHandle|undefined;
     const deadline=new Promise<never>((_resolve,reject)=>{timer=scheduleTimeout(()=>reject(Error('The note upload took too long.')),deadlineMs);});
-    try{attachments.push(await Promise.race([uploadNoteFile(createUrl,origin,attachment,Date.now(),true),deadline]));}catch(error){failed?.(error);}
+    try{attachments.push(await Promise.race([uploadNoteFile(createUrl,origin,attachment,Date.now(),true),deadline]));}catch{/* The message sends without this note. */}
     finally{cancelTimeout(timer);}
   }
   return {...message,attachments};

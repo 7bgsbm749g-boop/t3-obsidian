@@ -1,12 +1,12 @@
-import {isRecord,parseJson} from '../shared/values';
+import {isRecord,jsonClone} from '../shared/values';
 import {validateResponseRequest,type ResponseRequest} from './response-model';
 import {validSteeringInput} from '../conversations/inline-steering';
 import {localFinalIdentity} from './local-final-cache';
 
-export interface ResponseCompletion {identity:string;turnId:string;outputHash:string}
-export interface ResponseBindingEntry {version:1;clock:number;actor:string;request:ResponseRequest;completion?:ResponseCompletion}
+interface ResponseCompletion {identity:string;turnId:string;outputHash:string}
+interface ResponseBindingEntry {version:1;clock:number;actor:string;request:ResponseRequest;completion?:ResponseCompletion}
 export type ResponseBindingData=Record<string,ResponseBindingEntry>;
-const keys=['initialOwner','localMessageId','localStage','importTurn','replyFolders','keepIntermediate','intermediateMode','finalAnswerFormat','initialInput','independent','destinationSection','threadTitle','id','vaultId','notePath','threadId','messageId','projectId','threadEnvironmentId','initialHash','createdAt'] as const;
+const keys=['initialOwner','localMessageId','localStage','importTurn','keepIntermediate','intermediateMode','finalAnswerFormat','initialInput','independent','destinationSection','threadTitle','id','vaultId','notePath','threadId','messageId','projectId','threadEnvironmentId','initialHash','createdAt'] as const;
 /** Shared routing and user choices only. Checkpoints, received prose and final
  * recovery bodies remain in the device's existing local stores. */
 export function compactResponseBinding(request:ResponseRequest):ResponseRequest {
@@ -17,7 +17,7 @@ export function compactResponseBinding(request:ResponseRequest):ResponseRequest 
     if(!validSteeringInput(input))throw Error('Invalid saved response input.');
     return {messageId:input.messageId,text:input.text,before:[],...(input.selection?{selection:input.selection}:{}),...(input.selections?{selections:input.selections}:{}),...(input.sourceResponseId?{sourceResponseId:input.sourceResponseId}:{}),...(input.confirmed?{confirmed:true}:{}),...(input.label?{label:input.label}:{}),...(input.createdAt?{createdAt:input.createdAt}:{})};
   });
-  return validateResponseRequest(parseJson(JSON.stringify(validateResponseRequest(value))));
+  return jsonClone(validateResponseRequest(value));
 }
 export function loadResponseBindingData(value:unknown):ResponseBindingData {
   const result:ResponseBindingData={};

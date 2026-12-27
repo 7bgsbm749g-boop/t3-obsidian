@@ -1,8 +1,7 @@
-import type {PairedConnection} from './direct';
-import {pairingInput} from './direct';
+import {loopbackHost,pairingInput,type PairedConnection} from './direct';
 
 export type ConnectionMethod='connect'|'local'|'https'|'ssh';
-export function loopbackAddress(address:string){return ['localhost','127.0.0.1','[::1]'].includes(new URL(address).hostname);}
+function loopbackAddress(address:string){return loopbackHost(new URL(address).hostname);}
 export function routeMethod(route:PairedConnection):ConnectionMethod{return route.managed?'connect':route.routeKind??(loopbackAddress(route.url)?'local':'https');}
 export function localRoute(route:PairedConnection){return routeMethod(route)==='local';}
 export const routeNames:Record<ConnectionMethod,string>={connect:'T3 Connect',local:'This computer',https:'HTTPS / Tailscale',ssh:'SSH tunnel'};

@@ -1,3 +1,4 @@
+import {RECENT_THREAD_LIST} from './thread-list';
 import {isRecord} from '../shared/values';
 import type {T3Api} from './t3-rpc';
 import {connectionDeadline} from './connection-setup';
@@ -32,5 +33,5 @@ export async function verifyOrchestrationRead(api:T3Api):Promise<void>{
   }catch(error){
     if(!isRecord(error)||error.status!==404)throw error;
   }
-  await api('/api/orchestration/shell');
+  await api(RECENT_THREAD_LIST);
 }

@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseHTML} from 'linkedom';
+import {unified} from 'unified';
+import remarkParse from 'remark-parse';
 import {itemActivities,normalizeV2Snapshot,normalizeV2StreamItem} from '../src/connection/orchestration-v2';
 import {applyThreadItem,inlineBindingCheckpoint,restoreInlineBindings,renderInlineTurn,type InlineThreadState} from '../src/conversations/inline-thread';
 import {responseEmissions} from '../src/responses/response-emissions';
@@ -61,7 +63,7 @@ test('structured delivery inputs use their task rows while unknown notifications
  assert.match(renderSubagent({...child,remoteChild:{environmentId:'other',threadId:'remote',label:'Remote machine'}},source),/on Remote machine/);
 });
 
-test('note and sidebar work retain images beside subagents after merging streamed image support',()=>{
+test('note and sidebar work retain images beside subagents',()=>{
  const current=snapshot();current.messages=current.messages.filter(message=>message.role==='user');
  current.activities.push(...itemActivities({id:'image',runId:'run',type:'dynamic_tool',toolName:'view_image',input:{path:'/fixture/synthetic.png'},status:'completed',ordinal:3,startedAt:at(3),updatedAt:at(3)}));
  const note=renderInlineTurn(current,'run','parent','running','collapse',source.environmentId);
@@ -95,9 +97,33 @@ test('saved and live links share one document handler, deduplicate clicks, repor
 test('live row reconciliation preserves child link nodes and updates their status in place',()=>{
  const {document}=parseHTML('<html><body></body></html>');
  const current=document.createElement('div'),incoming=document.createElement('div');current.innerHTML=renderSubagent(child,source);
- const link=current.querySelector('a');incoming.innerHTML=renderSubagent({...child,status:'completed',completedAt:at(12),displayDetail:'Review complete.'},source);
+ const wrapper=current.firstElementChild,link=current.querySelector('a');
+ incoming.innerHTML=renderSubagent({...child,status:'completed',completedAt:at(12),displayDetail:'Review complete.'},source);
  reconcileResponseDOM(current,incoming);
- assert.equal(current.querySelector('a'),link);assert.equal(link?.getAttribute('data-t3-subagent-status'),'completed');assert.match(current.textContent!,/Review complete/);
+ assert.equal(current.firstElementChild,wrapper);assert.equal(current.querySelector('a'),link);assert.equal(link?.getAttribute('data-t3-subagent-status'),'completed');assert.match(current.textContent!,/Review complete/);
+});
+
+test('subagent rows always render as keyed block containers and reconcile in place when canOpen flips',()=>{
+ const unavailable={...child,childThreadId:null};
+ for(const markup of [renderSubagent(unavailable,source),renderSubagent(child,source)]){
+  const tree=unified().use(remarkParse).parse(markup);
+  assert.equal(tree.children.length,1);
+  assert.equal(tree.children[0].type,'html','Markdown must treat subagent rows as block HTML without wrapping in <p>');
+  const {document}=parseHTML(markup);
+  assert.equal(document.firstElementChild?.tagName,'DIV');
+  assert.equal(document.firstElementChild?.getAttribute('data-t3-subagent-key'),'task:start');
+ }
+ const {document}=parseHTML('<html><body></body></html>');
+ const current=document.createElement('div'),incoming=document.createElement('div');
+ current.innerHTML=`<p>Before</p>${renderSubagent(unavailable,source)}<p>After</p>`;
+ const before=current.firstElementChild!,row=current.children[1]!,after=current.children[2]!;
+ assert.equal(row.querySelector('a'),null);
+ incoming.innerHTML=`<p>Before</p>${renderSubagent(child,source)}<p>After</p>`;
+ reconcileResponseDOM(current,incoming);
+ assert.equal(current.firstElementChild,before);
+ assert.equal(current.children[1],row,'outer keyed block wrapper stays in place when canOpen becomes true');
+ assert.equal(current.children[2],after);
+ assert.ok(row.querySelector('a.send-to-t3-subagent'));
 });
 
 test('a subagent entry separates tool batches so later calls cannot move before the row',()=>{
@@ -113,10 +139,11 @@ test('a subagent entry separates tool batches so later calls cannot move before 
 test('a resumed child keeps its notice identity distinct from its original task row',()=>{
  const running={...child,startedAt:at(20)},notice={id:'notice',outcome:'completed',createdAt:at(10)};
  const {document}=parseHTML(renderSubagent(running,source)+renderSubagent(running,source,notice));
+ const wrappers=Array.from(document.querySelectorAll('.send-to-t3-subagent-row'));
  const rows=Array.from(document.querySelectorAll('.send-to-t3-subagent'));
- assert.equal(new Set(rows.map(row=>row.getAttribute('data-t3-subagent-key'))).size,2);
+ assert.equal(new Set(wrappers.map(row=>row.getAttribute('data-t3-subagent-key'))).size,2);
  assert.ok(rows.every(row=>row.getAttribute('data-t3-subagent-status')==='running'));
- assert.equal(parseHTML(renderSubagent(child,source,notice)).document.querySelector('.send-to-t3-subagent')?.getAttribute('data-t3-subagent-key'),rows[1].getAttribute('data-t3-subagent-key'));
+ assert.equal(parseHTML(renderSubagent(child,source,notice)).document.querySelector('.send-to-t3-subagent-row')?.getAttribute('data-t3-subagent-key'),wrappers[1].getAttribute('data-t3-subagent-key'));
 });
 
 
@@ -125,9 +152,9 @@ test('a grouped task notice preserves every known completion row and its event t
  state.subagents!.second={...state.subagents!.task,id:'second',title:'Second review',childThreadId:'second-child',displayDetail:'Second result'};
  state.activities.push({id:'batch',kind:'response.notification',turnId:'run',createdAt:at(11),summary:'Both tasks finished',payload:{text:'Both tasks finished',source:{kind:'delegated_task',taskIds:['task','second','task']},outcome:'completed'}});
  const batch=responseEmissions(state,['run'],text=>text,undefined,source).find(item=>item.id==='batch')!;
- const doc=parseHTML(batch.body).document,rows=Array.from(doc.querySelectorAll('.send-to-t3-subagent'));
+ const doc=parseHTML(batch.body).document,wrappers=Array.from(doc.querySelectorAll('.send-to-t3-subagent-row')),rows=Array.from(doc.querySelectorAll('.send-to-t3-subagent'));
  assert.deepEqual(rows.map(row=>row.getAttribute('data-t3-subagent-id')),['task','second']);
- assert.equal(new Set(rows.map(row=>row.getAttribute('data-t3-subagent-key'))).size,2);
+ assert.equal(new Set(wrappers.map(row=>row.getAttribute('data-t3-subagent-key'))).size,2);
  for(const row of rows){assert.equal(row.getAttribute('aria-description'),'Finished');assert.equal(row.querySelector('time')?.getAttribute('data-t3-notification-at'),'11000');}
  assert.match(batch.body,/First result/);assert.match(batch.body,/Second result/);assert.doesNotMatch(batch.body,/\[!t3-notification\]/);
 });

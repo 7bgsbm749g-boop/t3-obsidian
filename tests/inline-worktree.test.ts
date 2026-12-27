@@ -9,6 +9,7 @@ import {handoffProjection,handoffSource,handoffRun,handoffMessage,handoffItem,ha
 
 const snapshot=(overrides:any={})=>applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:normalizeV2Snapshot(handoffProjection(overrides))}).state;
 const event=(state:InlineThreadState,sequence:number,type:string,payload:any)=>applyThreadItem(state,normalizeV2StreamItem({kind:'event',sequence,event:{type,payload}})).state;
+const permutations=<T>(items:T[]):T[][]=>items.length?items.flatMap((item,index)=>permutations(items.filter((_,i)=>i!==index)).map(rest=>[item,...rest])):[[]];
 
 test('canonical successful handoff joins exact runs and retains the original response',()=>{
  const state=snapshot();
@@ -50,7 +51,6 @@ test('interrupted handoff recovery requires the next run to have been dispatched
 });
 
 test('interrupted handoff metadata can arrive in any order and survives omitted history after checkpoint restore',()=>{
- const permutations=<T>(items:T[]):T[][]=>items.length?items.flatMap((item,index)=>permutations(items.filter((_,i)=>i!==index)).map(rest=>[item,...rest])):[[]];
  for(const order of permutations([['turn-item.updated',interruptedHandoffItem],['message.updated',handoffMessage],['run.created',handoffRun],['run.updated',handoffSource]] as const)){
   let state=snapshot({runs:[{...handoffSource,status:'running',completedAt:null}],messages:[],turnItems:[]}),sequence=10;
   for(const [type,payload] of order)state=event(state,++sequence,type,payload);
@@ -75,7 +75,6 @@ test('pending handoff and queued continuation keep the timer and response active
 });
 
 test('handoff tool, message, and run can arrive in every order without losing the association',()=>{
- const permutations=<T>(items:T[]):T[][]=>items.length?items.flatMap((item,index)=>permutations(items.filter((_,i)=>i!==index)).map(rest=>[item,...rest])):[[]];
  for(const order of permutations([['turn-item.updated',handoffItem],['message.updated',handoffMessage],['run.created',handoffRun]] as const)){
   let state=snapshot({runs:[handoffSource],messages:[],turnItems:[]}),sequence=10;
   for(const [type,payload] of order)state=event(state,++sequence,type,payload);

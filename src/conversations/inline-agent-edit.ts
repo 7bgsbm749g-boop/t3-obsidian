@@ -1,9 +1,12 @@
 import {pendingApprovals} from '../interaction/approvals';
 import {pendingQuestions} from '../interaction/questions';
 import type {Editor} from 'obsidian';
+import {errorText} from '../shared/values';
 import {responseIds} from '../responses/response-container';
 import {applyThreadItem,turnForMessage,turnPhase,type InlineThreadState} from './inline-thread';
-import type {ThreadStreamItem,ThreadWatch} from './thread-stream';
+import {currentTurn} from './inline-delegation';
+import type {ThreadStreamItem} from '../connection/thread-events';
+import type {ThreadWatch} from './thread-stream';
 
 export interface ComposerActivity {status:string;lines:string[];running:boolean;requestKey?:string}
 
@@ -65,7 +68,7 @@ export class InlineAgentEdit {
         // the transcript ends partway through a revision or mentions its tag.
         let body=this.closedBlock?last:blocks.slice(1,-1).reverse().find(block=>block.includes(close))??last;
         const end=body.indexOf(close);
-        if(end>=0){body=body.slice(0,end);}
+        if(end>=0)body=body.slice(0,end);
         else for(let n=Math.min(body.length,close.length-1);n>0;n--)if(body.endsWith(close.slice(0,n))){body=body.slice(0,-n);break;}
         // Wait for a revised replacement to be complete before removing earlier text.
         const revising=!body.startsWith(this.written);
@@ -95,7 +98,7 @@ export class InlineAgentEdit {
         // Inspect the canonical turn before releasing the writer, including
         // completed tool-only runs for which there is no assistant message.
         const thread=item.kind==='snapshot'?item.snapshot.thread:undefined;
-        const canonical=thread?.latestTurn?.turnId===turn?thread.latestTurn:thread?.turns?.[turn];
+        const canonical=thread&&currentTurn(thread,turn);
         const confirmed=canonical?.state==='completed'&&!thread?.messages.some(m=>m.turnId===turn&&m.role==='assistant'&&m.streaming);
         if(!confirmed||!this.closedBlock&&!this.confirmingCompletion){
           if(!this.confirmingCompletion){this.confirmingCompletion=true;this.watch?.refresh?.();}
@@ -104,6 +107,6 @@ export class InlineAgentEdit {
       }
       if(phase!=='running')this.finish(phase==='complete'?(this.closedBlock?'Edit complete':this.source?'The edit ended before its closing marker':'Finished without an inline edit'):phase==='error'?'Run failed':'Stopped');
       else this.changed();
-    }catch(error){this.finish(error instanceof Error?error.message:String(error));}
+    }catch(error){this.finish(errorText(error));}
   }
 }

@@ -34,5 +34,5 @@ test('mobile debugging reports fixture exceptions and still closes the owned con
 });
 test('the native mobile recovery fixture refuses a production vault before accessing plugins',async()=>{
   const source=await readFile('tests/native/mobile-recovery-lab.js','utf8');
-  assert.throws(()=>runInNewContext(source,{app:{vault:{getName:()=> 'QLO2'}}}),/isolated mobile lab/);
+  assert.throws(()=>runInNewContext(source,{app:{vault:{getName:()=> 'Synthetic'}}}),/isolated mobile lab/);
 });

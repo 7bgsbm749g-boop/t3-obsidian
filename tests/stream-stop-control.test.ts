@@ -2,6 +2,7 @@ import {installDomFactories} from './dom-factories';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installStreamStopControls,type StreamStopTarget} from '../src/responses/stream-stop-control';
+import {responseControlsChanged} from '../src/responses/response-controls-event';
 import {NativeResponseView} from '../src/responses/native-response-view';
 import {responseAnchor} from '../src/responses/native-response-projection';
 
@@ -21,18 +22,19 @@ test('Stop requires one explicitly active response; completion, conflicts and a 
   assert.equal(adapter.stopControl('first:complete'),undefined);
   adapter.setResponses([{id,body:body('same:active'),stoppable:true},{id:other,body:body('same:active'),stoppable:true}]);
   assert.equal(adapter.stopControl('same:active'),undefined,'Ambiguous folds cannot select a run');
+  adapter.setResponses([{id,body:body('first:active')+'\n> > '+body('stopped:active').split('\n')[0].slice(2),stoppable:true,movable:true}]);
+  assert.equal(adapter.stopControl('stopped:active'),undefined,'A quoted fold does not belong to the reply');assert.equal(adapter.stopControl('first:active'),id);
   adapter.setResponses([{id,body:body('first:active'),stoppable:true}]);
   view.file={path:'Other.md'};assert.equal(adapter.stopControl('first:active'),undefined);
   adapter.dispose();assert.equal(adapter.stopControl('first:active'),undefined);
   display=saved;
   const blocked=new NativeResponseView(view,saved,()=>{},async()=>saved);
   blocked.setResponses([{id,body:body('first:active'),stoppable:true}]);
-  blocked.preserveConflict({base:saved,local:saved,incoming:saved,reason:'conflict'});
+  blocked['block']({base:saved,local:saved,incoming:saved,reason:'conflict'});
   assert.equal(blocked.stopControl('first:active'),undefined);blocked.dispose();
 });
 
-// A small event/DOM port exercises the production controller. Native editor
-// selection, rendering, keyboard activation and touch layout have a real-app lab.
+// A small event/DOM port exercises the production controller.
 class Element {
   parentElement:Element|null=null;children:Element[]=[];hidden=false;disabled=false;type='';className='';attrs=new Map<string,string>();
   classes=new Set<string>();classList={add:(...names:string[])=>names.forEach(name=>this.classes.add(name)),remove:(...names:string[])=>names.forEach(name=>this.classes.delete(name)),toggle:(name:string,on:boolean)=>{if(on)this.classes.add(name);else this.classes.delete(name);},contains:(name:string)=>this.classes.has(name)};
@@ -59,15 +61,15 @@ class Element {
   setAttribute(name:string,value:string){this.attrs.set(name,value);}
 }
 function fixture(stop:(target:StreamStopTarget)=>Promise<void>=async()=>{}){
-  const savedObserver=globalThis.MutationObserver;let mutated=()=>{};
-  (globalThis as any).MutationObserver=class {constructor(callback:()=>void){mutated=callback;}observe(){}disconnect(){}};
+  const savedObserver=globalThis.MutationObserver;
+  (globalThis as any).MutationObserver=class {observe(){}disconnect(){}};
   const root=new EventTarget() as any;root.body=new Element('body');root.querySelectorAll=()=>folds;root.createElement=()=>new Element('button');installDomFactories(root);
   const folds=[new Element('fold'),new Element('fold')],view={} as any,targets=new Map(folds.map((fold,i)=>[fold,{id:i?other:id,key:`${i}:active`,view}]));
   for(const fold of folds)root.body.appendChild(fold);
   const errors:unknown[]=[],calls:StreamStopTarget[]=[];
   const dispose=installStreamStopControls(root,fold=>targets.get(fold as any),async target=>{calls.push(target);await stop(target);},(button,name)=>{assert.equal(name,'square');button.setAttribute('data-icon',name);},error=>errors.push(error));
   const fire=(type:string,target:Element,relatedTarget:Element|null=null)=>{const event=new Event(type,{cancelable:true});Object.defineProperty(event,'target',{value:target});Object.defineProperty(event,'relatedTarget',{value:relatedTarget});if(type==='focusin')root.activeElement=target;if(type==='focusout')root.activeElement=relatedTarget;root.dispatchEvent(event);return event;};
-  const flush=async()=>{mutated();await new Promise(resolve=>setImmediate(resolve));};
+  const flush=async()=>{root.dispatchEvent(new Event(responseControlsChanged));await new Promise(resolve=>setImmediate(resolve));};
   return {root,folds,targets,view,errors,calls,fire,flush,button:(i=0)=>folds[i].children.find(child=>child.className.split(' ').includes('send-to-t3-stream-stop'))!,dispose:()=>{dispose();globalThis.MutationObserver=savedObserver;}};
 }
 test('click, touch-generated click and keyboard focus on plain content reveal only their box without cancelling selection',async()=>{
@@ -191,7 +193,6 @@ test('Stop updates when response eligibility changes without a DOM mutation',asy
     h.fire('click',h.folds[0]);
     assert.equal(h.button().hidden,false);
     h.targets.delete(h.folds[0]);
-    const {responseControlsChanged}=await import('../src/responses/response-controls-event');
     h.root.dispatchEvent(new Event(responseControlsChanged));
     await Promise.resolve();
     assert.equal(h.button(),undefined);

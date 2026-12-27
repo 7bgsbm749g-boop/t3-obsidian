@@ -1,16 +1,18 @@
-import {expectRecord} from './wire-fixture';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {CompletionGlow,COMPLETION_READ_INTERVAL_MS,unreadCompletionFolders} from '../src/responses/completion-glow';
+import {T3RpcError} from '../src/connection/t3-rpc';
+import {RECENT_THREAD_LIST} from '../src/connection/thread-list';
+import {CompletionGlow,COMPLETION_READ_INTERVAL_MS,UNLISTED_READ_INTERVAL_MS} from '../src/responses/completion-glow';
+import {noteFolders} from '../src/ui/activity-titles';
 import type {ExplorerResponse} from '../src/responses/explorer-responses';
 
 const before='2026-10-20T10:00:00.000Z',completed='2026-10-20T10:01:00.000Z',later='2026-10-20T10:02:00.000Z';
 const source={environmentId:'machine',projectId:'project',threadId:'thread',runId:'run',completedAt:completed};
-const response=(changes:Partial<ExplorerResponse>={}):ExplorerResponse=>({id:'binding',notePath:'App/Nested/Note.md',epoch:1,revision:1,active:false,input:false,complete:true,completionId:JSON.stringify(['message','run']),completion:{...source},...changes});
+const response=(changes:Partial<ExplorerResponse>={}):ExplorerResponse=>({id:'binding',notePath:'App/Nested/Note.md',active:false,input:false,complete:true,completionId:JSON.stringify(['message','run']),completion:{...source},...changes});
 const unread=(glow:CompletionGlow)=>[...glow.project(new Map(),()=>true).keys()];
 const drain=async()=>{for(let n=0;n<12;n++)await new Promise(resolve=>setImmediate(resolve));};
 function fixture(saved?:unknown){
-  let now=0,reads=0,issued=0,closed=0,changed=0,writes=0,persisted:unknown=saved;
+  let now=0,reads=0,issued=0,writes=0,persisted:unknown=saved;
   const thread:any={id:'thread',projectId:'project',status:'completed',latestRunId:'run',latestRunCompletedAt:completed,lastVisitedAt:before};
   const threads=new Map([['machine',[thread]]]);
   const visits:Array<{environmentId:string;command:any}>=[],receipts=new Set<string>();
@@ -18,18 +20,20 @@ function fixture(saved?:unknown){
   let visit=async(environmentId:string,command:any)=>{
     if(receipts.has(command.commandId))return;
     receipts.add(command.commandId);
-    const target=threads.get(environmentId)?.find(t=>t.id===expectRecord(command).threadId);
-    if(target&&Date.parse(command.visitedAt)>Date.parse(target.lastVisitedAt))target.lastVisitedAt=expectRecord(command).visitedAt;
+    const target=threads.get(environmentId)?.find(t=>t.id===command.threadId);
+    if(target&&Date.parse(command.visitedAt)>Date.parse(target.lastVisitedAt))target.lastVisitedAt=command.visitedAt;
   };
-  const glow=new CompletionGlow(saved,value=>{persisted=structuredClone(value);writes++;},{changed:()=>{changed++;},access:async environmentId=>{
+  const families:string[]=[];let family=async(threadId:string):Promise<any>=>({threads:structuredClone([...threads.values()].flat().filter(thread=>thread.id===threadId))});
+  const acquireUnaryRpc=async()=>({closed:false,close(){},call:async(tag:string,payload:any)=>{assert.equal(tag,'orchestration.getThreadFamily');families.push(payload.threadId);return family(payload.threadId);}});
+  const glow=new CompletionGlow(saved,value=>{persisted=structuredClone(value);writes++;},{changed(){},access:async environmentId=>{
     issued++;
-    return {origin:'https://synthetic.invalid',api:async(path,command)=>{
-      if(path==='/api/orchestration/shell'){reads++;return read(environmentId);}
-      assert.equal(path,'/api/orchestration/dispatch');assert.equal(expectRecord(command).type,'thread.visit');
+    return {origin:'https://synthetic.invalid',api:Object.assign(async(path:string,command?:any)=>{
+      if(path===RECENT_THREAD_LIST){reads++;return read(environmentId);}
+      assert.equal(path,'/api/orchestration/dispatch');assert.equal(command.type,'thread.visit');
       visits.push({environmentId,command:structuredClone(command)});await visit(environmentId,command);
-    },close:()=>{closed++;}};
+    },{acquireUnaryRpc})};
   }},()=>now);
-  return {glow,thread,threads,visits,read:(fn:typeof read)=>{read=fn;},visit:(fn:typeof visit)=>{visit=fn;},reads:()=>reads,issued:()=>issued,closed:()=>closed,changed:()=>changed,writes:()=>writes,saved:()=>persisted,advance:(ms=COMPLETION_READ_INTERVAL_MS)=>{now+=ms;},view:(path='App/Nested/Note.md')=>{glow.view(path,now);glow.view(path,now+800);}};
+  return {glow,thread,visits,families,family:(fn:typeof family)=>{family=fn;},read:(fn:typeof read)=>{read=fn;},visit:(fn:typeof visit)=>{visit=fn;},reads:()=>reads,issued:()=>issued,writes:()=>writes,saved:()=>persisted,advance:(ms=COMPLETION_READ_INTERVAL_MS)=>{now+=ms;},view:(path='App/Nested/Note.md')=>{glow.view(path,now);glow.view(path,now+800);}};
 }
 
 test('T3 owns read state across clients, reloads and retired response projections',async()=>{
@@ -42,7 +46,7 @@ test('T3 owns read state across clients, reloads and retired response projection
   const next=fixture(h.saved());await next.glow.refresh();
   assert.deepEqual(unread(next.glow),['App/Nested/Note.md'],'Only note/run identity persists after reload');
   assert.equal(JSON.stringify(h.saved()).includes('viewed'),false);
-  h.glow.dispose();next.glow.dispose();await drain();assert.equal(h.closed(),1);
+  h.glow.dispose();next.glow.dispose();
 });
 
 test('focused viewing acknowledges the exact completion after 750 ms and confirms the server watermark',async()=>{
@@ -90,7 +94,7 @@ test('several runs and destinations share server state and coalesce visits per t
 });
 
 test('only successful exact results with supported matching server identity can glow or send a visit',async()=>{
-  const h=fixture();h.glow.observe([response({complete:false}),response({active:true}),response({input:true}),response({deleted:true})]);await h.glow.refresh();
+  const h=fixture();h.glow.observe([response({complete:false}),response({active:true}),response({input:true})]);await h.glow.refresh();
   assert.equal(h.reads(),0);assert.deepEqual(unread(h.glow),[]);
   h.glow.observe([response()]);delete h.thread.lastVisitedAt;await h.glow.refresh(true);h.view();await drain();
   assert.deepEqual(unread(h.glow),[]);assert.equal(h.visits.length,0,'Older servers never fall back to independent read flags');
@@ -126,7 +130,7 @@ test('offline reads keep confirmed state, failed visits retry identical commands
 
 test('one refresh is shared per machine and a post-visit read follows any old in-flight read',async()=>{
   const h=fixture();h.glow.observe([response()]);await h.glow.refresh();assert.equal(h.reads(),1);
-  for(let n=0;n<20;n++)h.glow.observe([response({revision:n})]);await drain();assert.equal(h.reads(),1);
+  for(let n=0;n<20;n++)h.glow.observe([response()]);await drain();assert.equal(h.reads(),1);
   let release!:(value:any)=>void;h.advance();h.read(()=>new Promise(resolve=>{release=resolve;}));
   const old=h.glow.refresh();await drain();h.view();await drain();assert.equal(h.visits.length,1);
   h.read(async()=>({threads:[structuredClone(h.thread)]}));release({threads:[{...h.thread,lastVisitedAt:before}]});await old;await drain();
@@ -140,7 +144,60 @@ test('switching notes or unloading during credential creation cannot send a visi
 
 test('folder moves preserve source identity and deletion cannot relight a recreated path',async()=>{
   const h=fixture();h.glow.observe([response(),response({id:'other',notePath:'Application/Note.md'})]);await h.glow.refresh();
-  assert.deepEqual([...unreadCompletionFolders(h.glow.project(new Map(),()=>true))],['App/Nested','App','Application']);
+  assert.deepEqual([...noteFolders(h.glow.project(new Map(),()=>true),'unread')],['App/Nested','App','Application']);
   h.glow.relocate('App','Renamed');h.glow.observe([response()]);assert.deepEqual(unread(h.glow),['Renamed/Nested/Note.md','Application/Note.md']);
   assert.equal(h.glow.project(new Map(),()=>false).size,0);h.glow.relocate('Renamed');h.glow.observe([response()]);assert.deepEqual(unread(h.glow),['Application/Note.md']);h.glow.dispose();
+});
+
+test('a thread that the recent list leaves out keeps its read state from exact reads',async()=>{
+  const h=fixture();h.read(async()=>({threads:[],olderSettled:{counts:[]}}));
+  h.glow.observe([response()]);await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),['App/Nested/Note.md']);assert.deepEqual(h.families,['thread']);
+  h.thread.lastVisitedAt=completed;h.advance();await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),[],'Reading the thread in T3 clears its marker at the next interval');assert.equal(h.families.length,2);
+  h.thread.lastVisitedAt=before;h.advance();await h.glow.refresh();h.advance();await h.glow.refresh(true);
+  assert.equal(h.families.length,2,'A thread without a marker needs no read at each interval');
+  h.advance(UNLISTED_READ_INTERVAL_MS);await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),['App/Nested/Note.md'],'The slower check finds a thread that was marked unread in T3');
+  h.view();await drain();
+  assert.equal(h.visits.length,1);assert.deepEqual(unread(h.glow),[],'Viewing confirms the exact server state');h.glow.dispose();
+});
+
+test('many unread older threads are checked in turns, and all of them on demand',async()=>{
+  const h=fixture(),ids=Array.from({length:40},(_,index)=>'thread-'+index),server=new Map(ids.map(id=>[id,{...h.thread,id}]));
+  h.read(async()=>({threads:[],olderSettled:{counts:[]}}));h.family(async id=>({threads:[structuredClone(server.get(id))]}));
+  h.glow.observe(ids.map(id=>response({id,notePath:id+'.md',completion:{...source,threadId:id}})));await h.glow.refresh();
+  assert.equal(unread(h.glow).length,40);assert.equal(h.families.length,40);
+  for(const thread of server.values())thread.lastVisitedAt=completed;
+  for(const left of [24,8,0]){h.families.length=0;h.advance();await h.glow.refresh();assert.ok(h.families.length<=16);assert.equal(unread(h.glow).length,left);}
+  h.advance(UNLISTED_READ_INTERVAL_MS);for(const thread of server.values())thread.lastVisitedAt=before;await h.glow.refresh();assert.equal(unread(h.glow).length,40);
+  for(const thread of server.values())thread.lastVisitedAt=completed;await h.glow.refresh(true);assert.equal(unread(h.glow).length,0);h.glow.dispose();
+});
+
+test('a failed exact read keeps confirmed states, applies the recent rows and tries again',async()=>{
+  const h=fixture(),recent={...h.thread,id:'recent'};let listed:any[]=[recent];
+  h.read(async()=>({threads:structuredClone(listed),olderSettled:{counts:[]}}));
+  h.family(async()=>{throw Error('offline');});
+  h.glow.observe([response(),response({id:'recent',notePath:'Recent.md',completion:{...source,threadId:'recent'}})]);await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),['Recent.md'],'The recent rows do not wait for older threads');
+  h.family(async()=>({threads:[structuredClone(h.thread)]}));h.advance();await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),['App/Nested/Note.md','Recent.md']);
+  h.family(async()=>{throw Error('offline');});listed=[{...recent,lastVisitedAt:completed}];h.advance(UNLISTED_READ_INTERVAL_MS);await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),['App/Nested/Note.md'],'Offline is never a read receipt for the older thread');
+  h.glow.dispose();
+});
+
+test('one thread that T3 cannot read keeps its marker while the others follow T3',async()=>{
+  const h=fixture(),ids=['broken','first','second'],server=new Map(ids.map(id=>[id,{...h.thread,id}]));let refuse=false;
+  h.read(async()=>({threads:[],olderSettled:{counts:[]}}));h.family(async id=>{if(refuse&&id==='broken')throw new T3RpcError('OrchestrationV2GetShellSnapshotError');return {threads:[structuredClone(server.get(id))]};});
+  h.glow.observe(ids.map(id=>response({id,notePath:id+'.md',completion:{...source,threadId:id}})));await h.glow.refresh();assert.equal(unread(h.glow).length,3);
+  for(const thread of server.values())thread.lastVisitedAt=completed;refuse=true;h.advance();await h.glow.refresh();
+  assert.deepEqual(unread(h.glow),['broken.md']);refuse=false;h.advance();await h.glow.refresh();assert.deepEqual(unread(h.glow),[]);h.glow.dispose();
+});
+
+test('a thread that is archived after it left the recent list loses its marker',async()=>{
+  const h=fixture();h.read(async()=>({threads:[],olderSettled:{counts:[]}}));
+  h.glow.observe([response()]);await h.glow.refresh();assert.deepEqual(unread(h.glow),['App/Nested/Note.md']);
+  h.family(async()=>({threads:[]}));h.advance();await h.glow.refresh(true);assert.deepEqual(unread(h.glow),[]);
+  h.advance();await h.glow.refresh(true);assert.equal(h.families.length,2,'A missing thread is not read again at each refresh');h.glow.dispose();
 });

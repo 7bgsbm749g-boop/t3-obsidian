@@ -1,8 +1,8 @@
 import type {MarkdownView} from 'obsidian';
 import {streamBlock,removeStreamBlock} from './stream-block';
 
-/** Completed history is ordinary Markdown. Use the current editor document
- * and native undo/autosave; no response identity, host or receipt is needed. */
+/** Completed history is ordinary Markdown: use the current editor document
+ * and native undo/autosave. */
 export function removeStreamBlockFromEditor(view:Pick<MarkdownView,'editor'|'requestSave'>,key:string,saved:string):boolean {
   const block=streamBlock(saved,key);
   if(!block?.complete||block.tracked)return false;

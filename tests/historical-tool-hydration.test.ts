@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {t3Api} from '../src/connection/t3-api';
+import {HYDRATE_CONCURRENCY} from '../src/connection/t3-rpc';
 import {readInlineSnapshot} from '../src/conversations/thread-stream';
 import {applyThreadItem} from '../src/conversations/inline-thread';
 import {incomingLabel} from '../src/conversations/inline-steering';
@@ -111,7 +112,7 @@ test('cancelling stalled tool hydration releases its lease without closing anoth
   for(let i=0;i<8&&!release;i++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(calls,1);controller.abort(Error('Historical preparation cancelled'));await rejected;
   assert.equal(other.closed,false);
-  const available=await Promise.all(Array.from({length:7},()=>api.acquireUnaryRpc!()));
+  const available=await Promise.all(Array.from({length:7+HYDRATE_CONCURRENCY},()=>api.acquireUnaryRpc!()));
   await assert.rejects(api.acquireUnaryRpc!(),/concurrent/);for(const lease of available)lease.close();
   release({item:{...item,output:'Late',outputOmitted:false}});await new Promise(resolve=>setImmediate(resolve));
   const next=await readInlineSnapshot({origin:'https://fixture',api},'thread');
@@ -142,8 +143,8 @@ for(const mode of ['characters','entries'] as const)test(`cancelled hydration ke
    for(const item of details)items.set(item.id,item);
    oldest||=details[0].id;latest=details.at(-1)!.id;await cancelRead(details,String(round));
   }
-  // Keep the probes cancelled too: a successful hydration would trim the old
-  // implementation's oversized cache and hide the cancellation defect.
+  // Cancel the probes too: a completed hydration trims the cache and would hide
+  // entries that cancelled reads left above the bound.
   await cancelRead([items.get(latest)!],'retained-probe');
   assert.equal(reads.get(latest),1,'The most recent exact revision still reuses its detail');
   await cancelRead([items.get(oldest)!],'evicted-probe');

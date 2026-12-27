@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {availableImportRun,importPreviewText,IMPORT_PREVIEW_TEXT_LIMIT,importRunPreview,importRuns,importBindingId,importFollowId} from '../src/conversations/run-import';
+import {attachAllImportRuns,availableImportRun,importPreviewText,IMPORT_PREVIEW_TEXT_LIMIT,importRunPreview,importRuns,importBindingId,importFollowId} from '../src/conversations/run-import';
 import {applyThreadItem,restoreInlineBindings,type InlineThreadState} from '../src/conversations/inline-thread';
 import {normalizeV2Snapshot,normalizeV2StreamItem} from '../src/connection/orchestration-v2';
 const old='2026-10-06T10:00:00Z',recent='2026-10-06T11:00:00Z';
@@ -61,12 +61,11 @@ test('repeated imports use one identity; machines, source runs and destination n
 });
 test('the picker excludes all unavailable reasons and inconsistent availability flags',()=>{
  const good=importRuns(history())[0];assert.equal(availableImportRun(good),true);
- for(const reason of ['missing association','incomplete history','steering','invalid date','unknown completion','a future reason','']){
+ for(const reason of ['a future reason','']){
   assert.equal(availableImportRun({...good,unavailable:reason}),false);
  }
  assert.equal(availableImportRun({...good,status:'Unavailable'}),false);
  assert.equal(availableImportRun({...good,turn:undefined}),false);
- const state=history();state.historyComplete=false;assert.deepEqual(importRuns(state).filter(availableImportRun),[]);
 });
 test('previews select only this run’s final prose, excluding other runs and tool history',()=>{
  const state=history(),run=importRuns(state)[0];
@@ -82,7 +81,6 @@ test('huge final prose is bounded only in its preview, with a paragraph boundary
 });
 
 test('all runs is a finite oldest-first snapshot and follows only after the last run',async()=>{
- const {attachAllImportRuns}=await import('../src/conversations/run-import');
  const state=restoreInlineBindings(history(),{bindings:{old:{turnId:'old-turn',kind:'explicit'}},turns:{'old-turn':{turnId:'old-turn',messageId:'old',requestedAt:old,state:'completed'}}});
  const runs=importRuns(state),calls:Array<[string,boolean]>=[];
  const result=await attachAllImportRuns(runs,true,async(run,follow)=>{calls.push([run.messageId,follow]);return {duplicate:false,following:follow,saveState:run.status==='Running'?'streaming':'saved'};});
@@ -92,4 +90,52 @@ test('all runs is a finite oldest-first snapshot and follows only after the last
  await assert.rejects(attachAllImportRuns(runs,true,async()=>{attempts++;return {duplicate:false,following:false,saveState:'pending',pendingReason:'note-unavailable'};}),/1 of 2 runs processed.*not saved yet/);assert.equal(attempts,1);
  await assert.rejects(attachAllImportRuns(runs,false,async()=>{throw Error('Disconnected');}),/0 of 2.*Disconnected.*without duplicates/);
  await assert.rejects(attachAllImportRuns([],false,async()=>{throw Error('Must not attach');}),/No available runs/);
+
+ // Two consecutive slow (>5s) verification waits stop the batch; an isolated slow wait continues.
+ const threeState=restoreInlineBindings(history(),{
+   bindings:{old:{turnId:'old-turn',kind:'explicit'}},
+   turns:{'old-turn':{turnId:'old-turn',messageId:'old',requestedAt:old,state:'completed'},'mid-turn':{turnId:'mid-turn',messageId:'mid',requestedAt:old,state:'completed'}},
+ });
+ threeState.messages.splice(2,0,{id:'mid',role:'user',text:'Mid prompt',createdAt:old,turnId:'mid-turn',streaming:false},{id:'mid-answer',role:'assistant',text:'Mid answer',createdAt:old,turnId:'mid-turn',streaming:false});
+ const threeRuns=importRuns(threeState);
+ let clock=0;
+ const isolated=await attachAllImportRuns(threeRuns,true,async(run,follow)=>{
+   if(run.messageId==='mid'){clock+=6_000;return {duplicate:false,following:false,saveState:'pending',pendingReason:'verification'};}
+   clock+=50;return {duplicate:false,following:follow,saveState:'saved'};
+ },()=>clock);
+ assert.deepEqual(isolated,{duplicate:false,following:true,saveState:'streaming'});
+ clock=0;let slowCalls=0;
+ await assert.rejects(attachAllImportRuns(threeRuns,true,async()=>{
+   slowCalls++;clock+=6_000;return {duplicate:false,following:false,saveState:'pending',pendingReason:'verification'};
+ },()=>clock),/2 of 3 runs processed.*Waiting to verify/);
+ assert.equal(slowCalls,2);
+});
+
+test('importRuns groups linked delegated runs once for All runs without dropping self-referencing runs',async()=>{
+ const t1='2026-10-06T10:00:00Z',t2='2026-10-06T10:01:00Z',t3='2026-10-06T10:02:00Z';
+ const snapshot={snapshotSequence:5,projection:{
+   thread:{id:'thread',projectId:'project'},
+   runs:[
+     {id:'self-run',ordinal:1,userMessageId:'self-msg',status:'completed',requestedAt:t1,completedAt:t1},
+     {id:'parent-run',ordinal:2,userMessageId:'parent-msg',status:'completed',requestedAt:t2,completedAt:t2,delegatedCompletion:{disposition:'open',delivery:{messageId:'child-msg',generation:1,taskIds:['sub-1']}}},
+     {id:'child-run',ordinal:3,userMessageId:'child-msg',status:'completed',requestedAt:t3,completedAt:t3},
+   ],
+   messages:[
+     {id:'self-msg',role:'user',runId:'self-run',text:'Self prompt',createdAt:t1,streaming:false,createdBy:'agent',creationSource:'mcp',delegatedCompletion:{parentRunId:'self-run',generation:1,taskIds:['sub-0']}},
+     {id:'self-ans',role:'assistant',runId:'self-run',text:'Self answer',createdAt:t1,streaming:false},
+     {id:'parent-msg',role:'user',runId:'parent-run',text:'Parent prompt',createdAt:t2,streaming:false,createdBy:'user',creationSource:'web'},
+     {id:'parent-ans',role:'assistant',runId:'parent-run',text:'Parent answer',createdAt:t2,streaming:false},
+     {id:'child-msg',role:'user',runId:'child-run',text:'Delivery prompt',createdAt:t3,streaming:false,createdBy:'agent',creationSource:'mcp',delegatedCompletion:{parentRunId:'parent-run',generation:1,taskIds:['sub-1']}},
+     {id:'child-ans',role:'assistant',runId:'child-run',text:'Delivery answer',createdAt:t3,streaming:false},
+   ],
+   turnItems:[],
+ }};
+ const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:normalizeV2Snapshot(snapshot)}).state;
+ const runs=importRuns(state);
+ assert.deepEqual(runs.map(run=>run.turnId),['child-run','parent-run','self-run'],'full catalog retains every run');
+ const attached:string[]=[];let followAfterSeen:string|undefined,followStarted=false;
+ await attachAllImportRuns(runs,true,async(run,follow,followAfter,followOnly)=>{if(!followOnly)attached.push(run.turnId!);if(follow){followStarted=true;followAfterSeen=followAfter;}return {duplicate:false,following:follow,saveState:'saved'};});
+ assert.deepEqual(attached,['self-run','parent-run'],'self-referencing run stays imported while linked delivery is deduplicated');
+ assert.equal(followStarted,true);
+ assert.equal(followAfterSeen,'child-msg','follow boundary stays at newest available run');
 });

@@ -9,15 +9,17 @@ const parser=unified().use(remarkParse);
 // because reply escaping adds its own protected ranges.
 const codeCache=new Map<string,Array<[number,number]>>();
 let cachedCharacters=0,cachedRanges=0;
-let codeCacheHits=0,codeSourceParses=0,codeSkippedTextGroups=0;
+let codeSourceParses=0,codeSkippedTextGroups=0;
 const maxCachedCharacters=8_000_000;
 const maxCachedEntries=128,maxCachedRanges=65_536;
-export function markdownCodeCacheStatus(){return {entries:codeCache.size,characters:cachedCharacters,ranges:cachedRanges,maxCharacters:maxCachedCharacters,maxEntries:maxCachedEntries,maxRanges:maxCachedRanges,hits:codeCacheHits,sourceParses:codeSourceParses,skippedTextGroups:codeSkippedTextGroups};}
+export function markdownCodeCacheStatus(){return {entries:codeCache.size,characters:cachedCharacters,ranges:cachedRanges,maxCharacters:maxCachedCharacters,maxEntries:maxCachedEntries,maxRanges:maxCachedRanges,sourceParses:codeSourceParses,skippedTextGroups:codeSkippedTextGroups};}
+
+export const inRanges=(ranges:ReadonlyArray<readonly [number,number]>,offset:number)=>ranges.some(([from,to])=>offset>=from&&offset<to);
 
 /** Source ranges remain stable even when HTML would swallow Markdown code. */
 export function markdownCodeRanges(markdown:string):Array<[number,number]> {
   const cached=codeCache.get(markdown);
-  if(cached){codeCache.delete(markdown);codeCache.set(markdown,cached);codeCacheHits++;return cached.map(([from,to])=>[from,to]);}
+  if(cached){codeCache.delete(markdown);codeCache.set(markdown,cached);return cached.map(([from,to])=>[from,to]);}
   codeSourceParses++;
   const ranges:Array<[number,number]>=[];
   // Keep the same CommonMark flow grammar and offset-preserving HTML mask.
@@ -53,14 +55,14 @@ export function markdownCodeRanges(markdown:string):Array<[number,number]> {
   return ranges.map(([from,to])=>[from,to]);
 }
 
+export function escapedAt(document:string,position:number):boolean{let count=0;while(position>count&&document[position-count-1]==='\\')count++;return count%2===1;}
+
 /** Treat response HTML as literal Markdown, without changing code or link targets.
  * Edit source offsets rather than serializing the tree: quote/paragraph layout
  * belongs to the inline renderer. Partial tags are escaped during streaming too. */
 export function escapeReplyHtml(markdown:string):string {
   if(!markdown.includes('<'))return markdown;
   const protectedRanges=markdownCodeRanges(markdown);
-  // Raw HTML blocks can swallow following Markdown code in the first parse.
-  // Mask angle openings for a code-only parse, preserving all source offsets.
   function walk(node:Root|RootContent){
     const start=node.position?.start.offset,end=node.position?.end.offset;
     if(start!==undefined&&end!==undefined){
@@ -84,9 +86,8 @@ export function escapeReplyHtml(markdown:string):string {
   const offsets:number[]=[];
   for(const match of markdown.matchAll(/<(?:\/?[a-z][a-z0-9-]*(?=[\s/>]|$)|!--|[!?])/gi)){
     const offset=match.index;
-    if(protectedRanges.some(([from,to])=>offset>=from&&offset<to))continue;
-    let slashes=0;for(let index=offset-1;index>=0&&markdown[index]==='\\';index--)slashes++;
-    if(slashes%2===0)offsets.push(offset);
+    if(inRanges(protectedRanges,offset))continue;
+    if(!escapedAt(markdown,offset))offsets.push(offset);
   }
   for(const offset of offsets.reverse())markdown=markdown.slice(0,offset)+'\\'+markdown.slice(offset);
   return markdown;

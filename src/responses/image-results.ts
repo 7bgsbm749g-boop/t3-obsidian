@@ -1,13 +1,12 @@
-import {hasControlCharacters,isRecord,parseJson} from '../shared/values';
+import {isRecord,parseJson} from '../shared/values';
 import type {InlineActivity} from '../conversations/inline-thread';
-import {MAX_IMAGE_BYTES} from '../notes/images';
 import {contentHash} from './completion';
+import {id} from './html-results';
 
 export const IMAGE_RESULT_LANGUAGE='t3-image';
 const mimes=new Set(['image/png','image/jpeg','image/gif','image/webp']);
-export type ToolImageSource={kind:'output';index:number;mimeType:string}|{kind:'file';path:string};
+type ToolImageSource={kind:'output';index:number;mimeType:string}|{kind:'file';path:string};
 export interface ImageResultReference {version:1;environmentId:string;threadId:string;runId:string;itemId:string;revision?:string;source:ToolImageSource}
-const id=(value:unknown,max=1024):value is string=>typeof value==='string'&&value.length>0&&value.length<=max&&!hasControlCharacters(value);
 
 /** Match T3's tool-output-image indexing, including metadata-only image blocks.
  * Never copy base64 payloads into the transcript, recovery state or note. */
@@ -68,7 +67,6 @@ export function responseImageResults(activity:InlineActivity,environmentId:strin
     return reference?[reference]:[];
   });
 }
-export {MAX_IMAGE_BYTES};
 
 /** Full output and unsuccessful tools supersede prior image evidence. */
 export function replacesToolImages(item:{outputOmitted?:boolean;status:string}):boolean {

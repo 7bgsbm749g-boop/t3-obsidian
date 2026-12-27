@@ -14,7 +14,6 @@
         "startedAt": "2026-10-05T00:27:26.411Z",
         "completedAt": null
       },
-      "checkpoints": [],
       "messages": [
         {
           "id": "synthetic-id-4",
@@ -257,84 +256,16 @@
     {
       "kind": "event",
       "event": {
-        "sequence": 193712,
-        "type": "thread.session-set",
-        "payload": {
-          "session": {
-            "status": "starting",
-            "activeTurnId": null,
-            "updatedAt": "2026-10-05T00:16:12.834Z"
-          }
-        }
-      }
-    },
-    {
-      "kind": "event",
-      "event": {
-        "sequence": 193713,
-        "type": "thread.session-set",
-        "payload": {
-          "session": {
-            "status": "starting",
-            "activeTurnId": null,
-            "updatedAt": "2026-10-05T00:16:12.909Z"
-          }
-        }
-      }
-    },
-    {
-      "kind": "event",
-      "event": {
-        "sequence": 193714,
-        "type": "thread.session-set",
-        "payload": {
-          "session": {
-            "status": "starting",
-            "activeTurnId": null,
-            "updatedAt": "2026-10-05T00:16:13.554Z"
-          }
-        }
-      }
-    },
-    {
-      "kind": "event",
-      "event": {
-        "sequence": 193715,
-        "type": "thread.session-set",
-        "payload": {
-          "session": {
-            "status": "starting",
-            "activeTurnId": null,
-            "updatedAt": "2026-10-05T00:16:13.554Z"
-          }
-        }
-      }
-    },
-    {
-      "kind": "event",
-      "event": {
-        "sequence": 193716,
-        "type": "thread.session-set",
-        "payload": {
-          "session": {
-            "status": "starting",
-            "activeTurnId": null,
-            "updatedAt": "2026-10-05T00:16:13.560Z"
-          }
-        }
-      }
-    },
-    {
-      "kind": "event",
-      "event": {
         "sequence": 193717,
-        "type": "thread.session-set",
+        "type": "thread.run-updated",
         "payload": {
-          "session": {
-            "status": "running",
-            "activeTurnId": "source",
-            "updatedAt": "2026-10-05T00:16:14.026Z"
-          }
+          "id": "source",
+          "ordinal": 1,
+          "status": "running",
+          "userMessageId": "synthetic-id-4",
+          "requestedAt": "2026-10-05T00:16:12.834Z",
+          "startedAt": "2026-10-05T00:16:14.026Z",
+          "completedAt": null
         }
       }
     },
@@ -371,19 +302,33 @@
     {
       "kind": "event",
       "event": {
-        "sequence": 193884,
-        "type": "thread.activity-appended",
+        "sequence": 193883,
+        "type": "v2.turn-item.updated",
         "payload": {
-          "activity": {
-            "id": "codex-async:synthetic-id-3:synthetic-id-5",
-            "kind": "user-input.requested",
-            "turnId": "source",
-            "createdAt": "2026-10-05T00:16:50.116Z",
-            "summary": "Synthetic question activity",
-            "payload": {
-              "requestId": "codex-async:synthetic-id-3:synthetic-id-5",
-              "responseMode": "message"
-            }
+          "id": "codex-async:synthetic-id-3:synthetic-id-5",
+          "type": "user_input_request",
+          "runId": "source",
+          "requestId": "codex-async:synthetic-id-3:synthetic-id-5",
+          "ordinal": 1,
+          "status": "pending",
+          "responseMode": "message",
+          "startedAt": "2026-10-05T00:16:50.116Z",
+          "updatedAt": "2026-10-05T00:16:50.116Z",
+          "questions": []
+        }
+      }
+    },
+    {
+      "kind": "event",
+      "event": {
+        "sequence": 193884,
+        "type": "v2.runtime-request.updated",
+        "payload": {
+          "id": "codex-async:synthetic-id-3:synthetic-id-5",
+          "kind": "user_input",
+          "status": "pending",
+          "responseCapability": {
+            "type": "message"
           }
         }
       }
@@ -407,22 +352,18 @@
       "kind": "event",
       "event": {
         "sequence": 194108,
-        "type": "thread.activity-appended",
+        "type": "v2.runtime-request.updated",
         "payload": {
-          "activity": {
-            "id": "async-answer:codex-async:synthetic-id-3:synthetic-id-5",
-            "kind": "user-input.resolved",
-            "turnId": "source",
-            "createdAt": "2026-10-05T00:19:32.326Z",
-            "summary": "Synthetic question activity",
-            "payload": {
-              "requestId": "codex-async:synthetic-id-3:synthetic-id-5",
-              "responseMode": "message",
-              "answers": {
-                "choice": "Synthetic yes"
-              }
-            }
-          }
+          "id": "codex-async:synthetic-id-3:synthetic-id-5",
+          "kind": "user_input",
+          "status": "resolved",
+          "responseCapability": {
+            "type": "message"
+          },
+          "answers": {
+            "choice": "Synthetic yes"
+          },
+          "resolvedAt": "2026-10-05T00:19:32.326Z"
         }
       }
     },
@@ -459,19 +400,33 @@
     {
       "kind": "event",
       "event": {
-        "sequence": 194169,
-        "type": "thread.activity-appended",
+        "sequence": 194168,
+        "type": "v2.turn-item.updated",
         "payload": {
-          "activity": {
-            "id": "codex-async:synthetic-id-3:synthetic-id-6",
-            "kind": "user-input.requested",
-            "turnId": "source",
-            "createdAt": "2026-10-05T00:19:56.229Z",
-            "summary": "Synthetic question activity",
-            "payload": {
-              "requestId": "codex-async:synthetic-id-3:synthetic-id-6",
-              "responseMode": "message"
-            }
+          "id": "codex-async:synthetic-id-3:synthetic-id-6",
+          "type": "user_input_request",
+          "runId": "source",
+          "requestId": "codex-async:synthetic-id-3:synthetic-id-6",
+          "ordinal": 1,
+          "status": "pending",
+          "responseMode": "message",
+          "startedAt": "2026-10-05T00:19:56.229Z",
+          "updatedAt": "2026-10-05T00:19:56.229Z",
+          "questions": []
+        }
+      }
+    },
+    {
+      "kind": "event",
+      "event": {
+        "sequence": 194169,
+        "type": "v2.runtime-request.updated",
+        "payload": {
+          "id": "codex-async:synthetic-id-3:synthetic-id-6",
+          "kind": "user_input",
+          "status": "pending",
+          "responseCapability": {
+            "type": "message"
           }
         }
       }
@@ -510,13 +465,15 @@
       "kind": "event",
       "event": {
         "sequence": 194439,
-        "type": "thread.session-set",
+        "type": "thread.run-updated",
         "payload": {
-          "session": {
-            "status": "ready",
-            "activeTurnId": null,
-            "updatedAt": "2026-10-05T00:21:47.300Z"
-          }
+          "id": "source",
+          "ordinal": 1,
+          "status": "completed",
+          "userMessageId": "synthetic-id-4",
+          "requestedAt": "2026-10-05T00:16:12.834Z",
+          "startedAt": "2026-10-05T00:16:14.026Z",
+          "completedAt": "2026-10-05T00:21:47.300Z"
         }
       }
     },
@@ -524,22 +481,18 @@
       "kind": "event",
       "event": {
         "sequence": 194625,
-        "type": "thread.activity-appended",
+        "type": "v2.runtime-request.updated",
         "payload": {
-          "activity": {
-            "id": "async-answer:codex-async:synthetic-id-3:synthetic-id-6",
-            "kind": "user-input.resolved",
-            "turnId": "source",
-            "createdAt": "2026-10-05T00:26:19.932Z",
-            "summary": "Synthetic question activity",
-            "payload": {
-              "requestId": "codex-async:synthetic-id-3:synthetic-id-6",
-              "responseMode": "message",
-              "answers": {
-                "choice": "Synthetic yes"
-              }
-            }
-          }
+          "id": "codex-async:synthetic-id-3:synthetic-id-6",
+          "kind": "user_input",
+          "status": "resolved",
+          "responseCapability": {
+            "type": "message"
+          },
+          "answers": {
+            "choice": "Synthetic yes"
+          },
+          "resolvedAt": "2026-10-05T00:26:19.932Z"
         }
       }
     },
@@ -561,28 +514,16 @@
     {
       "kind": "event",
       "event": {
-        "sequence": 194628,
-        "type": "thread.session-set",
-        "payload": {
-          "session": {
-            "status": "starting",
-            "activeTurnId": null,
-            "updatedAt": "2026-10-05T00:26:19.932Z"
-          }
-        }
-      }
-    },
-    {
-      "kind": "event",
-      "event": {
         "sequence": 194629,
-        "type": "thread.session-set",
+        "type": "thread.run-updated",
         "payload": {
-          "session": {
-            "status": "running",
-            "activeTurnId": "continuation",
-            "updatedAt": "2026-10-05T00:26:20.097Z"
-          }
+          "id": "continuation",
+          "ordinal": 2,
+          "status": "running",
+          "userMessageId": "async-answer:codex-async:synthetic-id-3:synthetic-id-6",
+          "requestedAt": "2026-10-05T00:26:19.932Z",
+          "startedAt": "2026-10-05T00:26:20.097Z",
+          "completedAt": null
         }
       }
     },
@@ -620,13 +561,15 @@
       "kind": "event",
       "event": {
         "sequence": 194738,
-        "type": "thread.session-set",
+        "type": "thread.run-updated",
         "payload": {
-          "session": {
-            "status": "ready",
-            "activeTurnId": null,
-            "updatedAt": "2026-10-05T00:26:37.172Z"
-          }
+          "id": "continuation",
+          "ordinal": 2,
+          "status": "completed",
+          "userMessageId": "async-answer:codex-async:synthetic-id-3:synthetic-id-6",
+          "requestedAt": "2026-10-05T00:26:19.932Z",
+          "startedAt": "2026-10-05T00:26:20.097Z",
+          "completedAt": "2026-10-05T00:26:37.172Z"
         }
       }
     },
@@ -648,28 +591,16 @@
     {
       "kind": "event",
       "event": {
-        "sequence": 194741,
-        "type": "thread.session-set",
-        "payload": {
-          "session": {
-            "status": "starting",
-            "activeTurnId": null,
-            "updatedAt": "2026-10-05T00:27:26.411Z"
-          }
-        }
-      }
-    },
-    {
-      "kind": "event",
-      "event": {
         "sequence": 194742,
-        "type": "thread.session-set",
+        "type": "thread.run-updated",
         "payload": {
-          "session": {
-            "status": "running",
-            "activeTurnId": "unrelated",
-            "updatedAt": "2026-10-05T00:27:26.560Z"
-          }
+          "id": "unrelated",
+          "ordinal": 3,
+          "status": "running",
+          "userMessageId": "synthetic-id-7",
+          "requestedAt": "2026-10-05T00:27:26.411Z",
+          "startedAt": "2026-10-05T00:27:26.560Z",
+          "completedAt": null
         }
       }
     },
