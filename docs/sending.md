@@ -26,8 +26,9 @@ The composer captures the note or selection as context.
 
 Enter sends and Shift+Enter adds a line. The draft stays after a failed send and
 when a picker closes. A change of the project clears the thread, the model and the
-file and skill references. **New project** asks for its machine first; the project is
-created when you send.
+file and skill references. With multiple machines, the project row lists **No
+project** and **New project** per machine without a separate popup chooser; a new
+project is created when you send.
 
 Type `@` for files of the workspace, `$` for enabled skills, and `/` for provider
 commands and skills. `/model` opens the model picker; `/plan` and `/default` switch
@@ -53,19 +54,14 @@ a cancellation, an empty input and an unload remove it.
 
 ## Position of the reply
 
-The cursor position is captured when Send starts, before all other work. A reply
-starts there if it is between two Markdown blocks. Inside a paragraph, the reply goes
-after the complete paragraph. Lists, quotes, tables, code blocks, frontmatter and
-other responses stay whole, and blank lines separate the reply. A later cursor
-movement has no effect. Unrelated edits move the position; an edit at the position
-itself stops the send.
+By default, a new streaming reply block is inserted at the end of the note,
+regardless of the cursor position. This applies to whole-note sends, questions
+asked without a selection, run imports, agent commands and other destination notes.
 
-The position is mapped through the response projection to the saved note, so live
-output above the cursor cannot shift it. A cursor inside a response maps to its end.
-An import captures the cursor when the picker opens. A reply to a selection goes
-below the selection. Without an active cursor, for agent commands and for another
-destination note, the reply goes to the end of the note. An explicit destination
-section wins over the cursor.
+A reply to a selection goes below the selection. When a selection overlaps a
+response, the reply goes after the complete response so existing blocks stay whole.
+An explicit destination section places the reply at the end of that section. An
+active streaming block can be dragged to another position between Markdown blocks.
 
 ## Sending into a running response
 

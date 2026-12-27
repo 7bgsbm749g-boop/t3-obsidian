@@ -60,9 +60,9 @@ when their wake time passes. Completing a response does not settle its note.
 
 Inbox choices follow stream bindings through note moves and use the existing
 plugin settings sync. Settling a note also settles each attached T3 thread
-on its original machine. Reopening the note reopens those threads. The note
-enters Settled only after T3 accepts all required commands; unavailable
-threads leave its inbox state unchanged. Note files and their contents stay in place. File explorer mode and section
+on its original machine. Reopening the note reopens those threads. The row
+moves immediately; the saved inbox state updates only after T3 accepts all
+required commands, and a failure moves the row back with a notice. Note files and their contents stay in place. File explorer mode and section
 collapse choices stay on the current device.
 
 ## Right sidebar conversations

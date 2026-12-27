@@ -1,6 +1,7 @@
 import {moveSmartNotes,rememberResponse,prepareSmartSend} from '../src/notes/smart-send';
 import {contextBindingIds} from '../src/notes/note-context';
 import {commandId,sendDirect} from '../src/connection/direct';
+import {PLUGIN_PERMISSIONS} from '../src/connection/environment-permissions';
 import {applyThreadItem} from '../src/conversations/inline-thread';
 import {responseAnchor} from '../src/responses/native-response-projection';
 import {test} from 'node:test';
@@ -10,7 +11,7 @@ import {runInNewContext} from './obsidian-context';
 import {webcrypto,randomUUID} from 'node:crypto';
 import {indexedDB} from 'fake-indexeddb';
 
-async function folderMenuHarness(initial?:any){
+async function folderMenuHarness(initial?:any,customFetch?:(url:string,options:any)=>Promise<Response>){
   let local:any={deviceId:randomUUID(),pairedSessions:{c:{url:'https://folder.example',environmentId:'env',token:'test',expiresAt:Date.now()+600000}}};
   const project={id:'project',title:'Writing',workspaceRoot:'/writing',connectionId:'c',connectionName:'Laptop'};
   const shared:any[]=initial?[initial]:[],modals:any[]=[],notices:string[]=[];
@@ -98,7 +99,7 @@ async function folderMenuHarness(initial?:any){
   runInNewContext(await readFile('dist/main.js','utf8'),{
     module,exports:module.exports,window:{},require:(name:string)=>{assert.equal(name,'obsidian');return api;},indexedDB,
     document:{createElement:()=>({})},
-    fetch:async(url:string,options:any)=>{networkRequests++;assert.equal(options?.method??'GET','GET','Folder linking must never dispatch T3 commands');if(threadsReply===undefined&&projectsReply===undefined)throw Error('Link configuration must not dispatch or scan T3');return new Response(JSON.stringify(url.endsWith('/environment')?{environmentId:'env',label:'Laptop',orchestrationProtocolVersion:2}:{threads:threadsReply,projects:projectsReply}));},
+    fetch:async(url:string,options:any)=>{if(customFetch)return customFetch(url,options);networkRequests++;assert.equal(options?.method??'GET','GET','Folder linking must never dispatch T3 commands');if(threadsReply===undefined&&projectsReply===undefined)throw Error('Link configuration must not dispatch or scan T3');return new Response(JSON.stringify(url.endsWith('/environment')?{environmentId:'env',label:'Laptop',orchestrationProtocolVersion:2}:{threads:threadsReply,projects:projectsReply}));},
     Headers,Response,AbortController,DOMException,URLSearchParams,URL,TextEncoder,TextDecoder,structuredClone,crypto:webcrypto,setTimeout,clearTimeout,console,
   },{timeout:5000});
   const plugin=new module.exports.default();await plugin.onload();
@@ -287,23 +288,25 @@ test('default No project uses a paired loopback API and stages in its exact proj
  }finally{h.plugin.onunload();}
 });
 
-test('a single paired remote No project works without a chooser',async()=>{
+test('No project never opens a machine-chooser modal, even with multiple machines',async()=>{
  const h=await folderMenuHarness(),notices=h.notices.length;
  try{
+  const bundle=await readFile('dist/main.js','utf8');
+  assert.equal(bundle.includes('ConnectedMachineModal'),false);
+  assert.equal(bundle.includes('Choose a connected T3 machine'),false);
   const reads:any[]=[];h.plugin.readNoProjectProject=async(connection:any)=>{reads.push(connection);return {id:'remote-scratch',title:'No project',workspaceRoot:'/remote-scratch'};};
   const result=await h.plugin.noProjectTarget();assert.equal(result.project.connectionId,'c');assert.equal(reads.length,1);assert.equal(reads[0].transport,'direct');assert.equal(h.modals.length,0);assert.equal(h.notices.length,notices);
   await assert.rejects(h.plugin.noProjectTarget('thread:no-project:local'),/selected local T3/);assert.equal(reads.length,1);
-  h.plugin.defaultNoProjectMachine=()=>undefined;
-  // One machine is used without asking; the picker opens only for two or more.
-  const machines=h.plugin.vaultMachines();h.plugin.vaultMachines=()=>[...machines,{id:'environment:other',name:'Other',environmentId:'other'}];
-  const choosing=h.plugin.noProjectTarget(),picker=h.modals.at(-1);
-  assert.equal(reads.length,1,'Opening the machine picker must not send or read a project');
-  picker.close();picker.onChooseItem(h.plugin.vaultMachines()[0]);
-  assert.equal((await choosing).project.connectionId,'c','Native close-before-choose order must retain the selected machine');
-  assert.equal(reads.length,1,'Selecting the same machine reuses only its verified catalog identity');
-  const cancelled=h.plugin.noProjectTarget(),rejected=assert.rejects(cancelled,/Machine selection was cancelled/);
-  h.modals.at(-1).close();await rejected;
-  assert.equal(reads.length,1,'Cancelling must not resolve a project');
+  // Even with multiple machines and no prior choice, the real defaultNoProjectMachine selects deterministically without a modal.
+  h.plugin.cloudMachines=[{environmentId:'other',name:'Other',url:'https://other.example'}];
+  assert.equal(h.plugin.defaultNoProjectMachine(),'c');
+  assert.equal((await h.plugin.noProjectTarget()).project.connectionId,'c');
+  assert.equal(h.modals.length,0);assert.equal(reads.length,1,'Selecting the same machine reuses only its verified catalog identity');
+  h.plugin.cloudMachines=[];
+  h.plugin.settings.paired.push({id:'other',name:'Other',url:'https://other.example',environmentId:'other'});
+  assert.equal(h.plugin.defaultNoProjectMachine(),'c');
+  assert.equal((await h.plugin.noProjectTarget()).project.connectionId,'c');
+  assert.equal(h.modals.length,0);assert.equal(reads.length,1);
  }finally{h.plugin.onunload();}
 });
 
@@ -424,12 +427,16 @@ test('new-project send lets the user name the project and link a higher Obsidian
   }finally{h.plugin.onunload();}
 });
 
-test('new-project composer resolves a machine before reading models and pins workspace creation to it',async()=>{
+test('new-project choices bake each machine into project selection and pin workspace creation without a modal',async()=>{
  const h=await folderMenuHarness();
  try{
   const second={id:'other',name:'VPS',url:'https://other.example',environmentId:'other-env'};h.plugin.settings.paired.push(second);
-  const context=h.rawDestinationContext({path:'Notes/A.md'});const choosing=context.chooseProject('folder:new');const machines=h.modals.at(-1);
-  machines.onChooseItem(second);const key=await choosing;assert.equal(key,'folder:new:other');assert.match(context.getProjectName(key),/VPS/);
+  const context=h.rawDestinationContext({path:'Notes/A.md'});
+  assert.deepEqual(JSON.parse(JSON.stringify(context.getProjectChoices().filter((item:any)=>item.key.startsWith('folder:new')))),[
+    {key:'folder:new:c',label:'New project · Laptop'},
+    {key:'folder:new:other',label:'New project · VPS'},
+  ]);
+  const key=await context.chooseProject('folder:new:other');assert.equal(key,'folder:new:other');assert.equal(h.modals.length,0);assert.match(context.getProjectName(key),/VPS/);
   let modelTarget:string|undefined;h.plugin.existingTarget=async(_path:string,key:string)=>{modelTarget=key;throw Error('Selected catalog route inspected');};
   await assert.rejects(context.getModels(key),/Selected catalog route inspected/);assert.equal(modelTarget,'thread:no-project:other');
   await assert.rejects(context.getModels('folder:new'),/Choose a machine/);
@@ -441,12 +448,130 @@ test('new-project composer resolves a machine before reading models and pins wor
  }finally{h.plugin.onunload();}
 });
 
-test('cancelling the new-project machine picker does not open a workspace or read a catalog',async()=>{
+test('unpaired cloud machines choose New project and open the composer without popups or settings redirects',async()=>{
  const h=await folderMenuHarness();
  try{
-  h.plugin.settings.paired.push({id:'other',name:'VPS',url:'https://other.example',environmentId:'other-env'});
-  const pending=h.rawDestinationContext({path:'Notes/A.md'}).chooseProject('folder:new');const picker=h.modals.at(-1);picker.close();
-  await assert.rejects(pending,/Project creation cancelled/);assert.equal(h.modals.length,1);assert.equal(h.networkRequests(),0);
+  let settingsOpened=0;h.plugin.openSettings=()=>{settingsOpened++;};
+  h.plugin.settings.paired=[];h.plugin.settings.directProjects=[];
+  h.plugin.cloudMachines=[
+    {environmentId:'alpha',name:'Alpha',url:'https://alpha.example'},
+    {environmentId:'beta',name:'Beta',url:'https://beta.example'},
+  ];
+  const context=h.rawDestinationContext({path:'Notes/A.md'});
+  assert.equal(context.getDefaultProjectKey(),'thread:no-project:environment:alpha');
+  assert.equal(context.getProjectName(),'No project · Alpha');
+  assert.deepEqual(JSON.parse(JSON.stringify(context.getProjectChoices())),[
+    {key:'folder:new:environment:alpha',label:'New project · Alpha'},
+    {key:'folder:new:environment:beta',label:'New project · Beta'},
+    {key:'thread:no-project:environment:alpha',label:'No project · Alpha'},
+    {key:'thread:no-project:environment:beta',label:'No project · Beta'},
+  ]);
+  await assert.rejects(context.chooseProject('folder:new'),/Choose a machine for the new project/);
+  assert.equal(h.modals.length,0);assert.equal(h.networkRequests(),0);
+  // Opening models on an unpaired cloud machine never opens a machine-chooser modal or settings.
+  await assert.rejects(context.getModels(context.getDefaultProjectKey()),/Sign in with your T3 email/);
+  assert.equal(h.modals.length,0);assert.equal(settingsOpened,0);
+  // Selecting New project · Beta pairs Beta directly and returns its pinned new-project key with no modal.
+  const connected:string[]=[];
+  h.plugin.connectAccountMachine=async(machine:any)=>{
+    connected.push(machine.environmentId);
+    const paired={id:'paired-'+machine.environmentId,name:machine.name,url:machine.url,environmentId:machine.environmentId,managed:true};
+    h.plugin.settings.paired.push(paired);
+    return paired;
+  };
+  const key=await context.chooseProject('folder:new:environment:beta');
+  assert.deepEqual(connected,['beta']);assert.equal(key,'folder:new:paired-beta');assert.equal(h.modals.length,0);
+  assert.equal(context.getProjectName(key),'New project · Beta');
+  // Opening models with zero machines also never forces settings open.
+  h.plugin.settings.paired=[];h.plugin.cloudMachines=[];
+  const empty=h.rawDestinationContext({path:'Notes/A.md'});
+  await assert.rejects(empty.getModels(empty.getDefaultProjectKey()),/Sign in or pair T3/);
+  assert.equal(h.modals.length,0);assert.equal(settingsOpened,0);
+ }finally{h.plugin.onunload();}
+});
+
+test('new-project workspace creation still matches a selected machine after its preferred route changes',async()=>{
+ const h=await folderMenuHarness();
+ try{
+  const alternate={id:'c-connect',name:'Laptop',url:'https://connect.example',environmentId:'env'};
+  const second={id:'other',name:'VPS',url:'https://other.example',environmentId:'other-env'};
+  h.plugin.settings.paired.push(alternate,second);
+  h.plugin.settings.projectCreationLocations=[{connectionId:'c',environmentId:'env',parentPath:'/saved/laptop',selectedAt:'2026-10-20T12:00:00Z'}];
+  const context=h.rawDestinationContext({path:'Notes/A.md'});
+  const key=await context.chooseProject('folder:new:c');
+  assert.equal(key,'folder:new:c');
+  // Route score changes while composing so c-connect becomes the top route for env.
+  h.plugin.pairedSessions.c.expiresAt=0;
+  h.plugin.pairedSessions['c-connect']={url:'https://connect.example',environmentId:'env',token:'connect-token',expiresAt:Date.now()+600_000};
+  assert.equal(h.plugin.vaultMachines().find((machine:any)=>machine.environmentId==='env').id,'c-connect');
+  const creates:string[]=[];
+  h.plugin.projectLocation=async(machine:any)=>{
+   creates.push(machine.id);
+   return {browse:async(path:string)=>({parentPath:path,entries:[]}),create:async(root:string,title:string)=>({...h.project,id:'new-on-connect',connectionId:machine.id,connectionName:machine.name,title,workspaceRoot:root}),close:()=>{}};
+  };
+  const pending=h.plugin.chatTarget('Notes/A.md',undefined,true,key);
+  const workspace=h.modals.at(-1);await idle();
+  assert.equal(workspace.host.machines().map((machine:any)=>machine.id).join(','),'c-connect');
+  assert.equal(h.setting(workspace,'Machine').controls[0].value,'c-connect');
+  assert.equal(h.setting(workspace,'Parent folder').controls[0].value,'/saved/laptop');
+  await h.button(workspace,'Create and link').click();
+  const target=await pending;
+  assert.equal(target.project.connectionId,'c-connect');
+  assert.deepEqual(creates,['c-connect']);
+ }finally{h.plugin.onunload();}
+});
+
+test('concurrent preUploadNote and getModels on an unpaired account machine deduplicate pairing',async()=>{
+ let connects=0,releaseConnect:(()=>void)|undefined,signalConnect:(()=>void)|undefined;
+ const waitConnect=()=>new Promise<void>(resolve=>{signalConnect=resolve;});
+ const response=(body:unknown)=>new Response(JSON.stringify(body),{status:200});
+ const h=await folderMenuHarness(undefined,async(url:string)=>{
+  if(url.endsWith('/dpop-token'))return response({token_type:'DPoP',access_token:'relay-token',scope:'environment:connect'});
+  if(url.endsWith('/connect')){
+   connects++;
+   const env=url.includes('/beta/')?'beta':'alpha';
+   if(signalConnect){const notify=signalConnect;signalConnect=undefined;notify();await new Promise<void>(resolve=>{releaseConnect=resolve;});}
+   return response({environmentId:env,endpoint:{httpBaseUrl:`https://${env}.example`},credential:'bootstrap-token'});
+  }
+  if(url.endsWith('/environment')){const env=url.includes('beta.example')?'beta':'alpha';return response({environmentId:env,label:env==='beta'?'Beta':'Alpha',orchestrationProtocolVersion:2});}
+  if(url.endsWith('/oauth/token'))return response({token_type:'DPoP',access_token:'env-token',expires_in:600,scope:PLUGIN_PERMISSIONS.join(' ')});
+  throw Error(`Unexpected fetch: ${url}`);
+ });
+ try{
+  h.plugin.loadData=async()=>h.shared.at(-1)??{paired:[],directProjects:[]};
+  h.plugin.settings.paired=[];h.plugin.settings.directProjects=[];
+  await h.plugin.save(true);
+  h.plugin.cloudMachines=[
+   {environmentId:'alpha',name:'Alpha',url:'https://alpha.example'},
+   {environmentId:'beta',name:'Beta',url:'https://beta.example'},
+  ];
+  h.plugin.nativeAccount={userId:'user-1',sessionId:'sess-1',identity:'user@example.com',clientToken:'secret'};
+  h.plugin.nativeToken={accessToken:'relay-jwt',expiresAt:Date.now()+600_000,identity:'user@example.com'};
+  h.plugin.readNoProjectProject=async()=>({id:'scratch-alpha',title:'No project',workspaceRoot:'/scratch'});
+  h.plugin.inlineThreadAccess=async()=>{throw Error('Stop after pairing');};
+  const firstStarted=waitConnect();
+  const context=h.rawDestinationContext({path:'Notes/A.md'});
+  h.plugin.preUploadNote('Notes/A.md');
+  const models=context.getModels(context.getDefaultProjectKey());
+  await firstStarted;await idle();
+  releaseConnect?.();
+  await h.plugin.earlyNoteUploads.get('Notes/A.md');
+  await assert.rejects(models,/Stop after pairing/);
+  assert.equal(connects,1,'Concurrent composer initialization must call connectMachine only once');
+  assert.equal(h.plugin.settings.paired.length,1);
+  assert.equal(h.plugin.settings.paired[0].environmentId,'alpha');
+  assert.equal(h.shared.at(-1).paired.length,1);
+  // If a matching route appears in settings.paired while connectMachine is in-flight, reuse it instead of pushing a duplicate.
+  const secondStarted=waitConnect();
+  const betaConnect=h.plugin.connectAccountMachine(h.plugin.cloudMachines[1]);
+  await secondStarted;
+  h.plugin.settings.paired.push({id:'external-beta',name:'Beta old',url:'https://beta.example',environmentId:'beta'});
+  releaseConnect?.();
+  const pairedBeta=await betaConnect;
+  assert.equal(pairedBeta.id,'external-beta');
+  assert.equal(pairedBeta.managed,true);
+  assert.equal(pairedBeta.name,'Beta');
+  assert.equal(h.plugin.settings.paired.filter((c:any)=>c.environmentId==='beta').length,1);
  }finally{h.plugin.onunload();}
 });
 

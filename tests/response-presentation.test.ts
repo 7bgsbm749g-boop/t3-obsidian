@@ -406,3 +406,31 @@ test('active callout replacement preserves rendered t3-image and internal-embed 
     assert.equal(content.textContent!.includes('Next tool call'),true);
   }finally{dispose();globalThis.MutationObserver=savedObserver;}
 });
+
+test('history placeholders stay outside retained tool caching and tool open choices across multiple stream boxes',async()=>{
+  const historyFold=(id:string,ref:string)=>`<div class="cm-embed-block" id="${id}"><div class="callout is-collapsed" data-callout="t3-progress"><div class="callout-title"><span class="send-to-t3-fold-key" data-t3-fold="${id}:complete"></span>Done</div><div class="callout-content"><details class="send-to-t3-response-history" data-t3-tool-group="history" data-t3-tool-summary="History" data-t3-tool-ref="${ref}"><summary>History</summary><div class="send-to-t3-tool-group-content"><p>Loading history…</p></div></details></div></div></div>`;
+  const {document}=parseHTML(`<!doctype html><html><body><div class="workspace-leaf-content"><div class="cm-content">${historyFold('first','ref-first')}</div></div></body></html>`);
+  const root=document as unknown as Document&{win:any};root.win={createDiv:()=>root.createElement('div')};
+  const savedObserver=globalThis.MutationObserver;let deliver:(records:any[])=>void=()=>{};
+  (globalThis as any).MutationObserver=class {constructor(callback:any){deliver=callback;}observe(){}disconnect(){}};
+  let dispose=()=>{};
+  try{
+    dispose=installResponsePresentation(root);
+    const content=root.querySelector('.cm-content')!;
+    const firstBlock=root.getElementById('first')!,firstDetails=firstBlock.querySelector('details')!;
+    firstDetails.setAttribute('open','');
+    firstDetails.dispatchEvent(new (root.defaultView as any).Event('toggle',{bubbles:false}));
+    // Detach the first stream box (simulating CodeMirror viewport virtualization)
+    // and mount a second stream box in the same pane.
+    firstBlock.remove();
+    const holder=root.createElement('div');holder.innerHTML=historyFold('second','ref-second');
+    const secondBlock=holder.firstElementChild!,secondDetails=secondBlock.querySelector('details')!;
+    content.append(secondBlock);
+    deliver([{type:'childList',target:content,addedNodes:[secondBlock],removedNodes:[firstBlock]}]);
+    await Promise.resolve();await Promise.resolve();
+    const currentDetails=secondBlock.querySelector('details')!;
+    assert.equal(currentDetails,secondDetails,'detached history placeholder must never replace another stream box');
+    assert.equal(currentDetails.getAttribute('data-t3-tool-ref'),'ref-second');
+    assert.equal(currentDetails.hasAttribute('open'),false,'collapsed stream box history must not inherit open state from another box');
+  }finally{dispose();globalThis.MutationObserver=savedObserver;}
+});

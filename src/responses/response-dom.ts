@@ -109,7 +109,7 @@ export function reconcileResponseDOM(current:Element,incoming:Element){
     if(cursor?.nodeType===1&&next.nodeType===1&&(cursor as Element).tagName===(next as Element).tagName&&preserveRenderedImage(cursor as Element,next as Element)){
       cursor=cursor.nextSibling;continue;
     }
-    const native=next.nodeType===1&&!(next as Element).hasAttribute('data-t3-subagent-key')&&((next as Element).matches('a, button, .internal-embed, [class*="block-language-"], .math, .mermaid'));
+    const native=next.nodeType===1&&!(next as Element).hasAttribute('data-t3-subagent-key')&&!(next as Element).hasAttribute('data-t3-open-tool-group')&&((next as Element).matches('a, button, .internal-embed, [class*="block-language-"], .math, .mermaid'));
     const oldKey=cursor?.nodeType===1?identity(cursor as Element):null;
     if(cursor&&!native&&key===oldKey&&cursor.nodeType===next.nodeType&&(next.nodeType!==1||(cursor as Element).tagName===(next as Element).tagName)){
       if(next.nodeType===1)reconcileResponseDOM(cursor as Element,next as Element);
