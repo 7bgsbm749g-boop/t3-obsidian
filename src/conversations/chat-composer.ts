@@ -16,7 +16,7 @@ export type Transcriber=(samples:Float32Array,signal:AbortSignal)=>Promise<strin
 interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>;app?:App;isActive?(target:EventTarget|null):boolean;/** Undefined when the user declines the service. */transcriber?(signal:AbortSignal):Promise<Transcriber|undefined>}
 interface SpeechResult {results:ArrayLike<ArrayLike<{transcript:string}>>}
 interface Speech {interimResults:boolean;onresult:((event:SpeechResult)=>void)|null;onend:(()=>void)|null;onerror:(()=>void)|null;start():void;abort():void}
-interface VoiceInput {state:'starting'|'recording'|'transcribing'|'failed';controller:AbortController;service:Promise<Transcriber|undefined>;recorder?:VoiceRecorder}
+interface VoiceInput {state:'starting'|'recording'|'transcribing'|'failed';controller:AbortController;service?:Promise<Transcriber|undefined>;recorder?:VoiceRecorder}
 export class ChatComposer extends Component {
  readonly input:HTMLTextAreaElement;private submit:HTMLButtonElement;private modelButton:HTMLButtonElement;private mic:HTMLButtonElement;private discard:HTMLButtonElement;private attach:HTMLButtonElement;private chips:HTMLElement;private suggestions:HTMLElement;private fileInput:HTMLInputElement;
  private drawerSlot:HTMLElement;private questionFooter:HTMLElement;private questionPanel:ComposerQuestionPanel;
@@ -103,16 +103,15 @@ export class ChatComposer extends Component {
  }
  /** The first click records, the second transcribes on the connected T3 machine. The service is checked,
   * and allowed by the user if needed, while recording: a slow machine must not cost the first words.
-  * After a failure the recording is kept, and the next click tries again. */
+  * It is needed only when the recording ends, so a failed check does not stop the recording and is done again then.
+  * After a failed transcription the recording is kept, and the next click tries again. */
  private async record(){
   const current=this.voice;
-  if(current){
-   if(current.state==='failed')current.service=this.host.transcriber!(current.controller.signal);
-   if(current.state==='recording'||current.state==='failed')await this.transcribe(current);
-   return;
-  }
-  const controller=new AbortController(),voice:VoiceInput=this.voice={state:'starting',controller,service:this.host.transcriber!(controller.signal)};this.controls();
-  voice.service.then(service=>{if(!service)this.discardVoice(voice);},error=>this.failVoice(voice,error));
+  if(current){if(current.state==='recording'||current.state==='failed')await this.transcribe(current);return;}
+  const controller=new AbortController(),service=this.host.transcriber!(controller.signal),voice:VoiceInput=this.voice={state:'starting',controller,service};this.controls();
+  service.then(allowed=>{if(!allowed)this.discardVoice(voice);},error=>{
+   if(error instanceof SpeechSetupError&&(voice.state==='starting'||voice.state==='recording'))this.discardVoice(voice,error);else voice.service=undefined;
+  });
   try{
    const recorder=await VoiceRecorder.start();
    if(this.voice!==voice){recorder.cancel();return;}voice.recorder=recorder;voice.state='recording';this.controls();
@@ -121,17 +120,16 @@ export class ChatComposer extends Component {
  private async transcribe(voice:VoiceInput){
   voice.state='transcribing';this.controls();
   try{
-   const [samples,service]=await Promise.all([voice.recorder!.finish(),voice.service]);if(this.voice!==voice)return;
+   const samples=await voice.recorder!.finish();if(this.voice!==voice)return;
+   const service=await (voice.service??=this.host.transcriber!(voice.controller.signal));if(this.voice!==voice)return;
    if(!service){this.discardVoice(voice);return;}
    const text=samples.length?await service(samples,voice.controller.signal):'';if(this.voice!==voice)return;
    this.voice=undefined;if(text)this.addSpeech(text);else{this.controls();new Notice('No speech was heard.');}
-  }catch(error){this.failVoice(voice,error);}
- }
- private failVoice(voice:VoiceInput,error:unknown){
-  if(this.voice!==voice||voice.state==='failed')return;
-  if(!voice.recorder||error instanceof SpeechSetupError){this.discardVoice(voice,error);return;}
-  voice.recorder.cancel();voice.state='failed';this.controls();
-  this.failure(Error(errorText(error)+' Your recording is kept. Click the microphone to try again.',{cause:error}));
+  }catch(error){
+   if(this.voice!==voice)return;
+   voice.service=undefined;voice.state='failed';this.controls();
+   this.failure(Error(errorText(error).replace(/[^.!?]$/,'$&.')+' Your recording is kept until you close this chat. Click the microphone to try again, or the cross to discard it.',{cause:error}));
+  }
  }
  private discardVoice(voice:VoiceInput,error?:unknown){
   if(this.voice!==voice)return;
