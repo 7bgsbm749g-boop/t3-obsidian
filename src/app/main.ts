@@ -1621,7 +1621,7 @@ export default class SendToT3 extends Plugin {
       attachAll:async(project,thread,runs,follow)=>{
         if(this.stopped||this.busy||!this.deviceInline)throw Error('Obsidian is unavailable or sending another request.');
         this.busy=true;
-        try{return await attachAllImportRuns(runs,follow,(run,follow)=>this.attachImportRun(file.path,project,thread.id,run.messageId,follow,undefined,catalogs.get(run)));}finally{this.busy=false;}
+        try{return await attachAllImportRuns(runs,follow,(run,follow,followAfter,followOnly)=>this.attachImportRun(file.path,project,thread.id,run.messageId,follow,undefined,catalogs.get(run),followAfter,followOnly));}finally{this.busy=false;}
       },
     });
   }
@@ -1721,17 +1721,18 @@ export default class SendToT3 extends Plugin {
     this.busy=true;
     try{return await this.attachImportRun(notePath,project,threadId,messageId,follow,insertion,catalog);}finally{this.busy=false;}
   }
-  private async attachImportRun(notePath:string,project:Project,threadId:string,messageId:string,follow=false,insertion?:CursorInsertion|null,catalog?:ImportRun[]):Promise<RunImportResult>{
+  private async attachImportRun(notePath:string,project:Project,threadId:string,messageId:string,follow=false,insertion?:CursorInsertion|null,catalog?:ImportRun[],followAfter=messageId,followOnly=false):Promise<RunImportResult>{
     if(this.stopped||!this.deviceInline)throw Error('Obsidian is unavailable.');
     await this.assertNoteMode(notePath,{...this.connection(project),projectId:project.id,threadId});
     const history=await this.readImportHistory(project,threadId,messageId,catalog),run=history.run??importRuns(history.state).find(run=>run.messageId===messageId);
     if(!run||run.unavailable||!run.turnId||!run.turn)throw Error(run?.unavailable??'This response is no longer in the T3 history.');
+    if(followOnly){if(follow)await this.followImportedThread(history.source,notePath,followAfter,history.state);return {duplicate:true,following:follow,saveState:'saved'};}
     const document=await deviceNoteIO(this.app).readNote(notePath);if(document===undefined)throw Error('Destination note not found.');
     const previous=findRunImport(document,history.source,messageId);
     const binding=previous&&localResponseBindings(document,responseBindingRequests(this.settings.responseBindings??{})).find(request=>request.id===previous.bindingId&&request.vaultId===this.settings.vaultId);
     const duplicate=!!previous,pending=!previous||!!responseFrame(document,previous.bindingId);
     let bindingId=binding?.id;
-    if(binding)await this.deviceInline.register({...binding,notePath});
+    if(binding)await this.deviceInline.register({...binding,notePath},history.snapshot);
     if(pending&&!binding){
       const id=previous?.bindingId??importBindingId(history.source,messageId,notePath),host=await this.localResponseTarget({project,connection:this.connection(project)});
       const policy=resolveJobOptions(this.settings.inlineStreaming).inline;
@@ -1748,10 +1749,11 @@ export default class SendToT3 extends Plugin {
     let save:Pick<RunImportResult,'saveState'|'pendingReason'>={saveState:pending?'streaming':'saved'};
     if(pending&&bindingId&&run.status!=='Running'){
       const result=await this.deviceInline.waitForSave(bindingId);
-      save=result.saved?{saveState:'saved'}:{saveState:'pending',pendingReason:result.reason};
+      save=result.saved?{saveState:'saved'}:run.status==='Failed'&&result.reason==='verification'?{saveState:'streaming'}:{saveState:'pending',pendingReason:result.reason};
     }
-    if(follow)await this.followImportedThread(history.source,notePath,messageId,history.state);
-    return {duplicate,following:follow,...save};
+    if(follow)await this.followImportedThread(history.source,notePath,followAfter,history.state);
+    const savedTurnId=!pending&&previous?this.settings.responseBindings?.[previous.bindingId]?.completion?.turnId??previous.runId:undefined;
+    return {duplicate,following:follow,...save,...(savedTurnId?{savedTurnId}:{})};
   }
   async sendNote(file:TFile,threadId?:string,expectedProjectKey?:string,newThread=false,overrideKey?:string,jobOptions?:ResolvedJobOptions,insertion?:CursorInsertion|null,preparation?:SendPreparation){
     if(this.busy)return;
