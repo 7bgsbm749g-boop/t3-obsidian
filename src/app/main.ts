@@ -128,7 +128,7 @@ import {assertThreadNoteMode,oneToOneNoteThreads,threadNoteMode,type ThreadNoteM
 import {lastUsedNoteThread,loadNoteThreads,mergeNoteThreads,mutateNoteThreads,previousNoteThreads,bindNoteThreadIds,resolveNoteThreadPaths,type NoteThread} from '../notes/note-threads';
 import {noteIndicators,type NoteIndicator} from '../responses/explorer-responses';
 import {changeNoteInbox,inboxNotes,mergeNoteInbox,type NoteInboxData,type InboxAction,type InboxNote} from '../notes/note-inbox';
-import {NoteInboxView,loadInboxViewState,type InboxViewState} from '../notes/note-inbox-view';
+import {NoteInboxController,loadInboxViewState,type InboxViewState} from '../notes/note-inbox-view';
 import {changeInboxThreads,dispatchSequence,inboxThreadTargets,type InboxThreadChangeResult} from '../notes/note-inbox-threads';
 import {NoteInboxSettleSync,type InboxSettleChange} from '../notes/note-inbox-settle-sync';
 import {CompletionGlow} from '../responses/completion-glow';
@@ -305,7 +305,7 @@ export default class SendToT3 extends Plugin {
   private recentFolderGesture?:{path:string;at:number};
   private paletteChat?:PaletteChatController;
   private folderIndicators?:FolderIndicatorController;
-  private noteInboxView?:NoteInboxView;
+  private noteInboxView?:NoteInboxController;
   private inboxActions=new Map<string,Promise<void>>();
   private inboxOptimistic=new Map<string,OptimisticInboxAction[]>();
   private inboxDispatchedSettle=new Set<string>();
@@ -577,6 +577,13 @@ export default class SendToT3 extends Plugin {
       renderRequests:(element,target,state)=>this.renderRunRequests(element,target,state),
     } satisfies SidebarHost);
     this.sidebarThreads.install();
+    this.inboxViewState=loadInboxViewState(this.app.loadLocalStorage(`t3-note-inbox-view:${this.settings.vaultId}`));
+    this.noteInboxView=new NoteInboxController(this.app,this,{
+      notes:()=>this.inboxNotes(),change:(note,action)=>this.changeInboxNote(note,action),state:()=>this.inboxViewState,
+      saveState:state=>{this.inboxViewState=state;this.app.saveLocalStorage(`t3-note-inbox-view:${this.settings.vaultId}`,state);},
+      attached:()=>this.folderIndicators?.refresh(),
+    });
+    this.noteInboxView.install();
     this.deviceInline=new DeviceResponseManager(this.settings.vaultId,{
       threadSources:this.conversationSources,
       ...deviceNoteIO(this.app),
@@ -728,12 +735,7 @@ export default class SendToT3 extends Plugin {
         this.registerDomEvent(document,'pointerdown',remember,true);
         this.registerDomEvent(document,'touchstart',remember,true);
       }
-      this.inboxViewState=loadInboxViewState(this.app.loadLocalStorage(`t3-note-inbox-view:${this.settings.vaultId}`));
-      this.noteInboxView=new NoteInboxView(this.app,{
-        notes:()=>this.inboxNotes(),change:(note,action)=>this.changeInboxNote(note,action),state:()=>this.inboxViewState,
-        saveState:state=>{this.inboxViewState=state;this.app.saveLocalStorage(`t3-note-inbox-view:${this.settings.vaultId}`,state);},
-      });
-      this.noteInboxView.refresh();
+      this.noteInboxView?.refresh();
       this.paletteChat=installPaletteChat(this.app,(prompt,selection,showSelector,source)=>this.openPaletteAction(prompt,selection,showSelector,source),{pluginId:this.manifest.id,onError:error=>new Notice(`T3 Code: ${message(error)}`,10000),getDraft:()=>this.localDraft(),saveDraft:draft=>this.app.saveLocalStorage(this.chatDraftKey,draft),captureSource:()=>this.capturePaletteSource()});
       this.registerInterval(window.setInterval(()=>this.paletteChat?.reconcile(),2000));
       this.folderIndicators=installFolderIndicators(()=>indicatorRoots,()=>this.settings.folderLinks,()=>{

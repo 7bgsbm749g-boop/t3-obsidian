@@ -38,23 +38,28 @@ Use **Settings → T3 Code → Replies** to adjust reply behaviour, and **Projec
 
 **Hide Obsidian threads in T3**, under **Replies**, is off by default. It tags new threads created here with `t3-obsidian` and hides them across connected T3 environments and clients. It also enables T3’s existing hidden-tag filter, including other tags already listed there. Turning it off removes only `t3-obsidian` from that filter; thread tags and other entries remain. Existing threads created outside the plugin are not tagged. New threads can appear briefly before tagging. Unavailable machines and pending tags are checked again when Obsidian reconnects or returns to the foreground.
 
-## Note inbox in the file explorer
+## Note inbox
 
-Choose the **T3 icon** in the left sidebar's top row, next to **Codebase view**,
-to open the note inbox. Choose **Files** to return to the normal file tree.
+The note inbox is a standalone sidebar tab with the **T3 icon**. Drag the tab
+anywhere in Obsidian's sidebars to reorder or move it independently from
+**Files** and **Codebase view**, or run **Open T3 inbox** from the command
+palette to open or reveal it.
 The inbox includes only existing Markdown notes with a current or past T3 stream. Several streams in a note share one row;
 sending a note without attaching a stream does not add it. Following a thread
 alone does not add or link a note; its first attached reply does.
 
-Notes keep their normal labels, icons, decorations, drag behavior, and file
-menus. Pinned notes come first, followed by regular notes. The small **Working**,
-**Snoozed**, and **Settled** shelf headers follow T3 Code's sidebar, with a
-trailing count and collapse chevron.
+Notes keep their normal labels, decorations, native drag behavior (including
+Alt-click and Shift-click multi-selection), and file context menus (including
+Open, Rename, Make a copy, Delete, and Sync or plugin actions). Pinned notes
+come first, followed by regular notes. The small **Working**, **Snoozed**, and
+**Settled** shelf headers follow T3 Code's sidebar, with a trailing count and
+collapse chevron.
 
-Drag a note onto **Pinned** at the top or **Settled** at the bottom of the inbox.
-These drop targets appear only while dragging. Drop onto a regular note to
-unpin or reopen work. The normal note context menu offers the same actions,
-plus snooze and wake.
+Drag a note (or a multi-selected group) onto **Pinned** at the top or
+**Settled** at the bottom of the inbox. These drop targets appear only while
+dragging. Drop onto a regular note to unpin or reopen work, or drag notes out
+to editors, folders, tabs, or canvases as normal Obsidian file drags. The note
+context menu offers the same inbox actions, plus snooze and wake.
 Running responses and notes that need input must finish before you can settle
 or snooze them. New sends return settled work to the inbox; snoozed notes return
 when their wake time passes. Completing a response does not settle its note by
@@ -73,8 +78,7 @@ to **Settled** in Obsidian; when any live linked thread is unsettled in T3, a
 settled note reopens. Threads that T3 omits from its recent list are usually
 rechecked about every five minutes in bounded batches, which can take longer
 when many omitted threads are due at once. Note files and their contents stay in
-place. File explorer mode and section collapse choices stay on the current
-device.
+place. Section collapse choices stay on the current device.
 
 ## Right sidebar conversations
 
