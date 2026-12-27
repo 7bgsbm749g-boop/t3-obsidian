@@ -1,3 +1,4 @@
+const hasClass=(el:Element,name:string)=>el.classList?el.classList.contains(name):(el.getAttribute('class')??'').split(/\s+/).includes(name);
 const NON_IMAGE_EMBED=['markdown-embed','canvas-embed','pdf-embed'];
 function renderedImage(el:Element):Element|null {
   const image=el.querySelector('img');
@@ -71,9 +72,13 @@ export function reconcileResponseDOM(current:Element,incoming:Element){
   const ref=current.getAttribute('data-t3-tool-ref');
   if(ref&&ref===incoming.getAttribute('data-t3-tool-ref'))return;
   if(current.hasAttribute('data-t3-tool-icon')&&current.getAttribute('data-t3-tool-icon')===incoming.getAttribute('data-t3-tool-icon')&&current.childNodes.length)return;
+  const timeAttr=hasClass(current,'send-to-t3-thought-time')&&hasClass(incoming,'send-to-t3-thought-time')?'data-t3-thought-at':hasClass(current,'send-to-t3-notification-time')&&hasClass(incoming,'send-to-t3-notification-time')?'data-t3-notification-at':undefined;
+  if(timeAttr&&current.getAttribute(timeAttr)&&current.getAttribute(timeAttr)===incoming.getAttribute(timeAttr)&&current.childNodes.length&&!incoming.childNodes.length)return;
   const preserveOpen=current.tagName==='DETAILS',open=current.hasAttribute('open');
+  const toolGroup=current.getAttribute('data-t3-tool-group');
+  const preserveToolContent=preserveOpen&&(open||(current as HTMLDetailsElement).open===true)&&incoming.tagName==='DETAILS'&&!!toolGroup&&toolGroup===incoming.getAttribute('data-t3-tool-group')&&incoming.hasAttribute('data-t3-tool-ref')&&!hasClass(current,'send-to-t3-response-history')&&!hasClass(incoming,'send-to-t3-response-history');
   // Client decoration must survive token patches so the animation keeps its phase.
-  const clientAttribute=(name:string,value:string)=>name==='data-t3-shine'||
+  const clientAttribute=(name:string,value:string)=>name==='data-t3-shine'||name==='data-t3-tool-loading'||name==='data-t3-tool-settled'||
     name==='style'&&/^\s*--send-to-t3-shine-state:\s*(running|paused);?\s*$/.test(value);
   for(const attribute of Array.from(current.attributes))if(!incoming.hasAttribute(attribute.name)&&!(preserveOpen&&attribute.name==='open')&&!clientAttribute(attribute.name,attribute.value))current.removeAttribute(attribute.name);
   for(const attribute of Array.from(incoming.attributes))if(!(preserveOpen&&attribute.name==='open')&&current.getAttribute(attribute.name)!==attribute.value)current.setAttribute(attribute.name,attribute.value);
@@ -109,10 +114,15 @@ export function reconcileResponseDOM(current:Element,incoming:Element){
     if(cursor?.nodeType===1&&next.nodeType===1&&(cursor as Element).tagName===(next as Element).tagName&&preserveRenderedImage(cursor as Element,next as Element)){
       cursor=cursor.nextSibling;continue;
     }
-    const native=next.nodeType===1&&!(next as Element).hasAttribute('data-t3-subagent-key')&&!(next as Element).hasAttribute('data-t3-open-tool-group')&&((next as Element).matches('a, button, .internal-embed, [class*="block-language-"], .math, .mermaid'));
+    const native=next.nodeType===1&&!(next as Element).hasAttribute('data-t3-subagent-key')&&!(next as Element).hasAttribute('data-t3-subagent-id')&&!(next as Element).hasAttribute('data-t3-open-tool-group')&&((next as Element).matches('a, button, .internal-embed, [class*="block-language-"], .math, .mermaid'));
     const oldKey=cursor?.nodeType===1?identity(cursor as Element):null;
     if(cursor&&!native&&key===oldKey&&cursor.nodeType===next.nodeType&&(next.nodeType!==1||(cursor as Element).tagName===(next as Element).tagName)){
-      if(next.nodeType===1)reconcileResponseDOM(cursor as Element,next as Element);
+      if(next.nodeType===1){
+        const currentChild=cursor as Element,incomingChild=next as Element;
+        if(!(preserveToolContent&&hasClass(currentChild,'send-to-t3-tool-group-content')&&hasClass(incomingChild,'send-to-t3-tool-group-content')&&currentChild.childNodes.length&&!incomingChild.childNodes.length)){
+          reconcileResponseDOM(currentChild,incomingChild);
+        }
+      }
       else if(cursor.nodeValue!==next.nodeValue)cursor.nodeValue=next.nodeValue;
       cursor=cursor.nextSibling;
     }else {current.insertBefore(next,cursor);if(cursor&&!(oldKey&&incomingCounts.has(oldKey))){const old=cursor;cursor=cursor.nextSibling;old.remove();}}

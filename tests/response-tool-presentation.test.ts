@@ -1,10 +1,13 @@
 import {installDomFactories} from './dom-factories';
+import {parseHTML} from 'linkedom';
+import {reconcileResponseDOM} from '../src/responses/response-dom';
 import {streamBlocks} from '../src/responses/stream-block';
 import {historyFixture} from './fixtures/stream-history';
 import {containerBody} from '../src/responses/response-container';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {presentToolGroups,canonicalToolGroup,toolDisplayOffset,recoverToolGroups,compactToolGroups,assertCanonicalToolGroups,mountToolGroups,historyToolBody} from '../src/responses/response-tool-presentation';
+import {presentToolGroups,canonicalToolGroup,toolDisplayOffset,recoverToolGroups,compactToolGroups,assertCanonicalToolGroups,mountToolGroups,watchDocumentToolGroups,historyToolBody} from '../src/responses/response-tool-presentation';
+import {installResponsePresentation} from '../src/responses/response-presentation';
 import {renderResponseToolGroup,type ResponseTool,type ResponseToolGroup} from '../src/responses/response-tools';
 const tool=(id:string):ResponseTool=>({id,turnId:'turn',key:JSON.stringify(['turn',id]),status:'completed',label:'Ran npm',activeLabel:'Running npm',icon:'terminal',action:'command',sequence:1});
 const group=(id='group',count=2):ResponseToolGroup=>({id,turnId:'turn',tools:Array.from({length:count},(_,i)=>tool(String(i)))});
@@ -164,4 +167,123 @@ test('an open retained batch reloads a changed reference without another user to
  assert.equal(h.details.open,true);assert.equal(reads,2);assert.equal(h.target.children[0].textContent,next);
  changed();await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,2);
  dispose();assert.equal(disconnected,true);
+});
+
+test('an open tool group stays populated across reconcileResponseDOM and patches new tool rows in place',async()=>{
+ const first=renderResponseToolGroup(group('live',1)),next=renderResponseToolGroup({...group('live',2),tools:[{...tool('0'),status:'completed',label:'Ran first'},{...tool('1'),status:'inProgress',label:'Running second'}]});
+ const before=presentToolGroups(first),after=presentToolGroups(next);
+ const {document,window}=parseHTML(`<html><body><div id="host">${before.display}</div></body></html>`);
+ const win={createDiv:()=>document.createElement('div')};
+ (document as any).win=win;
+ let notifyObserver:(()=>void)|undefined;
+ class Observer {constructor(callback:()=>void){notifyObserver=callback;}observe(){}disconnect(){notifyObserver=undefined;}}
+ (window as any).MutationObserver=Observer;
+ const host=document.getElementById('host')!,details=host.querySelector('details')! as unknown as HTMLDetailsElement;
+ details.setAttribute('open','');(details as any).open=true;
+ const dispose=mountToolGroups(details,ref=>ref===before.groups[0].ref?first:ref===after.groups[0].ref?next:undefined,(canonical,target)=>{target.innerHTML=canonical;});
+ await new Promise(resolve=>setImmediate(resolve));
+ const firstRow=details.querySelector('.send-to-t3-tool')!;
+ const iconHolder=firstRow.querySelector('[data-t3-tool-icon]')!;
+ const hydratedSvg=document.createElement('svg');iconHolder.appendChild(hydratedSvg);
+ assert.equal(details.getAttribute('data-t3-tool-settled'),before.groups[0].ref);
+
+ // Incoming streaming update carries a newer ref with an empty placeholder shell.
+ const incoming=document.createElement('div');incoming.innerHTML=after.display;
+ reconcileResponseDOM(host,incoming);
+ assert.equal(host.querySelector('details'),details,'details element stays mounted');
+ assert.equal(details.getAttribute('data-t3-tool-ref'),after.groups[0].ref);
+ assert.equal(details.querySelector('.send-to-t3-tool'),firstRow,'existing tool row stays visible before async reload finishes');
+ assert.equal(details.querySelector('.send-to-t3-tool-group-content')!.childNodes.length,1);
+
+ // MutationObserver triggers mountToolGroups reload, which patches in place.
+ notifyObserver?.();
+ await new Promise(resolve=>setImmediate(resolve));
+ const rows=Array.from(details.querySelectorAll('.send-to-t3-tool'));
+ assert.equal(rows.length,2);
+ assert.equal(rows[0],firstRow,'existing tool row DOM node is patched in place');
+ assert.equal(rows[0].querySelector('svg'),hydratedSvg,'hydrated tool icon survives in-place patch');
+ assert.match(rows[1].textContent!,/Running second/);
+ assert.equal(details.hasAttribute('data-t3-tool-loading'),false);
+ assert.equal(details.getAttribute('data-t3-tool-settled'),after.groups[0].ref);
+ dispose();
+});
+
+test('widget replacement remounts a retained open tool group, patches new rows, rehydrates icons, and preserves thought timestamps',async()=>{
+ const thought={id:'thought-1',turnId:'turn',role:'reasoning' as const,text:'Thinking carefully.',streaming:false,createdAt:'2026-10-30T01:00:00Z',sequence:0};
+ const first=renderResponseToolGroup({...group('live',1),thoughts:[thought],tools:[{...tool('0'),status:'completed',label:'Ran first',icon:'terminal'}]});
+ const next=renderResponseToolGroup({...group('live',2),thoughts:[thought],tools:[{...tool('0'),status:'completed',label:'Ran first',icon:'search'},{...tool('1'),status:'inProgress',label:'Reading file',icon:'file'}]});
+ const before=presentToolGroups(first),after=presentToolGroups(next);
+ const foldMarkup=(display:string)=>`<div class="cm-embed-block"><div class="callout" data-callout="t3-progress"><div class="callout-title"><span class="send-to-t3-fold-key" data-t3-fold="thread:active"></span>Working</div><div class="callout-content">${display}</div></div></div>`;
+ const {document,window}=parseHTML(`<!doctype html><html><body><div class="workspace-leaf-content"><div class="cm-content">${foldMarkup(before.display)}</div></div></body></html>`);
+ const root=document as unknown as Document&{win:any};
+ root.win={createDiv:()=>root.createElement('div')};
+ const savedObserver=globalThis.MutationObserver;
+ let hubDeliver:(records:any[])=>void=()=>{};
+ let mounts=0,disposes=0;
+ class MockObserver {
+  constructor(private readonly callback:(records:any[])=>void){}
+  observe(target:Node){if(target===root.body)hubDeliver=records=>this.callback(records);}
+  disconnect(){}
+ }
+ (globalThis as any).MutationObserver=MockObserver;
+ const icon=(element:HTMLElement,name:string)=>{const svg=root.createElement('svg');svg.setAttribute('data-icon',name);element.append(svg);};
+ const resolve=(ref:string)=>ref===before.groups[0].ref?first:ref===after.groups[0].ref?next:undefined;
+ const render=(canonical:string,target:HTMLElement)=>{target.innerHTML=canonical;};
+ const stopPresentation=installResponsePresentation(root,icon);
+ const stopWatch=watchDocumentToolGroups(root,details=>{
+  mounts++;
+  const dispose=mountToolGroups(details,resolve,render,undefined,icon);
+  return ()=>{disposes++;dispose();};
+ });
+ try{
+  const content=root.querySelector('.cm-content')!;
+  const oldBlock=content.firstElementChild!,oldFold=oldBlock.querySelector('.callout')!;
+  const details=oldFold.querySelector('details')! as unknown as HTMLDetailsElement;
+  details.setAttribute('open','');
+  details.dispatchEvent(new window.Event('toggle',{bubbles:true}));
+  await new Promise(resolve=>setImmediate(resolve));
+  await Promise.resolve();await Promise.resolve();
+  // Presentation hydrates thought timestamp on newly mounted rows.
+  hubDeliver([{type:'childList',target:details.querySelector('.send-to-t3-tool-group-content')!,addedNodes:Array.from(details.querySelector('.send-to-t3-tool-group-content')!.children),removedNodes:[]}]);
+  await Promise.resolve();await Promise.resolve();
+
+  const firstRow=details.querySelector('.send-to-t3-tool')!;
+  const initialThoughtTime=details.querySelector<HTMLElement>('.send-to-t3-thought-time')!;
+  const initialThoughtText=initialThoughtTime.textContent!,initialThoughtTitle=initialThoughtTime.title;
+  assert.ok(initialThoughtText.length>0,'thought timestamp is hydrated initially');
+  assert.equal(firstRow.querySelector('[data-t3-tool-icon] svg')?.getAttribute('data-icon'),'terminal');
+  assert.equal(details.getAttribute('data-t3-tool-settled'),before.groups[0].ref);
+  assert.equal(mounts,1);assert.equal(disposes,0);
+
+  // CodeMirror replaces the embed block with a fresh widget carrying a newer ref.
+  const holder=root.createElement('div');holder.innerHTML=foldMarkup(after.display);
+  const newBlock=holder.firstElementChild!,newFold=newBlock.querySelector('.callout')!;
+  oldBlock.replaceWith(newBlock);
+  hubDeliver([{type:'childList',target:content,addedNodes:[newBlock],removedNodes:[oldBlock]}]);
+  assert.equal(disposes,1,'disconnect disposes the detached tool-group loader');
+
+  // Presentation reconciles and reinserts the retained open fold/details without a toggle event.
+  await Promise.resolve();await Promise.resolve();
+  assert.ok(newBlock.querySelector('.callout')===oldFold,'retained active fold is swapped back in');
+  assert.ok(newBlock.querySelector('details')===details,'retained open details is reinserted');
+  assert.equal(details.getAttribute('data-t3-tool-ref'),after.groups[0].ref);
+  hubDeliver([{type:'childList',target:newBlock,addedNodes:[oldFold],removedNodes:[newFold]}]);
+  await new Promise(resolve=>setImmediate(resolve));
+  await Promise.resolve();await Promise.resolve();
+
+  assert.equal(mounts,2,'reinserted open tool group is remounted without a toggle event');
+
+  const rows=Array.from(details.querySelectorAll('.send-to-t3-tool'));
+  assert.equal(rows.length,2,'remounted open tool group patches the new row');
+  assert.ok(rows[0]===firstRow,'existing tool row stays mounted in place');
+  assert.equal(rows[0].querySelector('[data-t3-tool-icon] svg')?.getAttribute('data-icon'),'search','changed tool icon is rehydrated');
+  assert.equal(rows[1].querySelector('[data-t3-tool-icon] svg')?.getAttribute('data-icon'),'file','new tool row icon is hydrated');
+  assert.match(rows[1].textContent!,/Reading file/);
+  const thoughtTime=details.querySelector<HTMLElement>('.send-to-t3-thought-time')!;
+  assert.ok(thoughtTime===initialThoughtTime,'thought timestamp element stays mounted');
+  assert.equal(thoughtTime.textContent,initialThoughtText,'thought timestamp text survives in-place reload');
+  assert.equal(thoughtTime.title,initialThoughtTitle,'thought timestamp title survives in-place reload');
+  assert.equal(details.hasAttribute('data-t3-tool-loading'),false);
+  assert.equal(details.getAttribute('data-t3-tool-settled'),after.groups[0].ref);
+ }finally{stopWatch();stopPresentation();globalThis.MutationObserver=savedObserver;}
 });

@@ -211,7 +211,7 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
     }
     // Keep tool and submitted-answer disclosures through native renders.
     for(let group of select<HTMLElement>(GROUPS)){
-      const id=detailId(group)!;
+      const id=detailId(group);if(!id)continue;
       const surface=group.closest('.cm-content, .markdown-preview-view')??owner(group);
       let cache=retainedTools.get(surface);if(!cache){cache=new Map();retainedTools.set(surface,cache);}
       const previous=cache.get(id);
@@ -276,7 +276,7 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
     if(detail?.matches(detailSelector)){
       // A native editor can replace the HTML widget before the asynchronous
       // toggle event arrives. Record the user's next choice before that render.
-      const id=detailId(detail)!;
+      const id=detailId(detail);if(!id)return;
       const container=owner(detail);let saved=toolChoices.get(container);if(!saved){saved=new Map();toolChoices.set(container,saved);}
       const expanded=!detail.hasAttribute('open');saved.set(id,expanded);detail.toggleAttribute('open',expanded);
       event.preventDefault();event.stopImmediatePropagation();return;

@@ -270,6 +270,8 @@ body .send-to-t3-stream-stop[hidden] { display: none; }
 /* A sibling keeps scrollable overflow while editable content re-renders,
  * without changing native inline sizing or text layout. */
 .cm-scroller > .send-to-t3-response-height-spacer { position: absolute; top: 0; left: 0; width: 1px; height: var(--send-to-t3-response-min-height); visibility: hidden; pointer-events: none; }
+.cm-scroller[data-t3-response-height-guard="true"],
+.cm-content[data-t3-response-height-guard="true"] { overflow-anchor: none; }
 .send-to-t3-stream-follow { cursor: pointer; color: var(--text-muted); }
 /* A collapsed response has no visible output to follow, even while Stop is shown. */
 .cm-embed-block.send-to-t3-stream-collapsed > .send-to-t3-stream-actions .send-to-t3-stream-follow,

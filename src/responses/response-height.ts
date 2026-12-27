@@ -7,7 +7,7 @@ import {PROGRESS_FOLD} from '../ui/dom-changes';
 
 export const responseHeightAttribute='data-t3-response-height-guard';
 export const responseHeightProperty='--send-to-t3-response-min-height';
-const minimumHold=500,quietPeriod=150,interval=50,samplingBudget=5000;
+const minimumHold=500,quietPeriod=150,interval=50,asyncHold=2500,samplingBudget=5000;
 // A private margin tags viewport-only requests across CodeMirror's mapping.
 // Their handler must remain effective even after a slow render or cancellation.
 const revealMargin=-1748263;
@@ -64,6 +64,7 @@ export class ResponseHeightGuard {
     // A transparent sibling extends scrollable overflow without changing the
     // editable content, its line layout, or CodeMirror's inline sizing.
     scroller.style.setProperty(responseHeightProperty,`${guard.floor}px`);
+    if('setAttribute' in scroller)scroller.setAttribute(responseHeightAttribute,'true');
     content.setAttribute(responseHeightAttribute,'true');
     let handler=revealHandlers.get(cm);
     if(!handler){handler=(_view,_range,options)=>options.y==='nearest'&&options.yMargin===0&&options.xMargin===revealMargin;revealHandlers.set(cm,handler);}
@@ -78,11 +79,33 @@ export class ResponseHeightGuard {
     if(delay){this.timer=guard.window.setTimeout(()=>{this.timer=undefined;this.schedule();},delay);return;}
     this.frame=guard.window.requestAnimationFrame(()=>{this.frame=undefined;this.check();});
   }
+  private hydrating(fold:HTMLElement):boolean {
+    if(!('querySelectorAll' in fold))return false;
+    if(fold.querySelector?.('.send-to-t3-html-result[data-t3-html-state="loading"]'))return true;
+    for(const details of Array.from(fold.querySelectorAll<HTMLDetailsElement>('details[open][data-t3-tool-ref]'))){
+      if(details.hasAttribute('data-t3-tool-loading'))return true;
+      const ref=details.getAttribute('data-t3-tool-ref');
+      if(ref&&details.getAttribute('data-t3-tool-settled')===ref)continue;
+      const content=details.querySelector('.send-to-t3-tool-group-content');
+      if(!content||!content.childNodes.length)return true;
+      if(details.classList?.contains('send-to-t3-response-history')&&content.children.length===1&&content.children[0].tagName==='P'&&content.textContent?.trim()==='Loading history…')return true;
+      if(ref&&details.hasAttribute('data-t3-tool-settled'))return true;
+    }
+    for(const image of Array.from(fold.querySelectorAll<HTMLElement>('.send-to-t3-image-result'))){
+      if(!image.querySelector('button, img'))return true;
+    }
+    for(const img of Array.from(fold.querySelectorAll<HTMLImageElement>('img'))){
+      if(img.complete===false)return true;
+    }
+    return false;
+  }
   private check(){
     const guard=this.guard;if(!guard)return;
     const {cm,content,scroller,window}=guard;
     if(!content.isConnected||this.view.file!==guard.file||viewMode(this.view)!==guard.mode||editorCM(this.view.editor)!==cm||scroller.clientWidth!==guard.width||scroller.clientHeight!==guard.height){this.clear(true);return;}
-    const now=window.performance.now(),folds=this.folds(scroller),rects=guard.keys.map(key=>folds.find(fold=>this.key(fold)===key)?.getBoundingClientRect());
+    const now=window.performance.now(),folds=this.folds(scroller);
+    const activeFolds=guard.keys.map(key=>folds.find(fold=>this.key(fold)===key));
+    const rects=activeFolds.map(fold=>fold?.getBoundingClientRect());
     const rendered=rects.every(rect=>rect&&rect.height>0);
     // Checking the existing parser work does not force a whole-note parse.
     const parsing=syntaxParserRunning(cm);
@@ -94,8 +117,9 @@ export class ResponseHeightGuard {
       guard.lastReveal=now;guard.reveals++;
       cm.dispatch({effects:this.reveal(guard)});
     }
+    const hydrating=rendered&&now-guard.started<asyncHold&&activeFolds.some(fold=>!!fold&&this.hydrating(fold));
     const geometry=rendered?rects.map(rect=>Math.round(rect!.height*2)).join(':'):'';
-    if(rendered&&!parsing&&now-guard.started>=minimumHold&&now-guard.changed>=quietPeriod){
+    if(rendered&&!parsing&&!hydrating&&now-guard.started>=minimumHold&&now-guard.changed>=quietPeriod){
       guard.stable=geometry===guard.geometry?guard.stable+1:1;guard.geometry=geometry;
       if(guard.stable>=2){this.clear(true);return;}
     }else guard.stable=0;
@@ -117,6 +141,7 @@ export class ResponseHeightGuard {
     if(this.frame!==undefined){guard.window.cancelAnimationFrame(this.frame);this.frame=undefined;}
     if(this.timer!==undefined){guard.window.clearTimeout(this.timer);this.timer=undefined;}
     guard.content.removeAttribute(responseHeightAttribute);
+    if('removeAttribute' in guard.scroller)guard.scroller.removeAttribute(responseHeightAttribute);
     if(guard.scroller.style.getPropertyValue(responseHeightProperty)===`${guard.floor}px`)guard.scroller.style.removeProperty(responseHeightProperty);
     guard.cm.requestMeasure();
     if(notify)this.released();
