@@ -1,5 +1,6 @@
 import {RECENT_THREAD_LIST} from '../connection/thread-list';
 import {acquireT3UnaryRpc} from '../connection/t3-rpc';
+import {uploadNoteFiles,type NoteFileAttachment} from '../connection/note-attachment';
 import {speechService,transcribeSpeech,type SpeechService} from '../connection/speech';
 import {delegatedWork,turnsFor} from './inline-delegation';
 import {readNewThreadDefaults} from './model-defaults';
@@ -11,6 +12,7 @@ import {existingThreadTurn,threadIsActive,type ThreadTarget} from './thread-targ
 import type {InlineSubagent,InlineThreadState} from './inline-thread';
 
 export interface SidebarProject {key:string;label:string;projectId:string;environmentId:string;workspaceRoot?:string}
+export interface SidebarNote {footer:string;file?:NoteFileAttachment}
 export interface SidebarSendOptions extends ComposerSettings {attachments?:OutgoingAttachment[];context?:OutgoingContext;delivery?:{intent:'auto'|'steer';mode:{type:'start_immediately'}|{type:'steer_active';targetRunId:string}}}
 export type SidebarKind='thread'|'side-chat'|'subagent';
 export interface SidebarTarget extends ThreadTarget {title:string;kind:SidebarKind;parent?:ThreadTarget&{title?:string}}
@@ -66,12 +68,14 @@ export class SidebarThreadTransport {
     if(target.kind==='subagent')throw Error('Subagent threads are read-only.');
     return this.use(target,async access=>{const {thread}=await this.read(access,target);for(const [field,type] of [['modelSelection','thread.model-selection.set'],['runtimeMode','thread.runtime-mode.set'],['interactionMode','thread.interaction-mode.set']] as const)if(settings[field]!==undefined&&JSON.stringify(settings[field])!==JSON.stringify(thread[field]))await access.api('/api/orchestration/dispatch',{type,commandId:this.uuid(),threadId:target.threadId,[field]:settings[field]});});
   }
-  async launch(project:SidebarProject,text:string,commandId:string,threadId:string,messageId:string,options:SidebarSendOptions={}):Promise<SidebarTarget>{
+  /** `note` is the note that the first message refers to: the agent gets its text as a file, because its path is not in every project. */
+  async launch(project:SidebarProject,text:string,commandId:string,threadId:string,messageId:string,options:SidebarSendOptions={},note?:SidebarNote):Promise<SidebarTarget>{
     return this.use(project,async access=>{
       const shell=await access.api(RECENT_THREAD_LIST),found=isRecord(shell)?records(shell.projects).find(row=>row.id===project.projectId):undefined;
       if(!found)throw Error('This project is no longer available.');
       const defaults=await readNewThreadDefaults(access.api,access.origin,{id:project.projectId,workspaceRoot:optionalString(found.workspaceRoot)});
-      await access.api('/api/orchestration/launch',{commandId,threadId,projectId:project.projectId,title:text.slice(0,80)||'New thread',generateTitle:true,creationSource:'web',modelSelection:options.modelSelection??defaults.modelSelection,runtimeMode:options.runtimeMode??defaults.runtimeMode,interactionMode:options.interactionMode??'default',workspaceStrategy:defaults.workspaceStrategy,initialMessage:{messageId,role:'user',text,attachments:options.attachments??[],...(options.context?{context:options.context}:{})}});
+      const {attachments}=await uploadNoteFiles({attachments:[...(options.attachments??[]),...(note?.file?[note.file]:[])]},input=>access.api('/api/attachments/create-upload-url',input),access.origin);
+      await access.api('/api/orchestration/launch',{commandId,threadId,projectId:project.projectId,title:text.slice(0,80)||'New thread',generateTitle:true,creationSource:'web',modelSelection:options.modelSelection??defaults.modelSelection,runtimeMode:options.runtimeMode??defaults.runtimeMode,interactionMode:options.interactionMode??'default',workspaceStrategy:defaults.workspaceStrategy,initialMessage:{messageId,role:'user',text:text+(note?.footer??''),attachments,...(options.context?{context:options.context}:{})}});
       return {kind:'thread',threadId,projectId:project.projectId,environmentId:project.environmentId,title:text.slice(0,80)||'New thread'};
     });
   }

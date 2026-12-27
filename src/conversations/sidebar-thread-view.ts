@@ -1,16 +1,16 @@
 import type {OutgoingAttachment,OutgoingContext} from '../connection/send-contracts';
 import type {ThreadStreamItem} from '../connection/thread-events';
 import type {ThreadSnapshot} from '../connection/wire-types';
-import {FuzzySuggestModal,ItemView,MarkdownView,Modal,Notice,Platform,Setting,editorInfoField,getLanguage,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
-import * as cmSelectionView from '@codemirror/view';
+import {FuzzySuggestModal,ItemView,MarkdownView,Modal,Notice,Platform,Setting,getLanguage,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
 import {ChatTranscript} from './chat-transcript';
 import {ChatComposer,type Transcriber} from './chat-composer';
+import {noteSelectionActions,replySelectionActions,type SelectionChat} from './selection-actions';
 import {readChatObservations,type ChatObservations} from './chat-observations';
 import {readComposerSettings,type ComposerSettings} from './composer-models';
 import {applyThreadItem,type InlineThreadState} from './inline-thread';
 import {turnsFor} from './inline-delegation';
 import {PendingThreadError,readUnhydratedSnapshot,type ThreadStreamCallbacks,type ThreadAccess} from './thread-stream';
-import {SidebarThreadTransport,sidebarTarget,sidebarRunning,subagentTarget,type SidebarKind,type SidebarProject,type SidebarSendOptions,type SidebarTarget} from './sidebar-thread-model';
+import {SidebarThreadTransport,sidebarTarget,sidebarRunning,subagentTarget,type SidebarKind,type SidebarNote,type SidebarProject,type SidebarSendOptions,type SidebarTarget} from './sidebar-thread-model';
 import type {SubagentReference} from '../responses/response-subagents';
 import type {ThreadChoice} from './thread-target';
 import {errorText,hasControlCharacters,isRecord} from '../shared/values';
@@ -37,6 +37,7 @@ export interface SidebarHost {
   access(environmentId:string):Promise<ThreadAccess>;
   projects():SidebarProject[];
   noteProject?(path:string):SidebarProject|undefined;
+  noteContext?(path:string):Promise<SidebarNote>;
   threads(project:SidebarProject):Promise<ThreadChoice[]>;
   questions?():QuestionController|undefined;
   renderRequests?(element:HTMLElement,target:SidebarTarget,state:InlineThreadState,options?:{includeQuestions?:boolean}):()=>void;
@@ -56,7 +57,8 @@ export class SidebarThreads {
   constructor(readonly app:App,private plugin:Plugin,readonly host:SidebarHost){this.transport=new SidebarThreadTransport(environmentId=>host.access(environmentId),()=>host.uuid());}
   install(){
     for(const kind of Object.keys(TYPES) as SidebarKind[])this.plugin.registerView(TYPES[kind],leaf=>new SidebarThreadView(leaf,this,kind));
-    if(this.plugin.registerEditorExtension&&editorInfoField)this.plugin.registerEditorExtension(this.selectionActions());
+    // A phone shows its own menu on selected text, and its sidebar covers the note.
+    if(!Platform.isMobile)this.plugin.registerEditorExtension(noteSelectionActions(()=>this.selectionChat()));
     this.plugin.addCommand({id:'sidebar-thread',name:'Open thread in right sidebar…',checkCallback:checking=>{if(!this.host.ready())return false;if(!checking)this.chooseThread();return true;}});
     this.plugin.addCommand({id:'sidebar-new-chat',name:'New chat in right sidebar',checkCallback:checking=>{if(!this.host.ready())return false;if(!checking)void this.startNewChat(this.source()).catch(error=>this.report(error));return true;}});
     this.plugin.addCommand({id:'sidebar-side-chat',name:'Branch a thread into a side chat',checkCallback:checking=>{const source=this.source();if(!this.host.ready()||!source)return false;if(!checking)void this.startSideChat(source);return true;}});
@@ -64,59 +66,12 @@ export class SidebarThreads {
   }
   source(){const active=this.app.workspace.getActiveViewOfType(SidebarThreadView);return active?.target??this.host.source();}
   report(error:unknown){new Notice(errorText(error),10000);}
-  private selectionActions(){
-    const chinese=getLanguage().startsWith('zh');
-    const actions=[
-      {label:chinese?'引用':'Quote',icon:'quote',annotate:false},
-      {label:chinese?'批注':'Comment',icon:'message-square',annotate:true},
-    ];
-    const create=(view:cmSelectionView.EditorView):cmSelectionView.TooltipView=>{
-      const dom=view.dom.ownerDocument.win.createDiv({cls:'t3-selection-actions'});
-      dom.setAttribute('role','group');
-      dom.setAttribute('aria-label',chinese?'T3 选区操作':'T3 selection actions');
-      const update=()=>{
-        const active=view.root.activeElement;
-        dom.hidden=active!==view.contentDOM&&!dom.contains(active);
-      };
-      // Keep the editor selection until the action has copied it.
-      dom.addEventListener('mousedown',event=>event.preventDefault());
-      dom.addEventListener('focusout',event=>{
-        if(event.relatedTarget!==view.contentDOM&&!dom.contains(event.relatedTarget as Node|null))dom.hidden=true;
-      });
-      for(const {label,icon,annotate} of actions){
-        const button=dom.createEl('button',{cls:'clickable-icon',attr:{type:'button'}});
-        setIcon(button.createSpan({attr:{'aria-hidden':'true'}}),icon);
-        button.createSpan({text:label});
-        button.addEventListener('click',()=>{
-          const {state}=view,range=state.selection.main,file=state.field(editorInfoField,false)?.file;
-          const selection=state.sliceDoc(range.from,range.to);
-          if(file&&selection.trim())void this.quoteSelection(selection,file.path,state.doc.lineAt(range.from).number,annotate).catch(error=>this.report(error));
-        });
-      }
-      update();
-      return {dom,offset:{x:0,y:4},update};
-    };
-    return cmSelectionView.showTooltip.compute(['doc','selection',editorInfoField],state=>{
-      const range=state.selection.main,file=state.field(editorInfoField,false)?.file;
-      if(range.empty||file?.extension.toLowerCase()!=='md'||!state.sliceDoc(range.from,range.to).trim())return null;
-      return {pos:range.head,create};
-    });
-  }
-  private async quoteSelection(selection:string,notePath:string,line:number,annotate:boolean){
-    const workspace=this.app.workspace;
-    const leaves=[...workspace.getLeavesOfType(TYPES.thread),...workspace.getLeavesOfType(TYPES['side-chat'])]
-      .filter(leaf=>leaf.getRoot()===workspace.rightSplit);
-    const visible=leaves.filter(leaf=>leaf.view instanceof SidebarThreadView&&leaf.view.contentEl.getClientRects().length);
-    const candidates=visible.length?visible:leaves;
-    if(candidates.length!==1)throw Error('Open the T3 chat you want to quote into in the right sidebar.');
-    const [leaf]=candidates;
-    await workspace.revealLeaf(leaf);
-    if(!(leaf.view instanceof SidebarThreadView))throw Error('The right sidebar chat is unavailable.');
-    const chinese=getLanguage().startsWith('zh');
-    const source=chinese?'来源：[['+notePath+']]（第 '+line+' 行）':'Source: [['+notePath+']] (line '+line+')';
-    const excerpt=selection.split('\n').map(text=>text?'> '+text:'>').join('\n');
-    const comment=annotate?(chinese?'批注：':'Comment: '):'';
-    leaf.view.appendQuote(source+'\n\n'+excerpt+'\n\n'+comment);
+  /** Selected note text goes to the chat that is visible in the right sidebar, and with more than one to the last used. */
+  private selectionChat():SelectionChat|undefined{
+    const {workspace}=this.app,leaves=[...workspace.getLeavesOfType(TYPES.thread),...workspace.getLeavesOfType(TYPES['side-chat'])]
+      .filter(leaf=>leaf.getRoot()===workspace.rightSplit&&leaf.view instanceof SidebarThreadView&&leaf.view.contentEl.getClientRects().length);
+    const recent=leaves.length>1?workspace.getMostRecentLeaf(workspace.rightSplit):undefined,view=(leaves.find(leaf=>leaf===recent)??leaves[0])?.view;
+    return view instanceof SidebarThreadView?view:undefined;
   }
   private snapshotKey(target:SidebarTarget){return JSON.stringify([target.environmentId,target.projectId,target.threadId]);}
   takeSeededSnapshot(target:SidebarTarget):ThreadSnapshot|undefined{const key=this.snapshotKey(target),snapshot=this.seededSnapshots.get(key);this.seededSnapshots.delete(key);return snapshot;}
@@ -163,7 +118,7 @@ export class SidebarThreads {
       else fallbackTimer=scheduleTimeout(()=>finish(false),250);
     });
   }
-  async open(target:SidebarTarget,initialSnapshot?:ThreadSnapshot){
+  async open(target:SidebarTarget,initialSnapshot?:ThreadSnapshot,draft?:string){
     if(!sidebarTarget(target))throw Error('Choose an available T3 thread.');
     const capture=target.kind==='subagent'&&!Platform.isMobile;
     const previousLeaf=capture?this.activeLeaf():undefined;
@@ -178,7 +133,7 @@ export class SidebarThreads {
     }else{
       if(key&&initialSnapshot)this.seededSnapshots.set(key,initialSnapshot);
       try{
-        await leaf.setViewState({type:TYPES[target.kind],state:{target},active:!preserveFocus});
+        await leaf.setViewState({type:TYPES[target.kind],state:{target,draft},active:!preserveFocus});
         await this.app.workspace.revealLeaf(leaf);
       }finally{
         if(key)this.seededSnapshots.delete(key);
@@ -237,9 +192,9 @@ export class SidebarThreads {
     const projects=this.host.projects();if(!projects.length)throw Error('No connected T3 projects are available. Connect to T3 before starting a chat.');
     new Choice(this.app,projects,project=>project.label,project=>{void this.openDraft(project,notePath).catch(error=>this.report(error));},'Choose a T3 project').open();
   }
-  async startSideChat(source:SidebarTarget){
+  async startSideChat(source:SidebarTarget,draft?:string){
     const key=JSON.stringify([source.environmentId,source.threadId]);if(this.forking.has(key))return;this.forking.add(key);
-    try{await this.open(await this.transport.fork(source));}catch(error){this.report(error);}finally{this.forking.delete(key);}
+    try{await this.open(await this.transport.fork(source),undefined,draft);}catch(error){this.report(error);}finally{this.forking.delete(key);}
   }
   async chooseSubagent(source:SidebarTarget){
     try{
@@ -273,14 +228,14 @@ async function allowCloudSpeech(app:App,environmentId:string,cloud:string){
 }
 
 /** Native workspace shell; note streams own their own editor/save adapters. */
-export class SidebarThreadView extends ItemView {
+export class SidebarThreadView extends ItemView implements SelectionChat {
   target?:SidebarTarget;
   private project?:SidebarProject;private notePath?:string;private state:InlineThreadState={messages:[],activities:[]};
   private monitor?:{stop():void};private parentMonitor?:{stop():void};private parentBusy=false;private epoch=0;private closed=true;private sending=false;private online=false;
   private draftContext?:OutgoingContext;private draftAttachments:OutgoingAttachment[]=[];private draft='';private sequence=-1;private settings:ComposerSettings={};private root?:string;
   private pending?:{text:string;commandId:string;messageId:string;threadId:string;options:SidebarSendOptions};
   private transcript?:ChatTranscript;private composer?:ChatComposer;private status?:HTMLElement;private title?:HTMLElement;private useReplyButton?:HTMLButtonElement;private branchButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;
-  private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;private unwatchQuestions?:()=>void;private unwatchWindow?:()=>void;
+  private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;private unwatchQuestions?:()=>void;private unwatchWindow?:()=>void;private unwatchSelection?:()=>void;
   private observations?:ChatObservations;
   constructor(leaf:WorkspaceLeaf,readonly owner:SidebarThreads,private kind:SidebarKind){super(leaf);}
   getViewType(){return TYPES[this.kind];}getDisplayText(){return this.target?.title??(this.project?'New chat':LABELS[this.kind]);}getIcon(){return this.kind==='subagent'?'bot':this.kind==='side-chat'?'messages-square':'message-circle';}
@@ -305,12 +260,12 @@ export class SidebarThreadView extends ItemView {
   setEphemeralState(state:unknown){super.setEphemeralState(state);if(isRecord(state)&&state.focus&&!Platform.isMobile)this.composer?.input.focus({preventScroll:true});}
   async onOpen(){this.closed=false;this.layout();this.connect();}
   async onClose(){this.closed=true;this.epoch++;this.monitor?.stop();this.parentMonitor?.stop();this.clearComponents();}
-  private clearComponents(){this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';}
+  private clearComponents(){this.unwatchSelection?.();this.unwatchSelection=undefined;this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';}
   private action(parent:HTMLElement,label:string,icon:string|undefined,run:()=>void|Promise<void>){const button=parent.createEl('button',{cls:icon?'clickable-icon t3-chat-icon':'clickable-icon t3-chat-text-action',attr:{type:'button','aria-label':label,title:label}});if(icon)setIcon(button,icon);else button.setText(label);button.addEventListener('click',()=>{void Promise.resolve().then(run).catch(error=>this.owner.report(error));});return button;}
   private layout(){
     this.clearComponents();this.contentEl.empty();this.contentEl.addClass('t3-sidebar-chat');
     const header=this.contentEl.createDiv({cls:'t3-chat-header'});this.title=header.createSpan({cls:'t3-chat-title',text:this.getDisplayText()});
-    if(this.kind!=='subagent')this.action(header,'New chat',undefined,()=>this.owner.startNewChat(this.target));
+    if(this.kind!=='subagent')this.action(header,'New chat','square-pen',()=>this.owner.startNewChat(this.target));
     if(this.kind==='side-chat'){
       this.action(header,'Delete side chat','trash-2',()=>new DeleteSideChat(this.app,async()=>{await this.owner.transport.deleteSideChat(this.target!);this.leaf.detach();}).open());
     }else if(this.kind==='thread')this.branchButton=this.action(header,'Branch this thread','messages-square',()=>{if(this.target)return this.owner.startSideChat(this.target);});
@@ -332,6 +287,7 @@ export class SidebarThreadView extends ItemView {
     this.status=body.createDiv({cls:'t3-chat-status',attr:{role:'status','aria-live':'polite'}});this.status.hidden=true;
     const transcript=body.createDiv({cls:'t3-chat-transcript',attr:{role:'log','aria-label':`${LABELS[this.kind]} messages`}});
     this.transcript=new ChatTranscript(this.app,transcript,error=>this.owner.report(error));this.addChild(this.transcript);
+    if(!Platform.isMobile&&this.kind!=='subagent')this.unwatchSelection=replySelectionActions(body,transcript,this);
     this.requests=this.contentEl.createDiv({cls:'t3-chat-requests'});
     if(this.kind!=='subagent'){
       this.composer=new ChatComposer(this.contentEl.createDiv(),{app:this.app,uuid:()=>this.owner.host.uuid(),changed:text=>{this.draft=text;this.draftAttachments=this.composer?.options().attachments??[];this.draftContext=this.composer?.options().context;this.app.workspace.requestSaveLayout();},send:()=>this.send(),stop:()=>this.owner.transport.stop(this.target!),
@@ -450,17 +406,15 @@ export class SidebarThreadView extends ItemView {
       this.useReplyButton.title=!available?'This side chat is unavailable.':busy?'Wait for both chats to finish.':!finished?'Finish a reply first.':'Adds the finished reply as context for your next message in the original chat. It does not send that message.';
     }
   }
-  appendQuote(quote:string){
-    const input=this.composer?.input;
-    if(!input?.isConnected||(!this.target&&!this.project))throw Error('Choose a connected T3 project or thread first.');
-    if(input.readOnly)throw Error('Wait for the current sidebar send before adding a quote.');
-    const end=input.value.length;
-    const text=end?'\n\n'+quote:quote;
-    if(end+text.length>120_000)throw Error('Shorten the selection to keep the draft within 120,000 characters.');
-    input.setRangeText(text,end,end,'end');
-    input.dispatchEvent(new input.ownerDocument.defaultView!.Event('input',{bubbles:true}));
-    input.focus();
+  get canCite(){return !this.closed&&!!(this.target||this.project)&&!!this.composer?.canInsert;}
+  /** Side chats do not nest, and they start after the first message. */
+  get canAsk(){return !this.closed&&this.kind==='thread'&&!!this.target&&this.online;}
+  cite(quote:string){
+    const input=this.composer?.input;if(!input)return;
+    const end=input.value.length;input.setRangeText((!end||input.value.endsWith('\n\n')?'':'\n\n')+quote,end,end,'end');
+    input.dispatchEvent(new input.ownerDocument.defaultView!.Event('input',{bubbles:true}));input.focus();
   }
+  ask(quote:string){if(this.target)void this.owner.startSideChat(this.target,quote);}
   async send(){
     const text=this.draft,options:SidebarSendOptions=this.composer?.options()??this.settings;
     if(this.sending||!text.trim()&&!options.attachments?.length||this.kind==='subagent'||!this.target&&!this.project)return;
@@ -470,7 +424,10 @@ export class SidebarThreadView extends ItemView {
       if(this.pending&&(!text.startsWith(this.pending.text)||JSON.stringify(this.pending.options?.attachments??[])!==JSON.stringify(options.attachments??[])))throw Error('The previous send is unconfirmed. Retry its unchanged draft before sending another message.');
       this.pending??={text,commandId:this.owner.host.uuid(),messageId:this.owner.host.uuid(),threadId:this.owner.host.uuid(),options};this.app.workspace.requestSaveLayout();
       if(this.target)await this.owner.transport.send(this.target,this.pending.text,this.pending.commandId,this.pending.messageId,this.pending.options);
-      else{this.target=await this.owner.transport.launch(this.project!,this.pending.text,this.pending.commandId,this.pending.threadId,this.pending.messageId,this.pending.options);this.project=undefined;this.owner.host.created?.(this.target);this.connect();}
+      else{
+        const note=this.notePath&&this.pending.text.includes('@'+this.notePath)?await this.owner.host.noteContext?.(this.notePath):undefined;
+        this.target=await this.owner.transport.launch(this.project!,this.pending.text,this.pending.commandId,this.pending.threadId,this.pending.messageId,this.pending.options,note);this.project=undefined;this.owner.host.created?.(this.target);this.connect();
+      }
       // Speech can add words behind the message while it is on its way. They stay in the draft.
       const added=this.draft.slice(this.pending.text.length).trimStart();
       this.pending=undefined;this.draftContext=undefined;this.draftAttachments=[];this.draft=added;this.composer?.clear(added);this.app.workspace.requestSaveLayout();

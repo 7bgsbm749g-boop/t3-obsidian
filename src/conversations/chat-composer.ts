@@ -157,6 +157,8 @@ export class ChatComposer extends Component {
   if(voice?.recorder&&!failed){this.orb??=new VoiceOrb(this.mic,()=>voice.recorder!.level());this.orb.busy=voice.state==='transcribing';return;}
   this.orb?.stop();this.orb=undefined;setIcon(this.mic,failed?'rotate-cw':this.recognition?'mic-off':'mic');
  }
+ /** False while a send holds the text, and while a question uses the message box. */
+ get canInsert(){return this.input.isConnected&&!this.busy&&!this.locked&&!this.questionPanel.isActive;}
  private hasInput(){return !!this.input.value.trim()||this.attachments.length>0;}
  async addFiles(files:File[]){
   try{

@@ -662,7 +662,7 @@ body.is-mobile .modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-bottom: cal
 .t3-chat-text-action:hover { background: var(--background-modifier-hover); }
 .t3-chat-icon { flex-shrink: 0; width: 28px; height: 28px; padding: 6px; box-shadow: none; }
 .t3-chat-icon svg { width: 16px; height: 16px; }
-.t3-chat-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.t3-chat-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .t3-chat-header [hidden] { display: none; }
 .t3-chat-context { display: flex; align-items: center; gap: var(--size-4-1); margin: var(--size-4-2) var(--size-4-3) 0; color: var(--text-muted); font-size: var(--font-ui-smaller); }
 .t3-chat-context > span svg { display: block; width: 12px; height: 12px; }
@@ -899,7 +899,8 @@ body .t3-note-inbox-explorer [hidden] { display:none; }
 .t3-composer-launcher { --t3-launcher-bottom: calc(var(--size-4-4) + var(--t3-composer-bottom-inset, var(--status-bar-height, 28px))); position: absolute; z-index: 5; right: var(--size-4-4); bottom: var(--t3-launcher-bottom); border-radius: 50%; background: transparent; box-shadow: none; }
 @media (hover: hover) { .t3-composer-launcher:hover { background: var(--background-modifier-hover); box-shadow: none; } }
 .t3-composer-launcher:focus-visible { box-shadow: 0 0 0 2px var(--background-modifier-border-focus); }
-.cm-tooltip.t3-selection-actions {
+.t3-chat-body > .t3-selection-actions { position: absolute; z-index: 5; left: var(--t3-selection-x, 0); top: var(--t3-selection-y, 0); }
+.t3-selection-actions, .cm-tooltip.t3-selection-actions {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -909,7 +910,7 @@ body .t3-note-inbox-explorer [hidden] { display:none; }
   background: var(--background-primary);
   box-shadow: var(--shadow-s);
 }
-.cm-tooltip.t3-selection-actions[hidden] { display: none; }
+.t3-selection-actions[hidden], .cm-tooltip.t3-selection-actions[hidden] { display: none; }
 .t3-selection-actions button.clickable-icon {
   display: inline-flex;
   gap: 5px;

@@ -89,9 +89,17 @@ Use **New T3 chat in right sidebar** from a note’s file or editor menu, or
 **Source note** path and includes an `@` reference with its vault-relative path.
 If the note has a connected T3 project, the draft starts in that project.
 Otherwise, choose a connected project. If none are available, connect to T3
-first. Remove the reference before sending to leave the note out. Sidebar
-replies stay in T3 and do not create note response bindings or stream into the
-note.
+first. The first message carries the note's text as a file, so the agent can read
+it in every project. Remove the reference before sending to leave the note out.
+Sidebar replies stay in T3 and do not create note response bindings or stream
+into the note.
+
+On desktop, select text in a note or in a sidebar reply to get T3's two actions.
+**Cite** puts the text into the message box of the open sidebar chat, with the
+note's path and line. **Ask in side chat** opens a new side chat with the text in
+its message box, and the draft of the open chat stays as it is. Nothing is sent
+until you send it. The actions appear while a chat is visible in the right
+sidebar; **Ask in side chat** needs a chat that has its first message.
 
 Use **T3 Code: Open thread in right sidebar…** to select a connected project
 and reopen an existing thread. Choose **New thread (no note stream)** there to
