@@ -7,7 +7,8 @@ import {applyThreadItem} from '../src/conversations/inline-thread';
 import {findRunImport} from '../src/conversations/run-import-receipt';
 import {responseAnchor} from '../src/responses/native-response-projection';
 import {localResponseRange} from '../src/responses/local-response-binding';
-import {updateResponseBindingData} from '../src/responses/response-binding-data';
+import {completeResponseBinding,responseBindingRequests,updateResponseBindingData} from '../src/responses/response-binding-data';
+import {contentHash} from '../src/responses/completion';
 import {attachAllImportRuns,runImportResultMessage,unsaveableCompletedRun} from '../src/conversations/run-import';
 import {readImportRuns} from '../src/conversations/import-source';
 import {displayCommand,tickDisplay,type ThreadDisplay} from '../src/conversations/thread-display';
@@ -16,7 +17,6 @@ import {normalizeV2Snapshot} from '../src/connection/orchestration-v2';
 import {readThreadSnapshot} from '../src/connection/wire-types';
 import {SharedThreadStreams} from '../src/conversations/shared-thread-stream';
 import {DeviceResponseManager} from '../src/responses/device-local-responses';
-import {responseBindingRequests} from '../src/responses/response-binding-data';
 import type {LocalResponseSaveResult} from '../src/responses/local-response-save';
 import {handoffItem,handoffMessageId,handoffPrompt} from './fixtures/worktree-handoff';
 
@@ -200,19 +200,20 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
   plugin.inlineThreadAccess=async()=>access;
 
   let liveWatches=0;
-  const fullSnapshot=readThreadSnapshot(normalizeV2Snapshot({snapshotSequence:20,hasMoreHistory:false,projection:makeProjection(runs)}));
+  const fullSnapshot=()=>readThreadSnapshot(normalizeV2Snapshot({snapshotSequence:20,hasMoreHistory:false,projection:makeProjection(runs)}));
   const threadSources=new SharedThreadStreams((_id,_access,callbacks)=>{
     liveWatches++;
     if(options.onWatch)options.onWatch(callbacks);
-    else queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:fullSnapshot}));
+    else queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:fullSnapshot()}));
     return {stop(){}};
   });
   const displays:ThreadDisplay[]=[],commands:any[]=[];
-  const fullState=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:fullSnapshot}).state;
+  const fullState=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:fullSnapshot()}).state;
+  const currentFullState=()=>applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:fullSnapshot()}).state;
   plugin.executeAgentCommand=async(command:any)=>{
     commands.push(command);
     return displayCommand(displays,command,{
-      readThread:async()=>fullState,
+      readThread:async()=>currentFullState(),
       validateDestination:async()=>{},
       responseBindings:async()=>[],
       prepareDisplay:async()=>{throw Error('unexpected');},
@@ -227,6 +228,7 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
     threadSources,
     localBindings:()=>responseBindingRequests(plugin.settings.responseBindings),
     saveLocalBinding:async request=>{plugin.settings.responseBindings=updateResponseBindingData(plugin.settings.responseBindings,request,'synthetic');},
+    retainLocalCompletion:async(request,saved,update,savedBody)=>{if(saved&&update?.turnId)plugin.settings.responseBindings=completeResponseBinding(plugin.settings.responseBindings,request,update.turnId,contentHash(savedBody??update.body),'synthetic');},
     loadLocalFinal:async()=>{await new Promise(resolve=>setTimeout(resolve,5));return undefined;},
     loadLocalCompletion:async()=>{await new Promise(resolve=>setTimeout(resolve,5));return undefined;},
     openedNotes:()=>[{path:file.path,document}],
@@ -245,7 +247,7 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
   const readCatalog=()=>readImportRuns(access,source.threadId,source.projectId);
   const importAll=async(follow=true)=>{
     const catalog=await readCatalog();
-    return attachAllImportRuns(catalog,follow,(run,shouldFollow,followAfter)=>plugin.attachImportRun(file.path,{id:source.projectId},source.threadId,run.messageId,shouldFollow,undefined,catalog,followAfter));
+    return attachAllImportRuns(catalog,follow,(run,shouldFollow,followAfter,followOnly)=>plugin.attachImportRun(file.path,{id:source.projectId},source.threadId,run.messageId,shouldFollow,undefined,catalog,followAfter,followOnly));
   };
   const dispose=()=>{deviceInline.dispose();threadSources.dispose();};
   return {plugin,deviceInline,source,file,runs,displays,commands,requests,fullState,existingHeader,read:()=>document,readCatalog,importAll,liveWatches:()=>liveWatches,makeProjection,dispose};
@@ -477,7 +479,68 @@ test('All runs deduplicates linked delegated chains once while keeping hidden pa
     assert.equal(note.match(/Verified final answer 4\./g)?.length,1);
     assert.equal(h.displays.length,1);
     assert.deepEqual(h.displays[0].boundary,['prompt-1','prompt-2','prompt-3','prompt-4']);
+
+    // Repeating All runs on the same already-saved chain is a duplicate no-op.
+    const beforeRepeat=h.read();
+    const repeat=await h.importAll(true);
+    assert.deepEqual(repeat,{duplicate:true,following:true,saveState:'saved'});
+    assert.equal(h.read(),beforeRepeat);
   }finally{h.dispose();}
+});
+
+test('All runs imports a new delegated delivery that completed after its parent was already saved',async()=>{
+  // Case 1: parent saved on first All runs press, then a new delivery of that parent completes.
+  const h1=await realAllRunsFixture(1,{boundedCount:2,runSpecs:{1:{status:'completed'}}});
+  try{
+    const first=await h1.importAll(false);
+    assert.deepEqual(first,{duplicate:false,following:false,saveState:'saved'});
+    assert.match(h1.read(),/Verified final answer 1\./);
+
+    // Append delivery run-2 referencing already-saved run-1.
+    h1.runs.push({
+      n:2,runId:'run-2',messageId:'prompt-2',answerId:'answer-2',itemId:'item-answer-2',
+      prompt:'Delivery 2',answer:'Verified final answer 2.',status:'completed',noAnswer:false,
+      createdBy:'agent',creationSource:'mcp',delegatedCompletion:undefined,
+      messageDelegatedCompletion:{parentRunId:'run-1',generation:1,taskIds:['sub-1']},
+      pendingQuestionId:undefined,extraTurnItems:undefined,
+      requestedAt:'2026-10-20T10:12:00.000Z',completedAt:'2026-10-20T10:13:00.000Z',
+    });
+    const second=await h1.importAll(true);
+    assert.deepEqual(second,{duplicate:false,following:true,saveState:'saved'});
+    assert.match(h1.read(),/Verified final answer 2\./,'new delivery must be imported when parent was saved earlier');
+    assert.equal(h1.displays.length,1);
+    assert.deepEqual(h1.displays[0].boundary,['prompt-1','prompt-2']);
+
+    // A third All runs press is now a clean duplicate no-op.
+    const beforeThird=h1.read();
+    const third=await h1.importAll(true);
+    assert.deepEqual(third,{duplicate:true,following:true,saveState:'saved'});
+    assert.equal(h1.read(),beforeThird);
+  }finally{h1.dispose();}
+
+  // Case 2: single-imported run-2 saved earlier, then delivery run-3 completes before first All runs with follow.
+  const h2=await realAllRunsFixture(2,{boundedCount:3,runSpecs:{1:{status:'completed'},2:{status:'completed'}}});
+  try{
+    const initialCatalog=await h2.readCatalog();
+    const single=await h2.plugin.importRun(h2.file.path,{id:h2.source.projectId},h2.source.threadId,'prompt-2',false,undefined,initialCatalog);
+    assert.deepEqual({...single},{duplicate:false,following:false,saveState:'saved'});
+    assert.match(h2.read(),/Verified final answer 2\./);
+
+    h2.runs.push({
+      n:3,runId:'run-3',messageId:'prompt-3',answerId:'answer-3',itemId:'item-answer-3',
+      prompt:'Delivery 3',answer:'Verified final answer 3.',status:'completed',noAnswer:false,
+      createdBy:'agent',creationSource:'mcp',delegatedCompletion:undefined,
+      messageDelegatedCompletion:{parentRunId:'run-2',generation:1,taskIds:['sub-2']},
+      pendingQuestionId:undefined,extraTurnItems:undefined,
+      requestedAt:'2026-10-20T10:14:00.000Z',completedAt:'2026-10-20T10:15:00.000Z',
+    });
+    const all=await h2.importAll(true);
+    assert.deepEqual(all,{duplicate:false,following:true,saveState:'saved'});
+    assert.match(h2.read(),/Verified final answer 1\./);
+    assert.match(h2.read(),/Verified final answer 3\./,'delivery completed after single import must not be skipped');
+    assert.equal(h2.displays.length,1);
+    assert.deepEqual(h2.displays[0].boundary,['prompt-1','prompt-2','prompt-3']);
+  }finally{h2.dispose();}
 });
 
 test('All runs stops on refused or thrown checked writes and resumes cleanly on retry',async()=>{

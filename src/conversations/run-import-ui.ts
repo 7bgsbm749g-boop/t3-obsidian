@@ -252,7 +252,7 @@ export class ImportRunModal extends Modal {
       this.close();
       new Notice(this.allCount?'Importing T3 responses…':'Importing T3 response…',2000);
       void (async()=>{
-        try{const result=await this.attach(follow);const text=this.allCount?`${result.duplicate?'All responses were already imported.':result.saveState==='saved'?'All available responses imported and saved.':'Responses attached; waiting for unfinished responses to finish.'}${result.following?' Following future runs.':''}`:runImportResultMessage(result);new Notice(text,result.saveState==='pending'?10000:5000);}
+        try{const result=await this.attach(follow);const text=this.allCount?`${result.duplicate&&result.saveState==='saved'?'All responses were already imported.':result.saveState==='saved'?'All available responses imported and saved.':'Responses attached; waiting for unfinished responses to finish.'}${result.following?' Following future runs.':''}`:runImportResultMessage(result);new Notice(text,result.saveState==='pending'?10000:5000);}
         catch(error){new Notice(`Import T3 run: ${errorText(error)}`,10000);}
       })();
     }));

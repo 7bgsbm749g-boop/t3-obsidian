@@ -133,8 +133,9 @@ test('importRuns groups linked delegated runs once for All runs without dropping
  const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:normalizeV2Snapshot(snapshot)}).state;
  const runs=importRuns(state);
  assert.deepEqual(runs.map(run=>run.turnId),['child-run','parent-run','self-run'],'full catalog retains every run');
- const attached:string[]=[];let followAfterSeen:string|undefined;
- await attachAllImportRuns(runs,true,async(run,follow,followAfter)=>{attached.push(run.turnId!);followAfterSeen=followAfter;return {duplicate:false,following:follow,saveState:'saved'};});
+ const attached:string[]=[];let followAfterSeen:string|undefined,followStarted=false;
+ await attachAllImportRuns(runs,true,async(run,follow,followAfter,followOnly)=>{if(!followOnly)attached.push(run.turnId!);if(follow){followStarted=true;followAfterSeen=followAfter;}return {duplicate:false,following:follow,saveState:'saved'};});
  assert.deepEqual(attached,['self-run','parent-run'],'self-referencing run stays imported while linked delivery is deduplicated');
+ assert.equal(followStarted,true);
  assert.equal(followAfterSeen,'child-msg','follow boundary stays at newest available run');
 });
