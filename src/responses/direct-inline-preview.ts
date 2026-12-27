@@ -46,7 +46,7 @@ export class DirectInlinePreview {
   private verification?:Promise<void>;
   private nextVerification=0;
   private terminal=false;
-  private questionsPending=false;
+  private needsLiveUpdates=false;
   private interruptedTurnId?:string;
   private verifiedInterruptions=new Set<string>();
   private interruptionVerification?:Promise<void>;
@@ -146,8 +146,8 @@ export class DirectInlinePreview {
         }
       }).then(()=>{
         // The import reader is a one-shot placeholder, not a live monitor.
-        // Pending questions need the shared stream to observe their resolution.
-        if(!this.stopped&&generation===this.generation&&this.questionsPending){this.monitor=undefined;this.watchLive(generation);}
+        // Pending questions and unresolved continuations need the shared stream.
+        if(!this.stopped&&generation===this.generation&&this.needsLiveUpdates){this.monitor=undefined;this.watchLive(generation);}
       }).catch(error=>{
         if(this.stopped||generation!==this.generation)return;
         this.monitor=undefined;this.importedRead=false;this.nextImportedRead=this.clock.now()+1000;
@@ -210,13 +210,13 @@ export class DirectInlinePreview {
     for(const input of steering){const turn=turnForMessage(this.state,input.messageId);if(!turn)continue;input.confirmed=true;turnId=turn;if(!this.turnIds.includes(turn))this.turnIds.push(turn);}
     const recovery=failedContinuations(this.state,this.turnIds,this.prose);this.state=recovery.state;this.turnIds=recovery.turnIds;
     const questions=followInlineQuestions(this.state,this.turnIds,this.follows,this.prose);
-    this.questionsPending=questions.waiting;
     this.follows=questions.follows;this.turnIds=questions.turnIds;turnId=questions.turnId??turnId;
     this.incoming=observeIncoming(this.state,this.turnIds,this.incoming,steering,[request.messageId,request.initialInput?.messageId??'',...Object.values(this.state.turns??{}).filter(turn=>this.turnIds.includes(turn.turnId)&&!recovery.messageIds.has(turn.messageId??'')).map(turn=>turn.messageId??''),...this.follows.flatMap(follow=>follow.input?[follow.input.messageId]:[])]);
     this.prose=mergeProse(this.prose,this.state.messages,this.turnIds);
     const inputs=questionConversationInputs(this.state,this.incoming,this.follows,this.prose);
     const conversation=this.turnIds.length>1||inputs.length?{messages:this.prose,steering:inputs,preserveHistory:questions.continued||recovery.continued}:undefined;
     let phase=inlineQuestionPhase(this.state,turnId,this.follows);
+    this.needsLiveUpdates=questions.waiting||phase==='running'||phase==='error';
     const work=delegatedWork(this.state,this.turnIds);
     const interrupted=this.state.protocolVersion===2&&phase==='interrupted';
     this.interruptedTurnId=interrupted?turnId:work.moving?Object.values(this.state.worktreeHandoffs??{}).find(handoff=>this.turnIds.includes(handoff.sourceTurnId)&&this.state.turns?.[handoff.sourceTurnId]?.state==='interrupted')?.sourceTurnId:undefined;

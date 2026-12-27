@@ -1,6 +1,6 @@
 import {commandId} from '../connection/direct';
 import {inlineTurnMessages,turnForMessage,turnPhase,type InlineThreadState,type InlineTurn} from './inline-thread';
-import {turnById} from './inline-delegation';
+import {delegatedTurnIds,turnById,turnsFor} from './inline-delegation';
 import {followInlineQuestions,inlineQuestionPhase} from '../interaction/inline-questions';
 import {responseHtmlResults,type HtmlResultReference} from '../responses/html-results';
 import {visibleInlineInput} from '../responses/input-presentation';
@@ -30,7 +30,7 @@ const unsaveable=new WeakSet<ImportRun>();
 /** A completed run with no assistant prose, no active or delivered continuation,
  * and no pending message-type question cannot reach a verified final save. */
 export function unsaveableCompletedRun(state:InlineThreadState,turnId:string):boolean {
-  if(turnPhase(state,turnId)!=='complete')return false;
+  if(turnPhase(state,turnId)!=='complete'||inlineTurnMessages(state,turnId).length)return false;
   const questions=followInlineQuestions(state,[turnId]);
   if(questions.waiting)return false;
   const finalTurnId=questions.turnId??turnId;
@@ -49,7 +49,14 @@ export function importRunPreview(state:InlineThreadState,run:ImportRun,environme
 }
 /** Only exact source associations can attach a response; prose is not evidence. */
 export function importRuns(state:InlineThreadState):ImportRun[]{
-  const roots=new Set<string>();
+  const roots=new Set<string>(),shown=new Set<string>(),turns=turnsFor(state),linked=new Set<string>();
+  for(const turn of Object.values(turns)){
+    if(turn.delegatedParentRunId){linked.add(turn.turnId);linked.add(turn.delegatedParentRunId);}
+    const delivery=turn.delegatedCompletion?.delivery?.messageId;
+    if(delivery){linked.add(turn.turnId);const target=Object.values(turns).find(item=>item.messageId===delivery);if(target)linked.add(target.turnId);}
+  }
+  for(const handoff of Object.values(state.worktreeHandoffs??{}))if(handoff.status==='scheduled'&&handoff.turnId){linked.add(handoff.sourceTurnId);linked.add(handoff.turnId);}
+  for(const child of Object.values(state.subagents??{}))if(child.origin==='app_owned'&&child.completionWake==='always'&&child.completionDelivery?.observedByRunId){linked.add(child.runId);linked.add(child.completionDelivery.observedByRunId);}
   return state.messages.filter(isRunInput).map(message=>{
     const turnId=turnForMessage(state,message.id),createdAt=message.createdAt??'';
     const run:ImportRun={messageId:message.id,turnId,prompt:visibleInlineInput(message.text),createdAt,status:'Unavailable'};
@@ -64,7 +71,8 @@ export function importRuns(state:InlineThreadState):ImportRun[]{
         run.status=phase==='complete'?'Completed':phase==='error'?'Failed':phase==='interrupted'?'Interrupted':'Running';
         const known=turnById(state,turnId);
         run.turn={...known,turnId,messageId:message.id,requestedAt:createdAt,state:known?.state??(phase==='complete'?'completed':phase==='error'?'error':phase==='interrupted'?'interrupted':'running')};
-        if(run.status==='Completed'&&unsaveableCompletedRun(state,turnId))unsaveable.add(run);
+        if(shown.has(turnId)||run.status==='Completed'&&unsaveableCompletedRun(state,turnId))unsaveable.add(run);
+        else if(linked.has(turnId))for(const id of delegatedTurnIds(state,[turnId]))shown.add(id);
       }
     }
     if(turnId)roots.add(turnId);
@@ -80,20 +88,22 @@ export function importFollowId(source:ThreadTarget,notePath:string){
 }
 
 /** A finite snapshot in conversation order. Follow starts only after the final
- * selected run. Stop at a pending save or error; earlier imports can be retried
- * safely through their ordinary duplicate receipts. */
-export async function attachAllImportRuns(runs:ImportRun[],follow:boolean,attach:(run:ImportRun,follow:boolean,followAfter?:string)=>Promise<RunImportResult>):Promise<RunImportResult>{
+ * selected run. Continue past pending answers, active saves, and an isolated
+ * verification wait; stop on note or write errors or two consecutive slow
+ * verification checks so retries resume without duplicates. */
+export async function attachAllImportRuns(runs:ImportRun[],follow:boolean,attach:(run:ImportRun,follow:boolean,followAfter?:string)=>Promise<RunImportResult>,now:()=>number=Date.now):Promise<RunImportResult>{
   const available=runs.filter(availableImportRun);
   const ordered=available.filter(run=>!unsaveable.has(run)).reverse();
   if(!ordered.length)throw Error('No available runs to import.');
   const followAfter=available[0].messageId;
-  let duplicate=true,streaming=false,following=false,processed=0;
+  let duplicate=true,streaming=false,following=false,processed=0,slow=0;
   for(const run of ordered){
-    let result:RunImportResult;
+    let result:RunImportResult;const started=now();
     try{result=await attach(run,follow&&processed===ordered.length-1,followAfter);}
     catch(error){throw Error(`${processed} of ${ordered.length} runs processed. ${errorText(error)} Retry All runs to resume without duplicates.`);}
-    processed++;duplicate&&=result.duplicate;streaming||=result.saveState==='streaming';following||=result.following;
-    if(result.saveState==='pending')throw Error(`${processed} of ${ordered.length} runs processed. ${runImportResultMessage(result)} Retry All runs after the save issue is resolved.`);
+    processed++;duplicate&&=result.duplicate;streaming||=result.saveState!=='saved';following||=result.following;
+    slow=result.pendingReason==='verification'&&now()-started>5_000?slow+1:0;
+    if(result.saveState==='pending'&&(!['answer','verification','saving'].includes(result.pendingReason??'')||slow>1))throw Error(`${processed} of ${ordered.length} runs processed. ${runImportResultMessage(result)} Retry All runs after the save issue is resolved.`);
   }
   return {duplicate,following,saveState:streaming?'streaming':'saved'};
 }

@@ -18,6 +18,7 @@ import {SharedThreadStreams} from '../src/conversations/shared-thread-stream';
 import {DeviceResponseManager} from '../src/responses/device-local-responses';
 import {responseBindingRequests} from '../src/responses/response-binding-data';
 import type {LocalResponseSaveResult} from '../src/responses/local-response-save';
+import {handoffItem,handoffMessageId,handoffPrompt} from './fixtures/worktree-handoff';
 
 type SaveOutcome=LocalResponseSaveResult|((id:string)=>LocalResponseSaveResult|Promise<LocalResponseSaveResult>);
 
@@ -92,8 +93,8 @@ test('history and attachment failures preserve the previous thread',async()=>{
   }
 });
 
-type SyntheticRunSpec={status?:'completed'|'error'|'interrupted'|'running';noAnswer?:boolean;createdBy?:'user'|'agent'|'system';creationSource?:'web'|'mobile'|'mcp';delegatedCompletion?:{disposition:string;delivery:{messageId:string;generation:number;taskIds:string[]}|null};messageDelegatedCompletion?:{parentRunId:string;generation:number;taskIds:string[]};pendingQuestionId?:string};
-async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:string)=>boolean;runSpecs?:Record<number,SyntheticRunSpec>;boundedCount?:number}={}){
+type SyntheticRunSpec={status?:'completed'|'error'|'interrupted'|'running';noAnswer?:boolean;createdBy?:'user'|'agent'|'system';creationSource?:'web'|'mobile'|'mcp';delegatedCompletion?:{disposition:string;delivery:{messageId:string;generation:number;taskIds:string[]}|null};messageDelegatedCompletion?:{parentRunId:string;generation:number;taskIds:string[]};pendingQuestionId?:string;extraTurnItems?:Record<string,unknown>[];prompt?:string;messageId?:string;requestedAt?:string};
+async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:string)=>boolean;runSpecs?:Record<number,SyntheticRunSpec>;boundedCount?:number;compareAndSet?:(path:string,before:string,after:string)=>boolean|Promise<boolean>;onWatch?:(callbacks:{item:(item:any)=>void})=>void}={}){
   class Base{}
   const api={Plugin:Base,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};
   const source={threadId:randomUUID(),projectId:randomUUID(),environmentId:'synthetic-machine'},file={path:'Existing.md'};
@@ -124,10 +125,10 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
     return {
       n,
       runId:`run-${n}`,
-      messageId:`prompt-${n}`,
+      messageId:spec.messageId??`prompt-${n}`,
       answerId:`answer-${n}`,
       itemId:`item-answer-${n}`,
-      prompt:`Prompt ${n}`,
+      prompt:spec.prompt??`Prompt ${n}`,
       answer:`Verified final answer ${n}.`,
       status:spec.status??'completed',
       noAnswer:!!spec.noAnswer,
@@ -136,7 +137,8 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
       delegatedCompletion:spec.delegatedCompletion,
       messageDelegatedCompletion:spec.messageDelegatedCompletion,
       pendingQuestionId:spec.pendingQuestionId,
-      requestedAt:at(n*2),
+      extraTurnItems:spec.extraTurnItems,
+      requestedAt:spec.requestedAt??at(n*2),
       completedAt:spec.status==='running'?undefined:at(n*2+1),
     };
   });
@@ -148,6 +150,7 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
       ...(r.noAnswer?[]:[{id:r.answerId,role:'assistant',runId:r.runId,text:r.answer,streaming:r.status==='running',createdAt:r.completedAt??r.requestedAt}]),
     ]),
     turnItems:subset.flatMap<Record<string,unknown>>(r=>[
+      ...(r.extraTurnItems??[]),
       ...(r.pendingQuestionId?[{id:`item-question-${r.n}`,threadId:source.threadId,runId:r.runId,type:'user_input_request',requestId:r.pendingQuestionId,responseMode:'message',questions:[{id:'choice',header:'Choice',question:'Continue?',options:[]}],status:'pending',ordinal:r.n*2,updatedAt:r.completedAt??r.requestedAt}]:[]),
       ...(r.noAnswer
         ? [{id:`item-tool-${r.n}`,threadId:source.threadId,runId:r.runId,type:'tool',status:r.status,title:'Read file',ordinal:r.n*2,updatedAt:r.completedAt??r.requestedAt}]
@@ -196,9 +199,12 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
   };
   plugin.inlineThreadAccess=async()=>access;
 
+  let liveWatches=0;
   const fullSnapshot=readThreadSnapshot(normalizeV2Snapshot({snapshotSequence:20,hasMoreHistory:false,projection:makeProjection(runs)}));
   const threadSources=new SharedThreadStreams((_id,_access,callbacks)=>{
-    queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:fullSnapshot}));
+    liveWatches++;
+    if(options.onWatch)options.onWatch(callbacks);
+    else queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:fullSnapshot}));
     return {stop(){}};
   });
   const displays:ThreadDisplay[]=[],commands:any[]=[];
@@ -231,7 +237,7 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
     localFinalNotes:{
       read:async path=>path===file.path?document:undefined,
       missing:async path=>path!==file.path,
-      compareAndSet:async(path,before,after,guard)=>{if(path!==file.path||document!==before||guard?.()===false)return false;document=after;return true;},
+      compareAndSet:async(path,before,after,guard)=>{if(path!==file.path||document!==before||guard?.()===false)return false;if(options.compareAndSet){const allowed=await options.compareAndSet(path,before,after);if(!allowed)return false;}document=after;return true;},
     },
   });
   plugin.deviceInline=deviceInline;
@@ -242,7 +248,7 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
     return attachAllImportRuns(catalog,follow,(run,shouldFollow,followAfter)=>plugin.attachImportRun(file.path,{id:source.projectId},source.threadId,run.messageId,shouldFollow,undefined,catalog,followAfter));
   };
   const dispose=()=>{deviceInline.dispose();threadSources.dispose();};
-  return {plugin,deviceInline,source,file,runs,displays,commands,requests,fullState,existingHeader,read:()=>document,readCatalog,importAll,dispose};
+  return {plugin,deviceInline,source,file,runs,displays,commands,requests,fullState,existingHeader,read:()=>document,readCatalog,importAll,liveWatches:()=>liveWatches,makeProjection,dispose};
 }
 
 test('All runs waits for restore, full hydration, and verification across every run and registers follow',async()=>{
@@ -273,24 +279,28 @@ test('All runs waits for restore, full hydration, and verification across every 
   }finally{h.dispose();}
 });
 
-test('All runs reports a genuine verification failure without hanging and resumes cleanly on retry',async()=>{
+test('All runs continues past an isolated lost verification check, registers follow, and finishes cleanly on retry',async()=>{
   let failRun2=true;
   const h=await realAllRunsFixture(4,{failTurnItemOn:itemId=>failRun2&&itemId==='item-answer-2'});
   try{
-    await assert.rejects(h.importAll(true),/2 of 4 runs processed.*Waiting to verify the final response with T3/);
+    const first=await h.importAll(true);
+    assert.deepEqual(first,{duplicate:false,following:true,saveState:'streaming'});
     assert.match(h.read(),/Verified final answer 1\./);
     assert.doesNotMatch(h.read(),/Verified final answer 2\./);
-    assert.equal(h.displays.length,0,'follow must not start while earlier runs are still pending');
+    assert.match(h.read(),/Verified final answer 3\./);
+    assert.match(h.read(),/Verified final answer 4\./);
+    assert.equal(h.read().match(/:::send-to-t3-response /g)?.length,1,'only the unverified run anchor remains open');
+    assert.equal(h.displays.length,1,'follow starts on the first press despite one isolated lost check');
+    assert.deepEqual(h.displays[0].boundary,h.runs.map(r=>r.messageId));
 
     failRun2=false;
     const resumed=await h.importAll(true);
-    assert.deepEqual(resumed,{duplicate:false,following:true,saveState:'saved'});
+    assert.deepEqual(resumed,{duplicate:true,following:true,saveState:'saved'});
     const note=h.read();
     assert.ok(note.startsWith(h.existingHeader));
     assert.doesNotMatch(note,/:::send-to-t3-response/);
     for(const run of h.runs)assert.match(note,new RegExp(run.answer.replace('.','\\.')));
     assert.equal(h.displays.length,1);
-    assert.deepEqual(h.displays[0].boundary,h.runs.map(r=>r.messageId));
   }finally{h.dispose();}
 });
 
@@ -428,5 +438,150 @@ test('All runs with follow advances past a trailing completed tool-only run so t
     assert.deepEqual(repeat,{duplicate:true,following:true,saveState:'saved'});
     assert.equal(h.displays.length,1);
     assert.equal(h.commands.slice(commandsBeforeRepeat).filter(c=>c.kind==='stream-thread'||c.kind==='cancel-thread-stream').length,0);
+  }finally{h.dispose();}
+});
+
+test('All runs continues past a completed run waiting on a message-type question and registers follow',async()=>{
+  const h=await realAllRunsFixture(3,{boundedCount:3,runSpecs:{
+    1:{status:'completed'},
+    2:{status:'completed',noAnswer:true,pendingQuestionId:'question-2'},
+    3:{status:'completed'},
+  }});
+  try{
+    const result=await h.importAll(true);
+    assert.deepEqual(result,{duplicate:false,following:true,saveState:'streaming'});
+    const note=h.read();
+    assert.match(note,/Verified final answer 1\./);
+    assert.match(note,/Verified final answer 3\./);
+    assert.equal(note.match(/:::send-to-t3-response /g)?.length,1,'only the pending question anchor stays open');
+    assert.equal(h.displays.length,1);
+    assert.deepEqual(h.displays[0].boundary,['prompt-1','prompt-2','prompt-3']);
+  }finally{h.dispose();}
+});
+
+test('All runs deduplicates linked delegated chains once while keeping hidden parents and unrelated runs intact',async()=>{
+  const h=await realAllRunsFixture(4,{boundedCount:4,runSpecs:{
+    1:{status:'completed',delegatedCompletion:{disposition:'open',delivery:{messageId:'prompt-2',generation:1,taskIds:['sub-1']}}},
+    2:{status:'completed',createdBy:'agent',creationSource:'mcp',messageDelegatedCompletion:{parentRunId:'run-1',generation:1,taskIds:['sub-1']},delegatedCompletion:{disposition:'open',delivery:{messageId:'prompt-3',generation:2,taskIds:['sub-2']}}},
+    3:{status:'completed',createdBy:'agent',creationSource:'mcp',messageDelegatedCompletion:{parentRunId:'run-2',generation:2,taskIds:['sub-2']}},
+    4:{status:'completed'},
+  }});
+  try{
+    const result=await h.importAll(true);
+    assert.deepEqual(result,{duplicate:false,following:true,saveState:'saved'});
+    const note=h.read();
+    assert.doesNotMatch(note,/:::send-to-t3-response/);
+    assert.equal(note.match(/Verified final answer 1\./g)?.length,1);
+    assert.equal(note.match(/Verified final answer 2\./g)?.length,1);
+    assert.equal(note.match(/Verified final answer 3\./g)?.length,1);
+    assert.equal(note.match(/Verified final answer 4\./g)?.length,1);
+    assert.equal(h.displays.length,1);
+    assert.deepEqual(h.displays[0].boundary,['prompt-1','prompt-2','prompt-3','prompt-4']);
+  }finally{h.dispose();}
+});
+
+test('All runs stops on refused or thrown checked writes and resumes cleanly on retry',async()=>{
+  let mode:'refuse'|'throw'|'ok'='refuse';
+  const h=await realAllRunsFixture(3,{boundedCount:3,compareAndSet:async(_path,_before,after)=>{
+    if(after.includes('Verified final answer 2.')){
+      if(mode==='refuse')return false;
+      if(mode==='throw')throw Error('Disk full');
+    }
+    return true;
+  }});
+  try{
+    await assert.rejects(h.importAll(true),/2 of 3 runs processed.*not saved yet/);
+    assert.equal(h.displays.length,0);
+    mode='throw';
+    await assert.rejects(h.importAll(true),/2 of 3 runs processed.*not saved yet/);
+    assert.equal(h.displays.length,0);
+    mode='ok';
+    const resumed=await h.importAll(true);
+    assert.deepEqual(resumed,{duplicate:false,following:true,saveState:'saved'});
+    assert.doesNotMatch(h.read(),/:::send-to-t3-response/);
+    assert.match(h.read(),/Verified final answer 2\./);
+    assert.match(h.read(),/Verified final answer 3\./);
+    assert.equal(h.displays.length,1);
+  }finally{h.dispose();}
+});
+
+test('completed parent with running or failed continuation opens a live reader and saves on completion while tool-only opens zero readers',async()=>{
+  // Running delivery completes later via live stream snapshot.
+  let pushSnapshot!:(snapshot:any)=>void;
+  const running=await realAllRunsFixture(2,{boundedCount:2,
+    runSpecs:{
+      1:{status:'completed',noAnswer:true,delegatedCompletion:{disposition:'open',delivery:{messageId:'prompt-2',generation:1,taskIds:['sub-1']}}},
+      2:{status:'running',createdBy:'agent',creationSource:'mcp',messageDelegatedCompletion:{parentRunId:'run-1',generation:1,taskIds:['sub-1']}},
+    },
+    onWatch:callbacks=>{pushSnapshot=snapshot=>callbacks.item({kind:'snapshot',snapshot});},
+  });
+  try{
+    const first=await running.importAll(true);
+    assert.deepEqual(first,{duplicate:false,following:true,saveState:'streaming'});
+    assert.equal(running.liveWatches(),1,'running delivery opens a live reader');
+    running.runs[1].status='completed';
+    running.runs[1].completedAt='2026-10-20T10:15:00.000Z';
+    const completedSnapshot=readThreadSnapshot(normalizeV2Snapshot({snapshotSequence:21,hasMoreHistory:false,projection:running.makeProjection(running.runs)}));
+    pushSnapshot(completedSnapshot);
+    for(let i=0;i<30&&running.read().includes(':::send-to-t3-response');i++)await new Promise(resolve=>setTimeout(resolve,25));
+    assert.doesNotMatch(running.read(),/:::send-to-t3-response/);
+    assert.match(running.read(),/Verified final answer 2\./);
+  }finally{running.dispose();}
+
+  // Failed delivery followed later by a human web continuation saves via live reader.
+  let pushRecovery!:(snapshot:any)=>void;
+  const failedChild=await realAllRunsFixture(2,{boundedCount:2,
+    runSpecs:{
+      1:{status:'completed',noAnswer:true,delegatedCompletion:{disposition:'open',delivery:{messageId:'prompt-2',generation:1,taskIds:['sub-1']}}},
+      2:{status:'error',noAnswer:true,createdBy:'agent',creationSource:'mcp',messageDelegatedCompletion:{parentRunId:'run-1',generation:1,taskIds:['sub-1']}},
+    },
+    onWatch:callbacks=>{pushRecovery=snapshot=>callbacks.item({kind:'snapshot',snapshot});},
+  });
+  try{
+    const first=await failedChild.importAll(true);
+    assert.deepEqual(first,{duplicate:false,following:true,saveState:'streaming'});
+    assert.equal(failedChild.liveWatches(),1,'failed continuation opens a live reader');
+    const recoveryRun={
+      n:3,runId:'run-3',messageId:'prompt-3',answerId:'answer-3',itemId:'item-answer-3',
+      prompt:'Continue after failure',answer:'Verified final answer 3.',
+      status:'completed' as const,noAnswer:false,createdBy:'user' as const,creationSource:'web' as const,
+      delegatedCompletion:undefined,messageDelegatedCompletion:undefined,pendingQuestionId:undefined,extraTurnItems:undefined,
+      requestedAt:'2026-10-20T10:20:00.000Z',completedAt:'2026-10-20T10:21:00.000Z',
+    };
+    failedChild.runs.push(recoveryRun);
+    const recoveredSnapshot=readThreadSnapshot(normalizeV2Snapshot({snapshotSequence:22,hasMoreHistory:false,projection:failedChild.makeProjection(failedChild.runs)}));
+    pushRecovery(recoveredSnapshot);
+    for(let i=0;i<30&&failedChild.read().includes(':::send-to-t3-response');i++)await new Promise(resolve=>setTimeout(resolve,25));
+    assert.doesNotMatch(failedChild.read(),/:::send-to-t3-response/);
+    assert.match(failedChild.read(),/Verified final answer 3\./);
+  }finally{failedChild.dispose();}
+
+  // Completed tool-only single import opens zero live readers.
+  const toolOnly=await realAllRunsFixture(1,{boundedCount:1,runSpecs:{1:{status:'completed',noAnswer:true}}});
+  try{
+    const catalog=await toolOnly.readCatalog();
+    const res=await toolOnly.plugin.importRun(toolOnly.file.path,{id:toolOnly.source.projectId},toolOnly.source.threadId,'prompt-1',false,undefined,catalog);
+    assert.equal(res.saveState,'pending');
+    assert.equal(toolOnly.liveWatches(),0,'completed tool-only single import must not open a live reader');
+  }finally{toolOnly.dispose();}
+});
+
+test('All runs handles an interrupted run with a failed worktree handoff continuation and registers follow',async()=>{
+  const t5Start='2026-10-20T10:10:00.000Z',t5End='2026-10-20T10:11:00.000Z';
+  const h=await realAllRunsFixture(8,{boundedCount:8,runSpecs:{
+    1:{status:'interrupted'},
+    2:{status:'completed'},
+    3:{status:'completed'},
+    4:{status:'error'},
+    5:{status:'interrupted',extraTurnItems:[{...handoffItem,runId:'run-5',startedAt:t5Start,completedAt:t5End}]},
+    6:{status:'error',createdBy:'agent',creationSource:'mcp',prompt:handoffPrompt,messageId:handoffMessageId,requestedAt:t5End},
+    7:{status:'error'},
+    8:{status:'completed'},
+  }});
+  try{
+    const result=await h.importAll(true);
+    assert.deepEqual(result,{duplicate:false,following:true,saveState:'streaming'});
+    assert.match(h.read(),/Verified final answer 8\./);
+    assert.equal(h.displays.length,1);
   }finally{h.dispose();}
 });
