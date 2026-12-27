@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {parseHTML} from 'linkedom';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
@@ -21,6 +22,38 @@ test('banner shows the update heading and renders GitHub prose, headings and bul
  const link=notes.querySelector('a')!;assert.equal(link.getAttribute('href'),'https://github.com/example/repo/compare/1...2');assert.equal(link.getAttribute('rel'),'noopener noreferrer');assert.equal(link.getAttribute('target'),'_blank');
  assert.equal(f.root.querySelector('.t3-update-banner')!.children[1],notes);
  const actions=f.root.querySelector('.t3-update-banner-actions')!;assert.equal(actions.parentElement,notes.parentElement);assert.equal(notes.nextElementSibling,actions);assert.equal(f.root.querySelector('.t3-update-banner-header button'),null);
+});
+test('the scrollable notes reserve only the corner occupied by the buttons',async()=>{
+ const f=await fixture(),doc=f.root.ownerDocument,{Event}=doc.defaultView!;
+ let resize!:()=>void,disconnected=false;
+ Object.defineProperty(doc,'defaultView',{value:{
+  CSS:{supports:()=>true},getComputedStyle:()=>({fontSize:'15px'}),
+  ResizeObserver:class{
+   constructor(callback:()=>void){resize=callback;}
+   observe(){}
+   disconnect(){disconnected=true;}
+  }
+ }});
+ f.banner.render(f.state);
+ const banner=f.root.firstElementChild!,header=banner.querySelector('.t3-update-banner-header')!;
+ const notes=banner.querySelector<HTMLElement>('.t3-update-banner-notes')!,actions=banner.querySelector('.t3-update-banner-actions')!;
+ Object.assign(notes,{setCssProps(props:Record<string,string>){for(const [key,value] of Object.entries(props))notes.style.setProperty(key,value);},scrollHeight:600,clientHeight:200});
+ Object.assign(header,{clientWidth:348});
+ Object.assign(actions,{getBoundingClientRect:()=>({width:160,height:44})});
+ resize();
+ assert.ok(banner.classList.contains('t3-update-wrap'));
+ assert.equal(notes.style.getPropertyValue('--t3-actions-width'),'160px');
+ assert.equal(notes.style.getPropertyValue('--t3-actions-height'),'44px');
+ for(const [top,offset] of [[80,80],[-5,0],[450,400]]){
+  notes.scrollTop=top;notes.dispatchEvent(new Event('scroll'));
+  assert.equal(notes.style.getPropertyValue('--t3-notes-scroll'),offset+'px');
+ }
+ Object.assign(header,{clientWidth:254});resize();
+ assert.ok(!banner.classList.contains('t3-update-wrap'));
+ f.banner.render(null);assert.ok(disconnected);
+ const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+ assert.match(css,/\.t3-update-banner-notes::before\s*\{[^}]*shape-outside:\s*inset\(/);
+ assert.match(css,/\.t3-update-banner-notes\s*\{[^}]*overflow:\s*auto\b/);
 });
 test('actions and status remain separate from the heading and notes during update or failure',async()=>{
  const f=await fixture();f.banner.render(f.state);f.buttons()[0].click();f.buttons()[1].click();assert.equal(f.updates(),1);assert.equal(f.dismissals(),1);
