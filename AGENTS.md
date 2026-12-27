@@ -99,10 +99,11 @@ and `git -c push.followTags=false push ...`. Do not use `--tags`, `--follow-tags
 or `--mirror`, upload historical private refs, or create release tags for source
 work. See [Review and release checks](docs/review-and-release.md).
 
-The project remains Alpha. Published versions use numeric `0.0.BUILD`; Alpha is
-the development stage, not a release-title label. Titles use
-`t3-obsidian VERSION`. Keep all version files aligned and preserve published
-history. Only explicit user direction can end Alpha.
+Published versions use numeric `0.MINOR.PATCH` starting at `0.1.0` (graduated
+from `0.0.BUILD`). Titles use `t3-obsidian VERSION` without stage labels. Keep
+all version files aligned and preserve published history (including historical
+`0.0.377+` and legacy `1.x`/`2.x` entries in `versions.json`). Only explicit
+user direction can authorize a `1.0.0`+ major graduation.
 
 ### Staged releases
 
@@ -121,9 +122,12 @@ continues with the same version when the source did not change. See
 [Review and release checks](docs/review-and-release.md#publish-a-release).
 
 The notes are a generated list of the merged PRs unless a draft release has text;
-then the next release uses that text unchanged. When the user gives you notes, save
-them as that [draft](docs/review-and-release.md#write-the-release-notes) before you
-start the release. Never change or delete a draft that the user wrote.
+then the next release uses that text unchanged. When staging a release or pausing
+for release notes, read any shared private instructions
+(`python3 scripts/maintainer_config.py --instructions`) and serve any configured
+release-notes tool right away. When the user gives you notes, save them as that
+[draft](docs/review-and-release.md#write-the-release-notes) before you start the
+release. Never change or delete a draft that the user wrote.
 
 Personal-vault delivery is separate from development validation, PRs, merges
 and GitHub releases. Deliver only when the user explicitly asks to try a build.

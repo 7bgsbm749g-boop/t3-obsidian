@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from release_policy import NUMERIC_VERSION, bump, require_target
+from release_policy import bump, require_target, version_key
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = {'main.js': 'dist/main.js', 'manifest.json': 'manifest.json', 'styles.css': 'styles.css'}
@@ -123,10 +123,17 @@ def written_notes(repo: str) -> dict | None:
     return drafts[0] if drafts else None
 
 
-def next_version(repo: str, values: dict) -> str:
+def parsed_version(value: str) -> tuple[int, int, int] | None:
+    try:
+        return version_key(value)
+    except ValueError:
+        return None
+
+
+def next_version(repo: str, values: dict, part: str = 'patch') -> str:
     used = [metadata_version(values), *values['versions.json'], *(row['name'] for row in pages(f'repos/{repo}/tags'))]
-    return bump(max((value for value in used if NUMERIC_VERSION.fullmatch(value)),
-                    key=lambda value: int(value.rsplit('.', 1)[1])))
+    candidates = [(key, value) for value in used if (key := parsed_version(value)) is not None]
+    return bump(max(candidates)[1], part)
 
 
 def commit_version(repo: str, source: str, values: dict, selected: str) -> str:
@@ -142,7 +149,7 @@ def commit_version(repo: str, source: str, values: dict, selected: str) -> str:
     return created['sha']
 
 
-def start(repo: str) -> None:
+def start(repo: str, part: str = 'patch') -> None:
     """Release everything on main under one new version."""
     notes = written_notes(repo)
     print('Release notes: ' + (notes['html_url'] if notes else 'generated list of the merged PRs'))
@@ -153,7 +160,7 @@ def start(repo: str) -> None:
         # An untagged version comes from an interrupted run, and a version tagged
         # at this commit has no later changes. Both continue without a new number.
         if tag_commit(repo, selected) not in (None, source):
-            selected = next_version(repo, values)
+            selected = next_version(repo, values, part)
             set_version(values, selected)
             try:
                 source = commit_version(repo, source, values, selected)
@@ -173,8 +180,8 @@ def prepare(repo: str, selected: str, source: str) -> None:
     if existing is not None and existing != source:
         raise ValueError('This version already belongs to another commit. Never move a release tag.')
     latest = api(f'repos/{repo}/releases/latest', missing=True)
-    if (latest is not None and NUMERIC_VERSION.fullmatch(latest['tag_name'])
-            and int(selected.rsplit('.', 1)[1]) < int(latest['tag_name'].rsplit('.', 1)[1])):
+    latest_key = parsed_version(latest['tag_name']) if latest is not None else None
+    if latest_key is not None and version_key(selected) < latest_key:
         raise ValueError('The version on main is older than the latest release. Update main before releasing.')
     if existing is not None:
         release = find_release(repo, selected)
@@ -227,8 +234,8 @@ def publish(repo: str, selected: str, source: str) -> None:
     if release['draft']:
         # An older slow build must not replace a newer release as Latest.
         latest = api(f'repos/{repo}/releases/latest', missing=True)
-        newer = (latest is None or not NUMERIC_VERSION.fullmatch(latest['tag_name'])
-                 or int(selected.rsplit('.', 1)[1]) > int(latest['tag_name'].rsplit('.', 1)[1]))
+        latest_key = parsed_version(latest['tag_name']) if latest is not None else None
+        newer = latest_key is None or version_key(selected) > latest_key
         command('gh', 'release', 'edit', selected, '--repo', repo, '--title', 't3-obsidian ' + selected,
                 '--draft=false', '--prerelease=false', '--latest=' + str(newer).lower())
     print('Published and verified: ' + release['html_url'])
@@ -237,6 +244,7 @@ def publish(repo: str, selected: str, source: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['validate', 'start', 'publish'])
+    parser.add_argument('--bump', choices=['patch', 'minor'], default=os.environ.get('T3_RELEASE_BUMP') or 'patch')
     args = parser.parse_args()
     selected = version()
     if args.action == 'validate':
@@ -246,7 +254,7 @@ def main() -> None:
     if args.action == 'start':
         if os.environ['GITHUB_REF'] != 'refs/heads/main':
             raise ValueError('Start a release from main.')
-        start(repo)
+        start(repo, args.bump)
         return
     source = os.environ['GITHUB_SHA']
     if not re.fullmatch(r'[\w.-]+/[\w.-]+', repo) or not re.fullmatch(r'[a-f0-9]{40}', source):
