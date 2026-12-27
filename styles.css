@@ -528,7 +528,42 @@ details.send-to-t3-tool > summary { display: flex; align-items: center; gap: .5e
 .t3-agent-config { min-height: 12em; }
 .t3-agent-vaults { min-height: 5em; }
 .send-to-t3-tool-source-icon { width: 16px; height: 16px; object-fit: contain; flex: 0 0 16px; }
-button.send-to-t3-response-activity { gap: .5em; max-width: 100%; height: auto; text-align: start; white-space: normal; box-shadow: none; }
+button.send-to-t3-response-activity {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: .5em;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-normal);
+  line-height: inherit;
+  text-align: start;
+  white-space: normal;
+  cursor: pointer;
+}
+button.send-to-t3-response-activity:hover,
+button.send-to-t3-response-activity:active {
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+}
+button.send-to-t3-response-activity:focus-visible {
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+}
 .send-to-t3-question-navigation { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5em; margin: .5em 0; }
 .send-to-t3-question-dialog fieldset[hidden] { display: none; }
 
