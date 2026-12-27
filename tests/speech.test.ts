@@ -12,6 +12,10 @@ test('the upload frame holds the options length, the options, then Float32 sampl
  assert.equal(options.speechLanguage,'auto');assert.equal(options.speechSilenceFiltering,true);
  assert.deepEqual([...new Float32Array(body.slice(4+length).buffer)],[0,.5,-1]);
 });
+test('samples that overshoot full scale are limited, because T3 refuses the whole recording otherwise',()=>{
+ const samples=new Float32Array([1.25,-1.5,.5]),body=speechUpload(samples),length=new DataView(body.buffer).getUint32(0,true);
+ assert.deepEqual([...new Float32Array(body.slice(4+length).buffer)],[1,-1,.5]);assert.equal(samples[0],1.25);
+});
 test('the machine’s own model is preferred; a cloud service is named; neither explains the setup',async()=>{
  const ready={supported:true,state:'ready'},missing={supported:true,state:'missing-model'},calls:any[]=[];
  assert.deepEqual(await speechService(api({'/api/voice/status':ready},calls)),{path:'/api/voice/transcribe'});assert.equal(calls.length,1);

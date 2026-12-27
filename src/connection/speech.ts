@@ -11,8 +11,10 @@ export interface SpeechService {path:string;cloud?:string}
 /** T3's own defaults. Its clients keep these preferences per device and do not share them. */
 const OPTIONS={speechLanguage:'auto',speechTranslateToEnglish:false,speechCustomWords:[],speechRemoveFillerWords:true,speechSilenceFiltering:true};
 
-/** T3's upload frame: the options' byte length, the options, then little-endian Float32 samples. */
-export function speechUpload(samples:Float32Array):Uint8Array<ArrayBuffer>{
+/** T3's upload frame: the options' byte length, the options, then little-endian Float32 samples.
+ * Decoding and resampling loud speech can overshoot full scale, and T3 refuses a recording with one sample outside it. */
+export function speechUpload(recorded:Float32Array):Uint8Array<ArrayBuffer>{
+ const samples=recorded.map(sample=>Math.max(-1,Math.min(1,sample)));
  const options=new TextEncoder().encode(JSON.stringify(OPTIONS)),body=new Uint8Array(4+options.byteLength+samples.byteLength);
  new DataView(body.buffer).setUint32(0,options.byteLength,true);body.set(options,4);
  body.set(new Uint8Array(samples.buffer,samples.byteOffset,samples.byteLength),4+options.byteLength);
