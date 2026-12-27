@@ -109,7 +109,7 @@ export async function attachAllImportRuns(runs:ImportRun[],follow:boolean,attach
     slow=result.pendingReason==='verification'&&now()-started>5_000?slow+1:0;
     if(result.saveState==='pending'&&(!['answer','verification','saving'].includes(result.pendingReason??'')||slow>1))throw Error(`${processed} of ${ordered.length} runs processed. ${runImportResultMessage(result)} Retry All runs after the save issue is resolved.`);
     const group=delegatedGroup.get(run);
-    if(group)for(const id of group(result.duplicate&&result.saveState==='saved'?result.savedTurnId??run.turnId:undefined))covered.add(id);
+    if(group)for(const id of group(result.duplicate&&result.saveState==='saved'?result.savedTurnId:undefined))covered.add(id);
   }
   if(follow&&!following&&last){
     try{following=(await attach(last,true,followAfter,true)).following;}

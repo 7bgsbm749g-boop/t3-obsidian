@@ -543,6 +543,47 @@ test('All runs imports a new delegated delivery that completed after its parent 
   }finally{h2.dispose();}
 });
 
+test('retrying All runs does not duplicate a delegated chain when the retry itself saves the open parent block',async()=>{
+  // (a) Lost verification on delivery during press 1; retry saves open parent block once.
+  let failAnswer2=true;
+  const lost=await realAllRunsFixture(3,{boundedCount:3,failTurnItemOn:itemId=>failAnswer2&&itemId==='item-answer-2',runSpecs:{
+    1:{status:'completed',delegatedCompletion:{disposition:'open',delivery:{messageId:'prompt-2',generation:1,taskIds:['sub-1']}}},
+    2:{status:'completed',createdBy:'agent',creationSource:'mcp',messageDelegatedCompletion:{parentRunId:'run-1',generation:1,taskIds:['sub-1']}},
+    3:{status:'completed'},
+  }});
+  try{
+    const first=await lost.importAll(true);
+    assert.deepEqual(first,{duplicate:false,following:true,saveState:'streaming'});
+    failAnswer2=false;
+    const retry=await lost.importAll(true);
+    assert.deepEqual(retry,{duplicate:true,following:true,saveState:'saved'});
+    const note=lost.read();
+    assert.doesNotMatch(note,/:::send-to-t3-response/);
+    assert.equal(note.match(/Verified final answer 1\./g)?.length,1);
+    assert.equal(note.match(/Verified final answer 2\./g)?.length,1);
+    assert.equal(note.match(/Verified final answer 3\./g)?.length,1);
+  }finally{lost.dispose();}
+
+  // (b) Refused checked write during press 1; retry saves open parent block once.
+  let refuse=true;
+  const refused=await realAllRunsFixture(3,{boundedCount:3,compareAndSet:async()=>!refuse,runSpecs:{
+    1:{status:'completed',delegatedCompletion:{disposition:'open',delivery:{messageId:'prompt-2',generation:1,taskIds:['sub-1']}}},
+    2:{status:'completed',createdBy:'agent',creationSource:'mcp',messageDelegatedCompletion:{parentRunId:'run-1',generation:1,taskIds:['sub-1']}},
+    3:{status:'completed'},
+  }});
+  try{
+    await assert.rejects(refused.importAll(true),/1 of 3 runs processed.*not saved yet/);
+    refuse=false;
+    const retry=await refused.importAll(true);
+    assert.deepEqual(retry,{duplicate:false,following:true,saveState:'saved'});
+    const note=refused.read();
+    assert.doesNotMatch(note,/:::send-to-t3-response/);
+    assert.equal(note.match(/Verified final answer 1\./g)?.length,1);
+    assert.equal(note.match(/Verified final answer 2\./g)?.length,1);
+    assert.equal(note.match(/Verified final answer 3\./g)?.length,1);
+  }finally{refused.dispose();}
+});
+
 test('All runs stops on refused or thrown checked writes and resumes cleanly on retry',async()=>{
   let mode:'refuse'|'throw'|'ok'='refuse';
   const h=await realAllRunsFixture(3,{boundedCount:3,compareAndSet:async(_path,_before,after)=>{
