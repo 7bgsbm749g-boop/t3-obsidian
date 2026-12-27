@@ -131,15 +131,16 @@ completed work folds above the answer. The composer provides image attachments,
 provider/model and reasoning options, permissions, plan mode when supported,
 and file/skill/command suggestions. Enter sends, Shift+Enter inserts a new line,
 and an empty composer shows Stop while a reply runs. On desktop, voice input
-records until you click the microphone again, then transcribes on the connected
-T3 machine with its installed speech model, or else its first configured cloud
-speech key (OpenAI, xAI or ElevenLabs), after asking once before audio goes to
-that company. The cross beside the microphone discards a recording. If the
-transcription fails, the recording is kept until you close the chat: click the
-microphone to try again. A model that cannot detect the spoken language uses the
-language that Obsidian is set to, or English when it does not support that
-language. On mobile, voice input is available only where the browser provides
-speech recognition.
+records until you click the microphone again, for up to 25 minutes. It then
+transcribes on the connected T3 machine with its installed speech model, or else
+its first configured cloud speech key (OpenAI, xAI or ElevenLabs), after asking
+once before audio goes to that company. Another click stops the transcription.
+Only the cross beside the microphone, or closing the chat, discards a recording.
+After a failed or stopped transcription, or when the microphone disconnects, the
+recording is kept: click the round arrow to transcribe it. A model that knows
+several languages but cannot detect the spoken one uses the language that
+Obsidian is set to, or English when it does not support that language. On mobile,
+voice input is available only where the browser provides speech recognition.
 
 ## Let agents edit notes
 

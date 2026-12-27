@@ -2417,7 +2417,7 @@ export default class SendToT3 extends Plugin {
     });
     routed.trackConnection=connection=>this.routeStatus.track(paired.id,connection);
     routed.cachedImportThreads=projectId=>authorized.api.cachedImportThreads?.(projectId);
-    Object.defineProperty(routed,'importCacheIdentity',{get:()=>authorized.api.importCacheIdentity});
+    for(const name of ['importCacheIdentity','capabilities'] as const)Object.defineProperty(routed,name,{get:()=>authorized.api[name]});
     routed.missingImportThreads=()=>authorized.api.missingImportThreads?.()??false;
     routed.prepareImportCatalog=async signal=>{await current(signal);await authorized.api.prepareImportCatalog?.(signal);};
     routed.watchImportThreads=(projectId,changed)=>authorized.api.watchImportThreads?.(projectId,changed)??(()=>{});

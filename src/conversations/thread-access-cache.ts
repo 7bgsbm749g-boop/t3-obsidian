@@ -1,11 +1,13 @@
 import {acquireT3UnaryRpc} from '../connection/t3-rpc';
 import type {ThreadAccess} from './thread-stream';
 
-/** HTTP status is retained without storing response bodies or credentials. */
+/** HTTP status is retained without storing response bodies or credentials. `reason` is T3's own short code for the refusal. */
 export class T3HttpError extends Error {
   readonly name='T3HttpError';
-  constructor(readonly status:number,message:string){super(message);}
+  constructor(readonly status:number,message:string,readonly reason?:string){super(message);}
 }
+/** A successful reply that is not JSON. T3 answers a path that it does not know with its web page. */
+export class T3ContentError extends Error {readonly name='T3ContentError';}
 
 interface Entry {access:ThreadAccess;borrowed:ThreadAccess;expires:number;rejected?:boolean}
 
@@ -43,7 +45,7 @@ export class ThreadAccessCache {
           acquireUnaryRpc:signal=>this.perform(environmentId,access=>acquireT3UnaryRpc(access.api,access.origin,undefined,signal),true),
         }),
       }};
-      Object.defineProperty(entry.borrowed.api,'importCacheIdentity',{get:()=>this.entries.get(environmentId)?.access.api.importCacheIdentity});
+      for(const name of ['importCacheIdentity','capabilities'] as const)Object.defineProperty(entry.borrowed.api,name,{get:()=>this.entries.get(environmentId)?.access.api[name]});
       this.entries.set(environmentId,entry);this.blocked.delete(environmentId);return entry;
     });
     this.opening.set(environmentId,work);

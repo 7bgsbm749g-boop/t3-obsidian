@@ -222,12 +222,14 @@ class AllowCloudSpeech extends Modal {
   onClose(){this.done(this.allowed);}
 }
 /** Asked once per machine and company, for this vault on this device. A key saved in T3 is not consent to send audio. */
-async function allowCloudSpeech(app:App,environmentId:string,cloud:string){
+async function allowCloudSpeech(app:App,environmentId:string,cloud:string,signal:AbortSignal){
   const key=`t3-code-cloud-speech:${environmentId}:${cloud}`;if(app.loadLocalStorage(key)===true)return true;
-  const allowed=await new Promise<boolean>(resolve=>new AllowCloudSpeech(app,cloud,resolve).open());
+  if(signal.aborted)return false;
+  const allowed=await new Promise<boolean>(resolve=>{const close=()=>question.close(),question=new AllowCloudSpeech(app,cloud,answer=>{signal.removeEventListener('abort',close);resolve(answer);});signal.addEventListener('abort',close);question.open();});
   if(allowed)app.saveLocalStorage(key,true);return allowed;
 }
 
+let logs=0;
 /** Native workspace shell; note streams own their own editor/save adapters. */
 export class SidebarThreadView extends ItemView implements SelectionChat {
   target?:SidebarTarget;
@@ -286,7 +288,9 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
       this.sourceNote=context.createSpan({cls:'t3-chat-source-note'});this.nameSource();
     }
     this.status=body.createDiv({cls:'t3-chat-status',attr:{role:'status','aria-live':'polite'}});this.status.hidden=true;
-    const transcript=body.createDiv({cls:'t3-chat-transcript',attr:{role:'log','aria-label':`${LABELS[this.kind]} messages`}});
+    // Obsidian shows an `aria-label` as a tooltip, here over the whole chat. The name of the log is only for screen readers.
+    const name=body.createSpan({text:`${LABELS[this.kind]} messages`,attr:{id:`t3-chat-log-${++logs}`}});name.hidden=true;
+    const transcript=body.createDiv({cls:'t3-chat-transcript',attr:{role:'log','aria-labelledby':name.id}});
     this.transcript=new ChatTranscript(this.app,transcript,error=>this.owner.report(error));this.addChild(this.transcript);
     if(!Platform.isMobile&&this.kind!=='subagent')this.unwatchSelection=replySelectionActions(body,transcript,this);
     this.requests=this.contentEl.createDiv({cls:'t3-chat-requests'});
@@ -320,7 +324,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   private async transcriber(signal:AbortSignal):Promise<Transcriber|undefined>{
     const target=this.target??this.draftTarget();if(!target)throw Error('Choose a connected T3 thread.');
     const service=await this.owner.transport.speechService(target,getLanguage(),signal);
-    if(service.cloud&&!await allowCloudSpeech(this.app,target.environmentId,service.cloud))return;
+    if(service.cloud&&!await allowCloudSpeech(this.app,target.environmentId,service.cloud,signal))return;
     return (samples,signal)=>this.owner.transport.transcribe(target,service,samples,signal);
   }
   private nameSource(){const path=this.notePath??'';this.sourceNote?.setText('Source note · '+path);this.sourceNote?.setAttribute('title',path);this.sourceNote?.setAttribute('aria-label','Source note · '+path);}

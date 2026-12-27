@@ -17,6 +17,7 @@ async function fixture(kind='thread',parentRunning=false){
  Object.defineProperty(document,'activeElement',{get:()=>activeEl,configurable:true});
  const origProtoFocus=window.HTMLElement.prototype.focus;
  window.HTMLElement.prototype.focus=function(){activeEl=this;origProtoFocus?.call(this);};
+ (window.HTMLElement.prototype as any).setRangeText=function(this:any,text:string,start=0,end=this.value.length){this.value=this.value.slice(0,start)+text+this.value.slice(end);};
  class Component{addChild(){}removeChild(){}}
  class ItemView extends Component{app:any;contentEl:any;constructor(leaf:any){super();this.app=app;this.contentEl=leaf.contentEl;}async setState(){}setEphemeralState(){}}
  const choices:any[]=[];
@@ -24,8 +25,8 @@ async function fixture(kind='thread',parentRunning=false){
  const Platform={isMobile:false,isDesktopApp:true};
  let saves=0;
  const app:any={vault:{on(){},getFileByPath:(path:string)=>({path})},workspace:{requestSaveLayout(){saves++;},getActiveViewOfType(){},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[],opened:any[]=[];
- let answer=()=>'Cancel';
- class DialogModal {titleEl=document.createElement('div');contentEl=document.createElement('div');open(){(this as any).onOpen();const label=answer();Array.from(this.contentEl.querySelectorAll('button')).find(button=>button.textContent===label)?.click();}close(){(this as any).onClose?.();}}
+ let answer=()=>'Cancel',dialogs=0;
+ class DialogModal {titleEl=document.createElement('div');contentEl=document.createElement('div');open(){dialogs++;(this as any).onOpen();const label=answer();Array.from(this.contentEl.querySelectorAll('button')).find(button=>button.textContent===label)?.click();}close(){dialogs--;(this as any).onClose?.();}}
  class DialogSetting {constructor(private el:any){}addButton(build:(button:any)=>void){const el=document.createElement('button');this.el.appendChild(el);const button={setButtonText:(text:string)=>{el.textContent=text;return button;},setCta:()=>button,setDestructive:()=>button,setDisabled:()=>button,onClick:(run:()=>void)=>{el.addEventListener('click',run);return button;}};build(button);return this;}}
  class FileReader {result='data:image/png;base64,YWJj';onload?:()=>void;onloadend?:()=>void;readAsDataURL(){this.onload?.();this.onloadend?.();}abort(){}}
  const context:any={module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,editorInfoField,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>'de',setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob};
@@ -37,7 +38,7 @@ async function fixture(kind='thread',parentRunning=false){
  const target={kind,threadId:'thread',projectId:'project',environmentId:'env',title:'Synthetic',...(kind==='thread'?{}:{parent:{threadId:'parent',projectId:'project',environmentId:'env'}})};
  await view.setState({target},{});
  const snapshot=async(extra:any={})=>{[...watches].reverse().find(watch=>watch.id==='thread').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[{id:'user',role:'user',text:'Question',turnId:'run',streaming:false},{id:'reply',role:'assistant',text:'Answer',turnId:'run',streaming:true}],activities:[],...extra}}});await Promise.resolve();await Promise.resolve();};
- return {frames:0,context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
+ return {frames:0,dialogs:()=>dialogs,context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
 }
 test('native pages share transcript, preserve composer during updates, reject stale/wrong-source data and stop on close',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retained draft');const field=f.contentEl.querySelector('textarea');assert.match(f.contentEl.textContent!,/Question.*Answer/s);
@@ -399,8 +400,7 @@ function noteSelection(f:any,leaves:any[],doc:string,from:number,to:number){
  return {editor,at,rect,update,destroy:()=>plugin.destroy(),shown:()=>!!bar()&&!bar()!.hidden,labels:()=>!bar()||bar()!.hidden?[]:Array.from(bar()!.querySelectorAll('button')).map(button=>button.textContent),buttons:()=>Array.from(bar()!.querySelectorAll('button')),press:(label:string)=>Array.from(bar()!.querySelectorAll('button')).find(button=>button.textContent===label)!.click()};
 }
 const visible=(f:any,shown=true)=>{f.contentEl.getClientRects=()=>shown?[{}]:[];return {view:f.view} as any;};
-/** The test DOM has no setRangeText. */
-function messageBox(f:any){const input=f.contentEl.querySelector('textarea') as HTMLTextAreaElement;input.setRangeText=(text:string,start:number=0,end:number=input.value.length)=>{input.value=input.value.slice(0,start)+text+input.value.slice(end);};return input;}
+const messageBox=(f:any)=>f.contentEl.querySelector('textarea') as HTMLTextAreaElement;
 
 test('Cite puts only the selected note text into the visible sidebar draft',async()=>{
  const f=await fixture(),project={key:'project',label:'Project',projectId:'project',environmentId:'env'};f.owner.host.projects=()=>[project];
@@ -645,14 +645,67 @@ function microphone(f:any){
  }
  class OfflineAudioContext {destination={};async decodeAudioData(){return {length:3};}createBufferSource(){return {connect(){},start(){}};}async startRendering(){return {getChannelData:()=>new Float32Array([0,.5,-.5])};}}
  // Only the main window may use the microphone, so the window of the chat has none of this.
- Object.assign(f.context,{navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop:()=>events.push('released')}]})}},MediaRecorder,OfflineAudioContext});
+ Object.assign(f.context,{navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop:()=>events.push('released'),addEventListener:(name:string,run:()=>void)=>{f.disconnect=()=>{assert.equal(name,'ended');run();};}}]})}},MediaRecorder,OfflineAudioContext,
+  setTimeout:(run:()=>void,after:number)=>{if(after<60_000)return setTimeout(run,after);f.limit={run,after};return 0;},clearTimeout:(timer:any)=>{if(timer===0)f.limit=undefined;else clearTimeout(timer);}});
  Object.defineProperty(f.contentEl.ownerDocument,'defaultView',{configurable:true,value:{setTimeout,clearTimeout,requestAnimationFrame:()=>++f.frames,cancelAnimationFrame:()=>{f.frames--;}}});
  return events;
 }
 const settle=()=>new Promise(resolve=>setTimeout(resolve,20));
+const kept='Transcribe the recording';
 const micButton=(f:any)=>f.contentEl.querySelector('.t3-composer-submit').previousElementSibling as HTMLButtonElement;
 const discardButton=(f:any)=>f.contentEl.querySelector('[aria-label="Discard recording"]') as HTMLButtonElement;
 
+test('a click during the transcription stops it, and the recording can be transcribed again',async()=>{
+ const f=await fixture(),events=microphone(f);await f.snapshot();const mic=micButton(f),signals:AbortSignal[]=[];
+ f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});f.owner.transport.transcribe=(_target:unknown,_service:unknown,_samples:unknown,signal:AbortSignal)=>{signals.push(signal);return new Promise(()=>{});};
+ mic.click();await settle();mic.click();await settle();
+ const second=new f.window.Event('click');Object.assign(second,{detail:2});mic.dispatchEvent(second);assert.equal(signals[0].aborted,false,'the second click of a double click is ignored');
+ mic.click();await settle();assert.equal(signals[0].aborted,true);assert.equal(mic.getAttribute('aria-label'),kept);assert.match(f.notices[0],/^The transcription was stopped\. Your recording is kept/);assert.equal(f.notices.length,1);
+ f.owner.transport.transcribe=async()=>'Kept words.';mic.click();await settle();assert.equal(f.view.getState().draft,'Kept words.');assert.deepEqual(events,['start','stop','released']);
+});
+test('a recording that ends by itself is kept, and says why',async()=>{
+ const f:any=await fixture(),events=microphone(f);await f.snapshot();const mic=micButton(f);f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});f.owner.transport.transcribe=async()=>'First part.';
+ mic.click();await settle();f.disconnect();assert.deepEqual(events,['start','stop','released']);assert.match(f.notices[0],/^The microphone disconnected\. Your recording is kept/);assert.equal(mic.getAttribute('aria-label'),kept);
+ mic.click();await settle();assert.equal(f.view.getState().draft,'First part.');
+ assert.equal(f.limit,undefined);mic.click();await settle();assert.equal(f.limit.after,25*60_000);f.limit.run();assert.match(f.notices[1],/^A recording can be 25 minutes long\. Your recording is kept/);assert.equal(mic.getAttribute('aria-label'),kept);
+});
+test('a microphone that cannot record is released, with its level meter',async()=>{
+ const f=await fixture();microphone(f);await f.snapshot();let closed=0,released=0;f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});
+ class AudioContext {createAnalyser(){return {fftSize:0};}createMediaStreamSource(){return {connect(){}};}async close(){closed++;}}
+ f.context.navigator.mediaDevices.getUserMedia=async()=>({getTracks:()=>[{stop:()=>released++,addEventListener(){}}]});f.context.AudioContext=AudioContext;f.context.MediaRecorder=class extends f.context.MediaRecorder{start(){throw Object.assign(new f.exports.SpeechSetupError(),{name:'NotReadableError'});}};
+ micButton(f).click();await settle();assert.ok(released>0);assert.equal(closed,1);assert.match(f.notices[0],/in use by another app/);assert.equal(micButton(f).getAttribute('aria-label'),'Voice input');
+ f.context.AudioContext=class extends AudioContext{createMediaStreamSource():never{throw Error('No source');}};micButton(f).click();await settle();assert.equal(closed,2);
+});
+test('the microphone button keeps the keyboard focus while it starts, and gets it from the discard button',async()=>{
+ const f=await fixture();microphone(f);await f.snapshot();let ready!:()=>void;const open=f.context.navigator.mediaDevices.getUserMedia;f.context.navigator.mediaDevices.getUserMedia=async()=>{await new Promise<void>(resolve=>{ready=resolve;});return open();};
+ f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});const mic=micButton(f),document=f.window.document as any;
+ mic.focus();mic.click();await settle();assert.equal(mic.disabled,false);assert.equal(mic.getAttribute('aria-disabled'),'true');mic.click();ready();await settle();
+ assert.equal(mic.getAttribute('aria-label'),'Stop recording');assert.equal(mic.getAttribute('aria-disabled'),'false');
+ discardButton(f).focus();discardButton(f).click();assert.ok(document.activeElement===mic);
+});
+test('a recording that ends takes the open question about the cloud with it',async()=>{
+ const f=await fixture();microphone(f);await f.snapshot();f.app.loadLocalStorage=()=>null;f.owner.transport.speechService=async()=>({path:'/api/voice/cloud/openai/transcribe',cloud:'OpenAI'});
+ f.setModal(()=>'');micButton(f).click();await settle();assert.equal(f.dialogs(),1);discardButton(f).click();await settle();assert.equal(f.dialogs(),0);assert.deepEqual(f.notices,[]);
+});
+test('spoken words get a space only where one belongs, and leave the cursor inside the text',async()=>{
+ const f=await fixture();microphone(f);await f.snapshot();f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});const field=f.contentEl.querySelector('textarea') as any,modes:string[]=[];
+ field.setRangeText=(text:string,start:number,_end:number,mode:string)=>{modes.push(mode);field.value=field.value.slice(0,start)+text;};
+ for(const [draft,words,next] of [['','One.','One.'],['One.','Two.','One. Two.'],['One.\n','Two.','One.\nTwo.'],['今日は。','明日。','今日は。明日。'],['สวัสดี','ครับ','สวัสดีครับ']]){
+  f.input(draft);field.selectionStart=draft.length;f.owner.transport.transcribe=async()=>words;micButton(f).click();await settle();micButton(f).click();await settle();assert.equal(f.view.getState().draft,next);
+ }
+ assert.deepEqual([...new Set(modes)],['end']);
+ f.input('Middle');field.selectionStart=2;micButton(f).click();await settle();micButton(f).click();await settle();assert.equal(modes.at(-1),'preserve');
+});
+test('a suggestion cannot change the text of a message that is on its way',async()=>{
+ const f=await fixture();await f.snapshot();f.owner.transport.catalog=async()=>[];f.owner.transport.files=async()=>['plan.md'];f.owner.host.projects=()=>[{projectId:'project',environmentId:'env',workspaceRoot:'/project'}];await f.view.setState({target:f.view.target},{});await f.snapshot();
+ const field=f.contentEl.querySelector('textarea') as any,list=()=>f.contentEl.querySelector('.t3-composer-suggestions') as any;f.input('Look at @pl');await new Promise(resolve=>setTimeout(resolve,230));
+ assert.equal(list().hidden,false);const button=list().querySelector('button');let sent!:()=>void;f.owner.transport.send=()=>new Promise<void>(resolve=>{sent=resolve;});
+ const sending=f.view.send();assert.equal(list().hidden,true);button.dispatchEvent(new f.window.Event('mousedown',{cancelable:true}));assert.equal(field.value,'Look at @pl');sent();await sending;assert.equal(field.value,'');
+});
+test('the message log has its name without a tooltip over the chat',async()=>{
+ const f=await fixture('side-chat'),log=f.contentEl.querySelector('[role=log]')!,name=f.window.document.getElementById(log.getAttribute('aria-labelledby')!)!;
+ assert.equal(log.hasAttribute('aria-label'),false);assert.equal(name.textContent,'Side chat messages');assert.equal((name as any).hidden,true);
+});
 test('desktop voice input records, then adds the connected machine’s transcription to the draft',async()=>{
  const f=await fixture(),events=microphone(f),calls:any[]=[];await f.snapshot();f.input('Typed');
  f.owner.transport.speechService=async(target:any)=>{calls.push(target.environmentId);return {path:'/api/voice/transcribe'};};
@@ -661,7 +714,7 @@ test('desktop voice input records, then adds the connected machine’s transcrip
  assert.equal(mic.getAttribute('aria-label'),'Stop recording');assert.deepEqual(events,['start']);assert.equal(mic.querySelectorAll('canvas').length,1);assert.equal(f.frames,1);
  mic.click();await settle();
  assert.deepEqual(calls,['env',['env','/api/voice/transcribe',3]]);assert.deepEqual(events,['start','stop','released']);
- assert.equal(mic.querySelector('canvas'),null);assert.equal(f.frames,0);assert.equal(f.view.getState().draft,'Typed and spoken.');assert.equal(mic.getAttribute('aria-label'),'Voice input');assert.deepEqual(f.notices,[]);
+ assert.equal(mic.querySelectorAll('canvas').length,0);assert.equal(f.frames,0);assert.equal(f.view.getState().draft,'Typed and spoken.');assert.equal(mic.getAttribute('aria-label'),'Voice input');assert.deepEqual(f.notices,[]);
 });
 test('a machine without speech recognition says so, releases the microphone and leaves the draft',async()=>{
  const f=await fixture(),events=microphone(f);await f.snapshot();f.input('Typed');
@@ -674,7 +727,7 @@ test('a recording that could not be transcribed is kept until it is transcribed 
  const f=await fixture(),events=microphone(f);await f.snapshot();f.input('Typed');let fail=true,checks=0;
  f.owner.transport.speechService=async()=>{checks++;return {path:'/api/voice/transcribe'};};f.owner.transport.transcribe=async()=>{if(fail)throw Error('T3 returned HTTP 400.');return 'and spoken.';};
  const mic=micButton(f);assert.equal(discardButton(f).hidden,true);mic.click();await settle();assert.equal(discardButton(f).hidden,false);mic.click();await settle();
- assert.deepEqual(events,['start','stop','released']);assert.match(f.notices[0],/HTTP 400\. Your recording is kept/);assert.equal(mic.getAttribute('aria-label'),'Try the transcription again');assert.equal(mic.disabled,false);assert.equal(f.frames,0);
+ assert.deepEqual(events,['start','stop','released']);assert.match(f.notices[0],/HTTP 400\. Your recording is kept/);assert.equal(mic.getAttribute('aria-label'),kept);assert.equal(mic.disabled,false);assert.equal(f.frames,0);
  fail=false;mic.click();await settle();
  assert.deepEqual(events,['start','stop','released'],'the same recording is sent again');assert.equal(checks,2);assert.equal(f.view.getState().draft,'Typed and spoken.');assert.equal(mic.getAttribute('aria-label'),'Voice input');
  fail=true;mic.click();await settle();mic.click();await settle();discardButton(f).click();await settle();
@@ -686,7 +739,7 @@ test('a check that fails while recording does not stop the recording and is done
  mic.click();await settle();check(Error('Offline.'));await settle();
  assert.deepEqual(events,['start']);assert.equal(mic.getAttribute('aria-label'),'Stop recording');assert.deepEqual(f.notices,[]);
  mic.click();await settle();check(Error('Offline'));await settle();
- assert.match(f.notices[0],/Offline\. Your recording is kept/);assert.equal(mic.getAttribute('aria-label'),'Try the transcription again');
+ assert.match(f.notices[0],/Offline\. Your recording is kept/);assert.equal(mic.getAttribute('aria-label'),kept);
  f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});mic.click();await settle();
  assert.deepEqual(events,['start','stop','released']);assert.equal(f.view.getState().draft,'All words kept.');
 });
@@ -694,8 +747,8 @@ test('a finished recording is kept while the machine has no speech recognition',
  const f=await fixture(),events=microphone(f);await f.snapshot();const mic=micButton(f),setup=new f.exports.SpeechSetupError('Not set up.');let check!:(error:Error)=>void;
  f.owner.transport.speechService=()=>new Promise((_resolve,reject)=>{check=reject;});f.owner.transport.transcribe=async()=>'Kept words.';
  mic.click();await settle();mic.click();await settle();check(setup);await settle();
- assert.match(f.notices[0],/Not set up\. Your recording is kept/);assert.equal(mic.getAttribute('aria-label'),'Try the transcription again');
- mic.click();await settle();check(setup);await settle();assert.equal(mic.getAttribute('aria-label'),'Try the transcription again');
+ assert.match(f.notices[0],/Not set up\. Your recording is kept/);assert.equal(mic.getAttribute('aria-label'),kept);
+ mic.click();await settle();check(setup);await settle();assert.equal(mic.getAttribute('aria-label'),kept);
  f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});mic.click();await settle();
  assert.deepEqual(events,['start','stop','released']);assert.equal(f.view.getState().draft,'Kept words.');
 });
@@ -724,7 +777,7 @@ test('recording starts at once while a slow machine is still checked',async()=>{
  const f=await fixture(),events=microphone(f);await f.snapshot();let answer!:(service:any)=>void;
  f.owner.transport.speechService=()=>new Promise(resolve=>{answer=resolve;});f.owner.transport.transcribe=async()=>'First words kept.';
  micButton(f).click();await settle();assert.deepEqual(events,['start']);assert.equal(micButton(f).getAttribute('aria-label'),'Stop recording');
- micButton(f).click();await settle();assert.equal(micButton(f).getAttribute('aria-label'),'Transcribing…');assert.equal(micButton(f).querySelectorAll('canvas').length,1);
+ micButton(f).click();await settle();assert.equal(micButton(f).getAttribute('aria-label'),'Transcribing… Click to stop');assert.equal(micButton(f).querySelectorAll('canvas').length,1);
  answer({path:'/api/voice/transcribe'});await settle();assert.equal(f.view.getState().draft,'First words kept.');
 });
 test('closing the chat while recording releases the microphone and sends nothing',async()=>{
@@ -739,8 +792,9 @@ test('a cloud service is asked about once and gets nothing without consent',asyn
  f.setModal(()=>{asked++;return choice;});
  f.owner.transport.speechService=async()=>({path:'/api/voice/cloud/openai/transcribe',cloud:'OpenAI'});
  let sent=0;f.owner.transport.transcribe=async()=>{sent++;return 'Spoken.';};
- micButton(f).click();await settle();assert.equal(events.at(-1),'released');assert.equal(micButton(f).getAttribute('aria-label'),'Voice input');assert.equal(stored.size,0);assert.deepEqual(f.notices,[]);
+ micButton(f).click();await settle();assert.equal(events.at(-1),'released');assert.equal(stored.size,0);assert.match(f.notices[0],/^Nothing was sent\. Your recording is kept/);
+ micButton(f).click();await settle();assert.equal(asked,2);assert.equal(micButton(f).getAttribute('aria-label'),kept);discardButton(f).click();
  choice='Use OpenAI';micButton(f).click();await settle();assert.equal(sent,0);
  micButton(f).click();await settle();assert.equal(sent,1);assert.equal(f.view.getState().draft,'Spoken.');
- micButton(f).click();await settle();assert.equal(asked,2);
+ micButton(f).click();await settle();assert.equal(asked,3);
 });
