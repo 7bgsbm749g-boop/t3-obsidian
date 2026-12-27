@@ -487,18 +487,17 @@ test('edited leading-slash note stays text across send, active thread, inline ag
  assert.equal(sendInline.sent[0].options.providerCommand,undefined);
  sendInline.modal.close();
 
- // 2. Pick an Active thread.
+ // 2. Pick an Active thread: edited inline note stays in inline-note mode (never exits to attach the full note later) and still labels leading /command.
  const activeThread=await withFeedback();
  await activeThread.modal.pickExisting();
  activeThread.pick().choose({...continuation,status:'Active'});
- assert.equal(activeThread.modal.field.value,labeled);
- assert.equal(activeThread.notices.length,1);
- assert.match(activeThread.notices[0],/thread is running/i);
- assert.match(activeThread.notices[0],/note is not attached/i);
- assert.match(activeThread.notices[0],/Send will steer without attaching the note/i);
+ assert.equal(activeThread.button('Send note as attachment (Synthetic.md)').dataset.inlineNote,'true');
+ assert.equal(activeThread.button('Send note as attachment (Synthetic.md)').disabled,false);
+ assert.equal(activeThread.notices.length,0);
  await activeThread.modal.choose();
  assert.equal(activeThread.sent.length,1);
  assert.equal(activeThread.sent[0].text,labeled);
+ assert.equal(activeThread.sent[0].options.inlineNote,true);
  assert.equal(activeThread.sent[0].options.providerCommand,undefined);
  activeThread.modal.close();
 
@@ -566,7 +565,7 @@ test('reselecting destination during a slow note read re-enables Send and the no
  h.modal.close();
 });
 
-test('running-thread inline-note abort in 1:1 mode omits New thread and states whether note text was removed or kept',async()=>{
+test('running-thread inline-note abort in 1:1 mode omits New thread, keeps edited text in inline mode, and re-checks when idle',async()=>{
  for(const edited of [false,true]){
   const h=await fixture({remembered:true,restriction:'1:1 mode keeps the linked thread.',noteContent:'# Important Note\n\nBody'});
   h.type('User ask');
@@ -578,11 +577,21 @@ test('running-thread inline-note abort in 1:1 mode omits New thread and states w
   assert.equal(h.sent.length,0);
   assert.equal(h.notices.length,1);
   assert.doesNotMatch(h.notices[0],/New thread/);
-  assert.match(h.notices[0],/wait for the run to finish or send only your message/i);
   if(edited){
-   assert.match(h.notices[0],/Kept your edited text/);
+   assert.match(h.notices[0],/wait for the run to finish/i);
    assert.equal(h.modal.field.value,'# Important Note\n\nEdited body\n\nUser ask');
+   assert.equal(h.button('Send note as attachment (Synthetic.md)').dataset.inlineNote,'true');
+   assert.equal(h.button('Send note as attachment (Synthetic.md)').disabled,false);
+   // Once the thread becomes Idle, Send re-checks the destination and sends inline without attaching the full note.
+   const retry=h.modal.choose();
+   await new Promise(resolve=>setImmediate(resolve));
+   h.checks[1].resolve({...continuation,status:'Idle'});
+   await retry;
+   assert.equal(h.sent.length,1);
+   assert.equal(h.sent[0].options.inlineNote,true);
+   assert.equal(h.sent[0].text,'# Important Note\n\nEdited body\n\nUser ask');
   }else{
+   assert.match(h.notices[0],/wait for the run to finish or send only your message/i);
    assert.match(h.notices[0],/Removed the note text/);
    assert.equal(h.modal.field.value,'User ask');
   }

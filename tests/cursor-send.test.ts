@@ -531,7 +531,8 @@ test('inline-note send with cached Idle status rejects a live running thread in 
  plugin.settings={vaultId:'vault-1',pending:[],directProjects:[],paired:[{id:'conn',environmentId:'env-1',url:'https://synthetic.example'}],noteThreads:[],folderLinks:[],vaultLocations:[],inlineStreaming:{enabled:true,keepIntermediate:false},threadTitleGeneration:'note-name',responseBindings:{[responseId]:{request:bindingRequest}}};
  plugin.deviceInline={localResponse:(id:string)=>id===responseId?{host:{environmentId:'env-1',workspaceRoot:'/vault',directory:'.obsidian/inline'},record:{request:bindingRequest,state:{turnId:'turn-1',status:'streaming',notePath:file.path}}}:undefined};
  plugin.preUploadNote=()=>{};
- plugin.destinationContext=()=>({getNotePath:()=>file.path,getDefaultProjectKey:()=>'conn:p',getProjectName:()=>'Project',getTargetDescription:()=>'Project',getProjectChoices:()=>[],getDefaultThread:()=>threadId,getDefaultDestination:async()=>({label:'Cached idle thread',threadId,projectKey:'conn:p',status:'Idle'}),getModels:async()=>({selection:{instanceId:'p',model:'m'},models:[]})});
+ let defaultStatus:'Idle'|'Running'='Idle';
+ plugin.destinationContext=()=>({getNotePath:()=>file.path,getDefaultProjectKey:()=>'conn:p',getProjectName:()=>'Project',getTargetDescription:()=>'Project',getProjectChoices:()=>[],getDefaultThread:()=>threadId,getDefaultDestination:async()=>({label:'Cached idle thread',threadId,projectKey:'conn:p',status:defaultStatus}),getModels:async()=>({selection:{instanceId:'p',model:'m'},models:[]})});
  plugin.chatTarget=async()=>({project:{id:'p',title:'P',workspaceRoot:'/',connectionId:'conn'},link:{id:'link'}});
  plugin.projectReadinessError=()=>undefined;
  plugin.connection=()=>({transport:'direct',host:'direct',url:'https://synthetic.example',connectionId:'conn',environmentId:'env-1'});
@@ -557,6 +558,8 @@ test('inline-note send with cached Idle status rejects a live running thread in 
  await new Promise(resolve=>setImmediate(resolve));
  composer.field.value='# Secret Note\n\nKeep this public line.\n\nUser ask';
  composer.field.dispatchEvent(new window.Event('input'));
+ // Reopening after the live refusal sees getDefaultDestination report Running while the run is still active.
+ defaultStatus='Running';
  await composer.choose();
 
  assert.equal(liveThreadReads,1,'must read live thread in prepareNoteSteering');
@@ -564,13 +567,19 @@ test('inline-note send with cached Idle status rejects a live running thread in 
  assert.equal(plugin.settings.pending.length,0,'failed preparation must not leave a pending request');
  assert.equal(value,initialDoc,'must not echo the inline note or create a steering bubble');
  assert.ok(notices.some(text=>/Steering a running thread cannot send inline note contents/.test(text)),`must show actionable running-thread notice; got: ${notices.join(' | ')}`);
- // Confirmed refusal reopens the same inline-note composer so retrying after idle does not re-attach removed lines.
+ // Confirmed refusal reopens the same inline-note composer; even when getDefaultDestination returns Running, edited text stays in inline mode.
  assert.equal(composer.opened,true,'same inline composer must reopen after confirmed refusal');
+ await composer.ready;
  assert.equal(composer.field.value,'# Secret Note\n\nKeep this public line.\n\nUser ask');
  const reopenedToggle=Array.from(composer.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')==='Send note as attachment (Note.md)')!;
- assert.ok(reopenedToggle&&reopenedToggle.dataset.inlineNote==='true','reopened composer must keep inline-note mode active');
+ assert.ok(reopenedToggle&&reopenedToggle.dataset.inlineNote==='true'&&!reopenedToggle.disabled,'reopened composer must keep inline-note mode active and chip clickable even when destination reports Running');
+ // Retrying while still Running refuses without exiting inline-note mode.
+ await composer.choose();
+ assert.equal(dispatched.length,0,'still-running retry must not dispatch');
+ assert.equal(reopenedToggle.dataset.inlineNote,'true','still-running retry must keep inline-note mode active');
+ // Once the thread goes idle, Send re-checks the destination and dispatches with zero attachments.
+ defaultStatus='Idle';
  liveStatus='idle';
- await composer.ready;
  await composer.choose();
  assert.equal(dispatched.length,1,'retry after idle must dispatch');
  assert.equal(dispatched[0].attachments,undefined,'retry must send zero attachments so removed lines are not re-attached');

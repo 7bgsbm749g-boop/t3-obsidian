@@ -14,8 +14,8 @@ as attachment** to switch back while keeping your draft. If you edited the inser
 note text, switching back to attachment mode keeps your edited text in the composer
 with a notice. While note contents are inserted, a leading `/command` is sent as
 text (and edited leading-slash text keeps its `Note contents:` label when leaving
-inline mode); click **Send note as attachment** (or remove the label) to run a
-command.
+inline mode); click **Send note as attachment**, and remove the `Note contents:`
+label if it appears, to run a command.
 
 - Leave the question empty to send the note or selection. Type a question to ask
   about it.

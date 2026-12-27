@@ -184,8 +184,8 @@ export class SendComposer extends NoteTabPanel {
   private canAttachNote():boolean {
     if(!this.host.getNoteContent)return false;
     const inline=resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},this.overrides).inline;
-    if(!inline.enabled)return false;
-    if(this.host.composerActivity?.()?.running)return false;
+    if(!inline.enabled||this.host.composerActivity?.()?.running)return false;
+    if(this.inlineNote&&this.insertedNote&&!this.inlineNoteState().intact)return true;
     if(this.target==='default'&&this.destination?.responseId)return false;
     if(this.host.steering&&this.target==='default'&&!this.destination)return false;
     if(this.target!=='new'&&this.destination?.status&&['Active','Running'].includes(this.destination.status))return false;
@@ -333,7 +333,7 @@ export class SendComposer extends NoteTabPanel {
     this.refreshAvailability=()=>{
       const disabled=Boolean(this.host.busy||this.choosing),inline=resolved().inline,continuing=Boolean(this.target==='default'&&this.destination?.responseId);
       const attachable=this.canAttachNote();
-      if(!this.choosing&&!attachable&&(this.inlineNote||this.loadingNote)){this.noteToggleRevision++;this.loadingNote=false;if(this.inlineNote)this.exitInlineNote(false,false,inline.enabled?'This thread is running, so the note is not attached. Kept your edited text in the composer; Send will steer without attaching the note.':'Switched to Inline agent. Kept your edited text in the composer.');}
+      if(!this.choosing&&!attachable&&(this.inlineNote||this.loadingNote)){this.noteToggleRevision++;this.loadingNote=false;if(this.inlineNote)this.exitInlineNote(false,false,'Switched to Inline agent. Kept your edited text in the composer.');}
       if(noteToggle&&noteIcon&&noteLabel){
         noteToggle.disabled=disabled||this.loadingNote||!attachable;
         noteToggle.dataset.inlineNote=String(this.inlineNote);
@@ -417,7 +417,9 @@ export class SendComposer extends NoteTabPanel {
     if(this.choosing||this.loadingNote||this.host.busy||!this.opened)return;
     this.capture();if(!this.prompt.trim())return;
     const steer=this.host.composerActivity?.()?.running;
-    const target=this.target,revision=this.revision;this.choosing=true;this.refreshAvailability?.();
+    const target=this.target,revision=this.revision;
+    const staleRunning=this.inlineNote&&target==='default'&&Boolean(this.host.getDefaultDestination&&(this.destination?.responseId||this.destination?.status&&['Active','Running'].includes(this.destination.status)));
+    this.choosing=true;this.refreshAvailability?.();
     const resolve=()=>this.resolvedOptions();
     let finishPreview:(()=>void)|undefined;let finishPreparing:(()=>void)|undefined;
     try{
@@ -428,16 +430,18 @@ export class SendComposer extends NoteTabPanel {
       if(this.modelError&&!this.overrides.modelSelection)throw Error(this.modelError);
       const restriction=this.host.getThreadChoiceRestriction?.();if(target!=='default'&&restriction)throw new RequestDeliveryError(restriction);
       if(target!=='default'&&this.projectKey===undefined&&this.host.steering){this.projectKey=this.host.getAlternativeProjectKey?.();if(this.projectKey===undefined)throw Error('Choose a project before selecting another conversation.');}
+      if(staleRunning){this.cancelCheck();this.ready=this.checkDestination();}
       const destination=target==='default'?await this.ready:this.destination;
       if(!this.opened||revision!==this.revision)return;
+      if(target==='default'&&destination)this.destination={...destination,preparation:undefined};
       if(target!=='new'&&(!destination||destination.unavailable))throw Error(destination?.detail??'Choose an available thread.');
-      const runningDestination=target!=='new'&&Boolean(destination?.responseId||destination?.status&&['Active','Running'].includes(destination.status));
+      const runningDestination=target!=='new'&&Boolean(destination?.responseId||target==='default'&&destination?.status&&['Active','Running'].includes(destination.status));
       if(this.inlineNote&&(runningDestination||this.host.composerActivity?.()?.running)){
-        const kept=this.exitInlineNote(false,false,'');
-        if(restriction){
-          throw Error(`Steering a running thread cannot send inline note contents. ${kept?'Kept your edited text in the composer.':'Removed the note text from the composer.'} Wait for the run to finish or send only your message.`);
+        if(this.insertedNote&&!this.inlineNoteState().intact&&!this.host.composerActivity?.()?.running){
+          throw Error(`Steering a running thread cannot send inline note contents. Wait for the run to finish${restriction?'':' or choose New thread'}.`);
         }
-        throw Error(`Steering a running thread cannot send inline note contents. ${kept?'Kept your edited text in the composer. ':''}Choose New thread or confirm your message before sending.`);
+        const kept=this.exitInlineNote(false,false,'');
+        throw Error(`Steering a running thread cannot send inline note contents. ${kept?'Kept your edited text in the composer.':'Removed the note text from the composer.'} ${restriction?'Wait for the run to finish or send only your message.':'Choose New thread or confirm your message before sending.'}`);
       }
       const keepOpen=!resolve().inline.enabled;
       if(!keepOpen)this.close();
