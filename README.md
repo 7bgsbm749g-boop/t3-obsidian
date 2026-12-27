@@ -124,7 +124,10 @@ and an empty composer shows Stop while a reply runs. On desktop, voice input
 records until you click the microphone again, then transcribes on the connected
 T3 machine with its installed speech model, or else its first configured cloud
 speech key (OpenAI, xAI or ElevenLabs), after asking once before audio goes to
-that company. On mobile, voice input is available only where the browser
+that company. The cross beside the microphone discards a recording. If the
+transcription fails, the recording is kept: click the microphone to try again. A
+model that cannot detect the spoken language uses the language that Obsidian is
+set to. On mobile, voice input is available only where the browser
 provides speech recognition.
 
 ## Let agents edit notes

@@ -9,7 +9,7 @@ import {runInNewContext} from './obsidian-context';
 import {installElementHelpers} from './dom-factories';
 import {t3Api} from '../src/connection/t3-api';
 const editorInfoField=StateField.define({create:()=>({file:{path:'Synthetic.md',extension:'md'}}),update:info=>info});
-const compiled=build({entryPoints:['src/conversations/sidebar-thread-view.ts'],bundle:true,platform:'browser',format:'cjs',write:false,external:['./thread-stream']});
+const compiled=build({stdin:{contents:"export * from './src/conversations/sidebar-thread-view';export * from './src/connection/speech';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'browser',format:'cjs',write:false,external:['./thread-stream']});
 async function fixture(kind='thread',parentRunning=false){
  const {document,window}=parseHTML('<html><body></body></html>');
  installElementHelpers(window);
@@ -24,11 +24,12 @@ async function fixture(kind='thread',parentRunning=false){
  const Platform={isMobile:false,isDesktopApp:true};
  let saves=0;
  const app:any={workspace:{requestSaveLayout(){saves++;},getActiveViewOfType(){},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[],opened:any[]=[];
- let answer=()=>'Cancel';
+ let answer=()=>'Cancel',language='de';
  class DialogModal {titleEl=document.createElement('div');contentEl=document.createElement('div');open(){(this as any).onOpen();const label=answer();Array.from(this.contentEl.querySelectorAll('button')).find(button=>button.textContent===label)?.click();}close(){(this as any).onClose?.();}}
  class DialogSetting {constructor(private el:any){}addButton(build:(button:any)=>void){const el=document.createElement('button');this.el.appendChild(el);const button={setButtonText:(text:string)=>{el.textContent=text;return button;},setCta:()=>button,setDestructive:()=>button,setDisabled:()=>button,onClick:(run:()=>void)=>{el.addEventListener('click',run);return button;}};build(button);return this;}}
  class FileReader {result='data:image/png;base64,YWJj';onload?:()=>void;onloadend?:()=>void;readAsDataURL(){this.onload?.();this.onloadend?.();}abort(){}}
- runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,editorInfoField,getLanguage:()=>'zh',Modal:DialogModal,Setting:DialogSetting,Platform,setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob});
+ const context:any={module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,editorInfoField,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>language,setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob};
+ runInNewContext((await compiled).outputFiles[0].text,context);
  const contentEl=document.createElement('div');document.body.appendChild(contentEl);
  let serial=0,fail=false;
  const owner:any={host:{uuid:()=>`id-${++serial}`,projects:()=>[],watch:({threadId:id}:any,callbacks:any)=>{const entry={id,callbacks,stopped:false};watches.push(entry);if(id==='parent')queueMicrotask(()=>callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:0,thread:{id:'parent',projectId:'project',title:'Source conversation',messages:[],activities:[],session:{status:parentRunning?'running':'ready',activeTurnId:parentRunning?'parent-run':null}}}}));return {stop:()=>{entry.stopped=true;}};}},transport:{send:async(...args:any[])=>{sent.push(args);if(fail)throw Error('Unconfirmed');}},report:(error:Error)=>notices.push(error.message),open:(target:any)=>opened.push(target)};
@@ -36,7 +37,7 @@ async function fixture(kind='thread',parentRunning=false){
  const target={kind,threadId:'thread',projectId:'project',environmentId:'env',title:'Synthetic',...(kind==='thread'?{}:{parent:{threadId:'parent',projectId:'project',environmentId:'env'}})};
  await view.setState({target},{});
  const snapshot=async(extra:any={})=>{[...watches].reverse().find(watch=>watch.id==='thread').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[{id:'user',role:'user',text:'Question',turnId:'run',streaming:false},{id:'reply',role:'assistant',text:'Answer',turnId:'run',streaming:true}],activities:[],...extra}}});await Promise.resolve();await Promise.resolve();};
- return {frames:0,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
+ return {frames:0,context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,setFail:(value:boolean)=>{fail=value;},setLanguage:(value:string)=>{language=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
 }
 test('native pages share transcript, preserve composer during updates, reject stale/wrong-source data and stop on close',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retained draft');const field=f.contentEl.querySelector('textarea');assert.match(f.contentEl.textContent!,/Question.*Answer/s);
@@ -342,7 +343,7 @@ test('New chat from the sidebar uses the active note even while the sidebar has 
  assert.equal(draftState.state.target,undefined);assert.equal(draftState.state.notePath,path);assert.equal(draftState.state.project.key,project.key);
 });
 test('selecting note text adds only that excerpt to the visible sidebar draft',async()=>{
- const f=await fixture(),project={key:'project',label:'Project',projectId:'project',environmentId:'env'};
+ const f=await fixture();f.setLanguage('zh');const project={key:'project',label:'Project',projectId:'project',environmentId:'env'};
  f.owner.host.projects=()=>[project];
  await f.view.setState({project,draft:'My question',settings:{modelSelection:{instanceId:'codex',model:'model'}}},{});
  const other=await fixture();other.input('Other draft');
@@ -537,11 +538,14 @@ function microphone(f:any){
   stop(){this.state='inactive';events.push('stop');for(const run of this.listeners.dataavailable??[])run({data:new Blob(['audio'])});for(const run of this.listeners.stop??[])run({});}
  }
  class OfflineAudioContext {destination={};async decodeAudioData(){return {length:3};}createBufferSource(){return {connect(){},start(){}};}async startRendering(){return {getChannelData:()=>new Float32Array([0,.5,-.5])};}}
- Object.defineProperty(f.contentEl.ownerDocument,'defaultView',{configurable:true,value:{navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop:()=>events.push('released')}]})}},MediaRecorder,OfflineAudioContext,setTimeout,clearTimeout,requestAnimationFrame:()=>++f.frames,cancelAnimationFrame:()=>{f.frames--;}}});
+ // Only the main window may use the microphone, so the window of the chat has none of this.
+ Object.assign(f.context,{navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop:()=>events.push('released')}]})}},MediaRecorder,OfflineAudioContext});
+ Object.defineProperty(f.contentEl.ownerDocument,'defaultView',{configurable:true,value:{setTimeout,clearTimeout,requestAnimationFrame:()=>++f.frames,cancelAnimationFrame:()=>{f.frames--;}}});
  return events;
 }
 const settle=()=>new Promise(resolve=>setTimeout(resolve,20));
 const micButton=(f:any)=>f.contentEl.querySelector('.t3-composer-submit').previousElementSibling as HTMLButtonElement;
+const discardButton=(f:any)=>f.contentEl.querySelector('[aria-label="Discard recording"]') as HTMLButtonElement;
 
 test('desktop voice input records, then adds the connected machine’s transcription to the draft',async()=>{
  const f=await fixture(),events=microphone(f),calls:any[]=[];await f.snapshot();f.input('Typed');
@@ -553,13 +557,49 @@ test('desktop voice input records, then adds the connected machine’s transcrip
  assert.deepEqual(calls,['env',['env','/api/voice/transcribe',3]]);assert.deepEqual(events,['start','stop','released']);
  assert.equal(mic.querySelector('canvas'),null);assert.equal(f.frames,0);assert.equal(f.view.getState().draft,'Typed and spoken.');assert.equal(mic.getAttribute('aria-label'),'Voice input');assert.deepEqual(f.notices,[]);
 });
-test('a voice failure says why, releases the microphone and leaves the draft',async()=>{
+test('a machine without speech recognition says so, releases the microphone and leaves the draft',async()=>{
  const f=await fixture(),events=microphone(f);await f.snapshot();f.input('Typed');
- f.owner.transport.speechService=async()=>{throw Error('Voice input is not set up on this T3 machine.');};
- micButton(f).click();await settle();assert.equal(events.at(-1),'released');assert.match(f.notices[0],/not set up/);events.length=0;
- f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});f.owner.transport.transcribe=async()=>{throw Error('T3 returned HTTP 500.');};
- micButton(f).click();await settle();micButton(f).click();await settle();
- assert.deepEqual(events,['start','stop','released']);assert.match(f.notices[1],/HTTP 500/);assert.equal(f.view.getState().draft,'Typed');assert.equal(micButton(f).disabled,false);
+ const replies:Record<string,unknown>={'/api/voice/status':{supported:true,state:'missing-model'},'/api/voice/cloud/keys':{}};
+ f.owner.transport.speechService=(_target:unknown,language:string)=>{assert.equal(language,'de');return f.exports.speechService(async(path:string)=>replies[path],language);};
+ micButton(f).click();await settle();assert.deepEqual(events,['start','stop','released']);assert.match(f.notices[0],/not set up/);
+ assert.equal(micButton(f).getAttribute('aria-label'),'Voice input');assert.equal(discardButton(f).hidden,true);assert.equal(f.view.getState().draft,'Typed');
+});
+test('a recording that could not be transcribed is kept until it is transcribed or discarded',async()=>{
+ const f=await fixture(),events=microphone(f);await f.snapshot();f.input('Typed');let fail=true,checks=0;
+ f.owner.transport.speechService=async()=>{checks++;return {path:'/api/voice/transcribe'};};f.owner.transport.transcribe=async()=>{if(fail)throw Error('T3 returned HTTP 400.');return 'and spoken.';};
+ const mic=micButton(f);assert.equal(discardButton(f).hidden,true);mic.click();await settle();assert.equal(discardButton(f).hidden,false);mic.click();await settle();
+ assert.deepEqual(events,['start','stop','released']);assert.match(f.notices[0],/HTTP 400\. Your recording is kept/);assert.equal(mic.getAttribute('aria-label'),'Try the transcription again');assert.equal(mic.disabled,false);assert.equal(f.frames,0);
+ fail=false;mic.click();await settle();
+ assert.deepEqual(events,['start','stop','released'],'the same recording is sent again');assert.equal(checks,2);assert.equal(f.view.getState().draft,'Typed and spoken.');assert.equal(mic.getAttribute('aria-label'),'Voice input');
+ fail=true;mic.click();await settle();mic.click();await settle();discardButton(f).click();await settle();
+ assert.equal(mic.getAttribute('aria-label'),'Voice input');assert.equal(discardButton(f).hidden,true);assert.equal(f.view.getState().draft,'Typed and spoken.');
+});
+test('a connection that fails while the machine is checked keeps what was recorded',async()=>{
+ const f=await fixture(),events=microphone(f);await f.snapshot();let check!:(error:Error)=>void;
+ f.owner.transport.speechService=()=>new Promise((_resolve,reject)=>{check=reject;});f.owner.transport.transcribe=async()=>'First words kept.';
+ micButton(f).click();await settle();check(Error('Offline.'));await settle();assert.deepEqual(events,['start','stop','released']);assert.equal(f.notices.length,1);
+ f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});micButton(f).click();await settle();assert.equal(f.view.getState().draft,'First words kept.');
+});
+test('a recording and a transcription can be discarded',async()=>{
+ const f=await fixture(),events=microphone(f);await f.snapshot();f.input('Typed');let signal:AbortSignal|undefined,answer!:(text:string)=>void;
+ f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});f.owner.transport.transcribe=(_target:unknown,_service:unknown,_samples:unknown,value:AbortSignal)=>{signal=value;return new Promise(resolve=>{answer=resolve;});};
+ micButton(f).click();await settle();discardButton(f).click();await settle();assert.deepEqual(events,['start','stop','released']);assert.equal(signal,undefined);
+ micButton(f).click();await settle();micButton(f).click();await settle();discardButton(f).click();assert.equal(signal!.aborted,true);answer('too late');await settle();
+ assert.equal(f.view.getState().draft,'Typed');assert.deepEqual(f.notices,[]);assert.equal(micButton(f).getAttribute('aria-label'),'Voice input');
+});
+test('words that are ready while a message is sent stay in the draft',async()=>{
+ const f=await fixture();microphone(f);await f.snapshot();f.input('Typed');let transcribed!:(text:string)=>void,sent!:()=>void;const messages:string[]=[];
+ f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});f.owner.transport.transcribe=()=>new Promise(resolve=>{transcribed=resolve;});
+ f.owner.transport.send=(_target:unknown,text:string)=>{messages.push(text);return new Promise<void>(resolve=>{sent=resolve;});};
+ micButton(f).click();await settle();micButton(f).click();await settle();const sending=f.view.send();transcribed('spoken words');await settle();sent();await sending;
+ assert.deepEqual(messages,['Typed']);assert.equal(f.view.getState().draft,'spoken words');assert.equal(f.contentEl.querySelector('textarea')!.value,'spoken words');
+});
+test('words that are ready after an unconfirmed send do not block its retry',async()=>{
+ const f=await fixture();microphone(f);await f.snapshot();f.input('Typed');let transcribed!:(text:string)=>void;
+ f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});f.owner.transport.transcribe=()=>new Promise(resolve=>{transcribed=resolve;});
+ micButton(f).click();await settle();micButton(f).click();await settle();f.setFail(true);await f.view.send();transcribed('spoken words');await settle();
+ assert.equal(f.view.getState().draft,'Typed spoken words');f.setFail(false);await f.view.send();
+ assert.deepEqual(f.sent[0],f.sent[1]);assert.equal(f.sent[1][1],'Typed');assert.equal(f.view.getState().draft,'spoken words');assert.equal(f.view.getState().pending,undefined);
 });
 test('recording starts at once while a slow machine is still checked',async()=>{
  const f=await fixture(),events=microphone(f);await f.snapshot();let answer!:(service:any)=>void;

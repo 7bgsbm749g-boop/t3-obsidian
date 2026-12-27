@@ -60,7 +60,7 @@ export class SidebarThreadTransport {
     }finally{rpc.close();}
   });}
   files(target:ThreadTarget,cwd:string,query:string){return this.use(target,access=>searchWorkspaceFiles(access,cwd,query));}
-  speechService(target:ThreadTarget,signal?:AbortSignal){return this.use(target,access=>speechService(access.api,signal));}
+  speechService(target:ThreadTarget,language:string,signal?:AbortSignal){return this.use(target,access=>speechService(access.api,language,signal));}
   transcribe(target:ThreadTarget,service:SpeechService,samples:Float32Array,signal?:AbortSignal){return this.use(target,access=>transcribeSpeech(access.api,service,samples,signal));}
   async configure(target:SidebarTarget,settings:ComposerSettings){
     if(target.kind==='subagent')throw Error('Subagent threads are read-only.');
