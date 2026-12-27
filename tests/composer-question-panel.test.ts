@@ -150,7 +150,7 @@ async function createEnv(options:{isMac?:boolean;responseMode?:'message';activit
     clearInterval:{value:clearInterval,configurable:true,writable:true},
   });
   const module={exports:{} as any};
-  runInNewContext((await compiled).outputFiles[0].text,{
+  const context:any={
     module,
     exports:module.exports,
     require:(id:string)=>id==='obsidian'?{
@@ -194,7 +194,9 @@ async function createEnv(options:{isMac?:boolean;responseMode?:'message';activit
     console,
     structuredClone,
     crypto:globalThis.crypto,
-  });
+    Blob,
+  };
+  runInNewContext((await compiled).outputFiles[0].text,context);
 
   const activities:any[]=options.activities??makeQuestions(options.responseMode);
   const sent:any[]=[];
@@ -215,6 +217,7 @@ async function createEnv(options:{isMac?:boolean;responseMode?:'message';activit
     ()=>`cmd-${++serial}`,
   );
   return {
+    context,
     exports:module.exports,
     document,
     window,
@@ -1029,6 +1032,64 @@ test('ChatComposer.clear and SendComposer.clearMessage clear savedPrompt without
   assert.equal(field.value,'','resolved question must not restore already-sent note prompt');
 
   sendComposer.close();
+  env.controller.dispose();
+});
+
+test('a question that opens during a voice recording keeps the stop button, and the words go to the draft behind it',async()=>{
+  const env=await createEnv({responseMode:'message'});
+  const hostEl=env.document.createElement('div');
+  env.document.body.appendChild(hostEl);
+  const changed:string[]=[];
+  let recording=false;
+  class MediaRecorder{
+    state='inactive';mimeType='audio/webm';listeners:Record<string,((event:any)=>void)[]>={};
+    addEventListener(name:string,run:(event:any)=>void){(this.listeners[name]??=[]).push(run);}
+    start(){this.state='recording';recording=true;}
+    stop(){this.state='inactive';recording=false;for(const run of this.listeners.dataavailable??[])run({data:new Blob(['audio'])});for(const run of this.listeners.stop??[])run({});}
+  }
+  class OfflineAudioContext{destination={};async decodeAudioData(){return {length:1};}createBufferSource(){return {connect(){},start(){}};}async startRendering(){return {getChannelData:()=>new Float32Array(1)};}}
+  const navigator={mediaDevices:{getUserMedia:async()=>({getTracks:()=>[]})}};
+  Object.assign(env.context,{navigator,MediaRecorder,OfflineAudioContext});
+  const view=new Proxy(env.document.defaultView as any,{get:(target,key)=>({requestAnimationFrame:()=>1,cancelAnimationFrame:()=>{}} as any)[key]??Reflect.get(target,key)});
+  Object.defineProperty(env.document,'defaultView',{configurable:true,value:view});
+  const composer=new env.exports.ChatComposer(hostEl,{
+    app:env.app,
+    uuid:()=>'id',
+    changed:(text:string)=>{changed.push(text);},
+    send:async()=>{},
+    stop:async()=>{},
+    models:async()=>[],
+    configure:async()=>{},
+    files:async()=>[],
+    transcriber:async()=>async()=>'and spoken.',
+  },'See @plan.md');
+  const reference={version:1,contextId:'plan',label:'plan.md',kind:'mention',path:'plan.md'};
+  composer.restoreContext({version:1,records:[reference]});
+  composer.update(true,false,false,{},false);
+  const settle=()=>new Promise(resolve=>setTimeout(resolve,20));
+  const mic=hostEl.querySelector('[aria-label="Voice input"]') as HTMLButtonElement;
+  mic.click();await settle();
+  assert.equal(recording,true);
+
+  composer.setPendingQuestion(env.controller,target);
+  await env.controller.refresh([target]);
+  assert.equal(composer.hasPendingQuestion,true);
+  assert.equal(mic.hidden,false,'a running recording can always be stopped');
+  assert.equal(mic.getAttribute('aria-label'),'Stop recording');
+  composer.input.value='My answer';
+  composer.input.dispatchEvent(new env.window.Event('input'));
+
+  mic.click();await settle();
+  assert.equal(recording,false);
+  assert.equal(composer.input.value,'My answer','speech does not change the answer');
+  assert.equal(changed.at(-1),'See @plan.md and spoken.');
+  assert.deepEqual(JSON.parse(JSON.stringify(composer.options().context.records)),[reference],'the hidden draft keeps its reference');
+  assert.equal(mic.hidden,true);
+
+  env.activities.push({id:'resolved',kind:'user-input.resolved',payload:{requestId:target.requestId,answers:{choice:'val-incremental'}}});
+  await env.controller.refresh([target]);
+  assert.equal(composer.input.value,'See @plan.md and spoken.');
+  composer.onunload();
   env.controller.dispose();
 });
 
