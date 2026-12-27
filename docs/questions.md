@@ -2,11 +2,42 @@
 
 ## Panels and controls
 
-Question answers and Ask/Send use `NoteTabPanel`: Obsidian controls in an overlay
-on the note view that opened it, without a global backdrop. It closes on Escape
-inside the panel and on a note or tab change. It restores focus, without a
-scroll, only while the original view is still active. Its height fits a small
-window or a virtual keyboard. Without a note view, the native modal opens.
+Pending questions attach as a collapsible drawer docked directly above the
+active composer — both the note composer (`NoteTabPanel` / `SendComposer`) and
+the sidebar thread composer (`ChatComposer`). The note composer opens as an
+overlay on the note view without a global backdrop, closes on Escape inside the
+panel and on a note or tab change, restores focus without scrolling while the
+original view is still active, and stays bounded to small panes and virtual
+keyboards (falling back to Obsidian's native modal without a note view).
+
+While a question drawer is attached, the composer's shared textarea serves as
+the custom-answer input (saving any unsent composer draft until the question
+finishes, and clearing the saved prompt rather than the custom answer if an
+in-flight send completes). Footer actions provide **Back**, **Next** /
+**Submit**, **Dismiss** for message-mode questions, and **Stop** when a sidebar
+run is active.
+
+- **Keyboard shortcuts:** Outside editable inputs, bare digits `1`–`9` select the
+  corresponding option in the visible active drawer. While the answer textarea
+  is focused, `⌥1`–`⌥9` (or `⌃1`–`⌃9`) on macOS and `Alt+1`–`Alt+9` elsewhere
+  select options without interfering with typing digits. `Enter` advances to the
+  next question or submits when all questions are answered; `Shift+Enter`
+  inserts a newline. Document shortcuts are ignored for hidden, collapsed, or
+  inactive tabs and rebind automatically when a view migrates to a popout
+  window.
+- **Single-select auto-advance:** Picking a single-select option starts a 200 ms
+  timer that advances to the next question or submits on the last/only question
+  once all questions are answered. Typing a custom answer, navigating back, or
+  collapsing the drawer cancels the pending timer.
+- **Typing guard:** Newly arrived non-explicit questions wait before attaching
+  while the composer textarea is focused and the user typed within the last
+  1500 ms. They attach as soon as the input blurs, a send completes, or typing
+  is idle for 1500 ms. Explicit **Answer** clicks always attach immediately.
+- **Note-text auto-attach:** Opening the note composer auto-attaches a note-text
+  question only when the composer is not selection-anchored, its selected
+  destination thread matches the question's thread, and the question payload is
+  already loaded (triggering a background refresh otherwise without locking the
+  composer).
 
 A question refresh uses `controlOnly=true` and reads no transcript. One read per
 environment and thread serves all targets, including targets added during the
@@ -18,9 +49,9 @@ Drafts are saved on the device after 250 ms without typing, and before
 submission or exit. An answer or dismissal is saved before it is sent. After an
 uncertain result, a retry sends the same IDs and bytes. Only an explicit
 resolution closes the panel. A question that is missing from a bounded read is
-not proof of resolution. Closing the form leaves the question open; **Dismiss**
-resolves an async question without an answer. A blocking question cannot be
-dismissed.
+not proof of resolution. Closing the composer leaves the question open;
+**Dismiss** resolves an async question without an answer. A blocking question
+cannot be dismissed.
 
 Dismissed questions are hidden in the note without a parse of the Markdown,
 unless the note has a question start marker. Ordinary typing only maps the

@@ -11,13 +11,20 @@ export interface ComposerQuestionHost {
   app?:App;
   onStateChange():void;
   onFinished?(reason:'resolved'|'dismissed'):void;
+  canStop?():boolean;
+  stopDisabled?():boolean;
+  onStop?():void;
+  isActive?(target:EventTarget|null):boolean;
 }
 
 export interface ComposerQuestionOptions {
   notePath?:string;
   autoRefresh?:boolean;
+  explicit?:boolean;
   onFinished?:(reason:'resolved'|'dismissed')=>void;
 }
+
+export const COMPOSER_TYPING_IDLE_MS=1500;
 
 export function questionDraftCustomText(question:Question,draft?:QuestionDraft):string {
   if(question.allowCustomAnswer===false||draft?.mode==='options')return '';
@@ -78,6 +85,7 @@ interface DrawerDom {
   optionRows:Array<{button:HTMLButtonElement;indicator:HTMLElement;kbd?:HTMLElement;value:string}>;
   backBtn:HTMLButtonElement;
   submitBtn:HTMLButtonElement;
+  stopBtn?:HTMLButtonElement;
 }
 
 let questionPromptSequence=0;
@@ -94,6 +102,7 @@ export class ComposerQuestionPanel {
   private questionIndex=0;
   private collapsedQuestionId:string|null=null;
   private autoAdvanceTimer?:TimerHandle;
+  private autoAdvanceDoc?:Document;
   private savedPrompt='';
   private savedPlaceholder='';
   private savedDisabled=false;
@@ -107,9 +116,27 @@ export class ComposerQuestionPanel {
   private promptComponent?:Component;
   private promptRevision=0;
   private inSetTarget=false;
+  private seenKeys=new Set<string>();
+  private heldKeys=new Set<string>();
+  private inputFocused=false;
+  private lastTypedAt=-Infinity;
+  private typingIdleTimer?:TimerHandle;
+  private typingIdleDoc?:Document;
+  private deferredTarget?:{controller:QuestionController;target:QuestionTarget;options?:ComposerQuestionOptions};
+  private readonly onInputFocus=()=>{this.inputFocused=true;};
+  private readonly onInputBlur=()=>{this.inputFocused=false;this.releaseTypingGuard();};
+  private readonly onInputTyped=()=>{
+    if(this.active)return;
+    this.inputFocused=this.inputFocused||this.isInputFocused();
+    this.lastTypedAt=Date.now();
+    this.scheduleTypingIdle();
+  };
 
   constructor(private host:ComposerQuestionHost){
     this.host.footerSlot.hidden=true;
+    this.host.input.addEventListener('focus',this.onInputFocus);
+    this.host.input.addEventListener('blur',this.onInputBlur);
+    this.host.input.addEventListener('input',this.onInputTyped);
   }
 
   get isActive(){return this.active;}
@@ -133,11 +160,38 @@ export class ComposerQuestionPanel {
     return this.isMac()?'\u2325':'Alt+';
   }
 
+  setSavedPrompt(value:string){
+    this.savedPrompt=value;
+  }
+
+  notifySend(){
+    this.releaseTypingGuard();
+  }
+
+  rebindDocument(){
+    if(!this.active)return;
+    this.bindDocumentListeners();
+  }
+
+  syncStop(){
+    if(!this.dom?.stopBtn)return;
+    const visible=Boolean(this.host.canStop?.());
+    this.dom.stopBtn.hidden=!visible;
+    this.dom.stopBtn.disabled=Boolean(this.host.stopDisabled?.());
+  }
+
   setTarget(controller?:QuestionController,target?:QuestionTarget,options?:ComposerQuestionOptions){
     if(this.inSetTarget)return;
     this.inSetTarget=true;
     try{
       if(!controller||!target){
+        this.deferredTarget=undefined;
+        this.heldKeys.clear();
+        if(this.active&&this.controller&&this.target&&(this.controller.isDismissed(this.target)||this.controller.view(this.target).status==='resolved')){
+          this.inSetTarget=false;
+          this.sync();
+          return;
+        }
         this.clear(true);
         return;
       }
@@ -145,8 +199,27 @@ export class ComposerQuestionPanel {
       if(this.active&&this.controller===controller&&this.targetKey===nextKey){
         if(options?.notePath!==undefined)this.notePath=options.notePath;
         if(options?.onFinished!==undefined)this.onFinishedOverride=options.onFinished;
+        this.bindDocumentListeners();
         this.sync();
         return;
+      }
+      if(options?.explicit){
+        this.seenKeys.add(nextKey);
+        this.heldKeys.delete(nextKey);
+        this.deferredTarget=undefined;
+        this.clearTypingIdle();
+      }else{
+        const focused=this.inputFocused||this.isInputFocused();
+        if(!this.seenKeys.has(nextKey)&&focused&&Date.now()-this.lastTypedAt<COMPOSER_TYPING_IDLE_MS){
+          this.heldKeys.add(nextKey);
+        }
+        this.seenKeys.add(nextKey);
+        if(this.heldKeys.has(nextKey)){
+          this.deferredTarget={controller,target,options};
+          this.scheduleTypingIdle();
+          return;
+        }
+        this.deferredTarget=undefined;
       }
       const wasActive=this.active;
       if(!wasActive){
@@ -214,13 +287,51 @@ export class ComposerQuestionPanel {
   }
 
   dispose(){
+    this.host.input.removeEventListener('focus',this.onInputFocus);
+    this.host.input.removeEventListener('blur',this.onInputBlur);
+    this.host.input.removeEventListener('input',this.onInputTyped);
+    this.clearTypingIdle();
+    this.deferredTarget=undefined;
+    this.heldKeys.clear();
+    this.seenKeys.clear();
     this.clear(false);
+  }
+
+  private clearTypingIdle(){
+    if(this.typingIdleTimer!==undefined){
+      clockForDocument(this.typingIdleDoc??this.doc()).clearTimeout(this.typingIdleTimer);
+      this.typingIdleTimer=undefined;
+      this.typingIdleDoc=undefined;
+    }
+  }
+
+  private scheduleTypingIdle(){
+    this.clearTypingIdle();
+    const doc=this.doc();
+    this.typingIdleDoc=doc;
+    this.typingIdleTimer=clockForDocument(doc).setTimeout(()=>{
+      this.typingIdleTimer=undefined;
+      this.typingIdleDoc=undefined;
+      this.releaseTypingGuard();
+    },COMPOSER_TYPING_IDLE_MS);
+  }
+
+  private releaseTypingGuard(){
+    this.clearTypingIdle();
+    this.lastTypedAt=-Infinity;
+    this.heldKeys.clear();
+    const deferred=this.deferredTarget;
+    this.deferredTarget=undefined;
+    if(deferred&&!this.active&&!deferred.controller.isDismissed(deferred.target)&&deferred.controller.view(deferred.target).status!=='resolved'){
+      this.setTarget(deferred.controller,deferred.target,deferred.options);
+    }
   }
 
   private clearAutoAdvance(){
     if(this.autoAdvanceTimer!==undefined){
-      clockForDocument(this.doc()).clearTimeout(this.autoAdvanceTimer);
+      clockForDocument(this.autoAdvanceDoc??this.doc()).clearTimeout(this.autoAdvanceTimer);
       this.autoAdvanceTimer=undefined;
+      this.autoAdvanceDoc=undefined;
     }
   }
 
@@ -313,7 +424,15 @@ export class ComposerQuestionPanel {
     const submitBtn=this.host.footerSlot.createEl('button',{cls:'t3-question-submit',text:'Submit',attr:{type:'button'}});
     submitBtn.addEventListener('click',()=>{this.advanceOrSubmit();});
 
-    this.dom={root,toggleBtn,headerLabel,collapsedSep,collapsedSummary,countEl,chevronEl,dismissBtn,scrollEl,statusEl,promptEl,optionsEl,optionRows:[],backBtn,submitBtn};
+    let stopBtn:HTMLButtonElement|undefined;
+    if(this.host.onStop){
+      stopBtn=this.host.footerSlot.createEl('button',{cls:'clickable-icon t3-question-stop',attr:{type:'button','aria-label':'Stop response',title:'Stop response'}});
+      setIcon(stopBtn,'square');
+      stopBtn.hidden=true;
+      stopBtn.addEventListener('click',()=>{this.host.onStop?.();});
+    }
+
+    this.dom={root,toggleBtn,headerLabel,collapsedSep,collapsedSummary,countEl,chevronEl,dismissBtn,scrollEl,statusEl,promptEl,optionsEl,optionRows:[],backBtn,submitBtn,stopBtn};
   }
 
   private bindDocumentListeners(){
@@ -354,10 +473,27 @@ export class ComposerQuestionPanel {
     }
   }
 
+  private isDrawerVisible():boolean {
+    if(!this.dom||!this.host.drawerSlot.isConnected||!this.dom.root.isConnected)return false;
+    if(this.dom.scrollEl.hidden)return false;
+    const view=this.doc().defaultView;
+    for(let el:HTMLElement|null=this.dom.root;el;el=el.parentElement){
+      if(el.hidden)return false;
+      if(el.style?.display==='none'||el.style?.visibility==='hidden')return false;
+      if(view&&typeof view.getComputedStyle==='function'){
+        const style=view.getComputedStyle(el);
+        if(style&&(style.display==='none'||style.visibility==='hidden'))return false;
+      }
+    }
+    if(typeof this.dom.root.getClientRects==='function'&&this.dom.root.getClientRects().length===0)return false;
+    return true;
+  }
+
   private handleDocumentKeydown(event:KeyboardEvent){
     if(!this.active||!this.controller||!this.target||!this.dom)return;
     if(event.defaultPrevented||event.isComposing||event.repeat)return;
-    if(!this.host.drawerSlot.isConnected)return;
+    if(!this.isDrawerVisible())return;
+    if(this.host.isActive&&!this.host.isActive(event.target))return;
     const view=this.controller.view(this.target),record=this.controller.record(this.target);
     const question=view.request?.questions[this.questionIndex];
     if(!question||!question.options.length)return;
@@ -415,18 +551,19 @@ export class ComposerQuestionPanel {
 
     if(question.multiSelect)return;
     this.clearAutoAdvance();
-    if(this.questionIndex<view.request.questions.length-1){
-      const doc=this.doc();
-      this.autoAdvanceTimer=clockForDocument(doc).setTimeout(()=>{
-        this.autoAdvanceTimer=undefined;
-        const hadFocus=this.dom?.optionsEl.contains(doc.activeElement)??false;
-        this.navigate(this.questionIndex+1);
-        if(hadFocus&&this.dom){
-          const targetButton=this.dom.optionsEl.querySelector<HTMLElement>('[aria-pressed="true"]')??this.dom.optionsEl.querySelector<HTMLElement>('button');
-          targetButton?.focus?.();
-        }
-      },200);
-    }
+    const doc=this.doc();
+    this.autoAdvanceDoc=doc;
+    this.autoAdvanceTimer=clockForDocument(doc).setTimeout(()=>{
+      this.autoAdvanceTimer=undefined;
+      this.autoAdvanceDoc=undefined;
+      const hadFocus=this.dom?.optionsEl.contains(doc.activeElement)??false;
+      const prevIndex=this.questionIndex;
+      this.advanceOrSubmit();
+      if(hadFocus&&this.dom&&this.questionIndex!==prevIndex&&!this.dom.optionsEl.contains(doc.activeElement)){
+        const targetButton=this.dom.optionsEl.querySelector<HTMLElement>('[aria-pressed="true"]')??this.dom.optionsEl.querySelector<HTMLElement>('button');
+        targetButton?.focus?.();
+      }
+    },200);
   }
 
   private navigate(index:number){
@@ -524,6 +661,7 @@ export class ComposerQuestionPanel {
 
   private sync(){
     if(!this.active||!this.controller||!this.target||!this.dom)return;
+    this.bindDocumentListeners();
     const view=this.controller.view(this.target),record=this.controller.record(this.target);
     if(this.controller.isDismissed(this.target)){
       if(this.finishedForKey!==this.targetKey){
@@ -556,6 +694,7 @@ export class ComposerQuestionPanel {
     const locked=Boolean(record.command)||!view.request||view.status==='submitting';
     if(locked||!activeQuestion)this.clearAutoAdvance();
 
+    const wasLoading=this.signature===`${this.targetKey}:loading`;
     const nextSignature=activeQuestion?`${this.targetKey}:${this.questionIndex}:${JSON.stringify(activeQuestion)}`:`${this.targetKey}:loading`;
     const draft=activeQuestion?record.drafts[activeQuestion.id]:undefined;
     if(nextSignature!==this.signature){
@@ -652,6 +791,16 @@ export class ComposerQuestionPanel {
     this.dom.submitBtn.disabled=!view.request
       ||['loading','resolved','unavailable','submitting'].includes(view.status)
       ||(!record.command&&(isLast?!allAnswered:!currentAnswered));
+    this.syncStop();
+
+    if(wasLoading&&activeQuestion&&!locked){
+      const activeEl=this.doc().activeElement;
+      const container=this.host.drawerSlot.parentElement;
+      if(activeEl&&container?.contains(activeEl)){
+        if(!this.host.input.disabled)this.host.input.focus({preventScroll:true});
+        else this.dom.optionRows[0]?.button.focus({preventScroll:true});
+      }
+    }
 
     if(!this.inSetTarget)this.host.onStateChange();
   }

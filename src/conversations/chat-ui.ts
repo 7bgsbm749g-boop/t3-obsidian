@@ -21,6 +21,7 @@ export interface PendingComposerQuestion {
   target:QuestionTarget;
   notePath?:string;
   closeOnFinish?:boolean;
+  explicit?:boolean;
 }
 
 /** Display/preparation evidence only. Dispatch always reads authoritative control. */
@@ -38,7 +39,7 @@ export interface ChatDestination {
 export interface ChatHost {
   acceptedDestination?():ChatDestination|undefined;
   renderInlineRequests?(element:HTMLElement):(()=>void)|undefined;
-  pendingQuestion?():PendingComposerQuestion|undefined;
+  pendingQuestion?(threadId?:string):PendingComposerQuestion|undefined;
   onQuestionChange?(listener:()=>void):()=>void;
   composerActivity?():ComposerActivity|undefined;
   draftChanged?(text:string):void;
@@ -155,6 +156,17 @@ export class SendComposer extends NoteTabPanel {
     this.projectKey=host.getDefaultProjectKey?.();
     if(host.steering||host.getThreadChoiceRestriction?.()||host.getDefaultThread(this.projectKey))this.target='default';
   }
+  protected override initialFocusElement():HTMLElement|null {
+    if(this.field&&!this.field.disabled&&!this.field.hidden)return this.field;
+    const option=this.contentEl.querySelector<HTMLElement>('.t3-question-option:not(:disabled)');
+    if(option)return option;
+    return super.initialFocusElement();
+  }
+  private selectedThreadId():string|undefined {
+    if(this.target==='new')return undefined;
+    if(this.destination)return this.destination.unavailable?undefined:this.destination.threadId;
+    return this.target==='default'?this.host.getDefaultThread(this.projectKey):undefined;
+  }
   private cancelCheck(){this.check?.controller.abort(cancelledRequest('Conversation check cancelled.'));this.check=undefined;}
   private checkDestination(){
     const key=this.projectKey;
@@ -248,6 +260,7 @@ export class SendComposer extends NoteTabPanel {
       footerSlot:questionFooter,
       input:this.field,
       app:this.app,
+      isActive:()=>this.opened&&this.modalEl.isConnected,
       onStateChange:()=>{if(this.opened&&revision===this.revision)this.refreshAvailability?.();},
       onFinished:()=>{
         if(!this.opened||revision!==this.revision)return;
@@ -266,13 +279,14 @@ export class SendComposer extends NoteTabPanel {
       });
     }
     this.refreshAvailability=()=>{
-      const pending=this.host.pendingQuestion?.();
+      const pending=this.host.pendingQuestion?.(this.selectedThreadId());
       if(pending){
         const onFinished=pending.closeOnFinish?()=>{if(this.opened&&revision===this.revision)this.closePreservingScroll();}:undefined;
-        this.questionPanel?.setTarget(pending.controller,pending.target,{notePath:pending.notePath,autoRefresh:true,onFinished});
+        this.questionPanel?.setTarget(pending.controller,pending.target,{notePath:pending.notePath,autoRefresh:true,explicit:pending.explicit,onFinished});
       }else{
         this.questionPanel?.setTarget();
       }
+      if(!this.opened||revision!==this.revision)return;
       const answering=Boolean(this.questionPanel?.isActive);
       this.modalEl.classList.toggle('t3-has-question-drawer',answering);
       closeComposer.hidden=!answering;
@@ -284,8 +298,12 @@ export class SendComposer extends NoteTabPanel {
 
       const disabled=Boolean(this.host.busy||this.choosing),inline=resolved().inline,continuing=Boolean(this.target==='default'&&this.destination?.responseId);
       const run=this.host.composerActivity?.();
-      activity.hidden=!run||answering;runStatus.setText(run?.status??'');const log=run?.lines.join('\n')??'';if(events.textContent!==log){events.setText(log);events.scrollTop=events.scrollHeight;}
-      if(requestKey!==(run?.requestKey??'')){this.disposeRequests?.();requests.empty();this.disposeRequests=this.host.renderInlineRequests?.(requests);requestKey=run?.requestKey??'';}
+      if(requestKey!==(run?.requestKey??'')){requestKey=run?.requestKey??'';this.disposeRequests?.();requests.empty();this.disposeRequests=this.host.renderInlineRequests?.(requests);}
+      const hasRequests=requests.childElementCount>0;
+      runStatus.hidden=answering;
+      events.hidden=answering;
+      activity.hidden=!run||(answering&&!hasRequests);
+      runStatus.setText(run?.status??'');const log=run?.lines.join('\n')??'';if(events.textContent!==log){events.setText(log);events.scrollTop=events.scrollHeight;}
       const selection=this.overrides.modelSelection??this.defaultSelection;
       modelLabel.setText(selection?composerModelLabel(selection,this.models):this.modelError?'Model unavailable':'Loading model…');
       setComposerProviderIcon(providerIcon,this.selectedModel()?.driver);
@@ -310,7 +328,7 @@ export class SendComposer extends NoteTabPanel {
     };
     this.unwatchBusy?.();this.unwatchBusy=this.host.onBusyChange?.(()=>{if(this.opened&&revision===this.revision)this.refreshAvailability?.();});
     this.unwatchQuestions?.();this.unwatchQuestions=this.host.onQuestionChange?.(()=>{if(this.opened&&revision===this.revision)this.refreshAvailability?.();});
-    this.refreshAvailability();this.modelReady=this.loadModels(revision);this.field.focus();
+    this.refreshAvailability();this.modelReady=this.loadModels(revision);this.initialFocusElement()?.focus({preventScroll:true});
   }
   private closePreservingScroll(){
     const editors=this.app.workspace?.getLeavesOfType('markdown').map(leaf=>(leaf.view as MarkdownView).editor).filter(Boolean)??[];
@@ -365,7 +383,16 @@ export class SendComposer extends NoteTabPanel {
     finally{this.choosing=false;this.refreshAvailability?.();}
   }
   onClose(){this.disposeRequests?.();this.disposeRequests=undefined;this.modelPicker?.close(false);this.picker?.abort();this.capture();this.questionPanel?.dispose();this.questionPanel=undefined;this.suggestions?.dispose();this.suggestions=undefined;this.opened=false;this.modalEl.classList.remove('t3-has-question-drawer');this.unwatchBusy?.();this.unwatchBusy=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.cancelCheck();}
-  private clearMessage(){this.prompt='';if(this.field)this.field.value='';this.host.draftChanged?.('');}
+  private clearMessage(){
+    this.prompt='';
+    if(this.questionPanel?.isActive){
+      this.questionPanel.setSavedPrompt('');
+    }else{
+      if(this.field)this.field.value='';
+      this.questionPanel?.notifySend();
+    }
+    this.host.draftChanged?.('');
+  }
   private async choose(){
     if(this.choosing||this.host.busy||!this.opened)return;
     this.capture();if(!this.prompt.trim())return;

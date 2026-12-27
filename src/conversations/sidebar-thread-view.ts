@@ -117,7 +117,7 @@ export class SidebarThreadView extends ItemView {
   private draftContext?:OutgoingContext;private draftAttachments:OutgoingAttachment[]=[];private draft='';private sequence=-1;private settings:ComposerSettings={};private root?:string;
   private pending?:{text:string;commandId:string;messageId:string;threadId:string;options:SidebarSendOptions};
   private transcript?:ChatTranscript;private composer?:ChatComposer;private status?:HTMLElement;private title?:HTMLElement;private backButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;
-  private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;private unwatchQuestions?:()=>void;
+  private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;private unwatchQuestions?:()=>void;private unwatchWindow?:()=>void;
   private observations?:ChatObservations;
   constructor(leaf:WorkspaceLeaf,readonly owner:SidebarThreads,private kind:SidebarKind){super(leaf);}
   getViewType(){return TYPES[this.kind];}getDisplayText(){return this.target?.title??LABELS[this.kind];}getIcon(){return this.kind==='subagent'?'bot':this.kind==='side-chat'?'messages-square':'message-circle';}
@@ -135,7 +135,7 @@ export class SidebarThreadView extends ItemView {
   }
   async onOpen(){this.closed=false;this.layout();this.connect();}
   async onClose(){this.closed=true;this.epoch++;this.monitor?.stop();this.parentMonitor?.stop();this.clearComponents();}
-  private clearComponents(){this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';}
+  private clearComponents(){this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';}
   private action(parent:HTMLElement,label:string,icon:string|undefined,run:()=>void|Promise<void>){const button=parent.createEl('button',{cls:icon?'clickable-icon t3-chat-icon':'clickable-icon t3-chat-text-action',attr:{type:'button','aria-label':label,title:label}});if(icon)setIcon(button,icon);else button.setText(label);button.addEventListener('click',()=>{void Promise.resolve().then(run).catch(error=>this.owner.report(error));});return button;}
   private layout(){
     this.clearComponents();this.contentEl.empty();this.contentEl.addClass('t3-sidebar-chat');
@@ -156,7 +156,13 @@ export class SidebarThreadView extends ItemView {
         models:async refresh=>{const target=this.target??this.draftTarget();if(!target)return [];return this.owner.transport.catalog(target,this.root??this.project?.workspaceRoot,refresh);},
         configure:async settings=>{if(this.target)await this.owner.transport.configure(this.target,settings);this.settings=settings;this.app.workspace.requestSaveLayout();},
         files:async query=>{const target=this.target??this.draftTarget(),cwd=this.root??this.project?.workspaceRoot;if(!target||!cwd)return [];return this.owner.transport.files(target,cwd,query);},
+        isActive:target=>{
+          if(target&&typeof target==='object'&&'nodeType' in target&&this.contentEl.contains(target as Node))return true;
+          if(this.app.workspace?.getActiveViewOfType?.(SidebarThreadView)===this)return true;
+          return Boolean(this.contentEl.closest?.('.workspace-leaf.mod-active'));
+        },
       },this.draft);this.addChild(this.composer);this.composer.restoreContext(this.pending?.options?.context??this.draftContext);this.composer.restoreAttachments(this.pending?.options?.attachments??this.draftAttachments);
+      this.unwatchWindow=this.contentEl.onWindowMigrated?.(()=>{this.composer?.rebindDocument();});
       const questions=this.owner.host.questions?.();
       if(questions)this.unwatchQuestions=questions.subscribe(()=>this.syncComposerQuestion());
     }

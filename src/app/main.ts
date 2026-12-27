@@ -938,7 +938,7 @@ export default class SendToT3 extends Plugin {
       getDefaultThread:()=>undefined,
       sendChat:async()=>{},
       sendToNew:async()=>{},
-      pendingQuestion:()=>!controller.isDismissed(target)&&controller.view(target).status!=='resolved'?{controller,target,notePath,closeOnFinish:true}:undefined,
+      pendingQuestion:()=>!controller.isDismissed(target)&&controller.view(target).status!=='resolved'?{controller,target,notePath,closeOnFinish:true,explicit:true}:undefined,
       onQuestionChange:listener=>controller.subscribe(listener),
     };
     this.composerPanel?.close();
@@ -1423,7 +1423,6 @@ export default class SendToT3 extends Plugin {
 
   private renderRunRequests(element:HTMLElement,target:SidebarTarget,state:InlineThreadState,includeQuestions=true){
         const disposers:Array<()=>void>=[];
-        this.questions?.observe(target.environmentId,target.threadId,state.activities,state.sequence);
         if(includeQuestions)for(const request of pendingQuestions(state.activities))if(this.questions){const identity={environmentId:target.environmentId,threadId:target.threadId,requestId:request.requestId},row=element.createDiv({cls:'t3-chat-request'});row.createDiv({text:request.questions.map(question=>question.question).join(' ')});const control=questionButton(this.questions,identity,value=>this.openQuestion(value),element.ownerDocument);row.appendChild(control.button);disposers.push(control.unsubscribe);}
         for(const request of pendingApprovals(state.activities))if(this.approvals){const identity={environmentId:target.environmentId,threadId:target.threadId,requestId:request.requestId},row=element.createDiv({cls:'t3-chat-request'});row.createDiv({text:request.summary});for(const option of request.options){const control=approvalButton(this.approvals,identity,option.decision,element.ownerDocument);row.appendChild(control.button);disposers.push(control.unsubscribe);}}
         return ()=>{for(const dispose of disposers)dispose();};
@@ -1449,26 +1448,32 @@ export default class SendToT3 extends Plugin {
     this.registerEvent(this.app.workspace.on('layout-change',refresh));
     this.register(()=>{for(const button of buttons.values())button.remove();});
   }
-  private activeNoteQuestion(file:TFile,focusedQuestion?:{target:QuestionTarget;notePath?:string;closeOnFinish?:boolean}):PendingComposerQuestion|undefined {
+  private activeNoteQuestion(file:TFile,focusedQuestion?:{target:QuestionTarget;notePath?:string;closeOnFinish?:boolean},selection='',captured?:EditorChatContext,selectedThreadId?:string):PendingComposerQuestion|undefined {
     const controller=this.questions;
     if(!controller)return;
     if(focusedQuestion){
       return !controller.isDismissed(focusedQuestion.target)&&controller.view(focusedQuestion.target).status!=='resolved'
-        ?{controller,target:focusedQuestion.target,notePath:focusedQuestion.notePath??file.path,closeOnFinish:focusedQuestion.closeOnFinish}
+        ?{controller,target:focusedQuestion.target,notePath:focusedQuestion.notePath??file.path,closeOnFinish:focusedQuestion.closeOnFinish,explicit:true}
         :undefined;
     }
     const entry=this.agentEdits.get(file);
     if(entry?.target&&entry.edit.activity.running){
       const state=entry.edit.requestState();
-      controller.observe(entry.target.environmentId,entry.target.threadId,state.activities,state.sequence);
-      const pending=pendingQuestions(state.activities).map(request=>({environmentId:entry.target!.environmentId,threadId:entry.target!.threadId,requestId:request.requestId})).find(identity=>!controller.isDismissed(identity)&&controller.view(identity).status!=='resolved');
+      const pending=pendingQuestions(state.activities).map(request=>({environmentId:entry.target!.environmentId,threadId:entry.target!.threadId,requestId:request.requestId})).find(identity=>!controller.isDismissed(identity)&&controller.view(identity).status!=='resolved'&&Boolean(controller.view(identity).request));
       if(pending)return {controller,target:pending,notePath:file.path};
     }
+    if(selection.trim()||captured?.anchor||!selectedThreadId)return;
     const view=this.noteView(file.path);
     const noteText=view?.editor?.getValue?.();
     if(noteText){
-      const pending=questionTargets(noteText).find(identity=>!controller.isDismissed(identity)&&controller.view(identity).status!=='resolved');
-      if(pending)return {controller,target:pending,notePath:file.path};
+      const candidates=questionTargets(noteText).filter(identity=>identity.threadId===selectedThreadId&&!controller.isDismissed(identity)&&controller.view(identity).status!=='resolved');
+      const ready=candidates.find(identity=>{
+        const qView=controller.view(identity);
+        return Boolean(qView.request)&&(qView.status==='pending'||qView.status==='submitting'||Boolean(controller.record(identity).command));
+      });
+      if(ready)return {controller,target:ready,notePath:file.path};
+      const loading=candidates.filter(identity=>controller.view(identity).status==='loading');
+      if(loading.length)void controller.refresh(loading,30_000).catch(()=>{});
     }
     return;
   }
@@ -1491,7 +1496,8 @@ export default class SendToT3 extends Plugin {
       if(!context||(context.view as MarkdownView).getMode?.()==='preview')throw Error('Open the note in editing view to use Inline agent.');
       const range={document:context.editor.getValue(),from:context.editor.posToOffset(context.editor.getCursor('from')),to:context.editor.posToOffset(context.editor.getCursor('to'))};
       const id=randomId(),messageId=commandId(id,'message');
-      const changed=()=>{if(!edit.activity.running)this.activeAgentEdits.delete(edit);for(const listener of this.busyListeners)listener();};
+      const observeInlineQuestions=(state:InlineThreadState)=>{if(entry.target)this.questions?.observe(entry.target.environmentId,entry.target.threadId,state.activities,state.sequence);};
+      const changed=()=>{if(edit.activity.running)observeInlineQuestions(edit.requestState());if(!edit.activity.running)this.activeAgentEdits.delete(edit);for(const listener of this.busyListeners)listener();};
       const edit:InlineAgentEdit=new InlineAgentEdit(context.editor,()=>!this.stopped&&context.view.file===file&&(context.view as MarkdownView).getMode?.()!=='preview'&&this.app.workspace.getLeavesOfType('markdown').some(leaf=>leaf.view===context.view),id,changed,range);
       const entry:{edit:InlineAgentEdit;target?:SidebarTarget}={edit};
       const prompt=edit.prompt(text);
@@ -1500,13 +1506,13 @@ export default class SendToT3 extends Plugin {
         await this.sendChat(prompt,{path:file.path},{...route,barePrompt:true,inlineAgent:true,requestId:id,onAccepted:(request,threadId)=>{
           const environmentId=request.connection.environmentId!;
           entry.target={environmentId,projectId:request.project.id,threadId,title:request.title,kind:'thread'};
-          edit.subscribe(watchThread(threadId,()=>this.inlineThreadAccess(environmentId),{item:item=>edit.receive(item,messageId),reconnecting:()=>edit.reconnect()}));
+          edit.subscribe(watchThread(threadId,()=>this.inlineThreadAccess(environmentId),{item:item=>{edit.receive(item,messageId);if(!edit.activity.running&&item.kind==='snapshot'&&item.snapshot.thread.activities?.length)this.questions?.observe(environmentId,threadId,item.snapshot.thread.activities,item.snapshot.snapshotSequence);},reconnecting:()=>edit.reconnect()}));
         }});
       }catch(error){edit.finish(message(error));throw error;}
     };
     const startsInEditorStream=!this.agentEdits.get(file)?.edit.activity.running;
     const host=this.withSendAvailability({...base,getInlineDefaults:()=>({...this.settings.inlineStreaming,enabled:startsInEditorStream}),
-      pendingQuestion:()=>this.activeNoteQuestion(file,focusedQuestion),
+      pendingQuestion:threadId=>this.activeNoteQuestion(file,focusedQuestion,selection,context,threadId),
       onQuestionChange:listener=>this.questions?this.questions.subscribe(listener):()=>{},
       renderInlineRequests:element=>{const entry=this.agentEdits.get(file);return entry?.target&&entry.edit.activity.running?this.renderRunRequests(element,entry.target,entry.edit.requestState(),false):undefined;},
       composerActivity:()=>this.agentEdits.get(file)?.edit.activity,

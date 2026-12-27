@@ -9,7 +9,7 @@ import {ComposerQuestionPanel,type ComposerQuestionOptions} from '../interaction
 import type {QuestionController} from '../interaction/question-controller';
 import type {QuestionTarget} from '../interaction/questions';
 
-interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>;app?:App}
+interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>;app?:App;isActive?(target:EventTarget|null):boolean}
 interface SpeechResult {results:ArrayLike<ArrayLike<{transcript:string}>>}
 interface Speech {interimResults:boolean;onresult:((event:SpeechResult)=>void)|null;onend:(()=>void)|null;onerror:(()=>void)|null;start():void;abort():void}
 export class ChatComposer extends Component {
@@ -29,7 +29,17 @@ export class ChatComposer extends Component {
   this.modelButton=controls.createEl('button',{cls:'clickable-icon t3-composer-model',attr:{type:'button','aria-label':'Choose model and permissions'}});this.modelButton.addEventListener('click',()=>{void this.openSettings();});
   this.mic=this.icon(controls,'mic','Voice input',()=>this.speech());this.submit=this.icon(controls,'arrow-up','Send message',()=>{void (this.running&&!this.hasInput()?this.host.stop():this.host.send()).catch(error=>this.failure(error));});this.submit.classList.add('t3-composer-submit');
   this.questionFooter=controls.createDiv({cls:'t3-question-footer'});
-  this.questionPanel=new ComposerQuestionPanel({drawerSlot:this.drawerSlot,footerSlot:this.questionFooter,input:this.input,app:this.host.app,onStateChange:()=>{this.hideSuggestions();this.resizeInput();this.controls();}});
+  this.questionPanel=new ComposerQuestionPanel({
+   drawerSlot:this.drawerSlot,
+   footerSlot:this.questionFooter,
+   input:this.input,
+   app:this.host.app,
+   canStop:()=>this.running,
+   stopDisabled:()=>this.busy||!this.available,
+   onStop:()=>{void this.host.stop().catch(error=>this.failure(error));},
+   isActive:this.host.isActive?target=>this.host.isActive!(target):undefined,
+   onStateChange:()=>{this.hideSuggestions();this.resizeInput();this.controls();},
+  });
   this.fileInput=surface.createEl('input',{attr:{type:'file',accept:'image/png,image/jpeg,image/gif,image/webp',multiple:'','aria-label':'Choose images'}});this.fileInput.hidden=true;this.fileInput.addEventListener('change',()=>{void this.addFiles(Array.from(this.fileInput.files??[]));this.fileInput.value='';});
   this.input.addEventListener('input',()=>{
    if(this.questionPanel.handleInput()){this.resizeInput();return;}
@@ -51,6 +61,7 @@ export class ChatComposer extends Component {
   this.questionPanel.setTarget(controller,target,options);
   this.controls();
  }
+ rebindDocument(){this.questionPanel.rebindDocument();}
  onload(){
   this.resizeInput();let width=this.el.clientWidth;
   const Observer=this.el.ownerDocument.defaultView?.ResizeObserver;
@@ -81,7 +92,7 @@ export class ChatComposer extends Component {
   this.el.classList.toggle('t3-has-question-drawer',answering);
   this.chips.hidden=answering;
   this.attach.hidden=answering;this.modelButton.hidden=answering;this.mic.hidden=answering;this.submit.hidden=answering;
-  if(answering)return;
+  if(answering){this.questionPanel.syncStop();return;}
   this.input.disabled=false;
   this.input.readOnly=this.busy||this.locked;
   this.submit.disabled=this.busy||!this.available||!this.running&&!this.hasInput();this.attach.disabled=this.busy||this.locked||!this.available;this.modelButton.disabled=this.busy||this.locked||!this.available;
@@ -106,7 +117,17 @@ export class ChatComposer extends Component {
  options(){const records=[...this.references.values()].filter(record=>this.input.value.includes(record.kind==='mention'?'@'+String(record.path):'$'+String(record.name))||this.input.value.includes('/'+String(record.name)));for(const item of this.attachments)records.push({version:1,contextId:item.id,label:(item.name??'Image').slice(0,200),kind:'image',attachmentId:item.id,name:item.name,mimeType:item.mimeType,sizeBytes:item.sizeBytes});return {...this.settings,attachments:this.attachments.map(item=>({...item})),...(records.length?{context:{version:1,records}}:{})};}
  restoreContext(context?:OutgoingContext){for(const record of context?.records??[])if((record.kind==='mention'||record.kind==='skill')&&typeof record.contextId==='string')this.references.set(record.contextId,{...record});}
  restoreAttachments(attachments:OutgoingAttachment[]){this.attachments=attachments.map(item=>({...item}));this.drawAttachments();this.controls();}
- clear(){this.input.value='';this.attachments=[];this.references.clear();this.host.changed('');this.resizeInput();this.drawAttachments();this.hideSuggestions();this.controls();}
+ clear(){
+  if(this.questionPanel.isActive){
+   this.questionPanel.setSavedPrompt('');
+  }else{
+   this.input.value='';
+  }
+  this.attachments=[];this.references.clear();this.host.changed('');
+  if(!this.questionPanel.isActive)this.resizeInput();
+  this.drawAttachments();this.hideSuggestions();this.controls();
+  if(!this.questionPanel.isActive)this.questionPanel.notifySend();
+ }
  private hideSuggestions(){this.search++;this.suggestions.hidden=true;this.candidates=[];}
  private suggest(){
   if(this.questionPanel.isActive){this.hideSuggestions();return;}

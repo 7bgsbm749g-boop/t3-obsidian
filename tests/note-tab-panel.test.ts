@@ -14,6 +14,7 @@ async function fixture(){
     appendChild(child:Element){child.remove();child.parentElement=this;this.children.push(child);}
     remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(child=>child!==this);this.parentElement=undefined;}
     setAttribute(key:string,value:string){this.attributes.set(key,value);}
+    getAttribute(key:string){return this.attributes.get(key)??null;}
     hasAttribute(key:string){return this.attributes.has(key);}
     contains(target:Element):boolean{return this===target||this.children.some(child=>child.contains(target));}
     querySelector(){return undefined;}
@@ -67,4 +68,37 @@ test('opening another file in the same view closes the old panel without restori
   h.app.workspace.activeLeaf.view.file={path:'Other.md'};h.events.get('file-open')!();
   assert.equal(h.closed,1);assert.equal(panel.modalEl.parentElement,undefined);assert.equal(h.doc.activeElement.focusOptions,undefined);
   assert.equal(h.events.size,0);assert.equal(h.callbacks.size,0);
+});
+
+test('Escape closes on non-popup aria-expanded controls and skips popup controls',async()=>{
+  const h=await fixture(),panel=h.create();panel.open();
+  const toggle=new h.doc.defaultView.HTMLElement();
+  toggle.setAttribute('aria-expanded','true');
+  panel.modalEl.appendChild(toggle);
+  let prevented=0;
+  h.callbacks.get('keydown')!({key:'Escape',target:toggle,preventDefault:()=>prevented++,stopPropagation:()=>{}});
+  assert.equal(prevented,1);assert.equal(h.closed,1);
+
+  const next=h.create();next.open();
+  const combo=new h.doc.defaultView.HTMLElement();
+  combo.setAttribute('aria-expanded','true');
+  combo.setAttribute('role','combobox');
+  const popupTrigger=new h.doc.defaultView.HTMLElement();
+  popupTrigger.setAttribute('aria-expanded','true');
+  popupTrigger.setAttribute('aria-haspopup','dialog');
+  next.modalEl.appendChild(combo);next.modalEl.appendChild(popupTrigger);
+  h.callbacks.get('keydown')!({key:'Escape',target:combo,preventDefault:()=>prevented++,stopPropagation:()=>{}});
+  h.callbacks.get('keydown')!({key:'Escape',target:popupTrigger,preventDefault:()=>prevented++,stopPropagation:()=>{}});
+  assert.equal(prevented,1);assert.equal(h.closed,1);
+  next.close();
+});
+
+test('initialFocusElement prefers data-t3-initial-focus over earlier controls',async()=>{
+  const h=await fixture(),panel=h.create();
+  const preferred=new h.doc.defaultView.HTMLElement(),other=new h.doc.defaultView.HTMLElement();
+  panel.modalEl.querySelector=(selector:string)=>selector.includes('data-t3-initial-focus')?preferred:other;
+  panel.open();
+  assert.equal(preferred.focusOptions?.preventScroll,true);
+  assert.equal(other.focusOptions,undefined);
+  panel.close();
 });

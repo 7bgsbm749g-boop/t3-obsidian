@@ -112,15 +112,6 @@ body .send-to-t3-question[hidden] { display: none; }
 .send-to-t3-question-heading .send-to-t3-question-answer { margin: 0 0 0 auto; }
 .send-to-t3-question-prompt { margin: .4em 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .send-to-t3-question ul { margin: .35em 0 0; padding-inline-start: 1.3em; color: var(--text-muted); }
-.send-to-t3-question-dialog fieldset { border: 1px solid var(--background-modifier-border); border-radius: 6px; margin: 1em 0; padding: 1em; }
-.send-to-t3-question-option { display: grid; grid-template-columns: auto 1fr; gap: 0.35em 0.7em; padding: 0.5em 0; cursor: pointer; }
-.send-to-t3-question-option small { grid-column: 2; color: var(--text-muted); }
-.send-to-t3-question-dialog textarea { width: 100%; min-height: 5em; margin-top: 0.6em; }
-.send-to-t3-question-dialog textarea[data-answer-active="false"] { color: var(--text-muted); }
-.send-to-t3-custom-answer-hint { display: block; margin-top: 0.4em; color: var(--text-muted); }
-.send-to-t3-question-actions { display: flex; flex-wrap: wrap; gap: 0.7em; justify-content: flex-end; }
-/* Obsidian's button display rules override the browser's default hidden rule. */
-body .send-to-t3-question-actions button[hidden] { display: none; }
 
 .send-to-t3-panel-host { position: relative; container: t3-note-pane / inline-size; }
 .modal.send-to-t3-tab-panel {
@@ -529,8 +520,6 @@ details.send-to-t3-tool > summary { display: flex; align-items: center; gap: .5e
 .t3-agent-vaults { min-height: 5em; }
 .send-to-t3-tool-source-icon { width: 16px; height: 16px; object-fit: contain; flex: 0 0 16px; }
 button.send-to-t3-response-activity { gap: .5em; max-width: 100%; height: auto; text-align: start; white-space: normal; box-shadow: none; }
-.send-to-t3-question-navigation { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5em; margin: .5em 0; }
-.send-to-t3-question-dialog fieldset[hidden] { display: none; }
 
 /* Import starts with recent threads across every connected project. */
 .send-to-t3-thread-picker { height: min(580px, calc(100dvh - 80px)); display: flex; flex-direction: column; }
@@ -556,13 +545,13 @@ button.send-to-t3-response-activity { gap: .5em; max-width: 100%; height: auto; 
 /* T3 ChatComposer c52df24d28: 1px frame, 16px radius, body px-4/pt-3.5
    (pt-4 at 640px), footer px-2/pb-2, 32px primary action. Breakpoints
    use composer width (620/780), not the desktop window around a narrow leaf. */
-.modal.t3-send-panel { width: min(46rem, calc(100vw - 32px)); max-width: 46rem; max-height: none; padding: 0; border: 0; border-radius: 0; box-shadow: none; overflow: visible; background: transparent; container-type: inline-size; }
-.modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-gutter: var(--size-4-3); inset: auto var(--t3-send-gutter) calc(3.5rem + env(safe-area-inset-bottom, 0px)); width: calc(100% - 2 * var(--t3-send-gutter)); margin-inline: auto; }
+.modal.t3-send-panel { width: min(46rem, calc(100vw - 32px)); max-width: 46rem; max-height: min(85dvh, 42rem); padding: 0; border: 0; border-radius: 0; box-shadow: none; overflow: visible; background: transparent; container-type: inline-size; display: flex; flex-direction: column; }
+.modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-gutter: var(--size-4-3); inset: auto var(--t3-send-gutter) calc(3.5rem + env(safe-area-inset-bottom, 0px)); width: calc(100% - 2 * var(--t3-send-gutter)); max-height: min(75%, 36rem, var(--t3-panel-viewport-height, 75vh)); margin-inline: auto; }
 .t3-send-panel .modal-header, .t3-send-panel .modal-title { display: none; }
-.t3-send-panel .modal-content { display: flex; flex-direction: column; margin: 0; padding: 0; overflow: visible; border-radius: 0; }
+.t3-send-panel .modal-content { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; margin: 0; padding: 0; overflow: visible; border-radius: 0; }
 .t3-send-panel .modal-close-button { top: 8px; right: 8px; z-index: 2; }
 .t3-send-panel.t3-has-question-drawer > .modal-close-button { display: none; }
-.t3-send-composer { position: relative; z-index: 1; display: flex; flex-direction: column; border: 1px solid var(--background-modifier-border); border-radius: 16px; background: var(--background-primary); box-shadow: var(--shadow-s); font: 14px/1.625 var(--font-interface); }
+.t3-send-composer { position: relative; z-index: 1; flex-shrink: 0; display: flex; flex-direction: column; border: 1px solid var(--background-modifier-border); border-radius: 16px; background: var(--background-primary); box-shadow: var(--shadow-s); font: 14px/1.625 var(--font-interface); }
 .t3-send-composer:focus-within { border-color: var(--background-modifier-border-focus); }
 .t3-send-close { position: absolute; top: 8px; right: 8px; z-index: 2; }
 .t3-send-context { display: flex; align-items: center; gap: 8px; padding: 12px 40px 0 16px; color: var(--text-muted); font-size: var(--font-ui-smaller); }
@@ -835,12 +824,17 @@ a.send-to-t3-subagent:focus-visible { outline:2px solid var(--interactive-accent
 .t3-composer-events { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--font-ui-small); }
 
 /* Composer-attached T3 pending user-input drawer (matches ComposerBanner + ComposerPendingUserInputPanel). */
-.t3-composer-drawer-slot { position: relative; z-index: 0; width: 100%; }
+.t3-composer-drawer-slot { position: relative; z-index: 0; width: 100%; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
 .t3-composer-drawer-slot:empty { display: none; }
 .t3-question-drawer {
   --t3-question-drawer-inset: 12px;
   --t3-question-drawer-overlap: 17px;
   position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 100%;
   width: calc(100% - 2 * var(--t3-question-drawer-inset));
   margin-inline: auto;
   margin-bottom: calc(-1 * var(--t3-question-drawer-overlap));
@@ -857,6 +851,7 @@ a.send-to-t3-subagent:focus-visible { outline:2px solid var(--interactive-accent
 }
 .t3-question-drawer-header {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 2px;
   padding: 4px 6px 4px 4px;
@@ -914,7 +909,7 @@ a.send-to-t3-subagent:focus-visible { outline:2px solid var(--interactive-accent
 .t3-question-dismiss:hover:not(:disabled) { background: var(--background-modifier-hover); color: var(--text-normal); }
 .t3-question-dismiss:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: -2px; }
 .t3-question-dismiss svg { width: 14px; height: 14px; }
-.t3-question-drawer-scroll { max-height: min(24rem, 40dvh); overflow-y: auto; overscroll-behavior: contain; }
+.t3-question-drawer-scroll { flex: 0 1 auto; min-height: 0; max-height: min(24rem, 40dvh, max(5rem, calc(var(--t3-panel-viewport-height, 75vh) - 10rem))); overflow-y: auto; overscroll-behavior: contain; }
 .t3-question-drawer-body { padding: 2px 16px 8px 20px; min-width: 0; overflow-wrap: anywhere; }
 .t3-question-drawer-status { margin-bottom: 6px; font-size: var(--font-ui-smaller); color: var(--text-muted); }
 .t3-question-drawer-status.is-error { color: var(--text-error); }
@@ -1024,8 +1019,21 @@ a.send-to-t3-subagent:focus-visible { outline:2px solid var(--interactive-accent
   white-space: nowrap;
 }
 .t3-question-submit:hover:not(:disabled) { background: var(--interactive-accent-hover); }
-.t3-question-back:focus-visible, .t3-question-submit:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
-.t3-question-back:disabled, .t3-question-submit:disabled { opacity: 0.5; cursor: not-allowed; }
+.t3-question-stop {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--text-error);
+  color: var(--text-on-accent);
+  box-shadow: none;
+  flex-shrink: 0;
+}
+.t3-question-stop svg { width: 12px; height: 12px; fill: currentColor; }
+.t3-question-stop:hover:not(:disabled) { opacity: 0.9; }
+.t3-question-back:focus-visible, .t3-question-submit:focus-visible, .t3-question-stop:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.t3-question-back:disabled, .t3-question-submit:disabled, .t3-question-stop:disabled { opacity: 0.5; cursor: not-allowed; }
 body .t3-question-drawer [hidden],
 body .t3-question-footer[hidden],
 body .t3-question-footer button[hidden],
@@ -1035,7 +1043,9 @@ body .t3-send-close[hidden],
 body .t3-send-context[hidden],
 body .t3-send-options[hidden],
 body .t3-send-actions[hidden],
-body .t3-composer-activity[hidden] { display: none; }
+body .t3-composer-activity[hidden],
+body .t3-composer-status[hidden],
+body .t3-composer-events[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .t3-question-drawer-chevron, .t3-question-option { transition: none; }
 }
