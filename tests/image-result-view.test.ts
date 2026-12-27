@@ -21,10 +21,20 @@ class Element {
  createEl(tag:string,options:any={}){const element=new Element(tag,this.ownerDocument);element.text=options.text??'';element.attrs={...(options.attr??{})};this.children.push(element);return element;}
  addEventListener(event:string,callback:()=>void){this.events[event]=callback;}
 }
-function makeDocument(prefix='blob:image-'){
+function makeUrlApi(prefix='blob:image-'){
  const created:string[]=[],revoked:string[]=[];
- const document={defaultView:{URL:{createObjectURL:()=>{const url=prefix+created.length;created.push(url);return url;},revokeObjectURL:(url:string)=>revoked.push(url)}}};
- return {document,created,revoked};
+ let closed=false;
+ const urls={
+  createObjectURL:()=>{if(closed)return '';const url=prefix+created.length;created.push(url);return url;},
+  revokeObjectURL:(url:string)=>revoked.push(url),
+ };
+ return {urls,created,revoked,close:()=>{closed=true;}};
+}
+function makePopoutDocument(prefix='blob:popout-'){
+ const api=makeUrlApi(prefix);
+ const defaultView={URL:api.urls,Blob,closed:false};
+ const document={defaultView};
+ return {document,created:api.created,revoked:api.revoked,close:()=>{defaultView.closed=true;api.close();}};
 }
 async function fixture(get:(value:any)=>Promise<any>,invalidate:(value:any)=>Promise<void>=async()=>{},cacheOptions?:{maxEntries?:number;maxBytes?:number}){
  const cleanups:Array<()=>void>=[],children:any[]=[],modals:any[]=[],invalidated:any[]=[];
@@ -32,8 +42,10 @@ async function fixture(get:(value:any)=>Promise<any>,invalidate:(value:any)=>Pro
  let processor:any;
  class Child {callbacks:Array<()=>void>=[];register(callback:()=>void){this.callbacks.push(callback);}unload(){for(const callback of this.callbacks)callback();}}
  class Modal {contentEl=new Element();opened=false;closed=false;onClose?:()=>void;constructor(){modals.push(this);}setTitle(){}open(){this.opened=true;}close(){this.closed=true;this.onClose?.();}}
- const module={exports:{} as any};runInNewContext((await bundled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{MarkdownRenderChild:Child,Modal}:runtime(id),URL,Blob,TextEncoder,TextDecoder});
- const {document,created,revoked}=makeDocument();
+ const mainUrls=makeUrlApi('blob:image-');
+ const module={exports:{} as any};runInNewContext((await bundled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{MarkdownRenderChild:Child,Modal}:runtime(id),URL:mainUrls.urls,Blob,TextEncoder,TextDecoder});
+ const document={defaultView:{closed:false}};
+ const {created,revoked}=mainUrls;
  let disposed=false;
  const workspace={
   on:(name:string,cb:(...args:any[])=>void)=>{let set=workspaceHandlers.get(name);if(!set){set=new Set();workspaceHandlers.set(name,set);}set.add(cb);return {name,cb};},
@@ -107,21 +119,42 @@ test('remounting a cached t3-image renders synchronously with cached natural dim
  assert.deepEqual(f.revoked,['blob:image-0']);
 });
 
-test('popout windows scope object URL caches per URL owner and revoke cleanly on plugin unload',async()=>{
+test('popout images share the main URL API so moving a tab out of a closing popout preserves the live URL and Retry',async()=>{
  let gets=0;
+ const popoutRef={...reference,itemId:'popout-tool'};
  const f=await fixture(async()=>{gets++;return {bytes:new ArrayBuffer(16),mimeType:'image/png'};});await flush();
- const popout=makeDocument('blob:popout-');
- const inPopout=f.mount(reference,popout.document);await flush();
- assert.equal(gets,2,'a distinct window URL owner creates its own verified blob URL');
- assert.deepEqual(popout.created,['blob:popout-0']);
- assert.equal(inPopout.el.children[0].children[0].attrs.src,'blob:popout-0');
- // A second mount in the same popout window reuses its owner cache synchronously.
- const secondInPopout=f.mount(reference,popout.document);
+ assert.equal(gets,1);assert.deepEqual(f.created,['blob:image-0']);
+
+ const popout=makePopoutDocument('blob:popout-');
+ const inPopout=f.mount(popoutRef,popout.document);await flush();
  assert.equal(gets,2);
- assert.equal(secondInPopout.el.children[0].children[0].attrs.src,'blob:popout-0');
+ assert.deepEqual(popout.created,[],'popout image never uses the popout window URL API');
+ assert.deepEqual(f.created,['blob:image-0','blob:image-1']);
+ assert.equal(inPopout.el.children[0].children[0].attrs.src,'blob:image-1');
+
+ // Moving the last tab out of a popout fires window-close before adoption into the main window.
+ popout.close();
+ f.workspace.trigger('window-close',null,popout.document.defaultView);
+ inPopout.el.ownerDocument=f.document;
+ assert.deepEqual(f.revoked,[],'closing the popout does not revoke the live moved image URL');
+ assert.deepEqual(popout.revoked,[]);
+
+ // A second pane in the main window reuses the cached URL synchronously.
+ const inMain=f.mount(popoutRef,f.document);
+ assert.equal(gets,2,'main window hits the shared cache synchronously');
+ assert.equal(inMain.el.children[0].children[0].attrs.src,'blob:image-1');
+
+ // After a decode failure in the moved tab, Retry creates a valid main-window URL rather than calling the closed popout URL.
+ inPopout.el.children[0].children[0].events.error();
+ assert.equal(inPopout.el.getAttribute('data-t3-image-state'),'error');
+ inPopout.el.children[1].events.click();await flush();
+ assert.equal(gets,3);
+ assert.equal(inPopout.el.getAttribute('data-t3-image-state'),'ready');
+ assert.equal(inPopout.el.children[0].children[0].attrs.src,'blob:image-2');
+ assert.deepEqual(popout.created,[],'closed popout URL API is never invoked on Retry');
+
  f.unload();
- assert.deepEqual(f.revoked,['blob:image-0']);
- assert.deepEqual(popout.revoked,['blob:popout-0']);
+ assert.equal(new Set(f.revoked).size,f.created.length,'plugin unload revokes every created URL');
 });
 
 test('LRU eviction preserves live connected images and revokes released disconnected entries without leaks',async()=>{
@@ -149,17 +182,13 @@ test('LRU eviction preserves live connected images and revokes released disconne
 test('streaming reconciliation keeps the exact <img> node across tool call updates without revoking its blob URL',async()=>{
  const {document,window}=parseHTML('<!doctype html><html><body><div class="callout-content"></div></body></html>');
  installDomFactories(document);installElementHelpers(window);
- const created:string[]=[],revoked:string[]=[];
- Object.defineProperty(document,'defaultView',{configurable:true,value:{
-  ...window,
-  Blob,
-  URL:{createObjectURL:()=>{const url='blob:live-'+created.length;created.push(url);return url;},revokeObjectURL:(url:string)=>revoked.push(url)},
- }});
+ const mainUrls=makeUrlApi('blob:live-');
+ const {created,revoked}=mainUrls;
  let gets=0,processor:any;
  const cleanups:Array<()=>void>=[],modals:any[]=[];
  class Child {callbacks:Array<()=>void>=[];register(callback:()=>void){this.callbacks.push(callback);}unload(){for(const callback of this.callbacks)callback();}}
  class Modal {contentEl=document.createElement('div');opened=false;closed=false;onClose?:()=>void;constructor(){modals.push(this);}setTitle(){}open(){this.opened=true;}close(){this.closed=true;this.onClose?.();}}
- const module={exports:{} as any};runInNewContext((await bundled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{MarkdownRenderChild:Child,Modal}:runtime(id),URL,Blob,TextEncoder,TextDecoder,setTimeout,clearTimeout});
+ const module={exports:{} as any};runInNewContext((await bundled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{MarkdownRenderChild:Child,Modal}:runtime(id),URL:mainUrls.urls,Blob,TextEncoder,TextDecoder,setTimeout,clearTimeout});
  module.exports.installImageResults({}, {register:(callback:()=>void)=>cleanups.push(callback),registerMarkdownCodeBlockProcessor:(_lang:string,cb:any)=>{processor=cb;}},{get:async()=>{gets++;return {bytes:new ArrayBuffer(16),mimeType:'image/png'};},invalidate:async()=>{},dispose:()=>{}});
 
  // Render initial live callout with a t3-image block.
@@ -182,7 +211,7 @@ test('streaming reconciliation keeps the exact <img> node across tool call updat
  assert.equal(gets,1);assert.equal(block2.textContent!.includes('Loading image…'),false);
 
  reconcileResponseDOM(content,incoming);
- assert.equal(content.querySelector('img'),img1,'exact same <img> DOM node is preserved in place');
+ assert.ok(content.querySelector('img')===img1,'exact same <img> DOM node is preserved in place');
  assert.equal(revoked.length,0,'live blob URL is not revoked when superseded child unloads');
  assert.equal(content.textContent!.includes('Tool call 2 running…'),true);
 
@@ -243,28 +272,3 @@ test('remounting a failed t3-image renders the cached error and retry synchronou
  f.unload();
 });
 
-test('closing a popout window revokes and removes only that window owner from ImageUrlCache',async()=>{
- let gets=0;
- const f=await fixture(async()=>{gets++;return {bytes:new ArrayBuffer(16),mimeType:'image/png'};});await flush();
- const popout=makeDocument('blob:popout-');
- const inPopout=f.mount(reference,popout.document);await flush();
- assert.equal(gets,2);
- assert.deepEqual(popout.created,['blob:popout-0']);
- assert.deepEqual(popout.revoked,[]);
-
- // Simulate Obsidian closing the popout window.
- f.workspace.trigger('window-close',null,popout.document.defaultView);
- assert.deepEqual(popout.revoked,['blob:popout-0'],'popout blob URLs are revoked immediately on window-close');
- assert.deepEqual(f.revoked,[],'main window blob URLs remain live');
-
- // Main window still hits its cache synchronously.
- const mainAgain=f.mount(reference,f.document);
- assert.equal(gets,2);
- assert.equal(mainAgain.el.children[0].children[0].attrs.src,'blob:image-0');
-
- // Re-mounting with the closed owner misses cache (confirming owner map entry was evicted).
- f.mount(reference,popout.document);await flush();
- assert.equal(gets,3,'evicted popout owner is no longer pinned in cache');
- inPopout.child.unload();
- f.unload();
-});
