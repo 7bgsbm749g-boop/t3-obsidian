@@ -265,3 +265,19 @@ test('All runs appears only after complete history and never previews or imports
  assert.equal(picker.getItems().length,1);picker.setRuns([run]);assert.equal(picker.getItems().length,2);const all=picker.getItems()[0];assert.equal(picker.getItemText(all),'All runs');picker.onChooseItem(all);assert.deepEqual(batches[0],[run]);assert.equal(chosen.length,0);
  picker.setRuns([run],false,'Older history unavailable');assert.equal(picker.getItems().length,1);picker.onChooseItem(all);assert.equal(batches.length,1,'stale All runs activation cannot import partial history');picker.onChooseItem(run);assert.equal(chosen[0],run);
 });
+
+test('All runs repeat press with unsaved responses does not report all responses already imported',async()=>{
+ const buttons:any[]=[],notices:Array<{text:string;duration:number}>=[];
+ class Element {setText(){}empty(){}createEl(){}}
+ class Modal {contentEl=new Element();titleEl=new Element();open(){(this as any).onOpen();}close(){(this as any).onClose();}onOpen(){}onClose(){}}
+ class Control {text='';handler:Function=()=>{};setButtonText(text:string){this.text=text;return this;}setCta(){return this;}setDisabled(){return this;}setValue(){return this;}onChange(){return this;}onClick(handler:Function){this.handler=handler;return this;}}
+ class Setting {setName(){return this;}setDesc(){return this;}addButton(setup:Function){const b=new Control();buttons.push(b);setup(b);return this;}addToggle(setup:Function){setup(new Control());return this;}}
+ class Notice {constructor(text:string,duration:number){notices.push({text,duration});}}
+ const ui=await load({Modal,FuzzySuggestModal:Modal,Setting,Notice});
+ const modal=new ui.ImportRunModal({},'Import.md',{title:'Thread'},{status:'Completed',createdAt:'2026-10-23T00:00:00Z',prompt:'Prompt'},async()=>({duplicate:true,following:true,saveState:'streaming'}),3);
+ modal.open();
+ buttons.find(b=>b.text==='Import all runs').handler();
+ await drain();
+ assert.match(notices.at(-1)!.text,/waiting for unfinished responses/);
+ assert.doesNotMatch(notices.at(-1)!.text,/already imported/);
+});

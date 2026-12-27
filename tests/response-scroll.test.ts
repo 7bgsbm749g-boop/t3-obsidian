@@ -177,3 +177,52 @@ test('status bars below or beside the pane never attract the response to their p
   h.scroll.toggle(key);h.flush();assert.equal(h.scroller.scrollTop,200);
   h.grow(100);h.flush();assert.equal(h.scroller.scrollTop,200);h.scroll.dispose();
 });
+
+test('guarded mid-stream updates prevent involuntary upward scroll jumps while honoring manual scroll-up',()=>{
+  const h=fixture();
+  const win=h.view.contentEl.ownerDocument.defaultView;
+  let now=0;
+  win.performance={now:()=>now};
+  win.getComputedStyle=()=>({paddingBottom:'0px'});
+  win.setTimeout=(fn:()=>void)=>{fn();return 1;};
+  win.clearTimeout=()=>{};
+  const props=new Map<string,string>();
+  const scroller:any=h.scroller;
+  scroller.scrollHeight=4000;
+  scroller.createDiv=()=>({remove:()=>{}});
+  scroller.style={getPropertyValue:(name:string)=>props.get(name)??'',setProperty:(name:string,value:string)=>props.set(name,value),removeProperty:(name:string)=>props.delete(name)};
+  const attrs=new Map<string,string>();
+  h.view.editor.cm.contentDOM={isConnected:true,getBoundingClientRect:()=>({top:100-scroller.scrollTop,height:3600}),setAttribute:(name:string,value:string)=>attrs.set(name,value),removeAttribute:(name:string)=>attrs.delete(name)};
+  h.view.editor.cm.viewport={from:0,to:h.view.editor.cm.state.doc.length};
+  h.view.editor.cm.scaleY=1;
+  h.view.editor.cm.requestMeasure=()=>{};
+  h.view.editor.cm.plugin=()=>({isWorking:()=>false});
+
+  h.scroll.toggle(key);h.flush();
+  assert.equal(scroller.scrollTop,608);
+
+  // Start a height-guarded stream update and simulate an involuntary browser jump upward during widget redraw.
+  h.scroll.preserveHeight(h.view.editor.cm.state.doc.toString());
+  h.rendered(false);
+  scroller.scrollTop=240;
+  h.event('scroll','response',{target:scroller});
+  assert.equal(scroller.scrollTop,608,'native upward scroll jump during guarded redraw is immediately restored');
+
+  // Even a synchronous jump before updated() is restored before the next paint.
+  scroller.scrollTop=180;
+  h.scroll.updated();
+  assert.equal(scroller.scrollTop,608);
+
+  // When the fold returns taller, Follow advances smoothly from the preserved position.
+  h.rendered(true);h.grow(150);h.flush();
+  assert.equal(scroller.scrollTop,758);
+
+  // Genuine user scroll-up immediately disengages Follow even while the height guard is still active.
+  h.event('wheel');
+  assert.deepEqual(h.scroll.control(key),{active:false});
+  scroller.scrollTop=300;
+  h.event('scroll','response',{target:scroller});
+  h.grow(200);h.flush();
+  assert.equal(scroller.scrollTop,300,'user upward scroll is never pulled back down');
+  h.scroll.dispose();
+});

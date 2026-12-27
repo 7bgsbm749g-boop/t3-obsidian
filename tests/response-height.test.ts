@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {parseHTML} from 'linkedom';
 import {ResponseHeightGuard,responseHeightProperty} from '../src/responses/response-height';
 import {heightFixture} from './fixtures/response-height';
 import {EditorView} from '@codemirror/view';
@@ -138,7 +139,65 @@ test('a short document does not turn unused viewport space into a growing scroll
   h.height(700);guard.begin(display);assert.equal(h.style.getPropertyValue(responseHeightProperty),'808px');guard.clear();
 });
 
-test('the stylesheet gives the height spacer the height of the guard',()=>{
+test('the stylesheet gives the height spacer the height of the guard and disables scroll anchoring without !important',()=>{
   const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
   assert.match(css,new RegExp(`\\.cm-scroller > \\.send-to-t3-response-height-spacer \\{[^}]*height: var\\(${responseHeightProperty}\\)`));
+  assert.doesNotMatch(css,/\.callout\[data-callout="t3-progress"\]\s*\{[^}]*overflow-anchor:\s*none;/);
+  assert.match(css,/\.cm-scroller\[data-t3-response-height-guard="true"\],\s*\.cm-content\[data-t3-response-height-guard="true"\]\s*\{\s*overflow-anchor:\s*none;\s*\}/);
+  assert.doesNotMatch(css,/!important/);
+});
+
+test('height guard holds while open tool groups, images, or HTML embeds inside the active fold hydrate, and releases within a bounded timeout',()=>{
+  for(const kind of ['tool','image','img-decode','html'] as const){
+    const h=heightFixture(),guard=new ResponseHeightGuard(h.view);
+    const {document}=parseHTML('<html><body><div class="callout" data-callout="t3-progress"><div class="callout-title"><span class="send-to-t3-fold-key" data-t3-fold="thread:active"></span></div><div class="callout-content"></div></div></body></html>');
+    const fold=document.querySelector('.callout') as any;
+    fold.getBoundingClientRect=()=>({height:8000,top:100-h.scroller.scrollTop,bottom:8100-h.scroller.scrollTop});
+    const content=fold.querySelector('.callout-content')!;
+    if(kind==='tool'){
+      content.innerHTML='<details open data-t3-tool-ref="ref-2" data-t3-tool-loading="true"><summary>Working</summary><div class="send-to-t3-tool-group-content"></div></details>';
+    }else if(kind==='image'){
+      content.innerHTML='<div class="send-to-t3-image-result"><p>Loading image…</p></div>';
+    }else if(kind==='img-decode'){
+      content.innerHTML='<div class="send-to-t3-image-result"><button class="send-to-t3-image-open"><img src="blob:synthetic"></button></div>';
+      (content.querySelector('img') as any).complete=false;
+    }else{
+      content.innerHTML='<div class="send-to-t3-html-result" data-t3-html-state="loading"></div>';
+    }
+    h.scroller.querySelectorAll=(selector:string)=>!selector.includes('is-collapsed')?[fold]:[];
+
+    guard.begin(display);
+    h.advance(900);
+    assert.equal(h.guarded(),true,`${kind} keeps height guard active while loading`);
+
+    // Finish hydrating before the bounded async hold expires.
+    if(kind==='tool'){
+      const details=content.querySelector('details')!;
+      details.removeAttribute('data-t3-tool-loading');
+      details.setAttribute('data-t3-tool-settled','ref-2');
+      details.querySelector('.send-to-t3-tool-group-content')!.innerHTML='<div class="send-to-t3-tool">Done</div>';
+    }else if(kind==='image'){
+      content.querySelector('.send-to-t3-image-result')!.innerHTML='<button class="send-to-t3-image-open"><img src="blob:synthetic"></button>';
+    }else if(kind==='img-decode'){
+      (content.querySelector('img') as any).complete=true;
+    }else{
+      content.querySelector('.send-to-t3-html-result')!.setAttribute('data-t3-html-state','ready');
+    }
+    h.advance(300);
+    assert.equal(h.guarded(),false,`${kind} releases cleanly once hydrated`);
+    assert.equal(h.jobs.size,0);
+  }
+
+  // Bounded release: even if an async child stays stuck loading forever, the spacer releases cleanly.
+  const h=heightFixture(),guard=new ResponseHeightGuard(h.view);
+  const {document}=parseHTML('<html><body><div class="callout" data-callout="t3-progress"><div class="callout-title"><span class="send-to-t3-fold-key" data-t3-fold="thread:active"></span></div><div class="callout-content"><div class="send-to-t3-image-result"><p>Loading image…</p></div></div></div></body></html>');
+  const fold=document.querySelector('.callout') as any;
+  fold.getBoundingClientRect=()=>({height:8000,top:100-h.scroller.scrollTop,bottom:8100-h.scroller.scrollTop});
+  h.scroller.querySelectorAll=(selector:string)=>!selector.includes('is-collapsed')?[fold]:[];
+  guard.begin(display);
+  h.advance(1500);
+  assert.equal(h.guarded(),true,'holds during async window');
+  h.advance(1500);
+  assert.equal(h.guarded(),false,'releases within bounded timeout so spacer never sticks');
+  assert.equal(h.jobs.size,0);
 });

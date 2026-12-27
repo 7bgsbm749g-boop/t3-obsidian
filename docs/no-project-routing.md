@@ -6,11 +6,11 @@ identities. The plugin does not register a project at the vault root and does no
 move old conversations.
 
 A remembered thread wins over a linked folder. For a new conversation, the nearest
-explicit folder link wins. Otherwise the destination is No project, with an
-explicit machine choice. A configured loopback connection is preferred; otherwise
-the selected or only connected machine is used. Explicit machine choices, existing
-threads, saved retries and linked projects keep their exact environment. A failed
-explicit choice cannot send on a different machine.
+explicit folder link wins. Otherwise the destination is No project, with machine
+selection in the project row and no popup chooser. A configured loopback connection
+is preferred; otherwise the last chosen, vault, or first connected machine is used.
+Explicit machine choices, existing threads, saved retries and linked projects keep
+their exact environment. A failed explicit choice cannot send on a different machine.
 
 The ID that T3 returned is used again only while its exact connection, account,
 environment, endpoint, vault and catalog workspace still match. A removed or
@@ -23,5 +23,6 @@ No send, write or control operation is repeated through another endpoint. The
 plugin does not look for runtime files or run the T3 CLI. Manual pairing works
 without an account.
 
-**New project** is an explicit choice for an unlinked folder. An empty note and a
-cancelled chooser start no thread. A missing linked project is an error.
+**New project** is an explicit choice in the project row (listed per machine when
+multiple machines are available, with no popup chooser). An empty note or cancelled
+workspace creation starts no thread. A missing linked project is an error.

@@ -1,4 +1,6 @@
 import {loadSmartSend,prepareSmartSend,rememberResponse,smartDestination} from '../src/notes/smart-send';
+import {applyThreadItem} from '../src/conversations/inline-thread';
+import {updateResponseBindingData} from '../src/responses/response-binding-data';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {loadPlugin} from './plugin-fixture';
@@ -8,17 +10,18 @@ async function harness(initial:any,deviceId=randomUUID()){
   let current=initial,saves=0,local:any={deviceId};
   const notices:Array<{message:string}>=[];
   class Notice {constructor(message:string){notices.push({message});}}
+  class TFile {constructor(public path='') {}}
   class Base{}
   class Plugin {
-    app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},workspace:{onLayoutReady:()=>{},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},vault:{configDir:'.obsidian',adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}}}};
+    app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},workspace:{onLayoutReady:()=>{},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},vault:{configDir:'.obsidian',getAbstractFileByPath:(_path:string)=>null as any,adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}}}};
     async loadData(){return current;}
     async saveData(value:any){current=value;saves++;}
     addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
   }
-  const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice};
+  const api={Plugin,TFile,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice};
   const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout});
   const plugin=new module.exports.default();await plugin.onload();
-  return {plugin,deviceId,notices,saves:()=>saves,current:()=>current,setCurrent:(value:any)=>{current=value;}};
+  return {plugin,TFile,deviceId,notices,saves:()=>saves,current:()=>current,setCurrent:(value:any)=>{current=value;}};
 }
 
 async function noteRoutingHarness(){
@@ -260,13 +263,14 @@ test('a reloaded client restores its durable unlink record when Sync drops the c
   assert.equal(restarted.current().folderLinkChanges[0].id,removed.id);assert.equal(restarted.saves(),1);
 });
 
-for(const format of [undefined,'formatted','raw-markdown','invalid'])test(`final answer setting ${format} defaults safely and persists independently of progress`,async()=>{
+for(const format of [undefined,'formatted','raw-markdown','invalid'])test(`legacy final answer setting ${format} loads safely without corrupting data and new jobs use T3 style`,async()=>{
   const h=await harness({vaultId:'vault',inlineStreaming:{intermediateMode:'collapse',...(format?{finalAnswerFormat:format}:{})}});
-  assert.equal(h.plugin.settings.inlineStreaming.finalAnswerFormat,format==='raw-markdown'?'raw-markdown':'formatted');
+  assert.equal(h.plugin.settings.inlineStreaming.finalAnswerFormat,format===undefined?undefined:format==='formatted'?'formatted':'raw-markdown');
   assert.equal(h.plugin.settings.inlineStreaming.intermediateMode,'collapse');assert.equal(h.saves(),0);
-  h.plugin.settings.inlineStreaming.finalAnswerFormat='raw-markdown';await h.plugin.save();
-  assert.equal(h.current().inlineStreaming.finalAnswerFormat,'raw-markdown');
+  h.plugin.settings.inlineStreaming.enabled=false;await h.plugin.save();
+  assert.equal(h.current().inlineStreaming.enabled,false);
   assert.equal(h.current().inlineStreaming.intermediateMode,'collapse');
+  if(format==='formatted')assert.equal(h.current().inlineStreaming.finalAnswerFormat,'formatted');
 });
 
 test('Smart Send-only Sync adoption notifies pending peer-save proof without a binding or note change',async()=>{
@@ -485,6 +489,398 @@ test('inbox settlement updates every attached T3 thread before saving local stat
  await p.changeInboxNote(note,{kind:'settled'});assert.deepEqual(actions.map(action=>action.type??'local'),['thread.settle','thread.settle','local']);assert.equal(p.settings.noteInbox.one.shelf.value.kind,'settled');
  note.section='settled';actions.length=0;await p.changeInboxNote(note,{kind:'regular'});assert.deepEqual(actions.map(action=>action.type??'local'),['thread.unsettle','thread.unsettle','local']);assert.equal(actions[0].reason,'user');
  note.section='regular';const before=JSON.stringify(p.settings.noteInbox);fail=true;await assert.rejects(p.changeInboxNote(note,{kind:'settled'}),/offline/);assert.equal(JSON.stringify(p.settings.noteInbox),before);
+});
+
+test('plugin inbox settle sync reconciles T3 settle/unsettle and shared threads while follows alone stay out of the inbox',async()=>{
+ const vaultId=randomUUID(),h=await harness({vaultId}),p=h.plugin;
+ const files=new Set(['NoteA.md','NoteB.md','FollowOnly.md']);
+ p.app.vault.getAbstractFileByPath=(path:string)=>files.has(path)?Object.assign(new h.TFile(),{path}):null;
+ p.save=async()=>{};
+ p.settings.noteInbox={};
+ p.settings.responseBindings={
+  a:{request:{id:'a',vaultId,notePath:'NoteA.md',createdAt:'2026-01-01T00:00:00Z',messageId:'m-a',threadEnvironmentId:'env',projectId:'proj',threadId:'shared'}},
+  b:{request:{id:'b',vaultId,notePath:'NoteB.md',createdAt:'2026-01-01T00:00:00Z',messageId:'m-b',threadEnvironmentId:'env',projectId:'proj',threadId:'shared'}},
+ };
+ const followDisplay={id:'sub-1',scope:'thread',enabled:true,createdAt:'2026-01-01T00:00:00Z',boundary:[],environmentId:'env',projectId:'proj',threadId:'future',destinations:[{id:'dest-1',path:'FollowOnly.md'}],bindings:[]};
+ p.threadDisplays={active:true,stop(){},activeDisplays:()=>[followDisplay]};
+ const threads:Record<string,any>={
+  shared:{id:'shared',projectId:'proj',status:'completed',settledOverride:null,messages:[],activities:[],session:{status:'ready',activeTurnId:null}},
+  future:{id:'future',projectId:'proj',status:'idle',settledOverride:'settled',messages:[],activities:[],session:{status:'ready',activeTurnId:null}},
+ };
+ p.inlineThreadAccess=async()=>({origin:'http://synthetic',api:async(path:string,body?:any)=>{
+  if(path.startsWith('/api/orchestration/shell'))return {threads:Object.values(threads).map(thread=>structuredClone(thread))};
+  if(path==='/api/orchestration/dispatch'){
+   if(body.type==='thread.settle')threads[body.threadId].settledOverride='settled';
+   if(body.type==='thread.unsettle')threads[body.threadId].settledOverride='unsettled';
+   return {};
+  }
+  const threadId=decodeURIComponent(path.slice('/api/orchestration/threads/'.length).split('?')[0]);
+  return {snapshotSequence:5,thread:structuredClone(threads[threadId])};
+ }});
+ const section=(path:string)=>p.inboxNotes().find((note:any)=>note.path===path)?.section;
+ await p.inboxSettleSync.refresh(true);
+ assert.equal(section('NoteA.md'),'regular');
+ assert.equal(section('NoteB.md'),'regular');
+ assert.equal(section('FollowOnly.md'),undefined,'a follow alone creates no inbox row');
+
+ // Settling NoteA settles shared thread in T3 and immediately carries settled state to NoteB.
+ await p.changeInboxNote(p.inboxNotes().find((note:any)=>note.path==='NoteA.md'),{kind:'settled'});
+ await p.inboxSettleSync.refresh();
+ assert.equal(threads.shared.settledOverride,'settled');
+ assert.equal(section('NoteA.md'),'settled');
+ assert.equal(section('NoteB.md'),'settled');
+
+ // Unsettling shared thread in T3 reopens both notes on refresh.
+ threads.shared.settledOverride='unsettled';
+ await p.inboxSettleSync.refresh(true);
+ assert.equal(section('NoteA.md'),'regular');
+ assert.equal(section('NoteB.md'),'regular');
+
+ // Once a reply binding attaches to FollowOnly.md, it enters the inbox and syncs settlement both ways.
+ p.settings.responseBindings={
+  ...p.settings.responseBindings,
+  f:{request:{id:'f',vaultId,notePath:'FollowOnly.md',createdAt:'2026-01-01T00:00:01Z',messageId:'m-f',threadEnvironmentId:'env',projectId:'proj',threadId:'future'}},
+ };
+ await p.inboxSettleSync.refresh(true);
+ assert.equal(section('FollowOnly.md'),'settled','bound note settles from T3');
+ await p.changeInboxNote(p.inboxNotes().find((note:any)=>note.path==='FollowOnly.md'),{kind:'regular'});
+ assert.equal(threads.future.settledOverride,'unsettled');
+ assert.equal(section('FollowOnly.md'),'regular');
+});
+
+test('window focus triggers at most one recent thread list read per environment across CompletionGlow and settle sync',async()=>{
+ const vaultId=randomUUID(),layoutCallbacks:Array<()=>void>=[],windowListeners=new Map<string,Array<()=>void>>();
+ let current:any={vaultId};
+ class Notice {constructor(_message:string){}}
+ class Base{}
+ class TFile {path='';}
+ const files=new Set(['Env1.md','Env2.md']);
+ class Plugin {
+  manifest={id:'t-three-code'};
+  app={
+   loadLocalStorage:()=>({deviceId:randomUUID()}),
+   saveLocalStorage:()=>{},
+   workspace:{
+    onLayoutReady:(fn:()=>void)=>{layoutCallbacks.push(fn);},
+    on:()=>({}),
+    getActiveViewOfType:()=>undefined,
+    getActiveFile:()=>null,
+    getLeavesOfType:()=>[],
+    iterateAllLeaves:()=>{},
+   },
+   vault:{
+    configDir:'.obsidian',
+    on:()=>({}),
+    getAbstractFileByPath:(path:string)=>files.has(path)?Object.assign(new TFile(),{path}):null,
+    getFileByPath:(path:string)=>files.has(path)?Object.assign(new TFile(),{path}):null,
+    adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}},
+   },
+  };
+  async loadData(){return current;}
+  async saveData(value:any){current=value;}
+  addSettingTab(){}registerEvent(){}addCommand(){}register(){}registerInterval(){}
+  registerDomEvent(target:unknown,type:string,callback:()=>void){
+   if(target===fakeWindow){const list=windowListeners.get(type)??[];list.push(callback);windowListeners.set(type,list);}
+  }
+ }
+ const fakeWindow:any={setInterval:()=>0,clearInterval:()=>{},setTimeout,clearTimeout,addEventListener(){},removeEventListener(){}};
+ const fakeDocument:any={
+  hidden:false,
+  visibilityState:'visible',
+  hasFocus:()=>true,
+  defaultView:fakeWindow,
+  addEventListener(){},
+  removeEventListener(){},
+  createElement:()=>({innerHTML:'',get textContent(){return this.innerHTML;},set textContent(v:string){this.innerHTML=v;},addEventListener(){},removeEventListener(){},querySelector:()=>null,querySelectorAll:()=>[],classList:{add(){},remove(){},toggle(){},contains:()=>false},setAttribute(){},removeAttribute(){},appendChild(){},remove(){}}),
+  querySelector:()=>null,
+  querySelectorAll:()=>[],
+  body:{querySelector:()=>null,querySelectorAll:()=>[]},
+ };
+ const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice,TFile,MarkdownView:Base,TFolder:Base,FileSystemAdapter:Base};
+ const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout,window:fakeWindow,document:fakeDocument});
+ const p=new module.exports.default();
+ await p.onload();
+ p.refreshProjectsInBackground=()=>{};
+ p.syncThreadVisibility=async()=>[];
+ p.prepareConnectionRenewal=()=>{};
+ p.startPluginUpdates=()=>{};
+ p.save=async()=>{};
+ p.settings.responseBindings={
+  b1:{request:{id:'b1',vaultId,notePath:'Env1.md',createdAt:'2026-01-01T00:00:00Z',messageId:'m1',threadEnvironmentId:'env1',projectId:'proj1',threadId:'t1'}},
+  b2:{request:{id:'b2',vaultId,notePath:'Env2.md',createdAt:'2026-01-01T00:00:00Z',messageId:'m2',threadEnvironmentId:'env2',projectId:'proj2',threadId:'t2'}},
+ };
+ p.completionGlow.observe([{
+  id:'b1',notePath:'Env1.md',active:false,input:false,complete:true,
+  completionId:JSON.stringify(['m1','r1']),
+  completion:{environmentId:'env1',projectId:'proj1',threadId:'t1',runId:'r1',completedAt:'2026-10-20T10:01:00.000Z'},
+ }]);
+ const readsByEnv:Record<string,number>={};
+ let settledOverride:string|null=null;
+ p.inlineThreadAccess=async(env:string)=>({origin:'https://synthetic.invalid',api:async(path:string)=>{
+  if(path.startsWith('/api/orchestration/shell')){
+   readsByEnv[env]=(readsByEnv[env]??0)+1;
+   return {threads:[{id:env==='env1'?'t1':'t2',projectId:env==='env1'?'proj1':'proj2',status:'completed',settledOverride,latestRunId:'r1',latestRunCompletedAt:'2026-10-20T10:01:00.000Z',lastVisitedAt:'2026-10-20T10:00:00.000Z'}]};
+  }
+  return {};
+ }});
+ // Run the indicator/focus and settlement/return layout-ready handlers, then drain startup reads.
+ for(const fn of layoutCallbacks)if(fn.toString().includes('refreshThreadReads')||fn.toString().includes('settlementEvents'))fn();
+ for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(p.inboxNotes().find((n:any)=>n.path==='Env1.md')?.section,'regular');
+ assert.equal(p.inboxNotes().find((n:any)=>n.path==='Env2.md')?.section,'regular');
+ settledOverride='settled';
+ readsByEnv.env1=0;readsByEnv.env2=0;
+ const focusHandlers=windowListeners.get('focus')??[];
+ assert.ok(focusHandlers.length>=2,'focus and return handlers should be registered');
+ for(const handler of focusHandlers)handler();
+ await p.threadReadRefresh;
+ for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(readsByEnv.env1,1,'env1 covered by CompletionGlow must be read once on window focus');
+ assert.equal(readsByEnv.env2,1,'env2 linked only in settle sync must be read once on window focus');
+ assert.equal(p.inboxNotes().find((n:any)=>n.path==='Env1.md')?.section,'settled');
+ assert.equal(p.inboxNotes().find((n:any)=>n.path==='Env2.md')?.section,'settled');
+
+ // Online recovery reconnects settlement events without forcing extra recent thread list reads.
+ let reconnects=0,visibilitySyncs=0;
+ p.settlementEvents.reconnect=()=>{reconnects++;};
+ p.syncThreadVisibility=async()=>{visibilitySyncs++;return [];};
+ readsByEnv.env1=0;readsByEnv.env2=0;
+ const onlineHandlers=windowListeners.get('online')??[];
+ assert.ok(onlineHandlers.length>=1,'online recovery handler should be registered');
+ for(const handler of onlineHandlers)handler();
+ await p.threadReadRefresh;
+ for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(reconnects,1,'online recovery reconnects settlement events');
+ assert.equal(visibilitySyncs,1,'online recovery syncs thread visibility');
+ assert.equal(readsByEnv.env1,0,'online recovery must not force an extra recent thread list read for env1');
+ assert.equal(readsByEnv.env2,0,'online recovery must not force an extra recent thread list read for env2');
+ p.onunload();
+});
+
+test('importing a run with follow registers its reply binding before starting the follow',async()=>{
+ const vaultId=randomUUID(),h=await harness({vaultId}),p=h.plugin;
+ const source={threadId:randomUUID(),projectId:'proj1',environmentId:'env1'},messageId=randomUUID();
+ const file=Object.assign(new h.TFile(),{path:'Import.md'});
+ let document='Synthetic note.\n';
+ p.app.vault.getAbstractFileByPath=(path:string)=>path===file.path?file:null;
+ p.app.vault.getFileByPath=(path:string)=>path===file.path?file:null;
+ p.app.vault.read=async()=>document;
+ p.app.vault.process=async(_file:any,change:(value:string)=>string)=>document=change(document);
+ p.save=async()=>{};
+ p.settings.noteInbox={};
+ p.settings.responseBindings={};
+ p.settings.noteThreads=[];
+ const order:string[]=[];
+ p.deviceInline={
+  explorerResponses:()=>[],
+  register:async(request:any)=>{
+   order.push('register');
+   p.settings.responseBindings=updateResponseBindingData(p.settings.responseBindings,request,'synthetic');
+  },
+  waitForSave:async()=>({saved:true}),
+  dispose(){},
+ };
+ p.connection=()=>({environmentId:source.environmentId});
+ p.localResponseTarget=async()=>({environmentId:source.environmentId,workspaceRoot:'/synthetic',directory:'.obsidian/inline'});
+ const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{thread:{messages:[
+  {id:messageId,role:'user',text:'Synthetic prompt',createdAt:'2026-10-16T00:00:00Z',turnId:'turn-1',streaming:false},
+  {id:'answer',role:'assistant',text:'Synthetic answer',createdAt:'2026-10-16T00:00:01Z',turnId:'turn-1',streaming:false},
+ ],activities:[],latestTurn:{turnId:'turn-1',messageId,requestedAt:'2026-10-16T00:00:00Z',state:'completed'},session:{status:'ready',activeTurnId:null}}}}).state;
+ p.readImportHistory=async()=>({source,state,title:'Synthetic run'});
+ p.executeAgentCommand=async(command:any)=>{
+  order.push(command.kind);
+  if(command.kind==='stream-thread'){
+   assert.ok(order.includes('register'),'reply binding must be registered before starting the follow');
+   assert.equal(p.inboxNotes().some((note:any)=>note.path===file.path),true,'imported note is already linked in the inbox before follow starts');
+  }
+  return {id:command.id,ok:true,displays:[]};
+ };
+ const result=await p.importRun(file.path,{id:source.projectId},source.threadId,messageId,true);
+ assert.equal(result.following,true);
+ assert.deepEqual(order,['register','thread-streams','stream-thread']);
+ p.onunload();
+});
+
+test('autoSettleThreads records its dispatch sequence so a late pre-dispatch snapshot does not reopen the note',async()=>{
+ const vaultId=randomUUID();
+ let current:any={vaultId,autoSettleThreads:true};
+ class Notice {constructor(_message:string){}}
+ class Base{}
+ class TFile {path='';}
+ class Plugin {
+  manifest={id:'t-three-code'};
+  app={
+   loadLocalStorage:()=>({deviceId:randomUUID()}),
+   saveLocalStorage:()=>{},
+   workspace:{onLayoutReady:()=>{},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},
+   vault:{
+    configDir:'.obsidian',
+    getAbstractFileByPath:(path:string)=>path==='Auto.md'?Object.assign(new TFile(),{path}):null,
+    adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}},
+   },
+  };
+  async loadData(){return current;}
+  async saveData(value:any){current=value;}
+  addSettingTab(){}registerEvent(){}addCommand(){}register(){}
+ }
+ class FakeWebSocket {
+  readyState=1;
+  onopen:(()=>void)|null=null;
+  onmessage:((event:{data:string})=>void)|null=null;
+  onerror:(()=>void)|null=null;
+  onclose:(()=>void)|null=null;
+  constructor(){queueMicrotask(()=>this.onopen?.());}
+  send(raw:string){
+   const frame=JSON.parse(raw);
+   if(frame._tag==='Request'&&frame.tag==='orchestration.dispatchCommand'){
+    queueMicrotask(()=>this.onmessage?.({data:JSON.stringify({_tag:'Exit',requestId:frame.id,exit:{_tag:'Success',value:{sequence:15}}})}));
+   }
+  }
+  close(){this.readyState=3;this.onclose?.();}
+ }
+ const fakeFetch=async(url:string)=>{
+  if(url.endsWith('/.well-known/t3/environment'))return {ok:true,status:200,text:async()=>JSON.stringify({environmentId:'env1',label:'Synthetic',orchestrationProtocolVersion:2})};
+  if(url.endsWith('/api/auth/websocket-ticket'))return {ok:true,status:200,text:async()=>JSON.stringify({ticket:'ws-ticket'})};
+  throw Error(`Unexpected fetch: ${url}`);
+ };
+ const api={Plugin,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice,TFile};
+ const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout,fetch:fakeFetch,WebSocket:FakeWebSocket});
+ const p=new module.exports.default();
+ await p.onload();
+ p.save=async()=>{};
+ p.settings.noteInbox={};
+ p.settings.responseBindings={
+  b1:{request:{id:'b1',vaultId,notePath:'Auto.md',createdAt:'2026-01-01T00:00:00Z',messageId:'msg-1',threadEnvironmentId:'env1',projectId:'proj1',threadId:'t1'}},
+ };
+ p.sessionFor=async()=>({token:'tok',expiresAt:Date.now()+60_000,environmentId:'env1',url:'https://synthetic.invalid'});
+ const thread={
+  id:'t1',projectId:'proj1',status:'completed',settledOverride:null,
+  messages:[
+   {id:'msg-1',role:'user',turnId:'turn-1',text:'hello',createdAt:'2026-01-01T00:00:00Z'},
+   {id:'asst-1',role:'assistant',turnId:'turn-1',text:'done',streaming:false,createdAt:'2026-01-01T00:00:01Z'},
+  ],
+  activities:[],
+  session:{status:'ready',activeTurnId:null},
+  latestTurn:{turnId:'turn-1',state:'completed',messageId:'msg-1',requestedAt:'2026-01-01T00:00:00Z',assistantMessageId:'asst-1'},
+ };
+ p.inlineThreadAccess=async()=>({origin:'https://synthetic.invalid',api:async(path:string)=>{
+  if(path.startsWith('/api/orchestration/shell'))return {threads:[structuredClone(thread)]};
+  if(path.startsWith('/api/orchestration/threads/'))return {snapshotSequence:10,thread:structuredClone(thread)};
+  return {};
+ }});
+ const job={
+  requestId:randomUUID(),
+  messageId:'msg-1',
+  threadId:'t1',
+  projectId:'proj1',
+  connection:{host:'direct',transport:'direct',connectionId:'conn-1',environmentId:'env1',url:'https://synthetic.invalid'},
+ };
+ p.settings.settlementJobs=[job];
+ await p.monitorSettlement(job);
+ for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));
+ const section=()=>p.inboxNotes().find((n:any)=>n.path==='Auto.md')?.section;
+ assert.equal(section(),'settled','autoSettleThreads settles linked note via recordLocalMutation');
+
+ // Late unsettled snapshot at seq 13 (< dispatch seq 15) must NOT reopen Auto.md.
+ p.inboxSettleSync.observeThread('env1',{id:'t1',projectId:'proj1',status:'completed',settledOverride:null},13);
+ for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(section(),'settled','late snapshot below autoSettleThreads dispatch sequence must not reopen note');
+
+ // Newer unsettled snapshot at seq 16 (>= 15) DOES reopen Auto.md.
+ p.inboxSettleSync.observeThread('env1',{id:'t1',projectId:'proj1',status:'completed',settledOverride:'unsettled'},16);
+ for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(section(),'regular','post-dispatch unsettle snapshot reopens Auto.md');
+ p.onunload();
+});
+
+test('inbox settle updates view optimistically at 0ms, isolates Sync settings, rolls back on error, and handles rapid reopen',async()=>{
+ const vaultId=randomUUID(),streamId=randomUUID(),path='Synthetic/Optimistic.md';
+ const responseBindings={[streamId]:{version:1,clock:1,actor:'test',request:{version:4,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:randomUUID(),id:streamId,vaultId,notePath:path,createdAt:'2026-01-01T00:00:00Z',messageId:'m1',threadEnvironmentId:'local',projectId:'project',threadId:'thread-1',initialHash:'a'.repeat(64),host:{environmentId:'local',workspaceRoot:'/vault',directory:'.t3'}}}};
+ const h=await harness({vaultId,responseBindings}),p=h.plugin,file=new h.TFile(path);
+ p.app.vault.getAbstractFileByPath=(requested:string)=>requested===path?file:null;
+ p.settings.noteInbox={};
+ const refreshes:string[]=[];
+ p.noteInboxView={refresh(){refreshes.push(p.inboxNotes().find((item:any)=>item.path===path)?.section??'missing');}};
+ const pending:Array<{body?:any;resolve:(value:any)=>void;reject:(error:Error)=>void}>=[];
+ p.inlineThreadAccess=async()=>({origin:'http://synthetic',api:(_path:string,body?:any)=>new Promise((resolve,reject)=>{pending.push({body,resolve,reject});})});
+
+ const initial=p.inboxNotes()[0];assert.equal(initial.section,'regular');
+
+ // 1. Immediate 0ms visual transition before any network promise resolves, without touching settings.noteInbox or Sync data.json.
+ const settling=p.changeInboxNote(initial,{kind:'settled'});
+ assert.equal(p.inboxNotes()[0].section,'settled','visual state moves to settled synchronously before network settles');
+ assert.equal(refreshes.at(-1),'settled','view refreshes synchronously before awaiting network');
+ assert.deepEqual(p.settings.noteInbox,{},'unconfirmed settle must not enter settings.noteInbox');
+ await p.save();
+ assert.equal(h.current().noteInbox?.[streamId],undefined,'unrelated save during in-flight settle must not leak into data.json');
+
+ // 2. Rejecting network rolls back optimistic overlay cleanly and leaves settings.noteInbox untouched.
+ while(!pending.length)await Promise.resolve();
+ pending.shift()!.reject(Error('offline'));
+ await assert.rejects(settling,/offline/);
+ assert.equal(p.inboxNotes()[0].section,'regular','failed settle snaps visual state back to regular');
+ assert.equal(refreshes.at(-1),'regular','view refreshes on rollback');
+ assert.deepEqual(p.settings.noteInbox,{},'failed settle never writes to settings.noteInbox');
+
+ // 3. Rapid back-to-back settle then reopen does not clobber the second optimistic overlay or break base wake logic.
+ const first=p.changeInboxNote(p.inboxNotes()[0],{kind:'settled'});
+ assert.equal(p.inboxNotes()[0].section,'settled');
+ const second=p.changeInboxNote(p.inboxNotes()[0],{kind:'regular'});
+ assert.equal(p.inboxNotes()[0].section,'regular','reopen immediately overrides in-flight settle visually');
+
+ // Complete first action (preflight + thread.settle dispatch).
+ while(!pending.length)await Promise.resolve();
+ pending.shift()!.resolve({thread:{id:'thread-1',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}}});
+ while(!pending.length)await Promise.resolve();
+ const settleDispatch=pending.shift()!;assert.equal(settleDispatch.body.type,'thread.settle');
+ settleDispatch.resolve({});
+ await first;
+
+ // First action committed settled to settings.noteInbox, but second optimistic overlay keeps UI in regular!
+ assert.equal(p.settings.noteInbox[streamId].shelf.value.kind,'settled');
+ assert.equal(p.inboxNotes()[0].section,'regular','committing first action must not clobber queued reopen overlay');
+
+ // Complete second action (preflight + thread.unsettle dispatch proves base state was read accurately!).
+ while(!pending.length)await Promise.resolve();
+ pending.shift()!.resolve({thread:{id:'thread-1',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null},settledOverride:'settled'}});
+ while(!pending.length)await Promise.resolve();
+ const unsettleDispatch=pending.shift()!;
+ assert.equal(unsettleDispatch.body.type,'thread.unsettle');assert.equal(unsettleDispatch.body.reason,'user');
+ unsettleDispatch.resolve({});
+ await second;
+
+ assert.equal(p.settings.noteInbox[streamId].shelf.value.kind,'regular');
+ assert.equal(p.inboxNotes()[0].section,'regular');
+});
+
+test('queued reopen after a partly failed multi-thread settle still sends thread.unsettle',async()=>{
+ const vaultId=randomUUID(),s1=randomUUID(),s2=randomUUID(),path='Synthetic/PartialSettle.md';
+ const makeBinding=(id:string,threadId:string)=>({version:1,clock:1,actor:'test',request:{version:4,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:randomUUID(),id,vaultId,notePath:path,createdAt:'2026-01-01T00:00:00Z',messageId:'m1',threadEnvironmentId:'local',projectId:'project',threadId,initialHash:'a'.repeat(64),host:{environmentId:'local',workspaceRoot:'/vault',directory:'.t3'}}});
+ const h=await harness({vaultId,responseBindings:{[s1]:makeBinding(s1,'idle-thread'),[s2]:makeBinding(s2,'busy-thread')}}),p=h.plugin,file=new h.TFile(path);
+ p.app.vault.getAbstractFileByPath=(requested:string)=>requested===path?file:null;
+ p.settings.noteInbox={};
+ p.noteInboxView={refresh(){}};
+ const log:string[]=[];
+ p.inlineThreadAccess=async()=>({
+  origin:'http://synthetic',
+  api:async(url:string,body?:any)=>{
+   if(!body){
+    const threadId=decodeURIComponent(url.split('/threads/')[1].split('?')[0]);
+    return {thread:{id:threadId,projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}}};
+   }
+   log.push(`${body.type}:${body.threadId}`);
+   if(body.type==='thread.settle'&&body.threadId==='busy-thread')throw Error('Thread has running background command');
+   return {};
+  },
+ });
+
+ const settling=p.changeInboxNote(p.inboxNotes()[0],{kind:'settled'});
+ const reopening=p.changeInboxNote(p.inboxNotes()[0],{kind:'regular'});
+ await assert.rejects(settling,/running background command/);
+ await reopening;
+ assert.ok(log.includes('thread.unsettle:idle-thread'),'queued reopen must unsettle threads after a partly failed settle');
+ assert.ok(log.includes('thread.unsettle:busy-thread'));
+ assert.equal(p.inboxNotes()[0].section,'regular');
 });
 
 test('question discovery reads only changed notes and keeps polling known targets',async()=>{

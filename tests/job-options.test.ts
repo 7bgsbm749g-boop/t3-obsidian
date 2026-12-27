@@ -3,13 +3,18 @@ import assert from 'node:assert/strict';
 import {resolveJobOptions} from '../src/conversations/job-options';
 test('explicit false wins and legacy retention normalizes only new resolved jobs',()=>{
   const defaults={enabled:true,keepIntermediate:true};
-  assert.deepEqual(resolveJobOptions(defaults,{inline:{enabled:false}}),{version:1,inline:{enabled:false,intermediateMode:'collapse',finalAnswerFormat:'formatted'}});
+  assert.deepEqual(resolveJobOptions(defaults,{inline:{enabled:false}}),{version:1,inline:{enabled:false,intermediateMode:'collapse',finalAnswerFormat:'raw-markdown'}});
   assert.deepEqual(defaults,{enabled:true,keepIntermediate:true});
 });
 
 for(const mode of ['remove','keep','collapse'] as const)test(`new jobs use the progress box despite saved ${mode} preferences`,()=>{
   const saved={enabled:true,intermediateMode:mode};
   assert.equal(resolveJobOptions(saved).inline.intermediateMode,'collapse');
+});
+
+for(const format of [undefined,'formatted','raw-markdown'] as const)test(`new jobs use T3 unquoted Markdown despite saved ${format} preferences`,()=>{
+  const saved={enabled:true,finalAnswerFormat:format};
+  assert.equal(resolveJobOptions(saved).inline.finalAnswerFormat,'raw-markdown');
 });
 
 test('model selections are frozen with the resolved job without mutating the composer draft',()=>{

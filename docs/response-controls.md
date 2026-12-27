@@ -23,6 +23,11 @@ clicks, the cursor position and stream updates never start it.
   that overlaps the block is excluded. A missing native widget never supplies a
   target from its estimated source height; Follow waits for the rendered box.
 - Reduced-motion clients make the correction at once, without the animation.
+- While the height guard is active during a stream redraw, Follow records its
+  current scroll position as a floor and restores it if a transient redraw or
+  browser scroll event pulls the viewport upward. Manual scroll input still
+  stops Follow immediately, and releasing or clearing the guard clears that
+  anchor.
 
 Vertical wheel input, touch scrolling, pane scroll keys and the vertical
 scrollbar stop Follow. A plain scroll event does not: native anchoring, content
@@ -45,9 +50,14 @@ again, and a scoped scroll handler consumes the scroll part of that request.
 That request has no expiry, because a slow render must not turn it into a real
 scroll.
 
-The guard ends when the native block and the parser are stable. Completion, a
-note or mode change, a viewport resize, user input, folding and disposal also
-end it. Its checks stop after five seconds; a later DOM change starts them again.
+The guard ends when the native block and the parser are stable and any
+asynchronous content inside the active fold—open tool groups, loading or
+decoding images, and loading HTML embeds—has settled, holding for at most
+2.5 seconds for async hydration so a stalled child cannot keep the spacer
+indefinitely. While active, it disables CSS scroll anchoring on the guarded
+editor scroller and content. Completion, a note or mode change, a viewport
+resize, user input, folding and disposal also end it. Its checks stop after
+five seconds; a later DOM change starts them again.
 
 ## Stop
 
