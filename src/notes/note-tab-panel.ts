@@ -1,4 +1,5 @@
 import {Modal,type App,MarkdownView,type EventRef} from 'obsidian';
+import {syncComposerLauncherInset} from '../conversations/composer-launcher';
 
 const panels=new WeakMap<App,NoteTabPanel>();
 
@@ -26,6 +27,7 @@ export class NoteTabPanel extends Modal {
     const doc=host.ownerDocument;
     this.previousFocus=doc.activeElement instanceof (doc.defaultView?.HTMLElement??HTMLElement)?doc.activeElement:undefined;
     host.classList.add('send-to-t3-panel-host');this.modalEl.classList.add('send-to-t3-tab-panel');
+    syncComposerLauncherInset(host,host.querySelector?.<HTMLElement>('.t3-composer-launcher')??undefined);
     this.modalEl.setAttribute('role','dialog');this.modalEl.setAttribute('aria-modal','false');
     host.appendChild(this.modalEl);
     this.keydown=event=>{if(event.key==='Escape'&&this.modalEl.contains(event.target as Node)){if((event.target as Element).getAttribute?.('aria-expanded')==='true')return;event.preventDefault();event.stopPropagation();this.close();}};

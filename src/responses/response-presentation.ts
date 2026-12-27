@@ -12,7 +12,8 @@ const LEGACY_TOOL:[string,ElementTest]=['details.send-to-t3-tool',element=>eleme
 const TIMERS:[string,ElementTest]=['[data-t3-setup-start], .send-to-t3-run-timer[data-t3-start]',element=>element.hasAttribute('data-t3-setup-start')||has(element,'send-to-t3-run-timer')&&element.hasAttribute('data-t3-start')];
 const TIMES:[string,ElementTest]=['.send-to-t3-thought-time[data-t3-thought-at], .send-to-t3-notification-time[data-t3-notification-at]',element=>has(element,'send-to-t3-thought-time')&&element.hasAttribute('data-t3-thought-at')||has(element,'send-to-t3-notification-time')&&element.hasAttribute('data-t3-notification-at')];
 const FOLDS:Array<[string,ElementTest]>=[[PROGRESS_FOLD,isProgressFold],['.callout[data-callout="t3-thought"]',isThoughtFold]];
-const GROUPS:[string,ElementTest]=['details[data-t3-tool-group], details[data-t3-answer-id], details[data-t3-tasks-id], details[data-t3-plan-id], div[data-t3-worktree-setup]',element=>element.tagName==='DETAILS'&&(element.hasAttribute('data-t3-tool-group')||element.hasAttribute('data-t3-answer-id')||element.hasAttribute('data-t3-tasks-id')||element.hasAttribute('data-t3-plan-id'))||element.tagName==='DIV'&&element.hasAttribute('data-t3-worktree-setup')];
+const isHistory=(element:Element)=>has(element,'send-to-t3-response-history');
+const GROUPS:[string,ElementTest]=['details[data-t3-tool-group]:not(.send-to-t3-response-history), details[data-t3-answer-id], details[data-t3-tasks-id], details[data-t3-plan-id], div[data-t3-worktree-setup]',element=>element.tagName==='DETAILS'&&(!isHistory(element)&&element.hasAttribute('data-t3-tool-group')||element.hasAttribute('data-t3-answer-id')||element.hasAttribute('data-t3-tasks-id')||element.hasAttribute('data-t3-plan-id'))||element.tagName==='DIV'&&element.hasAttribute('data-t3-worktree-setup')];
 const ICONS:[string,ElementTest]=['[data-t3-tool-icon]',element=>element.hasAttribute('data-t3-tool-icon')];
 const foldOrThought:ElementTest=element=>isProgressFold(element)||isThoughtFold(element);
 
@@ -54,7 +55,7 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
     const button=(event.target as Element)?.closest?.<HTMLElement>('[data-t3-open-tool-group]');if(!button)return;
     const id=decodeURIComponent(button.dataset.t3OpenToolGroup??'');
     const container=button.closest('.workspace-leaf-content')??root;
-    const group=Array.from(container.querySelectorAll<HTMLDetailsElement>('details[data-t3-tool-group]')).find(group=>group.dataset.t3ToolGroup===id);
+    const group=Array.from(container.querySelectorAll<HTMLDetailsElement>('details[data-t3-tool-group]:not(.send-to-t3-response-history)')).find(group=>group.dataset.t3ToolGroup===id);
     if(!group)return;
     event.preventDefault();group.open=true;
     for(let parent=group.parentElement;parent;parent=parent.parentElement){
@@ -76,8 +77,8 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
     if(found!==root.documentElement)owners.set(element,found);else owners.delete(element);
     return found;
   };
-  const detailSelector='details[data-t3-tool-group], details[data-t3-tool-key], details[data-t3-answer-id], details[data-t3-tasks-id], details[data-t3-plan-id]';
-  const detailId=(element:Element)=>element.getAttribute('data-t3-tool-group')??element.getAttribute('data-t3-tool-key')??(element.hasAttribute('data-t3-worktree-setup')?`setup:${element.getAttribute('data-t3-worktree-setup')}`:element.hasAttribute('data-t3-answer-id')?`answer:${element.getAttribute('data-t3-answer-id')}`:element.hasAttribute('data-t3-tasks-id')?`tasks:${element.getAttribute('data-t3-tasks-id')}`:element.hasAttribute('data-t3-plan-id')?`plan:${element.getAttribute('data-t3-plan-id')}`:undefined);
+  const detailSelector='details[data-t3-tool-group]:not(.send-to-t3-response-history), details[data-t3-tool-key], details[data-t3-answer-id], details[data-t3-tasks-id], details[data-t3-plan-id]';
+  const detailId=(element:Element)=>(isHistory(element)?undefined:element.getAttribute('data-t3-tool-group'))??element.getAttribute('data-t3-tool-key')??(element.hasAttribute('data-t3-worktree-setup')?`setup:${element.getAttribute('data-t3-worktree-setup')}`:element.hasAttribute('data-t3-answer-id')?`answer:${element.getAttribute('data-t3-answer-id')}`:element.hasAttribute('data-t3-tasks-id')?`tasks:${element.getAttribute('data-t3-tasks-id')}`:element.hasAttribute('data-t3-plan-id')?`plan:${element.getAttribute('data-t3-plan-id')}`:undefined);
   const key=(element:Element)=>element.querySelector<HTMLElement>('.send-to-t3-fold-key')?.dataset.t3Fold;
   const title=(element:Element)=>element.querySelector<HTMLElement>(':scope > .callout-title');
   const seen=new WeakMap<Element,{heading:HTMLElement;key:string|undefined}>();
@@ -210,7 +211,7 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
     }
     // Keep tool and submitted-answer disclosures through native renders.
     for(let group of select<HTMLElement>(GROUPS)){
-      const id=detailId(group)!;
+      const id=detailId(group);if(!id)continue;
       const surface=group.closest('.cm-content, .markdown-preview-view')??owner(group);
       let cache=retainedTools.get(surface);if(!cache){cache=new Map();retainedTools.set(surface,cache);}
       const previous=cache.get(id);
@@ -275,7 +276,7 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
     if(detail?.matches(detailSelector)){
       // A native editor can replace the HTML widget before the asynchronous
       // toggle event arrives. Record the user's next choice before that render.
-      const id=detailId(detail)!;
+      const id=detailId(detail);if(!id)return;
       const container=owner(detail);let saved=toolChoices.get(container);if(!saved){saved=new Map();toolChoices.set(container,saved);}
       const expanded=!detail.hasAttribute('open');saved.set(id,expanded);detail.toggleAttribute('open',expanded);
       event.preventDefault();event.stopImmediatePropagation();return;

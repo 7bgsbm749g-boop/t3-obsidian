@@ -42,8 +42,10 @@ export function renderSubagent(child:InlineSubagent,source?:SubagentSource,event
  const tooltip=[title,[child.model,child.effort].filter(Boolean).join(' · '),label,detail].filter(Boolean).join('\n');
  const badge=status==='completed'?'check':status==='failed'||status==='error'?'x':terminal(status)?'square':'ellipsis';
  const contents=`<span class="send-to-t3-subagent-avatar" aria-hidden="true"><span class="send-to-t3-subagent-provider">${subagentProviderIcon(child.driver)}</span><span class="send-to-t3-subagent-badge" data-t3-tool-icon="${badge}"></span></span><span class="send-to-t3-subagent-copy"><span class="send-to-t3-subagent-heading"><span class="send-to-t3-subagent-title">${html(title)}</span>${typeof remote?.label==='string'?`<span class="send-to-t3-subagent-remote">on ${html(remote.label)}</span>`:''}</span><span class="send-to-t3-subagent-detail">${html(detail||label)}</span></span>${detail&&(event||status!=='completed')?`<span class="send-to-t3-subagent-status">${html(label)}</span>`:''}${timed?`<span class="send-to-t3-subagent-time">${timed}</span>`:''}${canOpen?'<span class="send-to-t3-subagent-chevron" data-t3-tool-icon="chevron-right" aria-hidden="true"></span>':''}`;
- const attributes=`class="send-to-t3-subagent" data-t3-subagent-id="${html(child.id)}" data-t3-subagent-key="${html(child.id+':'+position)}" data-t3-subagent-status="${html(status)}" title="${html(tooltip)}" aria-description="${html(label)}"`;
- return canOpen?`<a ${attributes} href="${html(url)}" aria-label="Open ${html(title)}">${contents}</a>`:`<div ${attributes}>${contents}</div>`;
+ const key=child.id+':'+position;
+ const attributes=`class="send-to-t3-subagent" data-t3-subagent-id="${html(child.id)}" data-t3-subagent-status="${html(status)}" title="${html(tooltip)}" aria-description="${html(label)}"`;
+ const inner=canOpen?`<a ${attributes} href="${html(url)}" aria-label="Open ${html(title)}">${contents}</a>`:`<div ${attributes}>${contents}</div>`;
+ return `<div class="send-to-t3-subagent-row" data-t3-subagent-key="${html(key)}">${inner}</div>`;
 }
 
 export function notificationSubagents(state:InlineThreadState,source:unknown):InlineSubagent[]{

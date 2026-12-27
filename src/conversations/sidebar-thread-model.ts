@@ -12,7 +12,7 @@ import type {InlineSubagent,InlineThreadState} from './inline-thread';
 export interface SidebarProject {key:string;label:string;projectId:string;environmentId:string;workspaceRoot?:string}
 export interface SidebarSendOptions extends ComposerSettings {attachments?:OutgoingAttachment[];context?:OutgoingContext;delivery?:{intent:'auto'|'steer';mode:{type:'start_immediately'}|{type:'steer_active';targetRunId:string}}}
 export type SidebarKind='thread'|'side-chat'|'subagent';
-export interface SidebarTarget extends ThreadTarget {title:string;kind:SidebarKind;parent?:ThreadTarget}
+export interface SidebarTarget extends ThreadTarget {title:string;kind:SidebarKind;parent?:ThreadTarget&{title?:string}}
 export function sidebarTarget(value:unknown):SidebarTarget|undefined {
   if(!isRecord(value)||!['thread','side-chat','subagent'].includes(String(value.kind))||typeof value.title!=='string'||![value.threadId,value.projectId,value.environmentId].every(id=>typeof id==='string'&&id.length>0&&id.length<=200))return;
   const parent=value.parent;
