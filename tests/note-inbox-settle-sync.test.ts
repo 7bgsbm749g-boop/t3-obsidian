@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {T3RpcError} from '../src/connection/t3-rpc';
 import {FULL_THREAD_LIST,RECENT_THREAD_LIST} from '../src/connection/thread-list';
-import {changeNoteInbox,displayInboxId,inboxNotes,mergeNoteInbox,type NoteInboxData} from '../src/notes/note-inbox';
+import {changeNoteInbox,inboxNotes,mergeNoteInbox,type NoteInboxData} from '../src/notes/note-inbox';
 import {changeInboxThreads,inboxThreadTargets} from '../src/notes/note-inbox-threads';
 import {
   NoteInboxSettleSync,
@@ -13,7 +13,6 @@ import {
 } from '../src/notes/note-inbox-settle-sync';
 import {CompletionGlow} from '../src/responses/completion-glow';
 import {ThreadSettlementEvents,watchSettlementShell} from '../src/conversations/thread-settlement-events';
-import type {ThreadDisplay} from '../src/conversations/thread-display';
 import type {ThreadTarget} from '../src/conversations/thread-target';
 import type {ResponseRequest} from '../src/responses/response-model';
 import type {ExplorerResponse,NoteIndicator} from '../src/responses/explorer-responses';
@@ -24,14 +23,6 @@ const binding=(id:string,notePath:string,threadId:string,environmentId='env1',pr
   messageId:`msg-${id}`,threadId,projectId,threadEnvironmentId:environmentId,
   ...extra,
 } as ResponseRequest);
-
-const display=(id:string,threadId:string,paths:string[],extra:Partial<ThreadDisplay>={}):ThreadDisplay=>({
-  id,scope:'thread',enabled:true,createdAt:'2026-01-01T00:00:00Z',boundary:[],
-  environmentId:'env1',projectId:'proj1',threadId,
-  destinations:paths.map((path,index)=>({id:`dest-${index+1}`,path})),
-  bindings:[],
-  ...extra,
-});
 
 const indicator=(extra:Partial<NoteIndicator>):NoteIndicator=>({active:0,input:0,complete:0,total:1,...extra});
 const drain=async()=>{for(let n=0;n<12;n++)await new Promise(resolve=>setImmediate(resolve));};
@@ -49,7 +40,6 @@ interface RemoteThread {
 function harness(initial:{
   bindings?:ResponseRequest[];
   responses?:ExplorerResponse[];
-  displays?:ThreadDisplay[];
   indicators?:Map<string,NoteIndicator>;
   data?:NoteInboxData;
   threads?:Map<string,RemoteThread[]>;
@@ -59,7 +49,6 @@ function harness(initial:{
   let now=1000,reads=0,fullReads=0,serial=0;
   let bindings=initial.bindings??[];
   let responses=initial.responses??[];
-  let displays=initial.displays??[];
   const indicators=initial.indicators??new Map<string,NoteIndicator>();
   let data:NoteInboxData=initial.data??{};
   const threads=initial.threads??new Map<string,RemoteThread[]>();
@@ -73,7 +62,7 @@ function harness(initial:{
     threads:structuredClone((threads.get(environmentId)??[]).filter(thread=>thread.id===threadId)),
   });
 
-  const notes=()=>inboxNotes(bindings,responses,indicators,data,'vault',()=>true,now,displays);
+  const notes=()=>inboxNotes(bindings,responses,indicators,data,'vault',()=>true,now);
   const access=async(environmentId:string):Promise<ThreadAccess>=>({
     origin:'https://synthetic.invalid',
     api:Object.assign(async(path:string,body?:unknown)=>{
@@ -114,7 +103,7 @@ function harness(initial:{
   let applies=0;
   const sync=new NoteInboxSettleSync({
     access,
-    readNotes:()=>({notes:notes(),bindings,responses,displays}),
+    readNotes:()=>({notes:notes(),bindings,responses}),
     apply:async changes=>{
       applies++;
       for(const change of changes){
@@ -130,7 +119,7 @@ function harness(initial:{
   const applyLocalAction=async(path:string,settled:boolean)=>{
     const before=notes().find(note=>note.path===path);
     assert.ok(before,`expected inbox note ${path}`);
-    const targets=inboxThreadTargets(before,bindings,responses,displays);
+    const targets=inboxThreadTargets(before,bindings,responses);
     pendingPaths.add(path);
     const finish=sync.beginLocalAction(path,targets);
     let result;
@@ -152,7 +141,6 @@ function harness(initial:{
     setData:(next:NoteInboxData)=>{data=next;},
     setBindings:(next:ResponseRequest[])=>{bindings=next;},
     setResponses:(next:ExplorerResponse[])=>{responses=next;},
-    setDisplays:(next:ThreadDisplay[])=>{displays=next;},
     setReadShell:(fn:typeof readShell)=>{readShell=fn;},
     setReadFamily:(fn:typeof readFamily)=>{readFamily=fn;},
     reads:()=>reads,
@@ -273,41 +261,6 @@ test('multi-note shared thread carries Obsidian settle and reopen from Note A to
   await drain();
   assert.equal(h.section('A.md'),'regular');
   assert.equal(h.section('B.md'),'regular','reopening Note A reopens Note B sharing the thread');
-  h.sync.dispose();
-});
-
-test('future-run ThreadDisplay subscription links note and thread bidirectionally before any run arrives',async()=>{
-  const thread:RemoteThread={id:'future-thread',projectId:'proj1',status:'idle',settledOverride:null,snapshotSequence:1};
-  const sub=display('sub-1','future-thread',['Subscribed.md']);
-  const h=harness({
-    displays:[sub],
-    threads:new Map([['env1',[thread]]]),
-  });
-
-  // Note appears in inbox before any ResponseRequest exists.
-  assert.deepEqual(h.notes().map(n=>n.path),['Subscribed.md']);
-  assert.deepEqual(h.notes()[0].ids,[displayInboxId('sub-1','dest-1')]);
-
-  // T3 -> Obsidian settle sync works before any run arrives.
-  thread.settledOverride='settled';
-  await h.sync.refresh();
-  assert.equal(h.section('Subscribed.md'),'settled');
-
-  // Obsidian -> T3 reopen works via the active ThreadDisplay subscription.
-  await h.applyLocalAction('Subscribed.md',false);
-  assert.equal(h.section('Subscribed.md'),'regular');
-  assert.equal(thread.settledOverride,'unsettled');
-  assert.equal(h.dispatches.at(-1)?.command.type,'thread.unsettle');
-  assert.equal(h.dispatches.at(-1)?.command.threadId,'future-thread');
-
-  // Obsidian -> T3 settle works too.
-  await h.applyLocalAction('Subscribed.md',true);
-  assert.equal(h.section('Subscribed.md'),'settled');
-  assert.equal(thread.settledOverride,'settled');
-
-  // Cancelled or paused displays no longer link the note.
-  h.setDisplays([{...sub,enabled:false}]);
-  assert.deepEqual(h.notes(),[]);
   h.sync.dispose();
 });
 
@@ -579,14 +532,12 @@ test('reconcileNoteDecision fails closed on mismatched projectId or incomplete l
   ),undefined);
 });
 
-test('two synced devices where only one follows a thread converge without rewriting noteInbox',async()=>{
+test('two synced devices converge on settled state without rewriting noteInbox',async()=>{
   const t1:RemoteThread={id:'t1',projectId:'proj1',status:'completed',settledOverride:'settled'};
-  const t2:RemoteThread={id:'t2',projectId:'proj1',status:'completed',settledOverride:null};
-  const sharedThreads=new Map([['env1',[t1,t2]]]);
+  const sharedThreads=new Map([['env1',[t1]]]);
   const a=harness({
     actor:'device-a',
     bindings:[binding('b1','Note.md','t1')],
-    displays:[display('sub-1','t2',['Note.md'])],
     threads:sharedThreads,
   });
   const b=harness({
@@ -601,15 +552,14 @@ test('two synced devices where only one follows a thread converge without rewrit
     b.setData(merged);
   };
 
-  // While t2 is still unsettled, both devices refresh and sync noteInbox -> must converge without ping-pong.
   await b.sync.refresh();
   assert.equal(b.section('Note.md'),'settled');
   assert.equal(b.applies(),1);
 
   exchange();
   await a.sync.refresh();
-  assert.equal(a.section('Note.md'),'settled','device A ignores device-local follow on bound note for T3 sync');
-  assert.equal(a.applies(),0,'device A must not rewrite noteInbox to regular while t2 is unsettled');
+  assert.equal(a.section('Note.md'),'settled');
+  assert.equal(a.applies(),0,'already synced settlement does not rewrite noteInbox');
 
   exchange();
   a.advance();b.advance();
@@ -621,12 +571,12 @@ test('two synced devices where only one follows a thread converge without rewrit
   await b.sync.refresh();
   assert.equal(a.section('Note.md'),'settled');
   assert.equal(b.section('Note.md'),'settled');
-  assert.equal(a.applies(),0,'device A writes stop while t2 remains unsettled');
-  assert.equal(b.applies(),1,'device B writes stop while t2 remains unsettled');
+  assert.equal(a.applies(),0);
+  assert.equal(b.applies(),1);
   a.sync.dispose();b.sync.dispose();
 });
 
-test('starting a follow on an unsettled thread does not wake a settled bound note while Obsidian actions still reach it',async()=>{
+test('explicit Obsidian reopen on a settled bound note only dispatches to its bound thread',async()=>{
   const t1:RemoteThread={id:'t1',projectId:'proj1',status:'completed',settledOverride:'settled',snapshotSequence:5};
   const t2:RemoteThread={id:'t2',projectId:'proj1',status:'completed',settledOverride:null,snapshotSequence:5};
   const h=harness({
@@ -638,18 +588,9 @@ test('starting a follow on an unsettled thread does not wake a settled bound not
   assert.equal(h.section('Note.md'),'settled');
   assert.equal(h.applies(),1);
 
-  // Follow an unsettled thread into the already-settled bound note.
-  h.setDisplays([display('sub-1','t2',['Note.md'])]);
-  h.sync.sync();
-  h.advance();
-  await h.sync.refresh();
-  assert.equal(h.section('Note.md'),'settled','starting a follow on an unsettled thread must not wake a settled bound note');
-  assert.equal(h.applies(),1);
-
-  // Explicit Obsidian reopen still reaches both the bound thread and the followed thread.
   await h.applyLocalAction('Note.md',false);
   assert.equal(h.section('Note.md'),'regular');
-  assert.deepEqual(h.dispatches.map(d=>[d.command.type,d.command.threadId]),[['thread.unsettle','t1'],['thread.unsettle','t2']]);
+  assert.deepEqual(h.dispatches.map(d=>[d.command.type,d.command.threadId]),[['thread.unsettle','t1']]);
   h.sync.dispose();
 });
 
@@ -747,4 +688,80 @@ test('local settle uses dispatch sequence to ignore a late pre-dispatch snapshot
   await drain();
   assert.equal(h.section('Note.md'),'regular','post-dispatch unsettle snapshot reopens note');
   h.sync.dispose();
+});
+
+test('16 archived regular-note links do not starve reopening an omitted settled thread or reread every poll',async()=>{
+  const archivedBindings=Array.from({length:16},(_,index)=>binding(`arch-${index}`,`Archived-${index}.md`,`arch-${index}`));
+  const archivedThreads=Array.from({length:16},(_,index):RemoteThread=>({
+    id:`arch-${index}`,projectId:'proj1',status:'completed',settledOverride:null,archivedAt:'2026-01-01T00:00:00Z',
+  }));
+  const target:RemoteThread={id:'omitted-settled',projectId:'proj1',status:'completed',settledOverride:'settled'};
+  const h=harness({
+    bindings:[...archivedBindings,binding('target','Settled.md','omitted-settled')],
+    threads:new Map([['env1',[...archivedThreads,target]]]),
+  });
+  h.setReadShell(async()=>({threads:[],olderSettled:{counts:[{projectId:'proj1',count:17}]}}));
+
+  // First two polls check all 17 initially unchecked omitted threads (16 + 1).
+  await h.sync.refresh();
+  h.advance();
+  await h.sync.refresh();
+  assert.equal(h.section('Settled.md'),'settled');
+  assert.equal(h.families.length,17,'all 17 omitted threads checked once initially');
+
+  // Intermediate 15s polls before the unlisted recheck interval must not reread archived regular-note links.
+  h.families.length=0;
+  for(let poll=0;poll<10;poll++){
+    h.advance();
+    await h.sync.refresh();
+  }
+  assert.equal(h.families.length,0,'already-checked archived links are not reread on every 15s poll');
+
+  // Reopen the omitted settled thread in T3 while it stays omitted from RECENT_THREAD_LIST.
+  target.settledOverride='unsettled';
+  h.advance(UNLISTED_SETTLE_INTERVAL_MS);
+  await h.sync.refresh();
+  h.advance();
+  await h.sync.refresh();
+  assert.equal(h.section('Settled.md'),'regular','omitted settled thread reopens instead of being starved by 16 archived links');
+  assert.ok(h.families.includes('omitted-settled'));
+  assert.equal(h.families.length,17,'recheck batch reads each due omitted thread once across two turns');
+  assert.equal(h.fullReads(),0);
+  h.sync.dispose();
+});
+
+test('reopened note renamed while a stale device is offline stays regular until confirmed by a fresh read',async()=>{
+  const thread:RemoteThread={id:'t1',projectId:'proj1',status:'completed',settledOverride:'settled',snapshotSequence:5};
+  const sharedThreads=new Map([['env1',[thread]]]);
+  const stale=harness({actor:'device-stale',bindings:[binding('b1','Old.md','t1')],threads:sharedThreads});
+  const peer=harness({actor:'device-peer',bindings:[binding('b1','Old.md','t1')],threads:sharedThreads});
+
+  // Both devices observe t1 settled on Old.md.
+  await stale.sync.refresh();
+  await peer.sync.refresh();
+  assert.equal(stale.section('Old.md'),'settled');
+  assert.equal(peer.section('Old.md'),'settled');
+
+  // Stale device goes offline while peer reopens the note and renames Old.md -> New.md.
+  stale.setReadShell(async()=>{throw Error('offline');});
+  await peer.applyLocalAction('Old.md',false);
+  assert.equal(peer.section('Old.md'),'regular');
+
+  // Sync delivers both the reopened shelf and the renamed path to the offline stale device.
+  stale.setBindings([binding('b1','New.md','t1')]);
+  stale.setData(mergeNoteInbox(stale.getData(),peer.getData()));
+  stale.sync.sync();
+  await stale.sync.refresh(true);
+  await drain();
+  assert.equal(stale.section('New.md'),'regular','stale cached settled state must not re-settle a reopened renamed note');
+  assert.equal(stale.applies(),1,'only the initial settle on Old.md was applied');
+
+  // Once back online with a fresh remote read confirming settled, New.md settles normally.
+  thread.settledOverride='settled';
+  stale.setReadShell(async()=>({threads:structuredClone([thread])}));
+  stale.advance();
+  await stale.sync.refresh();
+  assert.equal(stale.section('New.md'),'settled');
+  assert.equal(stale.applies(),2);
+  stale.sync.dispose();peer.sync.dispose();
 });

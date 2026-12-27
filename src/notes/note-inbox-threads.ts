@@ -2,9 +2,8 @@ import type {ResponseRequest} from '../responses/response-model';
 import type {ExplorerResponse} from '../responses/explorer-responses';
 import {readInlineSnapshot,type ThreadAccess} from '../conversations/thread-stream';
 import type {ThreadTarget} from '../conversations/thread-target';
-import type {ThreadDisplay} from '../conversations/thread-display';
 import {isRecord} from '../shared/values';
-import {displayInboxId,type InboxNote} from './note-inbox';
+import type {InboxNote} from './note-inbox';
 
 export interface NoteThreadLinks {targets:ThreadTarget[];complete:boolean}
 export interface InboxThreadChangeResult {
@@ -19,21 +18,9 @@ function collectThreadTargets(
   note:InboxNote,
   bindings:readonly ResponseRequest[],
   responses:readonly ExplorerResponse[],
-  displays:readonly ThreadDisplay[],
   strict:boolean,
 ):NoteThreadLinks {
   const targets=new Map<string,ThreadTarget>();
-  const displayTargets=new Map<string,ThreadTarget>();
-  const pathDisplays:ThreadTarget[]=[];
-  for(const display of displays){
-    if(!display.enabled||display.cancelled)continue;
-    const target:ThreadTarget={environmentId:display.environmentId,projectId:display.projectId,threadId:display.threadId};
-    for(const destination of display.destinations){
-      if(destination.removed)continue;
-      displayTargets.set(displayInboxId(display.id,destination.id),target);
-      if(note.path&&destination.path===note.path)pathDisplays.push(target);
-    }
-  }
   let complete=true;
   const record=(target:Partial<ThreadTarget>|undefined)=>{
     if(!target?.environmentId||!target.projectId||!target.threadId){
@@ -49,21 +36,20 @@ function collectThreadTargets(
   };
   for(const id of note.ids){
     const binding=bindings.find(binding=>binding.id===id),completion=responses.find(response=>response.id===id)?.completion;
-    const target=binding?{environmentId:binding.threadEnvironmentId,projectId:binding.projectId,threadId:binding.threadId}:completion??displayTargets.get(id);
+    const target=binding?{environmentId:binding.threadEnvironmentId,projectId:binding.projectId,threadId:binding.threadId}:completion;
     record(target);
   }
-  for(const target of pathDisplays)record(target);
   return {targets:[...targets.values()],complete:complete&&targets.size>0};
 }
 
 /** Collect linked threads for reconciliation without throwing on incomplete streams. */
-export function noteThreadLinks(note:InboxNote,bindings:readonly ResponseRequest[],responses:readonly ExplorerResponse[],displays:readonly ThreadDisplay[]=[]):NoteThreadLinks{
-  return collectThreadTargets(note,bindings,responses,displays,false);
+export function noteThreadLinks(note:InboxNote,bindings:readonly ResponseRequest[],responses:readonly ExplorerResponse[]):NoteThreadLinks{
+  return collectThreadTargets(note,bindings,responses,false);
 }
 
-/** Historical bindings and active stream subscriptions retain their original machine and thread. */
-export function inboxThreadTargets(note:InboxNote,bindings:readonly ResponseRequest[],responses:readonly ExplorerResponse[],displays:readonly ThreadDisplay[]=[]):ThreadTarget[]{
-  const {targets}=collectThreadTargets(note,bindings,responses,displays,true);
+/** Historical bindings retain the original machine and thread, even after Stop. */
+export function inboxThreadTargets(note:InboxNote,bindings:readonly ResponseRequest[],responses:readonly ExplorerResponse[]):ThreadTarget[]{
+  const {targets}=collectThreadTargets(note,bindings,responses,true);
   if(!targets.length)throw Error('This note no longer has a T3 stream.');
   return targets;
 }

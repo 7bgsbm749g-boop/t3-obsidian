@@ -514,7 +514,6 @@ export default class SendToT3 extends Plugin {
         notes:this.inboxNotes(true),
         bindings:responseBindingRequests(this.settings.responseBindings??{}),
         responses:this.explorerResponses(),
-        displays:this.activeThreadDisplays(),
       }),
       apply:changes=>this.applyRemoteInboxSettlement(changes),
       isActionPending:path=>this.inboxActions.has(path),
@@ -795,7 +794,7 @@ export default class SendToT3 extends Plugin {
       this.refreshProjectsInBackground(true);
       this.settlementEvents=new ThreadSettlementEvents(async job=>this.inlineThreadAccess(job.connection.environmentId??await this.localInlineEnvironment()),job=>this.monitorSettlement(job),()=>this.stopped||this.busy,undefined,(environmentId,event)=>{this.inboxSettleSync?.observeShellEvent(environmentId,event);});
       this.syncSettlementEvents();void this.syncThreadVisibility(true);
-      const recover=()=>{if(!this.stopped){this.commandRetries.clear();this.prepareConnectionRenewal();this.settlementEvents?.reconnect();void this.syncThreadVisibility(true);void this.refreshThreadReads();}};
+      const recover=()=>{if(!this.stopped){this.commandRetries.clear();this.prepareConnectionRenewal();this.settlementEvents?.reconnect();void this.syncThreadVisibility(true);}};
       onReturn(recover);
     });
     this.app.workspace.onLayoutReady(()=>{
@@ -1149,9 +1148,6 @@ export default class SendToT3 extends Plugin {
     const responses=this.deviceInline?.explorerResponses()??[],known=new Set(responses.map(response=>response.id));
     return [...responses,...(this.inlineChat?.explorerResponses()??[]).filter(response=>!known.has(response.id))];
   }
-  private activeThreadDisplays(){
-    return this.threadDisplays?.activeDisplays()??[];
-  }
   private refreshThreadReads():Promise<void>{
     if(this.stopped)return Promise.resolve();
     if(this.threadReadRefresh)return this.threadReadRefresh;
@@ -1167,7 +1163,7 @@ export default class SendToT3 extends Plugin {
     const responses=this.explorerResponses();
     const exists=(path:string)=>this.app.vault.getAbstractFileByPath(path) instanceof TFile;
     const indicators=freshIndicators?noteIndicators(responses,exists):this.inboxIndicators;
-    return inboxNotes(responseBindingRequests(this.settings.responseBindings??{}),responses,indicators,this.settings.noteInbox??{},this.settings.vaultId,exists,Date.now(),this.activeThreadDisplays());
+    return inboxNotes(responseBindingRequests(this.settings.responseBindings??{}),responses,indicators,this.settings.noteInbox??{},this.settings.vaultId,exists);
   }
   private async applyRemoteInboxSettlement(changes:readonly InboxSettleChange[]){
     if(this.stopped||!changes.length)return;
@@ -1204,7 +1200,7 @@ export default class SendToT3 extends Plugin {
     };
     const wake=action.kind==='regular'&&before.section==='settled'||action.kind==='pin'&&action.value&&before.section==='settled';
     let changedThreads:InboxThreadChangeResult|undefined;
-    const targets=action.kind==='settled'||wake?inboxThreadTargets(before,responseBindingRequests(this.settings.responseBindings??{}),this.explorerResponses(),this.activeThreadDisplays()):[];
+    const targets=action.kind==='settled'||wake?inboxThreadTargets(before,responseBindingRequests(this.settings.responseBindings??{}),this.explorerResponses()):[];
     const finishAction=targets.length?this.inboxSettleSync?.beginLocalAction(path,targets):undefined;
     try{
       if(action.kind==='settled'||wake){
@@ -2472,8 +2468,8 @@ export default class SendToT3 extends Plugin {
         await this.assertNoteMode(path,{threadId:request.threadId,projectId:request.projectId,environmentId:request.threadEnvironmentId});
         const current={...request,localOnly:true as const,nativeProjection:true,responseContainer:true,notePath:path};await editorStream(current,path,io,()=>!this.stopped,request.id);await this.deviceInline.register(current);
       },
-    },watchThread:(target,item,sequence,reconnecting)=>watchThread(target.threadId,()=>this.inlineThreadAccess(target.environmentId),{item:value=>{if(value.kind==='snapshot'&&value.snapshot.thread.projectId!==target.projectId)return;if(value.kind==='snapshot'&&isRecord(value.snapshot.thread))this.inboxSettleSync?.observeThread(target.environmentId,value.snapshot.thread,value.snapshot.snapshotSequence);item(value);},reconnecting:()=>reconnecting()},undefined,undefined,{afterSequence:sequence,pollSnapshots:false,diagnostics:()=>({role:'host',environmentId:target.environmentId,projectId:target.projectId})}),changed:()=>{this.noteInboxView?.refresh();this.inboxSettleSync?.sync();}});
-    await service.initialize();if(this.stopped){service.stop();return;}this.threadDisplays=service;this.noteInboxView?.refresh();this.inboxSettleSync?.sync();
+    },watchThread:(target,item,sequence,reconnecting)=>watchThread(target.threadId,()=>this.inlineThreadAccess(target.environmentId),{item:value=>{if(value.kind==='snapshot'&&value.snapshot.thread.projectId!==target.projectId)return;if(value.kind==='snapshot'&&isRecord(value.snapshot.thread))this.inboxSettleSync?.observeThread(target.environmentId,value.snapshot.thread,value.snapshot.snapshotSequence);item(value);},reconnecting:()=>reconnecting()},undefined,undefined,{afterSequence:sequence,pollSnapshots:false,diagnostics:()=>({role:'host',environmentId:target.environmentId,projectId:target.projectId})})});
+    await service.initialize();if(this.stopped){service.stop();return;}this.threadDisplays=service;
     this.registerInlineInterval(()=>{if(service.active)void service.tick().catch(()=>{});},1000);
     this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{void service.rename(oldPath,file.path).catch(()=>{});}));
   }

@@ -1,4 +1,6 @@
 import {loadSmartSend,prepareSmartSend,rememberResponse,smartDestination} from '../src/notes/smart-send';
+import {applyThreadItem} from '../src/conversations/inline-thread';
+import {updateResponseBindingData} from '../src/responses/response-binding-data';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {loadPlugin} from './plugin-fixture';
@@ -488,9 +490,9 @@ test('inbox settlement updates every attached T3 thread before saving local stat
  note.section='regular';const before=JSON.stringify(p.settings.noteInbox);fail=true;await assert.rejects(p.changeInboxNote(note,{kind:'settled'}),/offline/);assert.equal(JSON.stringify(p.settings.noteInbox),before);
 });
 
-test('plugin inbox settle sync reconciles T3 settle/unsettle, shared threads, and future-run displays',async()=>{
+test('plugin inbox settle sync reconciles T3 settle/unsettle and shared threads while follows alone stay out of the inbox',async()=>{
  const vaultId=randomUUID(),h=await harness({vaultId}),p=h.plugin;
- const files=new Set(['NoteA.md','NoteB.md','Future.md']);
+ const files=new Set(['NoteA.md','NoteB.md','FollowOnly.md']);
  p.app.vault.getAbstractFileByPath=(path:string)=>files.has(path)?Object.assign(new h.TFile(),{path}):null;
  p.save=async()=>{};
  p.settings.noteInbox={};
@@ -498,8 +500,8 @@ test('plugin inbox settle sync reconciles T3 settle/unsettle, shared threads, an
   a:{request:{id:'a',vaultId,notePath:'NoteA.md',createdAt:'2026-01-01T00:00:00Z',messageId:'m-a',threadEnvironmentId:'env',projectId:'proj',threadId:'shared'}},
   b:{request:{id:'b',vaultId,notePath:'NoteB.md',createdAt:'2026-01-01T00:00:00Z',messageId:'m-b',threadEnvironmentId:'env',projectId:'proj',threadId:'shared'}},
  };
- const futureDisplay={id:'sub-1',scope:'thread',enabled:true,createdAt:'2026-01-01T00:00:00Z',boundary:[],environmentId:'env',projectId:'proj',threadId:'future',destinations:[{id:'dest-1',path:'Future.md'}],bindings:[]};
- p.threadDisplays={activeDisplays:()=>[futureDisplay],stop(){}};
+ const followDisplay={id:'sub-1',scope:'thread',enabled:true,createdAt:'2026-01-01T00:00:00Z',boundary:[],environmentId:'env',projectId:'proj',threadId:'future',destinations:[{id:'dest-1',path:'FollowOnly.md'}],bindings:[]};
+ p.threadDisplays={active:true,stop(){},activeDisplays:()=>[followDisplay]};
  const threads:Record<string,any>={
   shared:{id:'shared',projectId:'proj',status:'completed',settledOverride:null,messages:[],activities:[],session:{status:'ready',activeTurnId:null}},
   future:{id:'future',projectId:'proj',status:'idle',settledOverride:'settled',messages:[],activities:[],session:{status:'ready',activeTurnId:null}},
@@ -518,7 +520,7 @@ test('plugin inbox settle sync reconciles T3 settle/unsettle, shared threads, an
  await p.inboxSettleSync.refresh(true);
  assert.equal(section('NoteA.md'),'regular');
  assert.equal(section('NoteB.md'),'regular');
- assert.equal(section('Future.md'),'settled','future-run ThreadDisplay note settles from T3');
+ assert.equal(section('FollowOnly.md'),undefined,'a follow alone creates no inbox row');
 
  // Settling NoteA settles shared thread in T3 and immediately carries settled state to NoteB.
  await p.changeInboxNote(p.inboxNotes().find((note:any)=>note.path==='NoteA.md'),{kind:'settled'});
@@ -533,10 +535,16 @@ test('plugin inbox settle sync reconciles T3 settle/unsettle, shared threads, an
  assert.equal(section('NoteA.md'),'regular');
  assert.equal(section('NoteB.md'),'regular');
 
- // Reopening the future-run display note unsettles its thread in T3.
- await p.changeInboxNote(p.inboxNotes().find((note:any)=>note.path==='Future.md'),{kind:'regular'});
+ // Once a reply binding attaches to FollowOnly.md, it enters the inbox and syncs settlement both ways.
+ p.settings.responseBindings={
+  ...p.settings.responseBindings,
+  f:{request:{id:'f',vaultId,notePath:'FollowOnly.md',createdAt:'2026-01-01T00:00:01Z',messageId:'m-f',threadEnvironmentId:'env',projectId:'proj',threadId:'future'}},
+ };
+ await p.inboxSettleSync.refresh(true);
+ assert.equal(section('FollowOnly.md'),'settled','bound note settles from T3');
+ await p.changeInboxNote(p.inboxNotes().find((note:any)=>note.path==='FollowOnly.md'),{kind:'regular'});
  assert.equal(threads.future.settledOverride,'unsettled');
- assert.equal(section('Future.md'),'regular');
+ assert.equal(section('FollowOnly.md'),'regular');
 });
 
 test('window focus triggers at most one recent thread list read per environment across CompletionGlow and settle sync',async()=>{
@@ -615,7 +623,7 @@ test('window focus triggers at most one recent thread list read per environment 
   return {};
  }});
  // Run the indicator/focus and settlement/return layout-ready handlers, then drain startup reads.
- for(const fn of layoutCallbacks)if(fn.toString().includes('refreshThreadReads'))fn();
+ for(const fn of layoutCallbacks)if(fn.toString().includes('refreshThreadReads')||fn.toString().includes('settlementEvents'))fn();
  for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));
  assert.equal(p.inboxNotes().find((n:any)=>n.path==='Env1.md')?.section,'regular');
  assert.equal(p.inboxNotes().find((n:any)=>n.path==='Env2.md')?.section,'regular');
@@ -630,6 +638,65 @@ test('window focus triggers at most one recent thread list read per environment 
  assert.equal(readsByEnv.env2,1,'env2 linked only in settle sync must be read once on window focus');
  assert.equal(p.inboxNotes().find((n:any)=>n.path==='Env1.md')?.section,'settled');
  assert.equal(p.inboxNotes().find((n:any)=>n.path==='Env2.md')?.section,'settled');
+
+ // Online recovery reconnects settlement events without forcing extra recent thread list reads.
+ let reconnects=0,visibilitySyncs=0;
+ p.settlementEvents.reconnect=()=>{reconnects++;};
+ p.syncThreadVisibility=async()=>{visibilitySyncs++;return [];};
+ readsByEnv.env1=0;readsByEnv.env2=0;
+ const onlineHandlers=windowListeners.get('online')??[];
+ assert.ok(onlineHandlers.length>=1,'online recovery handler should be registered');
+ for(const handler of onlineHandlers)handler();
+ await p.threadReadRefresh;
+ for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(reconnects,1,'online recovery reconnects settlement events');
+ assert.equal(visibilitySyncs,1,'online recovery syncs thread visibility');
+ assert.equal(readsByEnv.env1,0,'online recovery must not force an extra recent thread list read for env1');
+ assert.equal(readsByEnv.env2,0,'online recovery must not force an extra recent thread list read for env2');
+ p.onunload();
+});
+
+test('importing a run with follow registers its reply binding before starting the follow',async()=>{
+ const vaultId=randomUUID(),h=await harness({vaultId}),p=h.plugin;
+ const source={threadId:randomUUID(),projectId:'proj1',environmentId:'env1'},messageId=randomUUID();
+ const file=Object.assign(new h.TFile(),{path:'Import.md'});
+ let document='Synthetic note.\n';
+ p.app.vault.getAbstractFileByPath=(path:string)=>path===file.path?file:null;
+ p.app.vault.getFileByPath=(path:string)=>path===file.path?file:null;
+ p.app.vault.read=async()=>document;
+ p.app.vault.process=async(_file:any,change:(value:string)=>string)=>document=change(document);
+ p.save=async()=>{};
+ p.settings.noteInbox={};
+ p.settings.responseBindings={};
+ p.settings.noteThreads=[];
+ const order:string[]=[];
+ p.deviceInline={
+  explorerResponses:()=>[],
+  register:async(request:any)=>{
+   order.push('register');
+   p.settings.responseBindings=updateResponseBindingData(p.settings.responseBindings,request,'synthetic');
+  },
+  waitForSave:async()=>({saved:true}),
+  dispose(){},
+ };
+ p.connection=()=>({environmentId:source.environmentId});
+ p.localResponseTarget=async()=>({environmentId:source.environmentId,workspaceRoot:'/synthetic',directory:'.obsidian/inline'});
+ const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{thread:{messages:[
+  {id:messageId,role:'user',text:'Synthetic prompt',createdAt:'2026-10-16T00:00:00Z',turnId:'turn-1',streaming:false},
+  {id:'answer',role:'assistant',text:'Synthetic answer',createdAt:'2026-10-16T00:00:01Z',turnId:'turn-1',streaming:false},
+ ],activities:[],latestTurn:{turnId:'turn-1',messageId,requestedAt:'2026-10-16T00:00:00Z',state:'completed'},session:{status:'ready',activeTurnId:null}}}}).state;
+ p.readImportHistory=async()=>({source,state,title:'Synthetic run'});
+ p.executeAgentCommand=async(command:any)=>{
+  order.push(command.kind);
+  if(command.kind==='stream-thread'){
+   assert.ok(order.includes('register'),'reply binding must be registered before starting the follow');
+   assert.equal(p.inboxNotes().some((note:any)=>note.path===file.path),true,'imported note is already linked in the inbox before follow starts');
+  }
+  return {id:command.id,ok:true,displays:[]};
+ };
+ const result=await p.importRun(file.path,{id:source.projectId},source.threadId,messageId,true);
+ assert.equal(result.following,true);
+ assert.deepEqual(order,['register','thread-streams','stream-thread']);
  p.onunload();
 });
 

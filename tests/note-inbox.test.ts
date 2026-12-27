@@ -1,7 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {changeNoteInbox,displayInboxId,inboxNotes,mergeNoteInbox,type NoteInboxData} from '../src/notes/note-inbox';
-import type {ThreadDisplay} from '../src/conversations/thread-display';
+import {changeNoteInbox,inboxNotes,mergeNoteInbox,type NoteInboxData} from '../src/notes/note-inbox';
 import type {ResponseRequest} from '../src/responses/response-model';
 import type {NoteIndicator} from '../src/responses/explorer-responses';
 const binding=(id:string,path='Project/Note.md',extra:Partial<ResponseRequest>={}):ResponseRequest=>({id,notePath:path,vaultId:'vault',createdAt:'2026-01-01T00:00:00Z',messageId:'message-'+id,...extra} as ResponseRequest);
@@ -52,44 +51,4 @@ test('independent devices merge pin and shelf changes; unpin and reopen cannot b
 });
 test('malformed persisted data cannot create membership or invalid snooze deadlines',()=>{
  assert.deepEqual(mergeNoteInbox({one:{shelf:{clock:1,actor:'a',value:{kind:'snoozed',activity:'x',until:NaN}}},two:{pinned:{clock:-1,actor:'a',value:true}}}),{});
-});
-test('active future-run ThreadDisplay subscriptions enter the inbox and carry state across renames',()=>{
- const display:ThreadDisplay={id:'sub',scope:'thread',enabled:true,createdAt:'2026-01-02T00:00:00Z',boundary:[],environmentId:'env',projectId:'proj',threadId:'thread',destinations:[{id:'dest',path:'Project/Sub.md'},{id:'removed',path:'Project/Old.md',removed:true}],bindings:[]};
- const notes=inboxNotes([],[],new Map(),{},'vault',path=>path!=='Deleted.md',100,[display]);
- assert.deepEqual(notes.map(note=>note.path),['Project/Sub.md']);
- assert.deepEqual(notes[0].ids,[displayInboxId('sub','dest')]);
- const settled=changeNoteInbox({},notes[0],{kind:'settled'},'actor',100);
- const renamed:ThreadDisplay={...display,destinations:[{id:'dest',path:'Renamed/Sub.md'}]};
- assert.equal(inboxNotes([],[],new Map(),settled,'vault',()=>true,100,[renamed])[0].section,'settled');
- assert.deepEqual(inboxNotes([],[],new Map(),settled,'vault',()=>true,100,[{...display,cancelled:true}]),[]);
-});
-test('starting, pausing, or cancelling a follow on a bound settled or snoozed note does not wake it',()=>{
- const bindings=[binding('one','Project/Note.md')];
- const base=project(bindings)[0];
- const settled=changeNoteInbox({},base,{kind:'settled'},'actor',100);
- const snoozed=changeNoteInbox({},base,{kind:'snoozed',until:500},'actor',100);
- const active:ThreadDisplay={id:'sub',scope:'thread',enabled:true,createdAt:'2026-01-02T00:00:00Z',boundary:[],environmentId:'env',projectId:'proj',threadId:'thread',destinations:[{id:'dest',path:'Project/Note.md'}],bindings:[]};
- for(const [label,data,expected] of [['settled',settled,'settled'],['snoozed',snoozed,'snoozed']] as const){
-  for(const displays of [[active],[{...active,enabled:false}],[{...active,cancelled:true}],[]]){
-   const note=inboxNotes(bindings,[],new Map(),data,'vault',()=>true,100,displays)[0];
-   assert.deepEqual(note.ids,['one'],`${label}: device-local display must stay out of bound note ids`);
-   assert.equal(note.activity,base.activity,`${label}: device-local display must stay out of bound note activity`);
-   assert.equal(note.section,expected,`${label}: display lifecycle must not wake the note`);
-  }
- }
-});
-test('pinning a follow-only note preserves its pin when the first binding arrives and a later unpin wins',()=>{
- const sub:ThreadDisplay={id:'sub',scope:'thread',enabled:true,createdAt:'2026-01-02T00:00:00Z',boundary:[],environmentId:'env',projectId:'proj',threadId:'thread',destinations:[{id:'dest',path:'Project/Note.md'}],bindings:[]};
- const followOnly=inboxNotes([],[],new Map(),{},'vault',()=>true,100,[sub])[0];
- assert.deepEqual(followOnly.ids,[displayInboxId('sub','dest')]);
- const pinned=changeNoteInbox({},followOnly,{kind:'pin',value:true},'actor',100);
- const bindings=[binding('one','Project/Note.md')];
- const bound=inboxNotes(bindings,[],new Map(),pinned,'vault',()=>true,101,[sub])[0];
- assert.deepEqual(bound.ids,['one'],'display ID stays out of bound note ids');
- assert.equal(bound.pinned,true,'pin from active display carries over when first binding arrives');
- assert.equal(bound.section,'pinned');
- const unpinned=changeNoteInbox(pinned,bound,{kind:'pin',value:false},'actor',102);
- const afterUnpin=inboxNotes(bindings,[],new Map(),unpinned,'vault',()=>true,102,[sub])[0];
- assert.equal(afterUnpin.pinned,false,'later unpin overrides earlier display pin');
- assert.equal(afterUnpin.section,'regular');
 });

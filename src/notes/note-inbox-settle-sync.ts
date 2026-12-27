@@ -5,9 +5,8 @@ import type {ResponseRequest} from '../responses/response-model';
 import type {ThreadAccess} from '../conversations/thread-stream';
 import {ThreadAccessCache} from '../conversations/thread-access-cache';
 import type {ThreadTarget} from '../conversations/thread-target';
-import type {ThreadDisplay} from '../conversations/thread-display';
 import type {SettlementShellEvent} from '../conversations/thread-settlement-events';
-import {isDisplayInboxId,type InboxNote} from './note-inbox';
+import type {InboxNote} from './note-inbox';
 import {noteThreadLinks} from './note-inbox-threads';
 
 export const SETTLE_SYNC_INTERVAL_MS=15_000;
@@ -45,7 +44,6 @@ export interface NoteInboxSnapshot {
   notes:readonly InboxNote[];
   bindings:readonly ResponseRequest[];
   responses:readonly ExplorerResponse[];
-  displays?:readonly ThreadDisplay[];
 }
 
 export interface NoteInboxSettleSyncIO {
@@ -152,7 +150,6 @@ export class NoteInboxSettleSync {
 
   private syncTracked():Set<string> {
     const snapshot=this.io.readNotes();
-    const displays=snapshot.displays??[];
     const seen=new Set<string>();
     const nextTracked=new Map<string,TrackedInboxNote>();
     const changedIdleEnvs=new Set<string>();
@@ -164,11 +161,11 @@ export class NoteInboxSettleSync {
       const applied=this.appliedSettled.get(note.path);
       const shelfChanged=previous!==undefined
         ?previous.settled!==settled&&applied!==settled
-        :settled&&this.seq>0&&applied!==settled;
+        :this.seq>0&&applied!==settled;
       if(applied===settled)this.appliedSettled.delete(note.path);
       if(activityChanged||shelfChanged)this.freshAfterSeq.set(note.path,++this.seq);
       this.previousNote.set(note.path,{activity:note.activity,settled});
-      const {targets,complete}=noteThreadLinks(note,snapshot.bindings,snapshot.responses,note.ids.length>0&&note.ids.every(isDisplayInboxId)?displays:[]);
+      const {targets,complete}=noteThreadLinks(note,snapshot.bindings,snapshot.responses);
       const busy=note.indicator.active>0||note.indicator.input>0;
       if(activityChanged&&!busy)for(const target of targets)changedIdleEnvs.add(target.environmentId);
       nextTracked.set(note.path,{
@@ -352,7 +349,7 @@ export class NoteInboxSettleSync {
       for(const target of tracked.targets){
         if(target.environmentId!==environmentId||!missing.includes(target.threadId))continue;
         const state=entry.threads.get(target.threadId);
-        if(!entry.checked.has(target.threadId)||tracked.note.section!=='settled'||!state||state.observedSeq<tracked.freshAfterSeq){
+        if(!entry.checked.has(target.threadId)||!state||state.observedSeq<tracked.freshAfterSeq){
           needsCheck.add(target.threadId);
         }
       }
