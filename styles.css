@@ -842,7 +842,8 @@ body .t3-note-inbox-explorer [hidden] { display:none; }
 .t3-note-inbox-row-actions .t3-note-inbox-row-action:disabled { opacity:0.4; cursor:default; background:transparent; color:var(--text-faint); pointer-events:none; }
 .t3-update-banner {
   position: fixed;
-  top: calc(env(safe-area-inset-top, 0px) + var(--header-height));
+  /* Android reports env() insets as 0; Obsidian supplies them in its own variable. */
+  top: calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + var(--header-height));
   left: 50%;
   transform: translateX(-50%);
   z-index: var(--layer-notice);
@@ -855,7 +856,6 @@ body .t3-note-inbox-explorer [hidden] { display:none; }
   overflow: auto;
   gap: var(--size-4-1);
   padding: var(--size-4-2) var(--size-4-4);
-  padding-top: max(var(--size-4-2), env(safe-area-inset-top));
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-m);
   box-shadow: var(--shadow-s);
@@ -864,6 +864,8 @@ body .t3-note-inbox-explorer [hidden] { display:none; }
   font-size: var(--font-ui-small);
   -webkit-app-region: no-drag;
 }
+/* Phone header buttons are taller than --header-height and have their own top offset. */
+body.is-phone .t3-update-banner { top: calc(var(--view-header-top-offset, var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) + var(--view-header-height, var(--header-height)) + var(--size-4-2)); }
 .t3-update-banner-header { min-width: 0; }
 .t3-update-banner-title { overflow-wrap: anywhere; }
 .t3-update-banner-message { overflow-wrap: anywhere; color: var(--text-muted); }

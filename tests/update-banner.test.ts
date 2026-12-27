@@ -55,6 +55,13 @@ test('the scrollable notes reserve only the corner occupied by the buttons',asyn
  assert.match(css,/\.t3-update-banner-notes::before\s*\{[^}]*shape-outside:\s*inset\(/);
  assert.match(css,/\.t3-update-banner-notes\s*\{[^}]*overflow:\s*auto\b/);
 });
+test('the banner clears the header once and adds no safe-area gap above its title',()=>{
+ const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+ const banner=css.match(/^\.t3-update-banner\s*\{([^}]*)\}/m)![1],phone=css.match(/^body\.is-phone \.t3-update-banner\s*\{([^}]*)\}/m)![1];
+ assert.match(banner,/\btop:\s*calc\(var\(--safe-area-inset-top\b[^;]*--header-height/);
+ for(const rule of [banner,phone])assert.doesNotMatch(rule,/padding[^;]*safe-area/);
+ assert.match(phone,/\btop:[^;]*--view-header-top-offset[^;]*--view-header-height[^;]*--size-4-2/);
+});
 test('actions and status remain separate from the heading and notes during update or failure',async()=>{
  const f=await fixture();f.banner.render(f.state);f.buttons()[0].click();f.buttons()[1].click();assert.equal(f.updates(),1);assert.equal(f.dismissals(),1);
  for(const [busy,message] of [[true,'Updating…'],[false,'Update failed. Try again.']] as const){
