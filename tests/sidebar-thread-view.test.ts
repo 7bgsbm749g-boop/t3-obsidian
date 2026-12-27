@@ -574,11 +574,24 @@ test('a recording that could not be transcribed is kept until it is transcribed 
  fail=true;mic.click();await settle();mic.click();await settle();discardButton(f).click();await settle();
  assert.equal(mic.getAttribute('aria-label'),'Voice input');assert.equal(discardButton(f).hidden,true);assert.equal(f.view.getState().draft,'Typed and spoken.');
 });
-test('a connection that fails while the machine is checked keeps what was recorded',async()=>{
- const f=await fixture(),events=microphone(f);await f.snapshot();let check!:(error:Error)=>void;
- f.owner.transport.speechService=()=>new Promise((_resolve,reject)=>{check=reject;});f.owner.transport.transcribe=async()=>'First words kept.';
- micButton(f).click();await settle();check(Error('Offline.'));await settle();assert.deepEqual(events,['start','stop','released']);assert.equal(f.notices.length,1);
- f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});micButton(f).click();await settle();assert.equal(f.view.getState().draft,'First words kept.');
+test('a check that fails while recording does not stop the recording and is done again at its end',async()=>{
+ const f=await fixture(),events=microphone(f);await f.snapshot();const mic=micButton(f);let check!:(error:Error)=>void;
+ f.owner.transport.speechService=()=>new Promise((_resolve,reject)=>{check=reject;});f.owner.transport.transcribe=async()=>'All words kept.';
+ mic.click();await settle();check(Error('Offline.'));await settle();
+ assert.deepEqual(events,['start']);assert.equal(mic.getAttribute('aria-label'),'Stop recording');assert.deepEqual(f.notices,[]);
+ mic.click();await settle();check(Error('Offline'));await settle();
+ assert.match(f.notices[0],/Offline\. Your recording is kept/);assert.equal(mic.getAttribute('aria-label'),'Try the transcription again');
+ f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});mic.click();await settle();
+ assert.deepEqual(events,['start','stop','released']);assert.equal(f.view.getState().draft,'All words kept.');
+});
+test('a finished recording is kept while the machine has no speech recognition',async()=>{
+ const f=await fixture(),events=microphone(f);await f.snapshot();const mic=micButton(f),setup=new f.exports.SpeechSetupError('Not set up.');let check!:(error:Error)=>void;
+ f.owner.transport.speechService=()=>new Promise((_resolve,reject)=>{check=reject;});f.owner.transport.transcribe=async()=>'Kept words.';
+ mic.click();await settle();mic.click();await settle();check(setup);await settle();
+ assert.match(f.notices[0],/Not set up\. Your recording is kept/);assert.equal(mic.getAttribute('aria-label'),'Try the transcription again');
+ mic.click();await settle();check(setup);await settle();assert.equal(mic.getAttribute('aria-label'),'Try the transcription again');
+ f.owner.transport.speechService=async()=>({path:'/api/voice/transcribe'});mic.click();await settle();
+ assert.deepEqual(events,['start','stop','released']);assert.equal(f.view.getState().draft,'Kept words.');
 });
 test('a recording and a transcription can be discarded',async()=>{
  const f=await fixture(),events=microphone(f);await f.snapshot();f.input('Typed');let signal:AbortSignal|undefined,answer!:(text:string)=>void;
