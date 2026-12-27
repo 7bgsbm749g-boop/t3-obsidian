@@ -1,4 +1,5 @@
 import {registerHooks} from 'node:module';
+import './assert-guard.mjs';
 // Direct Node tests load the desktop-only modules without the Obsidian host.
 // Supply only platform flags. The portable send-preview state tests can also
 // import the SDK namespace; rendering stays unavailable here and requires a
