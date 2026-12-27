@@ -1,14 +1,20 @@
-import {isRecord,parseJson} from '../shared/values';
+import {isRecord,parseJson,records} from '../shared/values';
 import {scheduleTimeout,cancelTimeout} from '../shared/clock';
 import {socketUrl} from '../connection/orchestration-v2';
+import {omitsThreads} from '../connection/thread-list';
 import type {ThreadAccess} from './thread-stream';
 import type {ThreadSettlementJob} from './thread-settlement';
 
+export type SettlementShellEvent=
+  |{kind:'snapshot';threads:Record<string,unknown>[];omits:boolean}
+  |{kind:'thread.updated';thread:Record<string,unknown>}
+  |{kind:'thread.removed';threadId:string};
+
 type Subscription={stop():void};
-type Watch=(access:()=>Promise<ThreadAccess>,changed:(threadId?:string)=>void)=>Subscription;
+type Watch=(access:()=>Promise<ThreadAccess>,changed:(threadId?:string)=>void,onEvent?:(event:SettlementShellEvent)=>void)=>Subscription;
 
 /** Shell subscriptions carry lifecycle metadata, without another copy of reply history. */
-export function watchSettlementShell(access:()=>Promise<ThreadAccess>,changed:(threadId?:string)=>void,makeSocket:(url:string)=>WebSocket=url=>new WebSocket(url)):Subscription {
+export function watchSettlementShell(access:()=>Promise<ThreadAccess>,changed:(threadId?:string)=>void,makeSocket:(url:string)=>WebSocket=url=>new WebSocket(url),onEvent?:(event:SettlementShellEvent)=>void):Subscription {
   let stopped=false,attempt=0,generation=0,socket:WebSocket|undefined,timer:ReturnType<typeof scheduleTimeout>|undefined;
   const close=()=>{const old=socket;socket=undefined;if(old){try{old.send(JSON.stringify({_tag:'Interrupt',requestId:'1'}));}catch{/* The socket may already be closed. */}old.close();}};
   const connect=async()=>{
@@ -37,11 +43,23 @@ export function watchSettlementShell(access:()=>Promise<ThreadAccess>,changed:(t
             if(!Array.isArray(frame.values))throw Error('Invalid T3 settlement stream chunk.');
             for(const item of frame.values){
               if(!isRecord(item))continue;
-              if(item.kind==='snapshot'){attempt=0;changed();}
-              else if(item.kind==='thread.removed'&&typeof item.threadId==='string')changed(item.threadId);
+              if(item.kind==='snapshot'){
+                attempt=0;
+                if(onEvent&&isRecord(item.snapshot)&&Array.isArray(item.snapshot.threads)){
+                  onEvent({kind:'snapshot',threads:records(item.snapshot.threads),omits:omitsThreads(item.snapshot)});
+                }
+                changed();
+              }
+              else if(item.kind==='thread.removed'&&typeof item.threadId==='string'){
+                onEvent?.({kind:'thread.removed',threadId:item.threadId});
+                changed(item.threadId);
+              }
               else if(item.kind==='thread.updated'&&isRecord(item.thread)){
                 const thread=item.thread,id=thread.id;
-                if(typeof id==='string'&&(thread.archivedAt||thread.deletedAt||thread.settledOverride==='settled'||['idle','completed','failed','interrupted','cancelled','rolled_back'].includes(String(thread.status))))changed(id);
+                if(typeof id==='string'){
+                  onEvent?.({kind:'thread.updated',thread});
+                  if(thread.archivedAt||thread.deletedAt||thread.settledOverride==='settled'||['idle','completed','failed','interrupted','cancelled','rolled_back'].includes(String(thread.status)))changed(id);
+                }
               }
             }
             opened.send(JSON.stringify({_tag:'Ack',requestId:'1'}));
@@ -61,7 +79,13 @@ export class ThreadSettlementEvents {
   private pending=new Set<ThreadSettlementJob>();
   private running=false;
   private stopped=false;
-  constructor(private access:(job:ThreadSettlementJob)=>Promise<ThreadAccess>,private check:(job:ThreadSettlementJob)=>Promise<void>,private blocked:()=>boolean,private watch:Watch=watchSettlementShell){}
+  constructor(
+    private access:(job:ThreadSettlementJob)=>Promise<ThreadAccess>,
+    private check:(job:ThreadSettlementJob)=>Promise<void>,
+    private blocked:()=>boolean,
+    private watch:Watch=(access,changed,onEvent)=>watchSettlementShell(access,changed,undefined,onEvent),
+    private onShellEvent?:(environmentId:string,event:SettlementShellEvent)=>void,
+  ){}
   sync(jobs:ThreadSettlementJob[]){
     if(this.stopped)return;
     const groups=new Map<string,ThreadSettlementJob[]>();
@@ -72,7 +96,11 @@ export class ThreadSettlementEvents {
       const old=this.feeds.get(key);if(old){for(const job of targets)if(!old.jobs.includes(job))this.pending.add(job);old.jobs=targets;continue;}
       const feed:Feed={jobs:targets};this.feeds.set(key,feed);
       for(const job of targets)this.pending.add(job);
-      feed.subscription=this.watch(()=>this.access(feed.jobs[0]),threadId=>{if(this.feeds.get(key)!==feed)return;for(const job of feed.jobs)if(!threadId||job.threadId===threadId)this.pending.add(job);this.drain();});
+      feed.subscription=this.watch(()=>this.access(feed.jobs[0]),threadId=>{if(this.feeds.get(key)!==feed)return;for(const job of feed.jobs)if(!threadId||job.threadId===threadId)this.pending.add(job);this.drain();},event=>{
+        if(this.feeds.get(key)!==feed)return;
+        const environmentId=feed.jobs[0]?.connection.environmentId;
+        if(environmentId)this.onShellEvent?.(environmentId,event);
+      });
     }
     this.drain();
   }

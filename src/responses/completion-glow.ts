@@ -13,6 +13,8 @@ interface Viewing {path:string;since:number;acknowledged:Set<string>;commands:Ma
 interface CompletionGlowIO {
   access(environmentId:string):Promise<ThreadAccess>;
   changed():void;
+  beforeRead?(environmentId:string):number;
+  observed?(environmentId:string,rows:readonly Record<string,unknown>[],omits:boolean,readToken?:number):void;
 }
 export const COMPLETION_READ_INTERVAL_MS=15_000;
 /** Threads that a recent list leaves out change only when someone opens them in
@@ -90,7 +92,7 @@ export class CompletionGlow {
     if(entry.work){const previous=entry.work;await previous;if(!force||this.stopped)return;if(entry.work!==undefined&&entry.work!==previous){await entry.work;return;}}
     if(this.stopped||!force&&this.now()<entry.nextRead)return;
     entry.nextRead=this.now()+COMPLETION_READ_INTERVAL_MS;
-    const current=entry;
+    const current=entry,token=this.io.beforeRead?.(environmentId);
     const work=Promise.resolve().then(async()=>{
       const access=await this.access.get(environmentId);
       const shell:unknown=await access.api(RECENT_THREAD_LIST);
@@ -98,7 +100,9 @@ export class CompletionGlow {
       if(this.stopped)return;
       const sources=[...this.receipts.values()].filter(receipt=>!receipt.deleted&&receipt.completion?.environmentId===environmentId);
       const ids=new Set(sources.map(receipt=>receipt.completion!.threadId));
-      const rows=records(shell.threads),retained=omitsThreads(shell)?await this.unlisted(current,access,ids,rows,force):[];
+      const rows=records(shell.threads),omits=omitsThreads(shell);
+      this.io.observed?.(environmentId,rows,omits,token);
+      const retained=omits?await this.unlisted(current,access,ids,rows,force):[];
       if(this.stopped)return;
       // Keep no transcript or unrelated thread metadata after this read.
       current.threads=new Map([...retained,...rows].flatMap(thread=>{if(typeof thread.id!=='string'||!ids.has(thread.id)||typeof thread.projectId!=='string')return [];const value:ThreadReadState={id:thread.id,projectId:thread.projectId,lastVisitedAt:optionalString(thread.lastVisitedAt),latestRunId:optionalString(thread.latestRunId),latestRunCompletedAt:optionalString(thread.latestRunCompletedAt),status:optionalString(thread.status)};return [[thread.id,value] as [string,ThreadReadState]];}));
@@ -128,9 +132,12 @@ export class CompletionGlow {
     }catch{/* The recent rows are still current. The next read tries these again. */}
     return [...missing.flatMap(id=>{const state=confirmed.has(id)?undefined:entry.threads.get(id);return state?[{...state}]:[];}),...read];
   }
+  trackedEnvironments():Set<string>{
+    return new Set([...this.receipts.values()].filter(receipt=>!receipt.deleted&&receipt.completion).map(receipt=>receipt.completion!.environmentId));
+  }
   /** At most one recent-thread read per machine per interval, shared by all notes. */
   async refresh(force=false):Promise<void>{
-    const environments=new Set([...this.receipts.values()].filter(receipt=>!receipt.deleted&&receipt.completion).map(receipt=>receipt.completion!.environmentId));
+    const environments=this.trackedEnvironments();
     // Sequential reads bound work when several saved machines are offline.
     for(const environmentId of environments){if(this.stopped)return;await this.read(environmentId,force);}
   }
