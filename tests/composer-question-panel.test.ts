@@ -95,18 +95,30 @@ async function createEnv(options:{isMac?:boolean;responseMode?:'message';activit
     const prev=activeEl;
     activeEl=this;
     if(prev&&prev!==this){
-      prev.dispatchEvent(new window.Event('blur',{bubbles:false}));
-      prev.dispatchEvent(new window.Event('focusout',{bubbles:true}));
+      const blur=new window.Event('blur',{bubbles:false});
+      Object.defineProperty(blur,'relatedTarget',{value:this});
+      prev.dispatchEvent(blur);
+      const focusout=new window.Event('focusout',{bubbles:true});
+      Object.defineProperty(focusout,'relatedTarget',{value:this});
+      prev.dispatchEvent(focusout);
     }
-    this.dispatchEvent(new window.Event('focus',{bubbles:false}));
-    this.dispatchEvent(new window.Event('focusin',{bubbles:true}));
+    const focus=new window.Event('focus',{bubbles:false});
+    Object.defineProperty(focus,'relatedTarget',{value:prev});
+    this.dispatchEvent(focus);
+    const focusin=new window.Event('focusin',{bubbles:true});
+    Object.defineProperty(focusin,'relatedTarget',{value:prev});
+    this.dispatchEvent(focusin);
     origFocus?.call(this);
   };
   proto.blur=function(){
     if(activeEl===this){
       activeEl=document.body;
-      this.dispatchEvent(new window.Event('blur',{bubbles:false}));
-      this.dispatchEvent(new window.Event('focusout',{bubbles:true}));
+      const blur=new window.Event('blur',{bubbles:false});
+      Object.defineProperty(blur,'relatedTarget',{value:null});
+      this.dispatchEvent(blur);
+      const focusout=new window.Event('focusout',{bubbles:true});
+      Object.defineProperty(focusout,'relatedTarget',{value:null});
+      this.dispatchEvent(focusout);
     }
   };
 
@@ -1428,4 +1440,197 @@ test('styles keep note panel max-height cap, shrinkable drawer flex chain, and z
   assert.match(css,/\.t3-composer-drawer-slot\s*\{[^}]*min-height:\s*0/);
   assert.match(css,/\.t3-question-drawer\s*\{[^}]*min-height:\s*0/);
   assert.match(css,/\.t3-question-drawer-scroll\s*\{[^}]*--t3-panel-viewport-height/);
+});
+
+test('clicking Send or composer controls while a question is held does not drop the click',async context=>{
+  context.mock.timers.enable({apis:['setTimeout','Date']});
+  const env=await createEnv({responseMode:'message'});
+  await env.controller.refresh([target]);
+
+  // Sidebar ChatComposer: focus moving from textarea to Send keeps Send visible so click fires.
+  const sidebarEl=env.document.createElement('div');
+  env.document.body.appendChild(sidebarEl);
+  const sentSidebar:string[]=[];
+  const chatComposer=new env.exports.ChatComposer(sidebarEl,{
+    app:env.app,
+    uuid:()=>'id',
+    changed:()=>{},
+    send:async()=>{sentSidebar.push(chatComposer.input.value);chatComposer.clear();},
+    stop:async()=>{},
+    models:async()=>[],
+    configure:async()=>{},
+    files:async()=>[],
+  },'');
+  chatComposer.update(true,false,false,{},false);
+  env.focus(chatComposer.input);
+  chatComposer.input.value='Sidebar message to send';
+  chatComposer.input.dispatchEvent(new env.window.Event('input'));
+  context.mock.timers.tick(200);
+  chatComposer.setPendingQuestion(env.controller,target);
+  assert.equal(chatComposer.hasPendingQuestion,false);
+
+  const submitBtn=sidebarEl.querySelector<HTMLButtonElement>('.t3-composer-submit')!;
+  env.focus(submitBtn);
+  assert.equal(chatComposer.hasPendingQuestion,false,'blurring textarea to Send must not attach held question before click');
+  assert.equal(submitBtn.hidden,false,'Send button must stay visible until click completes');
+  assert.equal(chatComposer.input.value,'Sidebar message to send');
+  submitBtn.click();
+  await Promise.resolve();
+  assert.deepEqual(sentSidebar,['Sidebar message to send']);
+  assert.equal(chatComposer.hasPendingQuestion,true,'held question attaches after Send completes');
+  chatComposer.onunload();
+
+  // Note SendComposer: focus moving from textarea to Send keeps Send visible so click fires.
+  const sentNotes:string[]=[];
+  let showNoteQuestion=false;
+  const host:any={
+    getNotePath:()=>'Synthetic.md',
+    getProjectName:()=>'Synthetic',
+    getTargetDescription:()=>'Synthetic',
+    getProjectChoices:()=>[],
+    getDefaultThread:()=>undefined,
+    getInlineDefaults:()=>({enabled:true}),
+    pendingQuestion:()=>showNoteQuestion?{controller:env.controller,target,notePath:'Synthetic.md'}:undefined,
+    onQuestionChange:(fn:()=>void)=>env.controller.subscribe(fn),
+    sendChat:async()=>{},
+    sendToNew:async(prompt:string)=>{sentNotes.push(prompt);},
+  };
+  const sendComposer=new env.exports.SendComposer(env.app,host,'');
+  sendComposer.open();
+  const field=sendComposer.contentEl.querySelector('textarea.t3-send-input') as HTMLTextAreaElement;
+  env.focus(field);
+  field.value='Note prompt to send';
+  field.dispatchEvent(new env.window.Event('input'));
+  context.mock.timers.tick(200);
+  showNoteQuestion=true;
+  await env.controller.refresh([target]);
+  assert.ok(sendComposer.contentEl.querySelector('.t3-question-drawer')===null);
+
+  const sendBtn=sendComposer.contentEl.querySelector('.t3-send-submit') as HTMLButtonElement;
+  const actions=sendComposer.contentEl.querySelector('.t3-send-actions') as HTMLElement;
+  env.focus(sendBtn);
+  assert.ok(sendComposer.contentEl.querySelector('.t3-question-drawer')===null,'blurring note textarea to Send must keep question held');
+  assert.equal(actions.hidden,false);
+  assert.equal(field.value,'Note prompt to send');
+  sendBtn.click();
+  for(let i=0;i<6;i++)await Promise.resolve();
+  assert.deepEqual(sentNotes,['Note prompt to send']);
+
+  sendComposer.close();
+
+  // Touch/WebKit click on Send where blur fires with relatedTarget=null after pointerdown inside composer.
+  const webkitComposer=new env.exports.SendComposer(env.app,host,'');
+  showNoteQuestion=false;
+  webkitComposer.open();
+  const webkitField=webkitComposer.contentEl.querySelector('textarea.t3-send-input') as HTMLTextAreaElement;
+  env.focus(webkitField);
+  webkitField.value='WebKit prompt';
+  webkitField.dispatchEvent(new env.window.Event('input'));
+  context.mock.timers.tick(200);
+  showNoteQuestion=true;
+  await env.controller.refresh([target]);
+  assert.ok(webkitComposer.contentEl.querySelector('.t3-question-drawer')===null);
+  const webkitSendBtn=webkitComposer.contentEl.querySelector('.t3-send-submit') as HTMLButtonElement;
+  webkitSendBtn.dispatchEvent(new env.window.Event('pointerdown',{bubbles:true}));
+  webkitField.blur();
+  assert.ok(webkitComposer.contentEl.querySelector('.t3-question-drawer')===null,'pointerdown on Send followed by null-relatedTarget blur must keep question held');
+  webkitSendBtn.click();
+  for(let i=0;i<6;i++)await Promise.resolve();
+  assert.deepEqual(sentNotes,['Note prompt to send','WebKit prompt']);
+
+  webkitComposer.close();
+  env.controller.dispose();
+});
+
+test('repeated setTarget updates while a question is held do not reset the typing idle timer',async context=>{
+  context.mock.timers.enable({apis:['setTimeout','Date']});
+  const env=await createEnv({responseMode:'message'});
+  await env.controller.refresh([target]);
+
+  const root=env.document.createElement('div');
+  const drawerSlot=root.createDiv();
+  const input=root.createEl('textarea') as HTMLTextAreaElement;
+  const footerSlot=root.createDiv();
+  env.document.body.appendChild(root);
+
+  const panel=new env.exports.ComposerQuestionPanel({drawerSlot,footerSlot,input,onStateChange:()=>{}});
+  env.focus(input);
+  input.value='Paused draft';
+  input.dispatchEvent(new env.window.Event('input'));
+
+  context.mock.timers.tick(200);
+  panel.setTarget(env.controller,target);
+  assert.equal(panel.isActive,false);
+
+  // Repeated background polls must not push back the 1500ms idle deadline.
+  context.mock.timers.tick(400);
+  panel.setTarget(env.controller,target);
+  assert.equal(panel.isActive,false);
+
+  context.mock.timers.tick(500);
+  panel.setTarget(env.controller,target);
+  assert.equal(panel.isActive,false);
+
+  context.mock.timers.tick(399);
+  assert.equal(panel.isActive,false);
+
+  context.mock.timers.tick(1);
+  assert.equal(panel.isActive,true,'held question attaches 1500ms after last keystroke despite intermediate setTarget calls');
+
+  panel.dispose();
+  env.controller.dispose();
+});
+
+test('transient poll error keeps an already-loaded note question open without reverting textarea to saved draft',async()=>{
+  const env=await createEnv({responseMode:'message'});
+  const plugin=new env.exports.T3Plugin();
+  const noteTarget={environmentId:'env',threadId:'thread',requestId:'req-transient-err'};
+  const noteText=env.exports.renderQuestion({requestId:noteTarget.requestId,questions:[{id:'q',header:'H',question:'Q?',multiSelect:false,options:[{label:'Yes',description:''}]}],turnId:'t',createdAt:''},noteTarget);
+  const file:any={path:'Note.md',name:'Note.md'};
+  plugin.noteView=()=>({editor:{getValue:()=>noteText}});
+
+  let offline=false;
+  const controller=new env.exports.QuestionController(
+    async()=>{
+      if(offline)throw Error('Temporary network blip');
+      return {api:async()=>({thread:{id:'thread',activities:[{id:'o',kind:'user-input.requested',summary:'Q',turnId:'t',payload:{requestId:noteTarget.requestId,responseMode:'message',questions:[{id:'q',header:'H',question:'Q?',multiSelect:false,options:[{label:'Yes',description:''}]}]}}]}})};
+    },
+    {load:()=>[],save:()=>{}},
+    ()=>'cmd',
+  );
+  plugin.questions=controller;
+  await controller.refresh([noteTarget]);
+
+  const host:any={
+    getNotePath:()=>file.path,
+    getProjectName:()=>'Synthetic',
+    getTargetDescription:()=>'Synthetic',
+    getProjectChoices:()=>[],
+    getDefaultThread:()=>'thread',
+    getInlineDefaults:()=>({enabled:true}),
+    pendingQuestion:(threadId?:string)=>plugin.activeNoteQuestion(file,undefined,'',undefined,threadId),
+    onQuestionChange:(fn:()=>void)=>controller.subscribe(fn),
+    sendChat:async()=>{},
+    sendToNew:async()=>{},
+  };
+  const composer=new env.exports.SendComposer(env.app,host,'Saved note draft');
+  composer.open();
+
+  const field=composer.contentEl.querySelector('textarea.t3-send-input') as HTMLTextAreaElement;
+  assert.ok(composer.contentEl.querySelector('.t3-question-drawer'));
+  field.value='In-progress answer';
+  field.dispatchEvent(new env.window.Event('input'));
+
+  // A single failed poll transitions status to 'error' while keeping request loaded.
+  offline=true;
+  await controller.refresh([noteTarget]);
+  assert.equal(controller.view(noteTarget).status,'error');
+  assert.ok(plugin.activeNoteQuestion(file,undefined,'',undefined,'thread'),'loaded question remains active across a single failed poll');
+  assert.ok(composer.contentEl.querySelector('.t3-question-drawer'),'question drawer stays mounted');
+  assert.equal(field.value,'In-progress answer','user answer stays in textarea instead of flipping back to saved draft');
+  assert.equal((composer.contentEl.querySelector('.t3-question-submit') as HTMLButtonElement).disabled,false);
+
+  composer.close();
+  controller.dispose();
+  env.controller.dispose();
 });

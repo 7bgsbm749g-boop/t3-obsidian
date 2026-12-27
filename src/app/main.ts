@@ -1467,10 +1467,7 @@ export default class SendToT3 extends Plugin {
     const noteText=view?.editor?.getValue?.();
     if(noteText){
       const candidates=questionTargets(noteText).filter(identity=>identity.threadId===selectedThreadId&&!controller.isDismissed(identity)&&controller.view(identity).status!=='resolved');
-      const ready=candidates.find(identity=>{
-        const qView=controller.view(identity);
-        return Boolean(qView.request)&&(qView.status==='pending'||qView.status==='submitting'||Boolean(controller.record(identity).command));
-      });
+      const ready=candidates.find(identity=>Boolean(controller.view(identity).request));
       if(ready)return {controller,target:ready,notePath:file.path};
       const loading=candidates.filter(identity=>controller.view(identity).status==='loading');
       if(loading.length)void controller.refresh(loading,30_000).catch(()=>{});

@@ -116,24 +116,35 @@ export class ComposerQuestionPanel {
   private promptComponent?:Component;
   private promptRevision=0;
   private inSetTarget=false;
-  private seenKeys=new Set<string>();
-  private heldKeys=new Set<string>();
   private inputFocused=false;
+  private composerContainer:HTMLElement|null=null;
+  private composerPointerAt=-Infinity;
   private lastTypedAt=-Infinity;
   private typingIdleTimer?:TimerHandle;
   private typingIdleDoc?:Document;
   private deferredTarget?:{controller:QuestionController;target:QuestionTarget;options?:ComposerQuestionOptions};
   private readonly onInputFocus=()=>{this.inputFocused=true;};
-  private readonly onInputBlur=()=>{this.inputFocused=false;this.releaseTypingGuard();};
+  private readonly onComposerPointerDown=(event:Event)=>{
+    if(event.target!==this.host.input)this.composerPointerAt=Date.now();
+  };
+  private readonly onInputBlur=(event:FocusEvent)=>{
+    this.inputFocused=false;
+    if(Date.now()-this.composerPointerAt<500||(isElementLike(event.relatedTarget)&&Boolean(this.host.drawerSlot.parentElement?.contains(event.relatedTarget)))){
+      this.composerPointerAt=-Infinity;
+      return;
+    }
+    this.releaseTypingGuard();
+  };
   private readonly onInputTyped=()=>{
-    if(this.active)return;
-    this.inputFocused=this.inputFocused||this.isInputFocused();
+    if(this.active||!this.inputFocused&&!this.isInputFocused())return;
     this.lastTypedAt=Date.now();
     this.scheduleTypingIdle();
   };
 
   constructor(private host:ComposerQuestionHost){
     this.host.footerSlot.hidden=true;
+    this.composerContainer=this.host.drawerSlot.parentElement;
+    this.composerContainer?.addEventListener('pointerdown',this.onComposerPointerDown,true);
     this.host.input.addEventListener('focus',this.onInputFocus);
     this.host.input.addEventListener('blur',this.onInputBlur);
     this.host.input.addEventListener('input',this.onInputTyped);
@@ -186,7 +197,6 @@ export class ComposerQuestionPanel {
     try{
       if(!controller||!target){
         this.deferredTarget=undefined;
-        this.heldKeys.clear();
         if(this.active&&this.controller&&this.target&&(this.controller.isDismissed(this.target)||this.controller.view(this.target).status==='resolved')){
           this.inSetTarget=false;
           this.sync();
@@ -203,24 +213,15 @@ export class ComposerQuestionPanel {
         this.sync();
         return;
       }
-      if(options?.explicit){
-        this.seenKeys.add(nextKey);
-        this.heldKeys.delete(nextKey);
-        this.deferredTarget=undefined;
-        this.clearTypingIdle();
-      }else{
-        const focused=this.inputFocused||this.isInputFocused();
-        if(!this.seenKeys.has(nextKey)&&focused&&Date.now()-this.lastTypedAt<COMPOSER_TYPING_IDLE_MS){
-          this.heldKeys.add(nextKey);
-        }
-        this.seenKeys.add(nextKey);
-        if(this.heldKeys.has(nextKey)){
-          this.deferredTarget={controller,target,options};
-          this.scheduleTypingIdle();
-          return;
-        }
-        this.deferredTarget=undefined;
+      const remaining=this.lastTypedAt+COMPOSER_TYPING_IDLE_MS-Date.now();
+      if(!options?.explicit&&remaining>0){
+        this.deferredTarget={controller,target,options};
+        if(this.typingIdleTimer===undefined)this.scheduleTypingIdle(remaining);
+        return;
       }
+      this.clearTypingIdle();
+      this.lastTypedAt=-Infinity;
+      this.deferredTarget=undefined;
       const wasActive=this.active;
       if(!wasActive){
         this.savedPrompt=this.host.input.value;
@@ -287,13 +288,15 @@ export class ComposerQuestionPanel {
   }
 
   dispose(){
+    this.composerContainer?.removeEventListener('pointerdown',this.onComposerPointerDown,true);
+    this.composerContainer=null;
+    this.composerPointerAt=-Infinity;
     this.host.input.removeEventListener('focus',this.onInputFocus);
     this.host.input.removeEventListener('blur',this.onInputBlur);
     this.host.input.removeEventListener('input',this.onInputTyped);
     this.clearTypingIdle();
+    this.lastTypedAt=-Infinity;
     this.deferredTarget=undefined;
-    this.heldKeys.clear();
-    this.seenKeys.clear();
     this.clear(false);
   }
 
@@ -305,7 +308,7 @@ export class ComposerQuestionPanel {
     }
   }
 
-  private scheduleTypingIdle(){
+  private scheduleTypingIdle(delay=COMPOSER_TYPING_IDLE_MS){
     this.clearTypingIdle();
     const doc=this.doc();
     this.typingIdleDoc=doc;
@@ -313,13 +316,12 @@ export class ComposerQuestionPanel {
       this.typingIdleTimer=undefined;
       this.typingIdleDoc=undefined;
       this.releaseTypingGuard();
-    },COMPOSER_TYPING_IDLE_MS);
+    },delay);
   }
 
   private releaseTypingGuard(){
     this.clearTypingIdle();
     this.lastTypedAt=-Infinity;
-    this.heldKeys.clear();
     const deferred=this.deferredTarget;
     this.deferredTarget=undefined;
     if(deferred&&!this.active&&!deferred.controller.isDismissed(deferred.target)&&deferred.controller.view(deferred.target).status!=='resolved'){
