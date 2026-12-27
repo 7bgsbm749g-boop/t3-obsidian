@@ -78,3 +78,18 @@ test('starting, pausing, or cancelling a follow on a bound settled or snoozed no
   }
  }
 });
+test('pinning a follow-only note preserves its pin when the first binding arrives and a later unpin wins',()=>{
+ const sub:ThreadDisplay={id:'sub',scope:'thread',enabled:true,createdAt:'2026-01-02T00:00:00Z',boundary:[],environmentId:'env',projectId:'proj',threadId:'thread',destinations:[{id:'dest',path:'Project/Note.md'}],bindings:[]};
+ const followOnly=inboxNotes([],[],new Map(),{},'vault',()=>true,100,[sub])[0];
+ assert.deepEqual(followOnly.ids,[displayInboxId('sub','dest')]);
+ const pinned=changeNoteInbox({},followOnly,{kind:'pin',value:true},'actor',100);
+ const bindings=[binding('one','Project/Note.md')];
+ const bound=inboxNotes(bindings,[],new Map(),pinned,'vault',()=>true,101,[sub])[0];
+ assert.deepEqual(bound.ids,['one'],'display ID stays out of bound note ids');
+ assert.equal(bound.pinned,true,'pin from active display carries over when first binding arrives');
+ assert.equal(bound.section,'pinned');
+ const unpinned=changeNoteInbox(pinned,bound,{kind:'pin',value:false},'actor',102);
+ const afterUnpin=inboxNotes(bindings,[],new Map(),unpinned,'vault',()=>true,102,[sub])[0];
+ assert.equal(afterUnpin.pinned,false,'later unpin overrides earlier display pin');
+ assert.equal(afterUnpin.section,'regular');
+});

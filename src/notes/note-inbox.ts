@@ -7,6 +7,7 @@ import {contentHash} from '../responses/completion';
 export type InboxSection='pinned'|'working'|'regular'|'snoozed'|'settled';
 export const INBOX_SECTIONS:readonly InboxSection[]=['pinned','regular','working','snoozed','settled'];
 export const displayInboxId=(displayId:string,destinationId:string)=>`display:${displayId}:${destinationId}`;
+export const isDisplayInboxId=(id:string)=>id.startsWith('display:');
 type Register<T>={value:T;clock:number;actor:string};
 interface InboxEntry {pinned?:Register<boolean>;shelf?:Register<{kind:'regular'|'settled'|'snoozed';activity:string;until?:number}>}
 /** Stream IDs retain note choices through moves and response removal. No note text. */
@@ -59,19 +60,21 @@ export function inboxNotes(bindings:readonly ResponseRequest[],responses:readonl
     known.add(binding.id);add(binding.notePath,binding.id,JSON.stringify([binding.messageId,binding.localMessageId,...binding.localSteering?.map(input=>input.messageId)??[]]),Date.parse(binding.createdAt));
   }
   for(const response of responses)if(!known.has(response.id))add(response.notePath,response.id,response.completionId);
-  const boundPaths=new Set(groups.keys());
+  const boundPaths=new Set(groups.keys()),displayPins=new Map<string,Register<boolean>>();
   for(const display of displays){
     if(!display.enabled||display.cancelled)continue;
     const at=Date.parse(display.createdAt);
     for(const destination of display.destinations){
-      if(destination.removed||boundPaths.has(destination.path))continue;
-      add(destination.path,displayInboxId(display.id,destination.id),JSON.stringify(['display',display.environmentId,display.projectId,display.threadId]),at);
+      if(destination.removed)continue;
+      const id=displayInboxId(display.id,destination.id);
+      if(boundPaths.has(destination.path)){const pin=newer(displayPins.get(destination.path),data[id]?.pinned);if(pin)displayPins.set(destination.path,pin);continue;}
+      add(destination.path,id,JSON.stringify(['display',display.environmentId,display.projectId,display.threadId]),at);
     }
   }
   const result:InboxNote[]=[];
   for(const [path,group] of groups){
     const ids=[...group.ids].sort(),activity=contentHash(JSON.stringify([...group.activity].sort(([a],[b])=>a.localeCompare(b)))),state=choices(data,ids),indicator=indicators.get(path)??{active:0,input:0,complete:0,total:ids.length};
-    const shelf=state.shelf?.value,sameActivity=shelf?.activity===activity,pinned=state.pinned?.value??false;
+    const shelf=state.shelf?.value,sameActivity=shelf?.activity===activity,pinned=newer(state.pinned,displayPins.get(path))?.value??false;
     // A new send or pending input wakes old work. A finished run alone never settles it.
     const section:InboxSection=sameActivity&&!indicator.active&&!indicator.input&&shelf?.kind==='snoozed'&&(shelf.until??0)>now?'snoozed':sameActivity&&!indicator.active&&!indicator.input&&shelf?.kind==='settled'?'settled':pinned?'pinned':indicator.active?'working':'regular';
     result.push({path,ids,activity,updatedAt:group.updatedAt,section,pinned,indicator,...(section==='snoozed'?{until:shelf?.until}:{})});

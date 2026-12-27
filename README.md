@@ -71,10 +71,11 @@ those threads. The note enters Settled only after T3 accepts all required
 commands; unavailable or busy threads leave its inbox state unchanged. When all
 live linked threads of an idle note are settled in T3, the note moves to
 **Settled** in Obsidian; when any live linked thread is unsettled in T3, a
-settled note reopens. Active thread follows stay local to the current device
-and do not wake already settled or snoozed notes that have existing stream
-bindings. Note files and their contents stay in place. File explorer mode and
-section collapse choices stay on the current device.
+settled note reopens. Active thread follows stay local to the current device:
+on a note that already has stream bindings, an active follow does not wake a
+settled or snoozed note and does not move that note from T3 until its first
+reply streams in. Note files and their contents stay in place. File explorer
+mode and section collapse choices stay on the current device.
 
 ## Right sidebar conversations
 

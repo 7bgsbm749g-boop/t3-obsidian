@@ -7,7 +7,7 @@ import {ThreadAccessCache} from '../conversations/thread-access-cache';
 import type {ThreadTarget} from '../conversations/thread-target';
 import type {ThreadDisplay} from '../conversations/thread-display';
 import type {SettlementShellEvent} from '../conversations/thread-settlement-events';
-import type {InboxNote} from './note-inbox';
+import {isDisplayInboxId,type InboxNote} from './note-inbox';
 import {noteThreadLinks} from './note-inbox-threads';
 
 export const SETTLE_SYNC_INTERVAL_MS=15_000;
@@ -168,7 +168,7 @@ export class NoteInboxSettleSync {
       if(applied===settled)this.appliedSettled.delete(note.path);
       if(activityChanged||shelfChanged)this.freshAfterSeq.set(note.path,++this.seq);
       this.previousNote.set(note.path,{activity:note.activity,settled});
-      const {targets,complete}=noteThreadLinks(note,snapshot.bindings,snapshot.responses,displays);
+      const {targets,complete}=noteThreadLinks(note,snapshot.bindings,snapshot.responses,note.ids.length>0&&note.ids.every(isDisplayInboxId)?displays:[]);
       const busy=note.indicator.active>0||note.indicator.input>0;
       if(activityChanged&&!busy)for(const target of targets)changedIdleEnvs.add(target.environmentId);
       nextTracked.set(note.path,{

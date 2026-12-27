@@ -595,36 +595,62 @@ test('two synced devices where only one follows a thread converge without rewrit
     threads:sharedThreads,
   });
 
-  // Device A still links its followed thread t2, so Note.md waits until t2 is settled too.
-  await a.sync.refresh();
-  assert.equal(a.section('Note.md'),'regular');
-
-  t2.settledOverride='settled';
-  a.advance();
-  await a.sync.refresh();
-  assert.equal(a.section('Note.md'),'settled');
-  assert.equal(a.applies(),1);
-
-  // Sync noteInbox from A to B and back across multiple rounds -> zero extra writes, both agree.
   const exchange=()=>{
     const merged=mergeNoteInbox(a.getData(),b.getData());
     a.setData(merged);
     b.setData(merged);
   };
-  exchange();
+
+  // While t2 is still unsettled, both devices refresh and sync noteInbox -> must converge without ping-pong.
   await b.sync.refresh();
   assert.equal(b.section('Note.md'),'settled');
-  assert.equal(b.applies(),0,'device B must agree with device A settled state without rewriting');
+  assert.equal(b.applies(),1);
 
+  exchange();
+  await a.sync.refresh();
+  assert.equal(a.section('Note.md'),'settled','device A ignores device-local follow on bound note for T3 sync');
+  assert.equal(a.applies(),0,'device A must not rewrite noteInbox to regular while t2 is unsettled');
+
+  exchange();
+  a.advance();b.advance();
+  await a.sync.refresh();
+  await b.sync.refresh();
   exchange();
   a.advance();b.advance();
   await a.sync.refresh();
   await b.sync.refresh();
   assert.equal(a.section('Note.md'),'settled');
   assert.equal(b.section('Note.md'),'settled');
-  assert.equal(a.applies(),1,'device A must not rewrite settled state after sync');
-  assert.equal(b.applies(),0,'device B must not rewrite settled state after sync');
+  assert.equal(a.applies(),0,'device A writes stop while t2 remains unsettled');
+  assert.equal(b.applies(),1,'device B writes stop while t2 remains unsettled');
   a.sync.dispose();b.sync.dispose();
+});
+
+test('starting a follow on an unsettled thread does not wake a settled bound note while Obsidian actions still reach it',async()=>{
+  const t1:RemoteThread={id:'t1',projectId:'proj1',status:'completed',settledOverride:'settled',snapshotSequence:5};
+  const t2:RemoteThread={id:'t2',projectId:'proj1',status:'completed',settledOverride:null,snapshotSequence:5};
+  const h=harness({
+    bindings:[binding('b1','Note.md','t1')],
+    threads:new Map([['env1',[t1,t2]]]),
+  });
+
+  await h.sync.refresh();
+  assert.equal(h.section('Note.md'),'settled');
+  assert.equal(h.applies(),1);
+
+  // Follow an unsettled thread into the already-settled bound note.
+  h.setDisplays([display('sub-1','t2',['Note.md'])]);
+  h.sync.sync();
+  h.advance();
+  await h.sync.refresh();
+  assert.equal(h.section('Note.md'),'settled','starting a follow on an unsettled thread must not wake a settled bound note');
+  assert.equal(h.applies(),1);
+
+  // Explicit Obsidian reopen still reaches both the bound thread and the followed thread.
+  await h.applyLocalAction('Note.md',false);
+  assert.equal(h.section('Note.md'),'regular');
+  assert.deepEqual(h.dispatches.map(d=>[d.command.type,d.command.threadId]),[['thread.unsettle','t1'],['thread.unsettle','t2']]);
+  h.sync.dispose();
 });
 
 test('device with stale cached thread state and offline route does not undo a synced settle or reopen',async()=>{
