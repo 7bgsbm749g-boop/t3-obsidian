@@ -73,6 +73,7 @@ import {installSubagentLinks} from '../responses/response-subagents';
 import {isT3MessageId} from '../connection/t3-message-id';
 import {ProjectDiscovery,type ProjectSource,type ProjectSnapshot} from '../projects/project-discovery';
 import {composerFeedback} from '../conversations/composer-feedback';
+import {ComposerLauncherLayout} from '../conversations/composer-launcher';
 import {readComposerSettings,composerModels,searchWorkspaceFiles} from '../conversations/composer-models';
 import {resolveNewThreadModel} from '../conversations/model-defaults';
 import {resolveJobOptions,type ResolvedJobOptions} from '../conversations/job-options';
@@ -1439,22 +1440,30 @@ export default class SendToT3 extends Plugin {
   private activeAgentEdits=new Set<InlineAgentEdit>();
   private agentEdits=new WeakMap<TFile,{edit:InlineAgentEdit;target?:SidebarTarget}>();
   private installComposerButtons(){
-    const buttons=new Map<MarkdownView,HTMLButtonElement>();
+    const buttons=new Map<MarkdownView,HTMLButtonElement>(),layout=new ComposerLauncherLayout();
     const refresh=()=>{
       if(this.stopped)return;
       const views=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView);
-      for(const [view,button] of buttons)if(!views.includes(view)||!button.isConnected){button.remove();buttons.delete(view);}
+      for(const [view,button] of buttons)if(!views.includes(view)||!button.isConnected){button.remove();buttons.delete(view);layout.untrack(view.containerEl);}
       for(const view of views){
-        if(!view.file||!view.containerEl.isConnected||buttons.has(view))continue;
-        const button=view.containerEl.createEl('button',{cls:'clickable-icon t3-composer-launcher',attr:{type:'button','aria-label':'Toggle T3 composer',title:'Toggle T3 composer'}});
-        setIcon(button,'message-circle');buttons.set(view,button);
-        button.addEventListener('mousedown',event=>event.preventDefault());
-        button.addEventListener('click',()=>{if(this.composerPanel?.modalEl.isConnected&&view.containerEl.contains(this.composerPanel.modalEl))this.composerPanel.close();else if(view.file)this.openAsk(view.file,view.editor.getSelection(),{editor:view.editor,view});});
+        if(!view.file||!view.containerEl.isConnected)continue;
+        let button=buttons.get(view);
+        if(!button){
+          button=view.containerEl.createEl('button',{cls:'clickable-icon t3-composer-launcher',attr:{type:'button','aria-label':'Toggle T3 composer',title:'Toggle T3 composer'}});
+          setIcon(button,'message-circle');buttons.set(view,button);
+          button.addEventListener('mousedown',event=>event.preventDefault());
+          button.addEventListener('click',()=>{if(this.composerPanel?.modalEl.isConnected&&view.containerEl.contains(this.composerPanel.modalEl))this.composerPanel.close();else if(view.file)this.openAsk(view.file,view.editor.getSelection(),{editor:view.editor,view});});
+        }
+        layout.track(view.containerEl,button);
       }
+      layout.update();
     };
     this.app.workspace.onLayoutReady(refresh);
     this.registerEvent(this.app.workspace.on('layout-change',refresh));
-    this.register(()=>{for(const button of buttons.values())button.remove();});
+    this.registerEvent(this.app.workspace.on('active-leaf-change',refresh));
+    this.registerEvent(this.app.workspace.on('resize',()=>layout.update()));
+    this.registerEvent(this.app.workspace.on('css-change',()=>layout.update()));
+    this.register(()=>{layout.dispose();for(const button of buttons.values())button.remove();});
   }
   private openAsk(file:TFile,selection='',captured?:EditorChatContext){
     const context=this.captureChatContext(file,selection,captured),base=this.noteComposerHost(file,selection,context);
