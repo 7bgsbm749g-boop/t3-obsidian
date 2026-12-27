@@ -129,7 +129,8 @@ import {lastUsedNoteThread,loadNoteThreads,mergeNoteThreads,mutateNoteThreads,pr
 import {noteIndicators,type NoteIndicator} from '../responses/explorer-responses';
 import {changeNoteInbox,inboxNotes,mergeNoteInbox,type NoteInboxData,type InboxAction,type InboxNote} from '../notes/note-inbox';
 import {NoteInboxView,loadInboxViewState,type InboxViewState} from '../notes/note-inbox-view';
-import {changeInboxThreads,inboxThreadTargets} from '../notes/note-inbox-threads';
+import {changeInboxThreads,dispatchSequence,inboxThreadTargets,type InboxThreadChangeResult} from '../notes/note-inbox-threads';
+import {NoteInboxSettleSync,type InboxSettleChange} from '../notes/note-inbox-settle-sync';
 import {CompletionGlow} from '../responses/completion-glow';
 import {folderNotePath,type FolderNotesSettings} from '../projects/folder-note-adapter';
 import {installFolderIndicators,type FolderIndicatorController} from '../projects/folder-indicator';
@@ -228,7 +229,14 @@ export default class SendToT3 extends Plugin {
   private cloudGeneration=0;
   private cloudRefreshing:Promise<CloudAccount>|undefined;
   private readonly localKey = 'send-to-t3-code-device-v1';
-  private conversationSources=new SharedThreadStreams();
+  private conversationSources=new SharedThreadStreams(undefined,undefined,undefined,(key,snapshot)=>{
+    try{
+      const parsed=parseJson(key);
+      if(Array.isArray(parsed)&&typeof parsed[0]==='string'&&isRecord(snapshot.thread)){
+        this.inboxSettleSync?.observeThread(parsed[0],snapshot.thread,snapshot.snapshotSequence);
+      }
+    }catch{/* Non-target keys cannot affect inbox settle sync. */}
+  });
   private sidebarThreads?:SidebarThreads;
   private readonly chatDraftKey = 'send-to-t3-code-chat-draft-v1';
   private deviceId = '';
@@ -304,6 +312,8 @@ export default class SendToT3 extends Plugin {
   private inboxIndicators=new Map<string,NoteIndicator>();
   private inboxViewState:InboxViewState=loadInboxViewState(undefined);
   private completionGlow?:CompletionGlow;
+  private inboxSettleSync?:NoteInboxSettleSync;
+  private threadReadRefresh?:Promise<void>;
   private vaultSetup?:Promise<VaultHost>;
   private noProjectProjects=new Map<string,Project>();
   private noProjectIdentities=new Map<string,string>();
@@ -487,10 +497,22 @@ export default class SendToT3 extends Plugin {
     const restoreNoteInbox=JSON.stringify(mergeNoteInbox(data?.noteInbox))!==JSON.stringify(this.settings.noteInbox);
     this.responseBindingReplica=mergeResponseBindingData(data?.responseBindings,await deviceState(`response-bindings:${this.deviceId}:${this.settings.vaultId}`));
     this.settings.responseBindings=this.responseBindingReplica;
+    this.inboxSettleSync=new NoteInboxSettleSync({
+      access:environmentId=>this.inlineThreadAccess(environmentId),
+      readNotes:()=>({
+        notes:this.inboxNotes(false,true),
+        bindings:responseBindingRequests(this.settings.responseBindings??{}),
+        responses:this.explorerResponses(),
+      }),
+      apply:changes=>this.applyRemoteInboxSettlement(changes),
+      isActionPending:path=>this.inboxActions.has(path)||this.inboxOptimistic.has(path),
+    });
     const completionKey=`t3-completion-glow:${this.settings.vaultId}`;
     this.completionGlow=new CompletionGlow(this.app.loadLocalStorage(completionKey),receipts=>this.app.saveLocalStorage(completionKey,receipts),{
       access:environmentId=>this.inlineThreadAccess(environmentId),
       changed:()=>this.folderIndicators?.refresh(),
+      beforeRead:environmentId=>this.inboxSettleSync?.beginRead(environmentId)??0,
+      observed:(environmentId,rows,omits,token)=>{void this.inboxSettleSync?.observeRecentRows(environmentId,rows,omits,token);},
     });
     this.smartReplica=mergeSmartSend(data?.smartSend,await deviceState(`smart-send:${this.deviceId}:${this.settings.vaultId}`));this.settings.smartSend=this.smartReplica;
     this.settings.noteThreads=bindNoteThreadIds(this.settings.noteThreads,this.smartReplica.notes);
@@ -721,7 +743,10 @@ export default class SendToT3 extends Plugin {
         const view=this.app.workspace.getActiveViewOfType(MarkdownView),doc=view?.containerEl.ownerDocument;
         this.completionGlow?.poll(view?.file?.path,()=>!!doc&&doc.visibilityState==='visible'&&doc.hasFocus()&&!!view?.containerEl.getClientRects().length&&!doc.querySelector('.modal-container'));
         const notes=noteIndicators(all,exists);
-        return this.completionGlow?.project(notes,exists)??notes;
+        const projected=this.completionGlow?.project(notes,exists)??notes;
+        this.inboxIndicators=projected;
+        this.inboxSettleSync?.sync();
+        return projected;
       },title=>{
         const plugin=(this.app as App&{plugins?:{plugins?:Record<string,{settings?:FolderNotesSettings}>}}).plugins?.plugins?.['folder-notes'];
         if(!plugin||!title.classList.contains('has-folder-note'))return;
@@ -750,13 +775,13 @@ export default class SendToT3 extends Plugin {
       this.registerEvent(this.app.workspace.on('active-leaf-change',()=>this.folderIndicators?.refresh()));
       this.registerDomEvent(document,'visibilitychange',()=>{this.completionGlow?.view(undefined);this.folderIndicators?.refresh();});
       this.registerDomEvent(window,'blur',()=>this.completionGlow?.view(undefined));
-      this.registerDomEvent(window,'focus',()=>{this.folderIndicators?.refresh();void this.completionGlow?.refresh(true);});
+      this.registerDomEvent(window,'focus',()=>{void this.refreshThreadReads();this.folderIndicators?.refresh();});
       this.registerInterval(window.setInterval(()=>void this.checkExternalSettings().catch(error=>new Notice(`T3 settings: ${message(error)}`,12000)),5000));
     });
     this.app.workspace.onLayoutReady(()=>{
       if(this.stopped)return;
       this.refreshProjectsInBackground(true);
-      this.settlementEvents=new ThreadSettlementEvents(async job=>this.inlineThreadAccess(job.connection.environmentId??await this.localInlineEnvironment()),job=>this.monitorSettlement(job),()=>this.stopped||this.busy);
+      this.settlementEvents=new ThreadSettlementEvents(async job=>this.inlineThreadAccess(job.connection.environmentId??await this.localInlineEnvironment()),job=>this.monitorSettlement(job),()=>this.stopped||this.busy,undefined,(environmentId,event)=>{this.inboxSettleSync?.observeShellEvent(environmentId,event);});
       this.syncSettlementEvents();void this.syncThreadVisibility(true);
       const recover=()=>{if(!this.stopped){this.commandRetries.clear();this.prepareConnectionRenewal();this.settlementEvents?.reconnect();void this.syncThreadVisibility(true);}};
       onReturn(recover);
@@ -1112,6 +1137,17 @@ export default class SendToT3 extends Plugin {
     const responses=this.deviceInline?.explorerResponses()??[],known=new Set(responses.map(response=>response.id));
     return [...responses,...(this.inlineChat?.explorerResponses()??[]).filter(response=>!known.has(response.id))];
   }
+  private refreshThreadReads():Promise<void>{
+    if(this.stopped)return Promise.resolve();
+    if(this.threadReadRefresh)return this.threadReadRefresh;
+    const glowEnvs=this.completionGlow?.trackedEnvironments()??new Set<string>();
+    const work=Promise.all([
+      this.completionGlow?.refresh(true),
+      this.inboxSettleSync?.refresh(true,glowEnvs),
+    ]).then(()=>{}).finally(()=>{if(this.threadReadRefresh===work)this.threadReadRefresh=undefined;});
+    this.threadReadRefresh=work;
+    return work;
+  }
   private optimisticNoteInbox():NoteInboxData{
     let data=this.settings.noteInbox??{};
     if(!this.inboxOptimistic.size)return data;
@@ -1131,8 +1167,30 @@ export default class SendToT3 extends Plugin {
     const next=entries.filter(item=>item!==entry);
     if(next.length)this.inboxOptimistic.set(path,next);else this.inboxOptimistic.delete(path);
   }
-  private inboxNotes(optimistic=true){
-    return inboxNotes(responseBindingRequests(this.settings.responseBindings??{}),this.explorerResponses(),this.inboxIndicators,optimistic?this.optimisticNoteInbox():this.settings.noteInbox??{},this.settings.vaultId,path=>this.app.vault.getAbstractFileByPath(path) instanceof TFile);
+  private inboxNotes(optimistic=true,freshIndicators=false){
+    const responses=this.explorerResponses();
+    const exists=(path:string)=>this.app.vault.getAbstractFileByPath(path) instanceof TFile;
+    const indicators=freshIndicators?noteIndicators(responses,exists):this.inboxIndicators;
+    return inboxNotes(responseBindingRequests(this.settings.responseBindings??{}),responses,indicators,optimistic?this.optimisticNoteInbox():this.settings.noteInbox??{},this.settings.vaultId,exists);
+  }
+  private async applyRemoteInboxSettlement(changes:readonly InboxSettleChange[]){
+    if(this.stopped||!changes.length)return;
+    const currentNotes=new Map(this.inboxNotes(false,true).map(note=>[note.path,note]));
+    let data=this.settings.noteInbox??{},changed=false;
+    for(const change of changes){
+      if(this.inboxActions.has(change.note.path)||this.inboxOptimistic.has(change.note.path))continue;
+      const latest=currentNotes.get(change.note.path);
+      if(!latest||latest.activity!==change.note.activity||JSON.stringify(latest.ids)!==JSON.stringify(change.note.ids))continue;
+      if(change.kind==='settled'&&(latest.section==='settled'||latest.indicator.active>0||latest.indicator.input>0))continue;
+      if(change.kind==='regular'&&latest.section!=='settled')continue;
+      data=changeNoteInbox(data,latest,{kind:change.kind},this.deviceId);
+      changed=true;
+    }
+    if(!changed)return;
+    this.settings.noteInbox=data;
+    this.noteInboxView?.refresh();
+    await deviceState(`note-inbox:${this.deviceId}:${this.settings.vaultId}`,this.settings.noteInbox);
+    await this.save();
   }
   private async changeInboxNote(note:InboxNote,action:InboxAction){
     const current=this.inboxNotes().find(item=>item.path===note.path);
@@ -1149,6 +1207,7 @@ export default class SendToT3 extends Plugin {
   private async applyInboxNote(path:string,action:InboxAction,entry:OptimisticInboxAction){
     let cleared=false;
     const clear=()=>{if(cleared)return;cleared=true;this.clearOptimisticInboxAction(path,entry);};
+    let finishAction:(()=>void)|undefined,changedThreads:InboxThreadChangeResult|undefined;
     try{
       const before=this.inboxNotes(false).find(note=>note.path===path);if(!before)throw Error('This note no longer has a T3 stream.');
       changeNoteInbox(this.settings.noteInbox??{},before,action,this.deviceId);
@@ -1160,19 +1219,23 @@ export default class SendToT3 extends Plugin {
       };
       const hadPartialSettle=this.inboxDispatchedSettle.has(path);
       const wake=action.kind==='regular'&&(before.section==='settled'||hadPartialSettle)||action.kind==='pin'&&action.value&&(before.section==='settled'||hadPartialSettle);
+      const targets=action.kind==='settled'||wake?inboxThreadTargets(before,responseBindingRequests(this.settings.responseBindings??{}),this.explorerResponses()):[];
+      finishAction=targets.length?this.inboxSettleSync?.beginLocalAction(path,targets):undefined;
       if(action.kind==='settled'||wake){
-        const targets=inboxThreadTargets(before,responseBindingRequests(this.settings.responseBindings??{}),this.explorerResponses());
-        await changeInboxThreads(targets,action.kind==='settled',environmentId=>this.inlineThreadAccess(environmentId),()=>{current();},randomId,action.kind==='settled'?()=>{this.inboxDispatchedSettle.add(path);}:undefined);
+        changedThreads=await changeInboxThreads(targets,action.kind==='settled',environmentId=>this.inlineThreadAccess(environmentId),()=>{current();},randomId,action.kind==='settled'?()=>{this.inboxDispatchedSettle.add(path);}:undefined);
         this.inboxDispatchedSettle.delete(path);
       }
       let data=this.settings.noteInbox??{};const latest=current();
       if(action.kind==='pin'&&action.value&&(latest.section==='settled'||latest.section==='snoozed'))data=changeNoteInbox(data,latest,{kind:'regular'},this.deviceId);
       this.settings.noteInbox=changeNoteInbox(data,latest,action,this.deviceId);
+      finishAction?.();finishAction=undefined;
+      if(changedThreads)this.inboxSettleSync?.recordLocalMutation(changedThreads.live,action.kind==='settled',changedThreads.parked);
       clear();
       this.noteInboxView?.refresh();
       await deviceState(`note-inbox:${this.deviceId}:${this.settings.vaultId}`,this.settings.noteInbox);
       await this.save();
     }catch(error){
+      finishAction?.();finishAction=undefined;
       clear();
       this.noteInboxView?.refresh();
       throw error;
@@ -2444,7 +2507,7 @@ export default class SendToT3 extends Plugin {
         await this.assertNoteMode(path,{threadId:request.threadId,projectId:request.projectId,environmentId:request.threadEnvironmentId});
         const current={...request,localOnly:true as const,nativeProjection:true,responseContainer:true,notePath:path};await editorStream(current,path,io,()=>!this.stopped,request.id);await this.deviceInline.register(current);
       },
-    },watchThread:(target,item,sequence,reconnecting)=>watchThread(target.threadId,()=>this.inlineThreadAccess(target.environmentId),{item:value=>{if(value.kind==='snapshot'&&value.snapshot.thread.projectId!==target.projectId)return;item(value);},reconnecting:()=>reconnecting()},undefined,undefined,{afterSequence:sequence,pollSnapshots:false,diagnostics:()=>({role:'host',environmentId:target.environmentId,projectId:target.projectId})})});
+    },watchThread:(target,item,sequence,reconnecting)=>watchThread(target.threadId,()=>this.inlineThreadAccess(target.environmentId),{item:value=>{if(value.kind==='snapshot'&&value.snapshot.thread.projectId!==target.projectId)return;if(value.kind==='snapshot'&&isRecord(value.snapshot.thread))this.inboxSettleSync?.observeThread(target.environmentId,value.snapshot.thread,value.snapshot.snapshotSequence);item(value);},reconnecting:()=>reconnecting()},undefined,undefined,{afterSequence:sequence,pollSnapshots:false,diagnostics:()=>({role:'host',environmentId:target.environmentId,projectId:target.projectId})})});
     await service.initialize();if(this.stopped){service.stop();return;}this.threadDisplays=service;
     this.registerInlineInterval(()=>{if(service.active)void service.tick().catch(()=>{});},1000);
     this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{void service.rename(oldPath,file.path).catch(()=>{});}));
@@ -3520,7 +3583,7 @@ export default class SendToT3 extends Plugin {
       throw new RequestDeliveryError(`${message(error)} ${uncertain?'T3 did not confirm delivery. Check the thread before sending again.':'No message was sent or queued.'}`,true,uncertain);
     }finally{if(request.hideObsidianThread)void this.syncThreadVisibility(true);}
   }
-  onunload(){for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questionModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.inboxOptimistic.clear();this.inboxDispatchedSettle.clear();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
+  onunload(){for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.inboxSettleSync?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questionModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.inboxOptimistic.clear();this.inboxDispatchedSettle.clear();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
   async setThreadHiding(enabled:boolean){
     this.settings.hideObsidianThreads=enabled;
     this.settingsTab?.refreshThreadVisibilityStatus();
@@ -3642,7 +3705,11 @@ export default class SendToT3 extends Plugin {
         if(inline==='wait'||!current())return;
         if(inline==='ready'){
           const api=await environmentApi(job.connection,await this.sessionFor(job.connection.connectionId??''));
-          if(!current())return;await api('/api/orchestration/dispatch',{type:'thread.settle',commandId:commandId(job.requestId,'settle'),threadId:job.threadId});
+          if(!current())return;
+          const result:unknown=await api('/api/orchestration/dispatch',{type:'thread.settle',commandId:commandId(job.requestId,'settle'),threadId:job.threadId});
+          const environmentId=job.connection.environmentId??this.pairedEnvironment(job.connection.connectionId);
+          const minSnapshotSequence=dispatchSequence(result);
+          if(environmentId)this.inboxSettleSync?.recordLocalMutation([{environmentId,projectId:job.projectId,threadId:job.threadId,...(minSnapshotSequence!==undefined?{minSnapshotSequence}:{})}],true);
         }
       }
       this.settings.settlementJobs=this.settings.settlementJobs.filter(item=>item!==job);

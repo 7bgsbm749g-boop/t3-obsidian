@@ -1,10 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {changeInboxThreads,inboxThreadTargets} from '../src/notes/note-inbox-threads';
+import {changeInboxThreads,inboxThreadTargets,noteThreadLinks} from '../src/notes/note-inbox-threads';
 import {t3Api} from '../src/connection/t3-api';
 import {settingsSocket} from './rpc-fixture';
-import type {ThreadTarget} from '../src/conversations/thread-target';
 import type {InboxNote} from '../src/notes/note-inbox';
+import type {ThreadTarget} from '../src/conversations/thread-target';
 import type {ResponseRequest} from '../src/responses/response-model';
 import type {NormalizedThread} from '../src/connection/wire-types';
 import type {ThreadAccess} from '../src/conversations/thread-stream';
@@ -37,6 +37,21 @@ test('parked threads are preserved; an already settled thread is not settled aga
 test('a changed note cancels dispatch and a rejected command propagates',async()=>{
  const f=fixture();let checks=0;await assert.rejects(f.run([target()],true,()=>{if(++checks===3)throw Error('note changed');}),/note changed/);assert.equal(f.commands().length,0);
  await assert.rejects(changeInboxThreads([target()],true,async()=>({origin:'http://synthetic',api:async(_path,body)=>{if(body)throw Error('permission denied');return {thread:f.threads.get('one')};}}),()=>{},()=>''),/permission denied/);
+});
+test('noteThreadLinks collects linked targets without throwing on incomplete streams',()=>{
+ const bindings=[{id:'a',threadEnvironmentId:'one',projectId:'project',threadId:'thread'}] as ResponseRequest[];
+ assert.deepEqual(noteThreadLinks({path:'Note.md',ids:['a','b']} as InboxNote,bindings,[{id:'b',completion:{...target('two'),runId:'run'}} as any]),{targets:[target(),target('two')],complete:true});
+ assert.deepEqual(noteThreadLinks({path:'Note.md',ids:['missing','a']} as InboxNote,bindings,[]),{targets:[target()],complete:false});
+});
+test('changeInboxThreads returns dispatch sequence as minSnapshotSequence with snapshot fallback',async()=>{
+ const thread:NormalizedThread={id:'thread',projectId:'project',messages:[],activities:[],session:{status:'ready',activeTurnId:null}};
+ const runWith=async(dispatchResult:unknown,settledOverride?:string)=>{
+  const current={...thread,...(settledOverride?{settledOverride}:{})};
+  return changeInboxThreads([target()],true,async()=>({origin:'http://synthetic',api:async(_path,body)=>body?dispatchResult:{snapshotSequence:10,thread:current}}),()=>{},()=>'cmd-1');
+ };
+ assert.equal((await runWith({sequence:15})).live[0]?.minSnapshotSequence,15);
+ assert.equal((await runWith({})).live[0]?.minSnapshotSequence,11);
+ assert.equal((await runWith({sequence:15},'settled')).live[0]?.minSnapshotSequence,10);
 });
 test('preflight skips omitted tool hydration and history while still enforcing background liveness',async()=>{
  const at='2026-09-30T10:00:00.000Z',tools=Array.from({length:40},(_,i)=>({id:`tool-${i}`,type:'command_execution',runId:'run',ordinal:i,status:'completed',outputOmitted:true,updatedAt:at}));
