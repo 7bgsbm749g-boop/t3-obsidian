@@ -150,7 +150,7 @@ async function createEnv(options:{isMac?:boolean;responseMode?:'message';activit
     clearInterval:{value:clearInterval,configurable:true,writable:true},
   });
   const module={exports:{} as any};
-  runInNewContext((await compiled).outputFiles[0].text,{
+  const context:any={
     module,
     exports:module.exports,
     require:(id:string)=>id==='obsidian'?{
@@ -195,7 +195,8 @@ async function createEnv(options:{isMac?:boolean;responseMode?:'message';activit
     structuredClone,
     crypto:globalThis.crypto,
     Blob,
-  });
+  };
+  runInNewContext((await compiled).outputFiles[0].text,context);
 
   const activities:any[]=options.activities??makeQuestions(options.responseMode);
   const sent:any[]=[];
@@ -216,6 +217,7 @@ async function createEnv(options:{isMac?:boolean;responseMode?:'message';activit
     ()=>`cmd-${++serial}`,
   );
   return {
+    context,
     exports:module.exports,
     document,
     window,
@@ -1047,7 +1049,8 @@ test('a question that opens during a voice recording keeps the stop button, and 
   }
   class OfflineAudioContext{destination={};async decodeAudioData(){return {length:1};}createBufferSource(){return {connect(){},start(){}};}async startRendering(){return {getChannelData:()=>new Float32Array(1)};}}
   const navigator={mediaDevices:{getUserMedia:async()=>({getTracks:()=>[]})}};
-  const view=new Proxy(env.document.defaultView as any,{get:(target,key)=>({navigator,MediaRecorder,OfflineAudioContext,requestAnimationFrame:()=>1,cancelAnimationFrame:()=>{}} as any)[key]??Reflect.get(target,key)});
+  Object.assign(env.context,{navigator,MediaRecorder,OfflineAudioContext});
+  const view=new Proxy(env.document.defaultView as any,{get:(target,key)=>({requestAnimationFrame:()=>1,cancelAnimationFrame:()=>{}} as any)[key]??Reflect.get(target,key)});
   Object.defineProperty(env.document,'defaultView',{configurable:true,value:view});
   const composer=new env.exports.ChatComposer(hostEl,{
     app:env.app,
@@ -1059,7 +1062,9 @@ test('a question that opens during a voice recording keeps the stop button, and 
     configure:async()=>{},
     files:async()=>[],
     transcriber:async()=>async()=>'and spoken.',
-  },'Typed');
+  },'See @plan.md');
+  const reference={version:1,contextId:'plan',label:'plan.md',kind:'mention',path:'plan.md'};
+  composer.restoreContext({version:1,records:[reference]});
   composer.update(true,false,false,{},false);
   const settle=()=>new Promise(resolve=>setTimeout(resolve,20));
   const mic=hostEl.querySelector('[aria-label="Voice input"]') as HTMLButtonElement;
@@ -1077,12 +1082,13 @@ test('a question that opens during a voice recording keeps the stop button, and 
   mic.click();await settle();
   assert.equal(recording,false);
   assert.equal(composer.input.value,'My answer','speech does not change the answer');
-  assert.equal(changed.at(-1),'Typed and spoken.');
+  assert.equal(changed.at(-1),'See @plan.md and spoken.');
+  assert.deepEqual(JSON.parse(JSON.stringify(composer.options().context.records)),[reference],'the hidden draft keeps its reference');
   assert.equal(mic.hidden,true);
 
   env.activities.push({id:'resolved',kind:'user-input.resolved',payload:{requestId:target.requestId,answers:{choice:'val-incremental'}}});
   await env.controller.refresh([target]);
-  assert.equal(composer.input.value,'Typed and spoken.');
+  assert.equal(composer.input.value,'See @plan.md and spoken.');
   composer.onunload();
   env.controller.dispose();
 });
