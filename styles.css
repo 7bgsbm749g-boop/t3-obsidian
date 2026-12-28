@@ -605,6 +605,7 @@ body.is-ios.is-phone .t3-send-panel .t3-send-context {
   padding-block-start: var(--size-4-2);
   padding-inline-end: calc(var(--touch-size-m, 44px) + var(--size-4-1));
 }
+body.is-ios.is-phone .t3-send-panel :is(.t3-send-project, .t3-send-model, .t3-send-thread) > span:last-child { flex-shrink: 0; }
 .t3-send-panel.t3-has-question-drawer > .modal-close-button,
 body.is-ios.is-phone .t3-send-panel.t3-has-question-drawer > .modal-header-button { display: none; }
 .t3-send-composer { position: relative; z-index: 1; flex-shrink: 0; display: flex; flex-direction: column; border: 1px solid var(--background-modifier-border); border-radius: 16px; background: var(--background-primary); box-shadow: var(--shadow-s); font: 14px/1.625 var(--font-interface); }

@@ -164,6 +164,7 @@ test('the native iPhone composer makes space beside the keyboard dismiss button 
 
 test('compact iPhone panels leave room for the model, thread and send buttons',()=>{
   const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  assert.match(css,/\.is-ios\.is-phone \.t3-send-panel :is\(\.t3-send-project, \.t3-send-model, \.t3-send-thread\) > span:last-child\s*\{\s*flex-shrink: 0/);
   const compact=css.split('@container (max-width: 379px)')[1]?.split('\n}')[0];
   const narrow=css.split('@container (max-width: 299px)')[1]?.split('\n}')[0];
   assert.match(compact,/\.is-ios\.is-phone \.t3-send-panel :is\(\.t3-send-model, \.t3-send-thread\) > span:last-child\s*\{\s*display: none/);
