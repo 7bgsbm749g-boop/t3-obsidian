@@ -151,27 +151,21 @@ test('the iPhone composer keeps a full-size tap target without the raised modal 
   assert.match(css,/\.t3-send-panel\.t3-has-question-drawer > \.modal-header-button\s*\{\s*display:\s*none/);
 });
 
-test('the native iPhone composer reaches the keyboard with equal margins on both sides',()=>{
+test('the native iPhone composer clears the dismiss button above the keyboard and the dock when hidden',()=>{
   const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
   const rule=[...css.matchAll(/body\.is-ios\.is-phone\.has-native-chrome:not\(\.has-native-bar\) \.modal\.send-to-t3-tab-panel\.t3-send-panel\s*\{([^}]+)\}/g)]
     .map(match=>match[1]).find(text=>text.includes('--keyboard-height'));
   assert.ok(rule,'respond to Obsidian keyboard height independently of focus');
   assert.match(rule,/--t3-keyboard-up:\s*max\(0, sign\(var\(--keyboard-height, 0px\) - 100px\)\)/);
-  assert.match(rule,/--t3-dock-visible:\s*calc\(1 - var\(--t3-keyboard-up\)\)/);
-  assert.match(rule,/bottom:\s*calc\(var\(--t3-dock-visible\) \* var\(--t3-send-bottom\)\)/);
-  assert.match(rule,/inset-inline:\s*calc\(var\(--t3-dock-visible\) \* var\(--t3-send-gutter\)\)/);
-  assert.match(rule,/width:\s*auto/);
-  assert.doesNotMatch(rule,/inset-inline-(?:start|end)|--native-button-size/);
+  assert.match(rule,/--t3-dismiss-clearance:\s*calc\(max\(44px, var\(--native-button-size, 44px\)\) \+ 2 \* var\(--size-4-2\)\)/);
+  assert.match(rule,/--t3-panel-bottom:\s*calc\(\(1 - var\(--t3-keyboard-up\)\) \* var\(--t3-send-bottom\) \+ var\(--t3-keyboard-up\) \* var\(--t3-dismiss-clearance\)\)/);
+  assert.match(rule,/bottom:\s*var\(--t3-panel-bottom\)/);
+  assert.doesNotMatch(rule,/inset-inline|width:/,'keep the normal composer margins');
 });
 
-test('only the last row reserves space for the native dismiss button and narrow phones retain the controls',()=>{
+test('narrow iPhones keep the menu arrows and the full footer width',()=>{
   const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
-  const footer=css.match(/\.send-to-t3-tab-panel\.t3-send-panel \.t3-send-controls\s*\{([^}]+)\}/)?.[1];
-  assert.ok(footer);
-  assert.match(footer,/order:\s*var\(--t3-keyboard-up\)/,'keep status messages above the controls while typing');
-  assert.match(footer,/--t3-dismiss-space:[^;]*--t3-keyboard-up[^;]*--native-button-size/);
-  assert.match(footer,/min-height:\s*var\(--t3-dismiss-space\)/,'keep the keyboard button below the input even in the question drawer');
-  assert.match(footer,/padding-inline-end:[^;]*--t3-dismiss-space[^;]*--safe-area-inset-right/);
+  assert.doesNotMatch(css,/\.t3-send-controls\s*\{[^}]*--t3-keyboard-up/);
   assert.match(css,/\.is-ios\.is-phone \.t3-send-panel :is\(\.t3-send-project, \.t3-send-model, \.t3-send-thread\) > span:last-child\s*\{\s*flex-shrink: 0/);
   assert.match(css,/\.is-ios\.is-phone \.t3-send-panel \.t3-send-controls\s*\{[^}]*flex-wrap: wrap/);
   assert.doesNotMatch(css,/\.is-ios\.is-phone [^{\n]*\.t3-send-(?:model|thread|streaming)[^{\n]*> span[^{\n]*\{[^}]*display:\s*none/);

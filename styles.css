@@ -959,29 +959,33 @@ body.is-mobile .t3-composer-launcher { --t3-launcher-bottom: var(--size-4-2); }
 body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-composer-launcher { --t3-launcher-bottom: calc(var(--native-toolbar-clearance, 76px) + var(--size-4-2)); }
 body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-bottom: calc(var(--native-toolbar-clearance, 76px) + var(--size-4-2)); }
 body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-composer-launcher ~ .modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-bottom: calc(var(--native-toolbar-clearance, 76px) + var(--size-4-2) + 3rem); }
-/* Obsidian already shortens the note above the keyboard. Above 100px it
-   replaces the dock with a dismiss button, which only needs footer space. */
+/* Obsidian shortens the note above the keyboard and swaps the dock for
+   a dismiss button. Leave the same gap above and below that button. */
 @supports (width: calc(1px * sign(1px))) {
   body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .modal.send-to-t3-tab-panel.t3-send-panel {
     --t3-keyboard-up: max(0, sign(var(--keyboard-height, 0px) - 100px));
-    --t3-dock-visible: calc(1 - var(--t3-keyboard-up));
-    bottom: calc(var(--t3-dock-visible) * var(--t3-send-bottom));
-    inset-inline: calc(var(--t3-dock-visible) * var(--t3-send-gutter));
-    width: auto;
-    max-height: min(36rem, max(calc(100% * var(--t3-keyboard-up)), min(75%, var(--t3-panel-viewport-height, 75vh))));
+    --t3-dismiss-clearance: calc(max(44px, var(--native-button-size, 44px)) + 2 * var(--size-4-2));
+    --t3-panel-bottom: calc((1 - var(--t3-keyboard-up)) * var(--t3-send-bottom) + var(--t3-keyboard-up) * var(--t3-dismiss-clearance));
+    bottom: var(--t3-panel-bottom);
+    max-height: min(36rem, 100% - var(--t3-panel-bottom), max(100% * var(--t3-keyboard-up), min(75%, var(--t3-panel-viewport-height, 75vh))));
   }
-  body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .send-to-t3-tab-panel.t3-send-panel .t3-send-composer {
-    border-end-start-radius: calc(var(--t3-dock-visible) * 16px);
-    border-end-end-radius: calc(var(--t3-dock-visible) * 16px);
-  }
-  body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .send-to-t3-tab-panel.t3-send-panel .t3-send-controls {
-    /* Keep status messages above the last row and align Send with the native X. */
-    --t3-dismiss-space: calc(var(--t3-keyboard-up) * (max(44px, var(--native-button-size, 44px)) + 8px));
-    order: var(--t3-keyboard-up);
-    gap: 4px;
-    min-height: var(--t3-dismiss-space);
-    padding-inline-end: calc(8px + var(--t3-dismiss-space) + var(--t3-keyboard-up) * var(--safe-area-inset-right, 0px));
-    padding-block: calc(var(--t3-keyboard-up) * 6px) calc(8px + var(--t3-keyboard-up) * 5px);
+  /* A landscape keyboard can leave only one line for the status message. */
+  @media (orientation: landscape) {
+    body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-send-panel:not(.t3-has-question-drawer) .t3-send-composer {
+      flex-shrink: var(--t3-keyboard-up);
+      min-height: 0;
+    }
+    body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-send-panel .t3-send-composer:has(.t3-send-detail:not([hidden])) .t3-send-input {
+      min-height: 44px;
+      padding-block: 8px;
+    }
+    body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-send-panel .t3-send-detail {
+      padding-block: 2px;
+      max-height: 1lh;
+      flex-shrink: 0;
+      box-sizing: content-box;
+      overflow-y: auto;
+    }
   }
 }
 .t3-composer-activity { max-height: min(28vh, 12rem); overflow: auto; margin: 0 var(--size-4-2); border-inline-start: 2px solid var(--interactive-accent); padding-inline-start: var(--size-4-2); }
