@@ -5,6 +5,9 @@ or, without one, to a new thread in its linked project or No project. Control, o
 **choose destination**, opens a small panel with the project and thread. **Ask
 agent…** and the floating icon open the composer.
 
+The reply streams into the note: below a sent selection, otherwise at the captured
+cursor position or after its paragraph. Only the composer offers another mode.
+
 ## Composer
 
 The composer captures the note or selection as context. For a whole note in Editor

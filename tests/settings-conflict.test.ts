@@ -25,7 +25,7 @@ async function harness(initial:any,deviceId=randomUUID()){
 }
 
 async function noteRoutingHarness(){
-  const h=await harness({vaultId:randomUUID(),inlineStreaming:{enabled:false}}),p=h.plugin;
+  const h=await harness({vaultId:randomUUID()}),p=h.plugin;
   const project={id:'project',title:'Synthetic project',workspaceRoot:'/synthetic/project',connectionId:'connection'};
   const notePath='Synthetic/Discussion.md',threadId='previous-thread';
   p.app.vault={adapter:{}};
@@ -192,9 +192,15 @@ test('external refresh preserves shared preferences but cannot reactivate retire
   const h=await harness({vaultId:'vault'});
   h.setCurrent({...h.current(),inlineStreaming:{enabled:false,keepIntermediate:true,intermediateMode:'collapse',finalAnswerFormat:'raw-markdown'},vaultHost:{connectionId:'c',environmentId:'env',workspaceRoot:'/vault'},completion:{action:'archive',archiveFolder:'Remote'}});
   await h.plugin.onExternalSettingsChange();
-  assert.equal(h.plugin.settings.inlineStreaming.enabled,false);assert.equal(h.plugin.settings.vaultHost.workspaceRoot,'/vault');
+  assert.equal(h.plugin.settings.inlineStreaming.keepIntermediate,true);assert.equal(h.plugin.settings.vaultHost.workspaceRoot,'/vault');
   h.plugin.settings.smartSendEnabled=true;await h.plugin.save();
-  assert.equal(h.current().inlineStreaming.enabled,false);assert.equal(h.current().inlineStreaming.finalAnswerFormat,'raw-markdown');assert.equal(Object.hasOwn(h.current(),'completion'),false);
+  assert.equal(h.current().inlineStreaming.keepIntermediate,true);assert.equal(h.current().inlineStreaming.finalAnswerFormat,'raw-markdown');assert.equal(Object.hasOwn(h.current(),'completion'),false);
+  assert.equal(Object.hasOwn(h.current().inlineStreaming,'enabled'),false);
+});
+
+for(const saved of [{enabled:false},{askT3:false,sendToT3:false}])test(`a saved ${Object.keys(saved)[0]} value of the retired stream setting no longer keeps replies out of the note`,async()=>{
+  const h=await harness({vaultId:'vault',inlineStreaming:saved});
+  assert.equal(h.plugin.inlineDefaults().enabled,true);assert.equal(h.plugin.inlineDefaults(false).enabled,false);assert.equal(h.saves(),0);
 });
 
 test('title generation defaults safely and follows synced settings without losing local edits',async()=>{
@@ -211,11 +217,11 @@ test('title generation defaults safely and follows synced settings without losin
 });
 
 test('concurrent distinct nested edits merge while a same-field conflict prefers disk',async()=>{
-  const h=await harness({vaultId:'vault',inlineStreaming:{enabled:true,finalAnswerFormat:'formatted',intermediateMode:'remove'}});
+  const h=await harness({vaultId:'vault',inlineStreaming:{keepIntermediate:false,finalAnswerFormat:'formatted',intermediateMode:'remove'}});
   h.plugin.settings.inlineStreaming.finalAnswerFormat='raw-markdown';
-  h.setCurrent({...h.current(),inlineStreaming:{enabled:false,finalAnswerFormat:'formatted',intermediateMode:'collapse'}});
+  h.setCurrent({...h.current(),inlineStreaming:{keepIntermediate:true,finalAnswerFormat:'formatted',intermediateMode:'collapse'}});
   await h.plugin.save();
-  assert.equal(h.current().inlineStreaming.enabled,false);assert.equal(h.current().inlineStreaming.intermediateMode,'collapse');assert.equal(h.current().inlineStreaming.finalAnswerFormat,'raw-markdown');
+  assert.equal(h.current().inlineStreaming.keepIntermediate,true);assert.equal(h.current().inlineStreaming.intermediateMode,'collapse');assert.equal(h.current().inlineStreaming.finalAnswerFormat,'raw-markdown');
   h.plugin.settings.inlineStreaming.intermediateMode='keep';
   h.setCurrent({...h.current(),inlineStreaming:{...h.current().inlineStreaming,intermediateMode:'remove'}});
   await h.plugin.save();assert.equal(h.current().inlineStreaming.intermediateMode,'remove');assert.equal(h.plugin.settings.inlineStreaming.intermediateMode,'remove');
@@ -223,9 +229,9 @@ test('concurrent distinct nested edits merge while a same-field conflict prefers
 
 test('queued local saves preserve the latest intent even when it returns to the original value',async()=>{
   const h=await harness({vaultId:'vault'});
-  h.plugin.settings.inlineStreaming.enabled=false;const first=h.plugin.save();
-  h.plugin.settings.inlineStreaming.enabled=true;const second=h.plugin.save();
-  await Promise.all([first,second]);assert.equal(h.current().inlineStreaming.enabled,true);assert.equal(h.plugin.settings.inlineStreaming.enabled,true);
+  h.plugin.settings.inlineStreaming.keepIntermediate=true;const first=h.plugin.save();
+  h.plugin.settings.inlineStreaming.keepIntermediate=false;const second=h.plugin.save();
+  await Promise.all([first,second]);assert.equal(h.current().inlineStreaming.keepIntermediate,false);assert.equal(h.plugin.settings.inlineStreaming.keepIntermediate,false);
 });
 
 test('UI folder edits and unlink tombstones survive stale Sync snapshots and accept newer remote edits',async()=>{
@@ -267,8 +273,8 @@ for(const format of [undefined,'formatted','raw-markdown','invalid'])test(`legac
   const h=await harness({vaultId:'vault',inlineStreaming:{intermediateMode:'collapse',...(format?{finalAnswerFormat:format}:{})}});
   assert.equal(h.plugin.settings.inlineStreaming.finalAnswerFormat,format===undefined?undefined:format==='formatted'?'formatted':'raw-markdown');
   assert.equal(h.plugin.settings.inlineStreaming.intermediateMode,'collapse');assert.equal(h.saves(),0);
-  h.plugin.settings.inlineStreaming.enabled=false;await h.plugin.save();
-  assert.equal(h.current().inlineStreaming.enabled,false);
+  h.plugin.settings.inlineStreaming.keepIntermediate=true;await h.plugin.save();
+  assert.equal(h.current().inlineStreaming.keepIntermediate,true);
   assert.equal(h.current().inlineStreaming.intermediateMode,'collapse');
   if(format==='formatted')assert.equal(h.current().inlineStreaming.finalAnswerFormat,'formatted');
 });
