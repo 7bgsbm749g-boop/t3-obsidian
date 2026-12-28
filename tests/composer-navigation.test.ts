@@ -138,3 +138,34 @@ test('the iPhone panel and fallback launcher clear the native toolbar',()=>{
   assert.ok(rules.some(rule=>rule.includes('--t3-send-bottom: calc(var(--native-toolbar-clearance,')));
   assert.ok(rules.some(rule=>rule.includes('.t3-composer-launcher ~ .modal')&&rule.includes('+ 3rem')));
 });
+
+test('the iPhone composer keeps a full-size tap target without the raised modal button',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  const rule=css.match(/body\.is-ios\.is-phone \.t3-send-panel > :is\(\.modal-header-button, \.modal-close-button\)\s*\{([^}]+)\}/)?.[1];
+  assert.ok(rule,'cover the current and legacy Obsidian close controls');
+  assert.match(rule,/--raised:\s*none/);
+  assert.match(rule,/--icon-size:\s*16px/);
+  assert.match(rule,/width:\s*var\(--touch-size-m, 44px\)/);
+  assert.match(rule,/height:\s*var\(--touch-size-m, 44px\)/);
+  assert.match(css,/\.t3-send-panel \.t3-send-context\s*\{[^}]*min-height:\s*var\(--touch-size-m, 44px\)[^}]*padding-inline-end:[^;]*--touch-size-m/);
+  assert.match(css,/\.t3-send-panel\.t3-has-question-drawer > \.modal-header-button\s*\{\s*display:\s*none/);
+});
+
+test('the native iPhone composer makes space beside the keyboard dismiss button only while typing',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  const rule=[...css.matchAll(/body\.is-ios\.is-phone\.has-native-chrome:not\(\.has-native-bar\) \.modal\.send-to-t3-tab-panel\.t3-send-panel\s*\{([^}]+)\}/g)]
+    .map(match=>match[1]).find(text=>text.includes('--keyboard-height'));
+  assert.ok(rule,'respond to Obsidian keyboard height independently of focus');
+  assert.match(rule,/--t3-keyboard-up:\s*max\(0, sign\(var\(--keyboard-height, 0px\) - 100px\)\)/);
+  assert.match(rule,/bottom:.*var\(--t3-send-bottom\).*var\(--t3-keyboard-up\).*var\(--size-4-2\)/);
+  assert.match(rule,/inset-inline-end:.*var\(--t3-keyboard-up\).*var\(--touch-size-m, 44px\)/);
+  assert.match(rule,/width:\s*auto/);
+});
+
+test('compact iPhone panels leave room for the model, thread and send buttons',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  const compact=css.split('@container (max-width: 379px)')[1]?.split('\n}')[0];
+  const narrow=css.split('@container (max-width: 299px)')[1]?.split('\n}')[0];
+  assert.match(compact,/\.is-ios\.is-phone \.t3-send-panel :is\(\.t3-send-model, \.t3-send-thread\) > span:last-child\s*\{\s*display: none/);
+  assert.match(narrow,/\.is-ios\.is-phone \.t3-send-panel \.t3-send-streaming > span\s*\{\s*display: none/);
+});
