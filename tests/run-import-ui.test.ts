@@ -3,11 +3,10 @@ import assert from 'node:assert/strict';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
-import {parseHTML} from 'linkedom';
 import type {RunImportResult} from '../src/conversations/run-import';
 const realRequire=createRequire(import.meta.url);
 
-const bundle=build({stdin:{contents:"export {ImportRunModal,RunImportPicker,openRunImport} from './src/conversations/run-import-ui'; export {SeveralThreadsPicker} from './src/conversations/several-threads';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
+const bundle=build({stdin:{contents:"export {ImportRunModal,RunImportPicker,openRunImport} from './src/conversations/run-import-ui';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
 async function load(obsidian:object,context:object={}){
   const module={exports:{} as any};
   runInNewContext((await bundle).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?obsidian:realRequire(id),setTimeout,clearTimeout,Event,queueMicrotask,...context});
@@ -281,36 +280,4 @@ test('All runs repeat press with unsaved responses does not report all responses
  await drain();
  assert.match(notices.at(-1)!.text,/waiting for unfinished responses/);
  assert.doesNotMatch(notices.at(-1)!.text,/already imported/);
-});
-
-test('the several-threads picker keeps its selection across searches and returns it in list order',async()=>{
- const {document,window}=parseHTML('<html><body></body></html>'),proto=window.HTMLElement.prototype as any;
- proto.createEl=function(tag:string,o:any={}){const el=document.createElement(tag);el.textContent=o.text??'';el.className=o.cls??'';for(const [key,value] of Object.entries(o.attr??{}))el.setAttribute(key,String(value));this.appendChild(el);return el;};
- proto.createDiv=function(o:any){return this.createEl('div',o);};proto.createSpan=function(o:any){return this.createEl('span',o);};proto.setText=function(text:string){this.textContent=text;};proto.addClass=function(name:string){this.classList.add(name);};
- let modEnter:any,closed=0;
- class Suggest {
-  // Obsidian keeps the text selection of the page here while a modal is open.
-  selection:unknown=null;
-  modalEl=document.createElement('div');inputEl=Object.assign(document.createElement('input'),{value:''});scope={register:(_mods:string[],_key:string,run:any)=>{modEnter=run;}};
-  setPlaceholder(){}open(){(this as any).onOpen();}close(){closed++;(this as any).onClose();}onOpen(){}onClose(){}
-  getSuggestions(query:string){return (this as any).getItems().filter((item:any)=>item.title.includes(query)).map((item:any)=>({item}));}
- }
- const ui=await load({FuzzySuggestModal:Suggest,Modal:Suggest,Component:class{},Notice:class{},setIcon(){}},{document,window,Event:window.Event,AbortController});
- const project={id:'project',title:'Project',workspaceRoot:'/project',connectionId:'machine'},row=(id:string,updatedAt:string,status='Idle')=>({id,projectId:'project',title:'Thread '+id,status,updatedAt});
- const host={projects:()=>[project],projectLabel:()=>'Project',threads:async()=>[row('c','2026-12-03','Active'),row('b','2026-12-02'),row('a','2026-12-01')]};
- const open=(selected:any[]=[])=>{const chosen:any[]=[];let backs=0;const picker=new ui.SeveralThreadsPicker({},host,{newThread:{projectKey:'draft',label:'New thread'},newThreadProject:'Draft project',previous:['a','gone'],selected,choose:(value:any)=>chosen.push(value),back:()=>{backs++;}});picker.open();return {picker,chosen,backs:()=>backs};};
- const first=open();await nextUpdate();
- assert.deepEqual(Array.from(first.picker.getItems(),(item:any)=>item.id),['a','new','c','b'],'threads of the note come first');
- const button=first.picker.modalEl.querySelector('button'),draw=(query='')=>Array.from(first.picker.getSuggestions(query),(match:any)=>{const el=document.createElement('div');first.picker.renderSuggestion(match,el);first.picker.modalEl.append(el);return {match,el};});
- assert.equal(button.disabled,true);modEnter({preventDefault(){}});assert.equal(first.chosen.length,0,'nothing selected cannot be confirmed');
- const rows=draw(),press=new window.Event('mousedown',{bubbles:true,cancelable:true});rows[0].el.dispatchEvent(press);assert.equal(press.defaultPrevented,true,'a click on a row leaves the focus in the search box');
- assert.match(rows[0].el.textContent,/Used in this note/);assert.match(rows[1].el.textContent,/Draft project/);
- for(const index of [3,1,0])first.picker.selectSuggestion(rows[index].match);
- assert.equal(closed,0,'a choice keeps the list open');assert.deepEqual(rows.map((item:any)=>item.el.getAttribute('aria-checked')),['true','true','false','true']);
- first.picker.selectSuggestion(rows[1].match);assert.equal(rows[1].el.getAttribute('aria-checked'),'false');first.picker.selectSuggestion(rows[1].match);
- assert.equal(draw('Thread c').length,1);assert.match(button.textContent,/Use 3 threads/);button.click();
- assert.deepEqual(Array.from(first.chosen[0],(item:any)=>[item.threadId,item.projectKey]),[['a','machine:project'],[undefined,'draft'],['b','machine:project']]);assert.equal(first.backs(),0);
- const again=open([...first.chosen[0],{threadId:'offline',projectKey:'other:project',label:'Offline thread'}]);await nextUpdate();modEnter({preventDefault(){}});
- assert.deepEqual(Array.from(again.chosen[0],(item:any)=>item.threadId),['a',undefined,'b','offline'],'a thread that is not listed now stays selected');
- const cancelled=open(first.chosen[0]);cancelled.picker.close();assert.equal(cancelled.backs(),1);assert.equal(cancelled.chosen.length,0);
 });
