@@ -19,6 +19,9 @@ composer with the note or selection as context. With [Smart Send](smart-send.md)
 they send at once instead, like **Send to agent**. Text typed in the palette is a
 question and is sent at once in both cases.
 
+The reply streams into the note: below a sent selection, otherwise at the captured
+cursor position or after its paragraph. Only the composer offers another mode.
+
 ## Composer
 
 The composer captures the note or selection as context. For a whole note in Editor

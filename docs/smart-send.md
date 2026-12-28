@@ -43,8 +43,10 @@ response is recorded before its final save, once per SHA-256, with gzip when tha
 smaller. A full match excludes a saved response. For an edited one, unique parts of
 the stored text or its surroundings give the range, and text that the user added
 stays content. An ambiguous copy is content, because a wrong match would hide user
-text. Checked agent edits record their inserted ranges in the same way; direct file
-writes have no record. Replies without a record can be recovered from T3 for known
+text. Checked agent edits and text that Inline agent types record their inserted
+ranges in the same way; direct file writes have no record. An Inline agent message is
+not a Smart Send: it carries the instruction and the text around the caret, and
+records no coverage. Replies without a record can be recovered from T3 for known
 note and thread links; only unique, complete-line matches count.
 
 An imported run becomes the previous thread of the note. Its response and input echo
