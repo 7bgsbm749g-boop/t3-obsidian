@@ -1018,6 +1018,30 @@ for(const entry of ['existing-ask','response-steer'])test(`${entry} retains comp
  }finally{h.plugin.onunload();}
 });
 
+test('a full-note steer leaves out the running reply and every response marker',async()=>{
+ const h=await runningSmartSendHarness();
+ try{
+  const otherId=randomUUID(),block=(id:string,body:string)=>`:::send-to-t3-response data-t3-response="${id}"\n\n${body}\n\n:::/send-to-t3-response`;
+  h.plugin.settings.smartSendEnabled=false;
+  h.note.text='First instruction.\n'+block(h.id,'> Partial own reply')+'\n'+block(otherId,'> Reply of another thread')+'\nStop';
+  await h.plugin.send(h.file,h.project);
+  const request=h.sent.at(-1);assert.equal(request.inlineSteering.jobId,h.id);assert.equal(h.newBlocks(),0);
+  assert.equal(request.inlineSteering.input.text,'First instruction.\n\n\n> Reply of another thread\n\nStop');
+  assert.ok(request.prompt.startsWith(request.inlineSteering.input.text+'\n\nSent from Obsidian.'));
+ }finally{h.plugin.onunload();}
+});
+
+test('a selection across a running reply is sent without its response markers',async()=>{
+ const h=await runningSmartSendHarness();
+ try{
+  h.plugin.settings.smartSendEnabled=false;
+  const document=h.note.text,anchor={text:document,start:0,end:document.length,before:'',after:''};
+  await h.plugin.openManualAction(h.file,'',document,{editor:h.editor,view:h.view,anchor,canonicalAnchor:anchor,snapshot:document});
+  const request=h.sent.at(-1);assert.equal(request.inlineSteering.jobId,h.id);
+  assert.match(request.prompt,/First instruction\.[\s\S]*Second instruction\./);assert.doesNotMatch(request.prompt+request.inlineSteering.input.text,/send-to-t3-response/);
+ }finally{h.plugin.onunload();}
+});
+
 test('selected source uses the same text in steering and delivery',async()=>{
  const h=await runningSmartSendHarness();
  try{
