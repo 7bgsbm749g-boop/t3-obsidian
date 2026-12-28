@@ -141,6 +141,8 @@ interface ComposerTab {
   /** The text of this tab from before the lock, until the shared text changes. */
   kept?:ComposerText;
   failure?:string;
+  /** The model that a new tab took from the tab it copies. */
+  copiedModel?:ModelSelection;
   /** One of several new threads of this note, which need different titles. */
   oneOfSeveral?:boolean;
   models:ComposerModel[];defaultSelection?:ModelSelection;modelLoadKey?:string;modelError?:string;modelTask?:Promise<void>;
@@ -351,9 +353,9 @@ export class SendComposer extends NoteTabPanel {
     if(this.tabs.length===1)this.locked=true;
     // Each thread writes its own reply block. Inline agent has one place in the note.
     from.overrides.inline={...from.overrides.inline,enabled:true};
-    const tab=createTab({
-      target:'new',projectKey:from.projectKey??(this.host.steering?this.host.getAlternativeProjectKey?.():undefined),
-      overrides:structuredClone({...from.overrides,modelSelection:this.tabSelection(from)}),text:this.locked?from.text:structuredClone(from.text),
+    const copiedModel=structuredClone(this.tabSelection(from)),tab=createTab({
+      target:'new',copiedModel,projectKey:from.projectKey??(this.host.steering?this.host.getAlternativeProjectKey?.():undefined),
+      overrides:{...structuredClone(from.overrides),modelSelection:copiedModel},text:this.locked?from.text:structuredClone(from.text),
     });
     this.tabs.push(tab);this.collapsed=false;this.show(tab);
   }
@@ -422,7 +424,7 @@ export class SendComposer extends NoteTabPanel {
       if(!this.opened)return;
       this.capture();this.suggestions?.dispose();this.suggestions=undefined;
       this.cancelCheck(tab);
-      Object.assign(tab,{projectKey:selected,target:'new',destination:undefined,failure:undefined,models:[],defaultSelection:undefined,modelLoadKey:undefined});
+      Object.assign(tab,{projectKey:selected,target:'new',destination:undefined,failure:undefined,models:[],defaultSelection:undefined,copiedModel:undefined,modelLoadKey:undefined});
       tab.overrides.modelSelection=undefined;tab.overrides.interactionMode=undefined;
       if(this.textTabs().length===1)tab.text.context=undefined;
     }catch(error){if(!(error instanceof ProjectCreationCancelled))new Notice(errorText(error));}
@@ -585,7 +587,10 @@ export class SendComposer extends NoteTabPanel {
   }
   private select(target:Destination,destination?:ChatDestination){
     if(!this.opened||this.choosing||this.host.busy)return;
-    this.capture();Object.assign(this.tab,{target,destination,failure:undefined});this.cancelCheck();this.onOpen();
+    this.capture();const {copiedModel,overrides}=this.tab;
+    // The copied model is for a new thread. An existing one keeps its own until the user chooses another.
+    if(copiedModel&&(!overrides.modelSelection||overrides.modelSelection===copiedModel))overrides.modelSelection=target==='new'?copiedModel:undefined;
+    Object.assign(this.tab,{target,destination,failure:undefined});this.cancelCheck();this.onOpen();
   }
   /** Reads the thread and the models of a tab, also while another tab is open. */
   private loadTab(tab:ComposerTab){

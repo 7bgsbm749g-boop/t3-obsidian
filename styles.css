@@ -596,7 +596,7 @@ body.is-mobile .modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-bottom: cal
 .t3-send-composer:focus-within { border-color: var(--background-modifier-border-focus); }
 /* The open tab has no line to the composer: it covers one pixel of its border. */
 .t3-send-tabs { position: relative; z-index: 2; display: flex; align-items: flex-end; gap: 4px; flex-shrink: 0; min-width: 0; margin: 0 14px -1px; font: 12px/1.5 var(--font-interface); }
-.t3-send-tab-list { display: flex; align-items: flex-end; gap: 2px; flex: 0 1 auto; min-width: 0; margin-inline-end: auto; overflow-x: auto; scrollbar-width: none; }
+.t3-send-tab-list { display: flex; align-items: flex-end; gap: 2px; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .t3-send-tab { display: flex; align-items: center; flex: 0 1 auto; min-width: 36px; height: 30px; border: 1px solid var(--background-modifier-border); border-radius: 9px 9px 0 0; background: var(--background-secondary); color: var(--text-muted); }
 .t3-send-tab.is-open { flex-shrink: 0; max-width: 60%; border-bottom-color: transparent; background: var(--background-primary); color: var(--text-normal); }
 .t3-send-panel .modal-content:focus-within .t3-send-tab.is-open { border-color: var(--background-modifier-border-focus) var(--background-modifier-border-focus) transparent; }
@@ -614,6 +614,8 @@ body.is-mobile .modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-bottom: cal
 .t3-send-tabs .t3-send-tab-tool:hover, .t3-send-tabs .t3-send-tab-tool.is-unlocked { color: var(--text-normal); background: var(--background-modifier-active-hover); }
 .t3-send-close { position: absolute; top: 8px; right: 8px; z-index: 2; }
 .t3-send-context { display: flex; align-items: center; gap: 8px; padding: 12px 40px 0 16px; color: var(--text-muted); font-size: var(--font-ui-smaller); }
+/* The rows keep their height when the project button is hidden. */
+.t3-has-tabs .t3-send-context { min-height: 40px; }
 .t3-send-context > span:first-child { display: flex; }
 .t3-send-context svg { width: 14px; height: 14px; }
 .t3-send-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -673,6 +675,11 @@ body.is-mobile .modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-bottom: cal
 @container (max-width: 379px) {
   .t3-send-actions { gap: 2px; }
   .t3-send-model { max-width: 110px; }
+  /* The plus button needs this space, or the model name is cut to two letters. */
+  .t3-send-streaming svg { display: none; }
+  /* Several threads always use Editor stream. */
+  .t3-has-tabs .t3-send-options { display: none; }
+  .t3-has-tabs .t3-send-model { max-width: 150px; }
   .t3-send-thread > span:nth-child(2) { max-width: 64px; }
 }
 

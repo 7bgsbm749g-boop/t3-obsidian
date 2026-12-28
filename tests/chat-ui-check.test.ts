@@ -802,6 +802,13 @@ test('a tab without text stops the send and is marked until it has one',async()=
  await h.modal.choose();assert.equal(h.several.length,0);assert.equal(h.modal.field.value,'');assert.equal(h.detail().textContent,'This tab has no message.');assert.equal(h.strip().querySelectorAll('.t3-send-tab-failed').length,1);
  h.type('Two');assert.equal(h.strip().querySelectorAll('.t3-send-tab-failed').length,0);await h.modal.choose();assert.deepEqual(list(h.several[0],(item:any)=>item.prompt),['One','Two']);
 });
+test('an existing thread keeps its own model in a new tab',async()=>{
+ const h=await tabsFixture();h.type('Ask');await h.add();const label=()=>h.button('Choose model').textContent;assert.match(label()!,/Opus/);
+ await h.existing('A');assert.match(label()!,/Sol/,'the model of the thread, not the copied one');
+ h.modal.select('new');await h.settle();assert.match(label()!,/Opus/);
+ h.modal.tab.overrides.modelSelection={instanceId:'claudeAgent',model:'opus'};await h.existing('A');assert.match(label()!,/Opus/,'a model that the user chose stays');
+ h.modal.tab.overrides.modelSelection=undefined;await h.modal.choose();assert.deepEqual(list(h.several[0],(item:any)=>item.options.modelSelection?.model),['opus','sol']);
+});
 test('two tabs cannot send to the same thread',async()=>{
  const h=await tabsFixture();h.type('Ask');await h.existing('A');await h.add();await h.existing('B');await h.add();await h.existing('A');h.open(1);
  await h.modal.choose();assert.equal(h.several.length,0,'nothing is sent');assert.equal(h.modal.tabs.indexOf(h.modal.tab),2);assert.equal(h.detail().textContent,'An earlier tab already sends to this thread.');
