@@ -56,13 +56,13 @@ const signedIn={...connectPage,nativeAccount:{identity:'user@example.com'},conne
 test('native settings definitions expose the supported pages without credential writes or legacy renderers',async()=>{
  const h=await harness(),pages=h.tab.getSettingDefinitions();assert.deepEqual(Array.from(pages,(page:any)=>page.name),['Connection','Replies','Projects','Advanced']);
  const names:string[]=[];const scan=(items:any[])=>{for(const item of items){names.push(item.name);if(item.items)scan(item.items);}};scan(pages);
- for(const name of ['Connections','Agent note editing','Stream replies into the editor','Thread title generation','Settle completed threads','Beta','Thread and note mode'])assert.ok(names.includes(name),name);
- assert.equal(names.includes('Final answer format'),false);
+ for(const name of ['Connections','Agent note editing','Thread title generation','Settle completed threads','Beta','Thread and note mode'])assert.ok(names.includes(name),name);
+ for(const name of ['Final answer format','Stream replies into the editor'])assert.equal(names.includes(name),false,name);
  assert.equal(h.saves(),0);assert.equal(h.refreshes(),0);assert.equal(Object.hasOwn(Object.getPrototypeOf(h.tab),'display'),false);
 });
 test('native controls save their values and refresh through the supported index API',async()=>{
  const h=await harness(),pages=h.tab.getSettingDefinitions(),replies=pages.find((page:any)=>page.name==='Replies').items;
- const stream=replies.find((row:any)=>row.name==='Stream replies into the editor'),setting=new h.Setting(new Element());stream.render(setting);await setting.el.controls[0].change(false);assert.equal(h.plugin.settings.inlineStreaming.enabled,false);assert.equal(h.saves(),1);
+ const smart=replies.find((row:any)=>row.name==='Beta').items.find((row:any)=>row.name==='Smart Send'),setting=new h.Setting(new Element());smart.render(setting);await setting.el.controls[0].change(true);assert.equal(h.plugin.settings.smartSendEnabled,true);assert.equal(h.saves(),1);
  h.plugin.cloudChanged();assert.equal(h.updates(),1);
  const settle=replies.find((row:any)=>row.name==='Settle completed threads'),toggle=new h.Setting(new Element());settle.render(toggle);await toggle.el.controls[0].change(false);assert.equal(h.plugin.settings.settlementJobs.length,0);
 });

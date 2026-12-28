@@ -828,7 +828,8 @@ async function noteSendHarness(path:string,text:string,threadId:string){
  Object.assign(file,{basename:path.split('/').at(-1)!.replace('.md',''),stat:{ctime:123}});
  vault.read=async()=>note.text;vault.getFileByPath=(path:string)=>path===file.path?file:undefined;
  vault.process=async(_file:any,change:(text:string)=>string)=>note.text=change(note.text);
- h.plugin.settings.inlineStreaming.enabled=false;
+ // These sends check the prompt and its thread. The reply has its own tests.
+ h.plugin.inlineDefaults=(enabled=false)=>({...h.plugin.settings.inlineStreaming,enabled});
  h.plugin.settings.folderLinks=[{id:'link',folderPath:'Notes',connectionId:'c',environmentId:'env',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.project.workspaceRoot}];
  h.plugin.readChatThread=async()=>({id:threadId,projectId:h.project.id,title:'Thread',session:{status:note.running?'running':'ready',activeTurnId:note.running?'turn':null},latestTurn:{turnId:'turn',state:note.running?'running':'completed'}});
  h.plugin.dispatch=async(request:any)=>{sent.push(request);h.plugin.rememberStarted(request,threadId);await h.plugin.save();return threadId;};
@@ -952,7 +953,7 @@ test('explicit selections always send in full while automatic note context keeps
 
 async function runningSmartSendHarness(){
  const h=await noteSendHarness('Notes/Steering.md','First instruction.','smart-thread'),{file,note}=h;let newBlocks=0;
- h.plugin.settings.smartSendEnabled=true;h.plugin.settings.inlineStreaming.enabled=true;note.running=true;
+ h.plugin.settings.smartSendEnabled=true;delete h.plugin.inlineDefaults;note.running=true;
  const editor={getValue:()=>note.text,getSelection:()=>'',getCursor:()=>({line:0,ch:0}),posToOffset:(pos:any)=>pos.offset??0,offsetToPos:(offset:number)=>({line:0,ch:0,offset}),replaceRange:(text:string,from:any,to:any)=>{note.text=note.text.slice(0,from.offset)+text+note.text.slice(to.offset);}};
  const view={file,editor,getMode:()=> 'source',getViewData:()=>note.text,save:async()=>{}};
  h.plugin.app.workspace.getActiveViewOfType=()=>view;h.plugin.app.workspace.getLeavesOfType=()=>[{view}];

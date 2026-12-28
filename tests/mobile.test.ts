@@ -78,7 +78,7 @@ test('direct pairing works in mobile bundle, keeps sessions local, and never rep
   }
  }
  const module=await loadPlugin(api,{indexedDB,fetch:fetcher,WebSocket:PausableSocket,URLSearchParams,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)},setTimeout:schedule,clearTimeout});
- const p=new module.exports.default();await p.onload();assert.equal(p.projects()[0].connectionId,'c');p.settings.inlineStreaming.enabled=false;await assert.rejects(p.send(file,project),/T3 did not confirm delivery/);assert.equal(p.settings.pending.length,0);assert.equal(commands[0].title,file.basename);const sent=commands[1];assert.ok(sent.text.startsWith('# Mobile 🧪\nBefore\n'));assert.equal(sent.text.split('t3-context://').length-1,2);p.onunload();
+ const p=new module.exports.default();await p.onload();assert.equal(p.projects()[0].connectionId,'c');await assert.rejects(p.send(file,project,{streamReply:false}),/T3 did not confirm delivery/);assert.equal(p.settings.pending.length,0);assert.equal(commands[0].title,file.basename);const sent=commands[1];assert.ok(sent.text.startsWith('# Mobile 🧪\nBefore\n'));assert.equal(sent.text.split('t3-context://').length-1,2);p.onunload();
  const q=new module.exports.default();await q.onload();assert.equal(commands.length,2);assert.equal(q.settings.pending.length,0);
  const cleanup:string[]=[],recovery:string[]=[];
  q.captureNoteContext=async()=>{};
