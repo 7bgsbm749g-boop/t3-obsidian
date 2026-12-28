@@ -715,19 +715,21 @@ test('several threads get one prompt with their own models, in Editor stream, fr
  assert.equal(h.several[0].prompt,'Compare');assert.deepEqual(h.several[0].destinations.map((item:any)=>item.label),['Thread A','Thread B','New thread']);
  assert.equal(h.several[0].options.inline.enabled,true);assert.equal(h.several[0].options.modelSelection,undefined);assert.equal(h.modal.opened,false);assert.deepEqual(h.preparing,['show','clear']);
 });
-test('only the threads that failed stay selected with the prompt, and the last one becomes a normal choice',async()=>{
- const h=await severalFixture([[threads[1],threads[2]],[threads[1]]]);h.type('Compare');h.pickSeveral(threads);
+test('only the threads that failed stay selected with the prompt, and the last one keeps its own model and mode',async()=>{
+ const h=await severalFixture([[threads[1],threads[2]],[threads[1]],[]]);h.type('Compare');h.button('Composer mode').click();Object.assign(h.modal.overrides,{modelSelection:{instanceId:'p',model:'m'},interactionMode:'plan'});h.pickSeveral(threads);
  await h.modal.choose();assert.equal(h.modal.opened,true);assert.equal(h.modal.field.value,'Compare');assert.match(h.button('Choose thread').textContent!,/2 threads/);
  await h.modal.choose();assert.deepEqual(h.several[1].destinations.map((item:any)=>item.label),['Thread B','New thread']);
- assert.equal(h.modal.target,'existing');assert.equal(h.modal.projectKey,'other');assert.match(h.button('Choose thread').textContent!,/Thread B/);
- await h.modal.choose();assert.equal(h.several.length,2);assert.equal(h.sent.at(-1).destination.threadId,'b');
+ assert.match(h.button('Choose thread').textContent!,/Thread B/);await h.modal.choose();
+ const {destinations,options}=h.several[2];assert.deepEqual(destinations.map((item:any)=>item.threadId),['b']);assert.equal(h.sent.length,0);
+ assert.deepEqual([options.modelSelection,options.interactionMode,options.inline.enabled],[undefined,undefined,true]);
 });
 test('a refused send to several threads keeps the prompt and the complete selection',async()=>{
  const h=await severalFixture([[Error('Another send is in progress.')]]);h.type('Keep');h.pickSeveral(threads);await h.modal.choose();
  assert.match(h.notices.at(-1)!,/Another send is in progress/);assert.equal(h.modal.opened,true);assert.equal(h.modal.field.value,'Keep');assert.match(h.button('Choose thread').textContent!,/3 threads/);
 });
-test('reopening the list keeps its selection; one thread or another project returns to a normal send',async()=>{
- const h=await severalFixture([]);h.type('Keep');h.pickSeveral(threads);
+test('reopening the list keeps its selection, and one thread is enough',async()=>{
+ const h=await severalFixture([[]]);h.type('Keep');h.pickSeveral(threads);
  const pick=h.pickSeveral([threads[2]]);assert.deepEqual(pick.selected.map((item:any)=>item.label),['Thread A','Thread B','New thread']);
- assert.equal(h.modal.target,'new');await h.modal.modelReady;await h.modal.choose();assert.equal(h.sent[0].target,'new');assert.equal(h.sent[0].text,'Keep');
+ assert.match(h.button('Choose thread').textContent!,/New thread/);await h.modal.choose();
+ assert.equal(h.several[0].prompt,'Keep');assert.deepEqual(h.several[0].destinations,[threads[2]]);assert.equal(h.sent.length,0);
 });

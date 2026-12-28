@@ -1625,6 +1625,8 @@ export default class SendToT3 extends Plugin {
       }catch(error){edit.finish(message(error));throw error;}
     };
     const startsInEditorStream=!this.agentEdits.get(file)?.edit.activity.running;
+    // One composer keeps this: a second send to the failed threads has the same note text and goes below the first replies.
+    const several:SeveralSend={replies:{ids:[]},accepted:[]};
     const host=this.withSendAvailability({...base,getInlineDefaults:()=>({...this.settings.inlineStreaming,enabled:startsInEditorStream}),
       pendingQuestion:threadId=>this.activeNoteQuestion(file,focusedQuestion,selection,context,threadId),
       onQuestionChange:listener=>this.questions?this.questions.subscribe(listener):()=>{},
@@ -1640,7 +1642,10 @@ export default class SendToT3 extends Plugin {
       }).open(),
       sendToSeveral:async(text,destinations,resolve)=>{
         let failed:ChatDestination[]=[];
-        await host.runDefaultSend!(async()=>{failed=await this.sendToSeveral(file,context,destinations,resolve(),text,(destination,several)=>send(text,destination.projectKey,resolve(),destination.threadId?destination:undefined,!destination.threadId,several));});
+        await host.runDefaultSend!(async()=>{
+          if(!several.placed)several.noteFile=await this.noteAttachment(file.path,context?.view);
+          failed=await this.sendToSeveral(file,several,destinations,resolve(),text,(destination,several)=>send(text,destination.projectKey,resolve(),destination.threadId?destination:undefined,!destination.threadId,several));
+        });
         return failed;
       },
     });
@@ -1648,9 +1653,10 @@ export default class SendToT3 extends Plugin {
   }
   /** One prompt to several threads, as one normal send after the other. Every send
    * uses the note text from before the first one, so no reply enters a later message. */
-  private async sendToSeveral(file:TFile,context:EditorChatContext|undefined,destinations:ChatDestination[],options:ResolvedJobOptions,prompt:string,send:(destination:ChatDestination,several:SeveralSend)=>Promise<void>):Promise<ChatDestination[]>{
-    const several:SeveralSend={replies:{ids:[]},noteFile:await this.noteAttachment(file.path,context?.view),accepted:[]};
+  private async sendToSeveral(file:TFile,several:SeveralSend,destinations:ChatDestination[],options:ResolvedJobOptions,prompt:string,send:(destination:ChatDestination,several:SeveralSend)=>Promise<void>):Promise<ChatDestination[]>{
     const startedAt=Date.now(),failures=await sendToEach(destinations,destination=>send(destination,several));
+    // Without a reply in the note, the next attempt starts from the current note.
+    if(failures.length<destinations.length||failures.some(failure=>failure.unconfirmed))several.placed=true;else if(!several.placed)several.replies={ids:[]};
     try{
       if(!failures.length)this.clearSentDraft(prompt,options);
       // The next normal send continues the first thread of the list.

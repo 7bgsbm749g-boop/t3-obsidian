@@ -290,11 +290,6 @@ export class SendComposer extends NoteTabPanel {
       if(this.opened)this.refreshAvailability?.();
     }
   }
-  private setProject(key?:string){
-    this.projectKey=key;
-    this.overrides.modelSelection=undefined;this.overrides.interactionMode=undefined;this.overrides.context=undefined;
-    this.models=[];this.defaultSelection=undefined;this.modelLoadKey=undefined;
-  }
   private async changeProject(key:string){
     if(!this.opened||this.choosing||this.host.busy)return;
     this.capture();this.choosing=true;this.refreshAvailability?.();
@@ -302,7 +297,9 @@ export class SendComposer extends NoteTabPanel {
       const selected=this.host.chooseProject?await this.host.chooseProject(key):key;
       if(!this.opened)return;
       this.capture();this.suggestions?.dispose();this.suggestions=undefined;
-      this.target='new';this.destination=undefined;this.setProject(selected);this.cancelCheck();
+      this.projectKey=selected;this.target='new';this.destination=undefined;
+      this.overrides.modelSelection=undefined;this.overrides.interactionMode=undefined;this.overrides.context=undefined;
+      this.models=[];this.defaultSelection=undefined;this.modelLoadKey=undefined;this.cancelCheck();
     }catch(error){if(!(error instanceof ProjectCreationCancelled))new Notice(errorText(error));}
     finally{this.choosing=false;if(this.opened)this.onOpen();}
   }
@@ -435,9 +432,9 @@ export class SendComposer extends NoteTabPanel {
       project.disabled=thread.disabled=disabled||Boolean(run?.running)||Boolean(this.host.getThreadChoiceRestriction?.());model.disabled=disabled||several||Boolean(run?.running)||!this.host.getModels;
       project.hidden=several;
       streaming.disabled=disabled||several||continuing||Boolean(run?.running);streaming.setAttribute('aria-checked',String(inline.enabled));streamingLabel.setText(run?.running||!inline.enabled?'Inline agent':'Editor stream');streaming.setAttribute('aria-description',continuing?'This running response keeps its streaming choices':streamingLabel.textContent??'');
-      threadLabel.setText(several?`${this.several.length} threads`:this.target==='new'?'New thread':this.destination?.label??'Previous thread');
-      const status=this.destination?.status;thread.dataset.state=several?'several':this.target==='new'?'new':this.destination?.unavailable?'unavailable':status?.toLowerCase()??'idle';setIcon(threadIcon,several?'list-checks':status&&['Active','Running'].includes(status)?'loader-circle':'message-circle');
       const names=this.several.map(destination=>destination.label).join(' · ');
+      threadLabel.setText(several?this.several.length===1?names:`${this.several.length} threads`:this.target==='new'?'New thread':this.destination?.label??'Previous thread');
+      const status=this.destination?.status;thread.dataset.state=several?'several':this.target==='new'?'new':this.destination?.unavailable?'unavailable':status?.toLowerCase()??'idle';setIcon(threadIcon,several?'list-checks':status&&['Active','Running'].includes(status)?'loader-circle':'message-circle');
       thread.title=several?names:this.target==='new'?'Send to a new thread':this.destination?.unavailable?this.destination.detail??'Thread unavailable':[threadLabel.textContent,status].filter(Boolean).join(' · ');thread.setAttribute('aria-description',status??'');
       send.disabled=disabled||this.loadingNote||!this.prompt.trim()||!run?.running&&this.target!=='new'&&Boolean(this.destination?.unavailable);
       const label=run?.running?'Steer run':'Send message';send.setAttribute('aria-label',label);send.title=label;
@@ -468,15 +465,8 @@ export class SendComposer extends NoteTabPanel {
     const revision=this.revision,selected=this.target==='several'?this.several:this.target!=='new'&&this.destination?.threadId&&!this.destination.unavailable?[{...this.destination,preparation:undefined,responseId:undefined}]:[];
     this.host.chooseSeveral(this.projectKey,selected,destinations=>{
       if(!this.opened||revision!==this.revision||this.choosing||this.host.busy)return;
-      this.capture();this.setThreads(destinations);this.onOpen();
+      this.capture();this.cancelCheck();this.target='several';this.several=destinations;this.destination=undefined;this.onOpen();
     },()=>this.field?.focus());
-  }
-  private setThreads(destinations:ChatDestination[]){
-    this.cancelCheck();
-    if(destinations.length>1){this.target='several';this.several=destinations;this.destination=undefined;return;}
-    const [only]=destinations;
-    if(only.projectKey!==this.projectKey)this.setProject(only.projectKey);
-    this.target=only.threadId?'existing':'new';this.destination=only.threadId?only:undefined;
   }
   private async sendToThreads(){
     const destinations=this.several,options=this.resolvedOptions();
@@ -486,7 +476,7 @@ export class SendComposer extends NoteTabPanel {
     try{
       this.close();
       const failed=await this.host.sendToSeveral!(prompt,destinations,()=>structuredClone(options));
-      if(failed.length){this.setThreads(failed);this.choosing=false;this.open();}
+      if(failed.length){this.several=failed;this.choosing=false;this.open();}
     }catch(error){
       new Notice(`T3 Code: ${errorText(error)}`,10000);
       if(!this.opened){this.choosing=false;this.open();}

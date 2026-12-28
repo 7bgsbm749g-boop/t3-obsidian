@@ -11,7 +11,7 @@ import {ImportThreadPicker,type ImportThread,type ThreadListHost} from './run-im
  * newest one. A saved reply has no markers left, so its ID alone cannot place the next. */
 export interface ReplyGroup {tail?:string;ids:string[]}
 /** The parts that all sends of one prompt share. */
-export interface SeveralSend {replies:ReplyGroup;noteFile?:NoteFileAttachment;accepted:string[]}
+export interface SeveralSend {replies:ReplyGroup;noteFile?:NoteFileAttachment;accepted:string[];placed?:boolean}
 
 export function rememberReply(document:string,id:string,group:ReplyGroup):void {
   const end=responseRegion(document,id)?.to;
@@ -21,13 +21,16 @@ export function rememberReply(document:string,id:string,group:ReplyGroup):void {
 /** The place directly below the earlier replies, or undefined before the first one. */
 export function nextReplyOffset(document:string,group:ReplyGroup|undefined):number|undefined {
   if(group?.tail===undefined)return;
-  if(document.endsWith(group.tail))return document.length-group.tail.length;
-  for(const id of [...group.ids].reverse()){
+  const below=(ids:string[])=>{for(const id of [...ids].reverse()){
     let end:number|undefined;
     try{end=responseRegion(document,id)?.to;}catch{/* An edited block cannot place the next reply. */}
     if(end!==undefined)return end+(/^\n{0,2}/.exec(document.slice(end))?.[0].length??0);
-  }
-  return endInsertionOffset(document);
+  }return undefined;};
+  const newest=below(group.ids.slice(-1));if(newest!==undefined)return newest;
+  const tail=document.length-group.tail.length;
+  // Text that was typed directly before the tail must not be split.
+  if(group.tail&&document.endsWith(group.tail)&&(tail===0||document[tail-1]==='\n'))return tail;
+  return (group.tail?below(group.ids):undefined)??endInsertionOffset(document);
 }
 
 export interface FailedSend {destination:ChatDestination;error:string;unconfirmed:boolean}
@@ -39,8 +42,9 @@ export async function sendToEach(destinations:readonly ChatDestination[],send:(d
   return failures;
 }
 export function severalSendNotice(total:number,failures:readonly FailedSend[]):string {
-  if(!failures.length)return `Sent to ${total} threads.`;
-  return [`Sent to ${total-failures.length} of ${total} threads.`,...failures.map(failure=>`${failure.destination.label}: ${failure.error}`)].join('\n');
+  const threads=total===1?'thread':'threads';
+  if(!failures.length)return `Sent to ${total} ${threads}.`;
+  return [`Sent to ${total-failures.length} of ${total} ${threads}.`,...failures.map(failure=>`${failure.destination.label}: ${failure.error}`)].join('\n');
 }
 
 const destinationKey=(destination:Pick<ChatDestination,'threadId'>)=>destination.threadId??'new';

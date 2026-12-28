@@ -680,6 +680,20 @@ test('replies to a selection keep list order below it when one reply is saved an
  assert.deepEqual([...at].sort((a,b)=>a-b),at);assert.ok(at.every(offset=>offset>=0));assert.equal(h.block(1),-1,'a refused send leaves no reply block');
  assert.ok(h.steering.every(context=>context.referenceSelection===true),'the selected text stays in the note for the next thread');
  assert.equal(h.draft(),'Compare');assert.equal(h.previous(),'a');assert.match(h.notices.at(-1)!,/^Sent to 3 of 4 threads\.\nThread b: .*Synthetic refusal\./);
+ h.failing.clear();assert.equal((await h.send(failed)).length,0,'the first replies do not stop a second send for the same selection');
+ assert.ok(h.block(3)<h.block(4)&&h.block(4)<h.value().indexOf('Later paragraph.'),'the second send goes below the first replies');
+});
+test('a second send to a failed thread has the note from before the first replies',async()=>{
+ const document='First paragraph.',h=await severalFixture(document);h.failing.set('b',Error('Synthetic refusal.'));
+ const failed=await h.send([h.thread('a'),h.thread('b'),h.thread('c')]);h.failing.clear();assert.equal((await h.send(failed)).length,0);
+ assert.equal(h.sent[3].id,'b');assert.equal(h.sent[3].request.attachments[0].text,document);assert.ok(h.block(2)<h.block(3));
+ assert.equal(h.previous(),'a','the next normal send continues the first thread');assert.equal(h.draft(),'');assert.equal(h.notices.at(-1),'Sent to 1 thread.');
+});
+test('after a send that no thread accepted, the next one has the current note',async()=>{
+ const h=await severalFixture('First paragraph.');h.failing.set('a',Error('Offline.'));h.failing.set('b',Error('Offline.'));
+ const failed=await h.send([h.thread('a'),h.thread('b')]);assert.equal(failed.length,2);h.failing.clear();
+ h.editor.replaceRange('Corrected paragraph.',0,'First paragraph.'.length);const corrected=h.value();await h.send(failed);
+ assert.deepEqual(h.sent.slice(2).map(item=>item.request.attachments[0].text),[corrected,corrected]);assert.ok(h.block(2)<h.block(3));
 });
 test('a thread without a delivery receipt is reported and not offered again',async()=>{
  const h=await severalFixture('Note text.');h.plugin.failRequest=async()=>{};h.failing.set('b',new h.exports.RequestDeliveryError('T3 did not confirm delivery.',true,true));
@@ -695,5 +709,10 @@ test('the next reply goes below live, edited and removed replies',async()=>{
  assert.equal(nextReplyOffset(changed,group),changed.indexOf('Below'),'the block places the next reply after a change below it');
  const third='Selection\n'+initialRegion(first).text+initialRegion(second).text+below;rememberReply(third,second,group);
  assert.equal(nextReplyOffset(third,group),third.indexOf(below));
+ const saved='Selection\nSaved\n\n';assert.equal(nextReplyOffset(saved+below,group),saved.length);
+ assert.equal(nextReplyOffset(saved+'New words. '+below,group),(saved+'New words. '+below).length,'a line that changed is not split');
+ const last={ids:[] as string[]},end='Text\n'+initialRegion(first).text;rememberReply(end,first,last);
+ assert.equal(nextReplyOffset(end+'Added later.',last),end.length,'text that was added at the end stays below');
+ assert.throws(()=>nextReplyOffset('Text\nSaved\n\n```js\nopen',last),/code fence/);
  assert.equal(nextReplyOffset('Selection\nSaved\n\nOther text',group),'Selection\nSaved\n\nOther text'.length,'without any trace the reply goes to the end of the note');
 });
