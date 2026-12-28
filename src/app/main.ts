@@ -534,7 +534,7 @@ export default class SendToT3 extends Plugin {
     const sendCommand=(choose:boolean)=>(checking:boolean,editor:Editor,view:MarkdownView|MarkdownFileInfo)=>{
       const file=view.file;
       if(this.stopped||this.busy||this.defaultSending||!file||file.extension.toLowerCase()!=='md')return false;
-      if(!checking)void this.openManualAction(file,'',editor.getSelection(),{editor,view},choose||this.commandSendSelector(view)).catch(error=>new Notice(`T3 Code: ${message(error)}`,10000));
+      if(!checking)void this.openCommandAction(file,editor.getSelection(),{editor,view},choose||this.commandSendSelector(view)).catch(error=>new Notice(`T3 Code: ${message(error)}`,10000));
       return true;
     };
     this.addCommand({id:'send-or-ask',name:'Send or ask…',editorCheckCallback:sendCommand(false)});
@@ -1926,8 +1926,14 @@ export default class SendToT3 extends Plugin {
   private async openPaletteAction(prompt:string,selection:string,showSelector=false,source?:PaletteActionContext){
     const file=source?.file??this.app.workspace.getActiveFile();
     if(!file||file.extension.toLowerCase()!=='md')throw Error('Open a Markdown note before using T3 Code from the command palette.');
-    if(source&&!prompt.trim()&&!selection.trim())return this.openNoteSend(file,showSelector);
+    if(!prompt.trim())return this.openCommandAction(file,selection,source?.editor,showSelector);
     return this.openManualAction(file,prompt,selection,source?.editor,showSelector);
+  }
+  /** A T3 command without typed text sends at once only with Smart Send, which
+   * limits the send to new content. Otherwise it opens the composer. */
+  private async openCommandAction(file:TFile,selection:string,captured?:EditorChatContext,showSelector=false){
+    if(!showSelector&&!this.settings.smartSendEnabled){this.openAsk(file,selection,captured);return;}
+    return this.openManualAction(file,'',selection,captured,showSelector);
   }
   private async openManualAction(file:TFile,prompt:string,selection:string,captured?:EditorChatContext,showSelector=false,route?:{key?:string;options?:ResolvedJobOptions;destination?:ChatDestination;newThread:boolean}){
     if(showSelector){new NoteSendDestination(this.app,this.noteComposerHost(file,selection,captured),prompt).open();return;}
@@ -3956,7 +3962,7 @@ export class T3Settings extends PluginSettingTab {
   }
 
   private replyPageDefinitions():SettingDefinitionItem[]{const fields=this.replyDefinitions();return [...fields.slice(0,-1),{type:'page',name:'Beta',desc:'Optional thread and note behavior.',items:[fields.at(-1)!,
-      {name:'Smart Send',desc:'Send only new note content to the selected thread. Turn off to send the full note each time.',render:setting=>{setting.addToggle(toggle=>toggle.setValue(this.plugin.settings.smartSendEnabled).onChange(async enabled=>{this.plugin.settings.smartSendEnabled=enabled;await this.plugin.save();}));}},
+      {name:'Smart Send',desc:'Send only new note content to the selected thread, and send at once from the T3 Code command. When off, the command opens the composer and Send to agent sends the full note.',render:setting=>{setting.addToggle(toggle=>toggle.setValue(this.plugin.settings.smartSendEnabled).onChange(async enabled=>{this.plugin.settings.smartSendEnabled=enabled;await this.plugin.save();}));}},
     ]}];}
   private replyDefinitions():SettingDefinition[]{
     return [

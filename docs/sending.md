@@ -5,6 +5,11 @@ or, without one, to a new thread in its linked project or No project. Control, o
 **choose destination**, opens a small panel with the project and thread. **Ask
 agent…** and the floating icon open the composer.
 
+The **T3 Code** row of the command palette and the **Send or ask…** hotkey open the
+composer with the note or selection as context. With [Smart Send](smart-send.md) on,
+they send at once instead, like **Send to agent**. Text typed in the palette is a
+question and is sent at once in both cases.
+
 ## Composer
 
 The composer captures the note or selection as context. For a whole note in Editor
@@ -17,8 +22,8 @@ text (and edited leading-slash text keeps its `Note contents:` label when leavin
 inline mode); click **Send note as attachment**, and remove the `Note contents:`
 label if it appears, to run a command.
 
-- Leave the question empty to send the note or selection. Type a question to ask
-  about it.
+- Type a message to send it with the note or selection. Without a message, Send stays
+  disabled; insert the note contents with the note chip, or use **Send to agent**.
 - The thread button starts at the previous thread of the note, or at New thread. A
   selected thread changes the destination; it does not send. In 1:1 mode, the linked
   thread is fixed.

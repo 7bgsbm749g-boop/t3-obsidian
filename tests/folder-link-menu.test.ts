@@ -66,6 +66,7 @@ async function folderMenuHarness(initial?:any,customFetch?:(url:string,options:a
     setPlaceholder(_value:string){return this;}
   }
   class Base {}
+  const commands=new Map<string,any>();
   class Folder {path='Notes';name='Notes';}
   class File {extension='md';constructor(public path:string){}}
   const folder=new Folder();
@@ -79,7 +80,7 @@ async function folderMenuHarness(initial?:any,customFetch?:(url:string,options:a
     };
     async loadData(){return {...(shared.at(-1)??{}),paired:[{id:'c',name:'Laptop',url:'https://folder.example',environmentId:'env'}],directProjects:[project]};}
     async saveData(data:any){if(failSave)throw Error('Simulated settings storage failure');shared.push(data);}
-    addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
+    addSettingTab(){}registerEvent(){}addCommand(command:any){commands.set(command.id,command);}register(_cleanup:()=>void){}
   }
   class MenuItem {
     title='';disabled=false;submenu?:Menu;callback:(event?:{ctrlKey?:boolean})=>any=()=>{};
@@ -114,7 +115,7 @@ async function folderMenuHarness(initial?:any,customFetch?:(url:string,options:a
   };
   const setting=(modal:Modal,name:string)=>{const item=descendants(modal.contentEl).flatMap(el=>el.settings).find(item=>item.name===name);assert.ok(item);return item as Setting;};
   const button=(modal:Modal,text:string)=>{const item=descendants(modal.contentEl).flatMap(el=>[el,...el.settings.flatMap((setting:Setting)=>setting.controls)]).find(control=>control.text===text);assert.ok(item);return item as Control;};
-  return {rawDestinationContext:destinationContext,plugin,open,setting,button,shared,notices,project,modals,addFolder,setProjects:(value:any[])=>{projectsReply=value;},setThreads:(value:any[])=>{threadsReply=value;},folderMenu:(root=false)=>{const menu=new Menu();const selected=new Folder();if(root){selected.path='/';selected.name='Notes';}fileMenu(menu,selected,'file-explorer-context-menu');return menu;},fileMenu:(path:string,mobile:boolean)=>{api.Platform.isMobile=mobile;const menu=new Menu();const file=new File(path);fileMenu(menu,file,'file-explorer-context-menu');return {menu,file};},networkRequests:()=>networkRequests,setFailSave:(value:boolean)=>{failSave=value;}};
+  return {rawDestinationContext:destinationContext,plugin,commands,open,setting,button,shared,notices,project,modals,addFolder,setProjects:(value:any[])=>{projectsReply=value;},setThreads:(value:any[])=>{threadsReply=value;},folderMenu:(root=false)=>{const menu=new Menu();const selected=new Folder();if(root){selected.path='/';selected.name='Notes';}fileMenu(menu,selected,'file-explorer-context-menu');return menu;},fileMenu:(path:string,mobile:boolean)=>{api.Platform.isMobile=mobile;const menu=new Menu();const file=new File(path);fileMenu(menu,file,'file-explorer-context-menu');return {menu,file};},networkRequests:()=>networkRequests,setFailSave:(value:boolean)=>{failSave=value;}};
 }
 
 test('agent folder commands use verified metadata, UI persistence, and the subsequent note send route',async()=>{
@@ -834,6 +835,26 @@ async function noteSendHarness(path:string,text:string,threadId:string){
  h.plugin.dispatch=async(request:any)=>{sent.push(request);h.plugin.rememberStarted(request,threadId);await h.plugin.save();return threadId;};
  return {...h,note,file,sent};
 }
+
+for(const entry of ['hotkey','palette'])for(const selected of ['','First instruction.'])test(`the ${entry} T3 command opens the composer for ${selected?'a selection':'a fresh note'} and sends at once only with Smart Send`,async()=>{
+ const h=await noteSendHarness('Notes/Fresh.md','First instruction.\n\nLater text.','confirmed-thread'),{file,note,sent,plugin}=h;
+ try{
+  const editor={getValue:()=>note.text,getSelection:()=>selected,getCursor:(which?:string)=>which==='from'?0:selected.length,posToOffset:(offset:number)=>offset,offsetToPos:(offset:number)=>offset};
+  const view={file,editor,getMode:()=>'source',getViewData:()=>note.text},asked:any[]=[];
+  plugin.openAsk=(...args:any[])=>{asked.push(args);};
+  const run=async(done:()=>boolean,showSelector=false)=>{
+   if(entry==='palette')await plugin.openPaletteAction('',selected,showSelector,{file,editor:{editor,view}});
+   else assert.equal(h.commands.get(showSelector?'send-or-ask-choose':'send-or-ask').editorCheckCallback(false,editor,view),true);
+   for(let tries=0;tries<200&&!(done()&&!plugin.busy&&!plugin.defaultSending);tries++)await new Promise(resolve=>setTimeout(resolve,5));
+  };
+  await run(()=>asked.length===1);
+  assert.equal(sent.length,0,'Nothing is sent before the user submits the composer');
+  assert.equal(asked.length,1);assert.equal(asked[0][0],file);assert.equal(asked[0][1],selected);assert.equal(asked[0][2].editor,editor);
+  await run(()=>h.modals.length===1,true);assert.equal(sent.length,0);assert.equal(asked.length,1);assert.equal(h.modals.length,1,'Choose destination keeps its own panel');
+  plugin.settings.smartSendEnabled=true;
+  await run(()=>sent.length===1);assert.equal(asked.length,1);assert.equal(sent.length,1);assert.match(sent[0].prompt,/First instruction/);assert.ok(sent[0].smartSend);
+ }finally{plugin.onunload();}
+});
 
 test('note sends are independent by default and opt-in Smart Send follows a renamed note',async()=>{
  const h=await noteSendHarness('Notes/Fresh.md','First instruction.','confirmed-thread'),{file,note,sent}=h;
