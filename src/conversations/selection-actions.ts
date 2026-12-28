@@ -53,8 +53,8 @@ class SelectionBar {
     if(this.shown===shown)return;
     this.shown=shown;this.el.empty();
     if(tooLong){this.button('Shorten selection','quote');return;}
-    if(cite)this.button('Cite','quote',now=>{if(now.canCite)now.cite(this.quote());});
-    if(ask)this.button('Ask in side chat','messages-square',now=>{if(now.canAsk)now.ask(this.quote());});
+    if(cite)this.button('Cite','quote',(now,quote)=>{if(now.canCite)now.cite(quote);});
+    if(ask)this.button('Ask in side chat','messages-square',(now,quote)=>{if(now.canAsk)now.ask(quote);});
   }
   /** Above the selected `range`, below it without room above, and always inside `pane`. It is hidden while no part of the range is in sight. */
   show(length:number,range:Range,pane:Element,origin={left:0,top:0}){
@@ -66,10 +66,11 @@ class SelectionBar {
     return inSight;
   }
   /** A button without an action is disabled. */
-  private button(text:string,icon:string,run?:(chat:SelectionChat)=>void){
+  private button(text:string,icon:string,run?:(chat:SelectionChat,quote:string)=>void){
     const button=this.el.createEl('button',{cls:'clickable-icon',attr:{type:'button'}});button.disabled=!run;
     setIcon(button.createSpan({attr:{'aria-hidden':'true'}}),icon);button.createSpan({text});
-    button.addEventListener('click',()=>{const chat=this.chat();if(chat)run?.(chat);this.done();});
+    // The end of a selection also takes the cursor out of a message box that has it, so it comes first.
+    button.addEventListener('click',()=>{const chat=this.chat(),quote=this.quote();this.done();if(chat)run?.(chat,quote);});
   }
 }
 

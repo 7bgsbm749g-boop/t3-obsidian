@@ -531,20 +531,30 @@ test('Ask in side chat opens a side chat with the text as its unsent draft',asyn
 test('text selected in one reply gets the same actions, and text of other messages does not',async()=>{
  const f=await fixture();await f.snapshot({session:{status:'ready',activeTurnId:null},turns:{run:{turnId:'run',state:'completed',startedAt:'2026-01-01T00:00:00Z'}},messages:[{id:'user',role:'user',text:'Question',turnId:'run',streaming:false},{id:'reply',role:'assistant',text:'Answer',turnId:'run',streaming:false}]});await settle();
  const document=f.window.document as any,transcript=f.contentEl.querySelector('.t3-chat-transcript')!,answer=f.contentEl.querySelector('.t3-chat-answer')!,question=f.contentEl.querySelector('.t3-chat-input')!,bar=f.contentEl.querySelector<HTMLElement>('.t3-selection-actions')!;
- const box=(top:number,bottom:number)=>({left:10,right:110,width:100,top,bottom});messageBox(f);
+ const box=(top:number,bottom:number)=>({left:10,right:110,width:100,top,bottom}),field=messageBox(f);let cleared=0;
  for(const el of [transcript,bar.parentElement!])el.getBoundingClientRect=()=>({...box(0,500),right:300,width:300}) as DOMRect;
  document.win??=f.window;f.window.setTimeout??=setTimeout;bar.setCssProps??=()=>{};
  const select=async(from:Element,to:Element,text:string,inside=text)=>{
   const range:any={startContainer:from.firstChild??from,endContainer:to.firstChild??to,getBoundingClientRect:()=>box(200,220),toString:()=>text};range.cloneRange=()=>({...range,toString:()=>inside,setEnd(){}});
-  document.getSelection=()=>({rangeCount:1,getRangeAt:()=>range,toString:()=>text,removeAllRanges(){}});
+  document.getSelection=()=>({rangeCount:1,getRangeAt:()=>range,toString:()=>text,removeAllRanges(){cleared++;assert.ok(document.activeElement!==field,'the end of a selection takes the cursor out of a message box that has it');}});
   transcript.dispatchEvent(Object.assign(new f.window.Event('mousedown'),{button:0}));document.dispatchEvent(new f.window.Event('mouseup'));await settle();
  };
  assert.equal(bar.hidden,true);await select(question,question,'Question');assert.equal(bar.hidden,true,'a question is not a reply');
  await select(answer,question,'Answer Question','Answer');assert.equal(bar.hidden,true,'two messages');
  await select(answer,question,'Answer\n','Answer');assert.equal(bar.hidden,false,'a triple click ends at the next element');
  assert.deepEqual(Array.from(bar.querySelectorAll('button')).map(button=>button.textContent),['Cite','Ask in side chat']);
- bar.querySelector('button')!.click();assert.equal(f.view.getState().draft,'> Answer\n\n');assert.equal(bar.hidden,true);
+ bar.querySelector('button')!.click();assert.equal(f.view.getState().draft,'> Answer\n\n');assert.equal(bar.hidden,true);assert.equal(cleared,1);assert.ok(document.activeElement===field);document.body.focus();
  await select(answer,answer,'Answer');assert.equal(bar.hidden,false);document.dispatchEvent(Object.assign(new f.window.Event('keydown'),{key:'Escape'}));assert.equal(bar.hidden,true);
+});
+test('an action beside the message box gives the cursor back, unless the focus went somewhere else or a keyboard would open',async()=>{
+ const f=await fixture();await f.snapshot({session:{status:'ready',activeTurnId:null}});const field=messageBox(f),document=f.window.document,note=document.createElement('textarea');document.body.appendChild(note);
+ const button=(label:string)=>f.contentEl.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!,file=f.contentEl.querySelector('input[type="file"]')!,held=()=>document.activeElement===field;
+ f.input('Question');button('Send message').focus();button('Send message').click();await settle();assert.equal(f.sent.length,1);assert.ok(held(),'sent');
+ for(const type of ['change','cancel']){button('Attach images').focus();file.dispatchEvent(new f.window.Event(type));assert.ok(held(),'file choice: '+type);}
+ (f.view as any).composer.restoreAttachments([{id:'image',type:'image',name:'a.png'}]);document.body.focus();/* A browser does so when the focused button goes away. */button('Remove a.png').click();assert.ok(held(),'image removed');
+ button('Voice input').focus();(f.view as any).composer.addSpeech('Spoken');assert.ok(held(),'spoken');
+ note.focus();(f.view as any).composer.addSpeech('words');assert.ok(document.activeElement===note,'the user is in a note by now');assert.equal(field.value,'Spoken words');
+ f.Platform.isMobile=true;button('Send message').focus();button('Send message').click();await settle();assert.equal(f.sent.length,2);assert.equal(held(),false,'mobile');
 });
 test('New chat falls back to project selection when the note project is unavailable',async()=>{
  const f=await fixture(),path='11 个人思考/当前笔记.md',project={key:'available-project',label:'Available project',projectId:'project',environmentId:'env',workspaceRoot:'/vault'};

@@ -12,6 +12,7 @@ import {RequestDeliveryError} from '../app/bridge';
 import {ProjectCreationCancelled} from '../projects/project-create-ui';
 import {abortableRead,cancelledRequest} from '../connection/t3-api';
 import {errorText} from '../shared/values';
+import {returnCursor} from '../shared/message-cursor';
 import {ComposerQuestionPanel} from '../interaction/composer-question-panel';
 import type {QuestionController} from '../interaction/question-controller';
 import type {QuestionTarget} from '../interaction/questions';
@@ -206,6 +207,7 @@ export class SendComposer extends NoteTabPanel {
   private button(parent:HTMLElement,label:string,icon:string,run:()=>void,cls=''){
     const button=parent.createEl('button',{cls:`clickable-icon t3-send-control ${cls}`,attr:{type:'button','aria-label':label,title:label}});setIcon(button,icon);button.addEventListener('click',run);return button;
   }
+  private returnCursor(){if(this.opened&&this.field)returnCursor(this.modalEl,this.field);}
   private selectedModel(){return composerModel(this.models,this.overrides.modelSelection??this.defaultSelection);}
   private canAttachNote():boolean {
     if(!this.host.getNoteContent)return false;
@@ -348,7 +350,7 @@ export class SendComposer extends NoteTabPanel {
       menu.addItem(item=>item.setTitle('Existing thread…').setIcon('messages-square').onClick(()=>{void this.pickExisting();}));const rect=thread.getBoundingClientRect();menu.showAtPosition({x:rect.left,y:rect.bottom});
     },'t3-send-thread');
     thread.empty();const threadIcon=thread.createSpan({cls:'t3-send-thread-icon'});setIcon(threadIcon,'message-circle');const threadLabel=thread.createSpan();setIcon(thread.createSpan(),'chevron-down');
-    const send=this.button(actions,'Send message','arrow-up',()=>{void this.choose();},'t3-send-submit');
+    const send=this.button(actions,'Send message','arrow-up',()=>{this.returnCursor();void this.choose();},'t3-send-submit');
     const questionFooter=controls.createDiv({cls:'t3-question-footer'});
     const detail=composer.createDiv({cls:'t3-send-detail',attr:{role:'status','aria-live':'polite'}});
     const busyDetail=composer.createDiv({cls:'t3-send-detail',text:'Another send is in progress. This composer will become available when it finishes.',attr:{role:'status'}});
@@ -471,7 +473,7 @@ export class SendComposer extends NoteTabPanel {
       this.modelPicker=new ComposerModelPicker(anchor,this.models,{modelSelection:this.overrides.modelSelection??this.defaultSelection},async settings=>{
         this.overrides.modelSelection=settings.modelSelection;
         this.refreshAvailability?.();
-      },()=>{this.modelPicker=undefined;},{defaultSelection:this.defaultSelection});
+      },()=>{this.modelPicker=undefined;this.returnCursor();},{defaultSelection:this.defaultSelection});
       this.modelPicker.open();
     }catch(error){
       this.modelPicker?.close(false);
