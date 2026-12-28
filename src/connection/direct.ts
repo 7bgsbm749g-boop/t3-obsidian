@@ -30,7 +30,7 @@ const LIST_SILENCE_MS=60_000;
 interface RemoteEnvironmentDescriptor extends Record<string,unknown>{environmentId:string;label:string;orchestrationProtocolVersion:2}
 export interface PairedConnection {id:string;name:string;url:string;environmentId:string;managed?:boolean;routeKind?:'local'|'https'|'ssh'}
 export interface PairedSession {token:string;expiresAt:number;environmentId:string;url:string;dpopKeyId?:string;accountId?:string;permissions?:string[]}
-export interface DirectPlan {launch?:boolean;generateTitle?:boolean;workspaceStrategy?:import('../conversations/model-defaults').WorkspaceStrategy;hash:string;environmentId:string;phase:'prepared'|'created'|'started';create:CreateThreadCommand|null;turn:TurnStartCommand;observedActiveTurnId?:string;delivery?:InlineStartRequest}
+export interface DirectPlan {/** Saved before the first command leaves. Without it, T3 has nothing of this plan. */dispatched?:true;launch?:boolean;generateTitle?:boolean;workspaceStrategy?:import('../conversations/model-defaults').WorkspaceStrategy;hash:string;environmentId:string;phase:'prepared'|'created'|'started';create:CreateThreadCommand|null;turn:TurnStartCommand;observedActiveTurnId?:string;delivery?:InlineStartRequest}
 export type Fetcher=typeof fetch;
 const threadCatalogs=new WeakMap<Fetcher,ThreadCatalogCache>();
 export const loopbackHost=(host:string)=>['localhost','127.0.0.1','[::1]'].includes(host);
@@ -179,7 +179,8 @@ export function prepareNewThreadSend(project:Project,api:ThreadAccess['api'],ori
 
 export async function sendDirect(r:Request,s:PairedSession|undefined,save:()=>Promise<void>,fetcher?:Fetcher,access?:ThreadAccess,beforeThreadCreate?:()=>void|Promise<void>,preparing?:Promise<NewThreadDefaults>,transmission?:Pick<T3RequestOptions,'sendTransmission'|'signal'>){
  const environment=access?.api??await environmentApi(r.connection,s,fetcher);
- const requestOptions={beforeThreadCreate,...transmission};
+ const beforeCommand=async()=>{const plan=r.directPlan;if(!plan||plan.dispatched)return;plan.dispatched=true;await save();};
+ const requestOptions={beforeThreadCreate,beforeCommand,...transmission};
  const api=(path:string,payload?:unknown)=>environment('/api/orchestration/'+path,payload,requestOptions);
  const hash=Buffer.from(sha256(Buffer.from(JSON.stringify({project:r.project.id,title:r.title,prompt:r.prompt,attachments:r.attachments??[],context:r.context??null,...(r.threadId?{threadId:r.threadId}:{}),...(r.jobOptions?.modelSelection?{modelSelection:r.jobOptions.modelSelection}:{}),...(r.jobOptions?.interactionMode?{interactionMode:r.jobOptions.interactionMode}:{})})))).toString('hex');
  if(r.directPlan&&(r.directPlan.hash!==hash||r.directPlan.environmentId!==r.connection.environmentId))throw Error('Saved request no longer matches its original content or environment.');

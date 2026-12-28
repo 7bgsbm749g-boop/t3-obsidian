@@ -65,9 +65,12 @@ export class ReturnRetry {
   }
 }
 
-/** The complete commands are saved before the first one leaves this device, so a saved
- * request without them never reached T3. An agent repeats its own commands, and a message
- * into a running response belongs to a turn that has probably ended. */
+/** A request without `requestedAt` was saved by a version that did not mark sent commands. */
+export function possiblySent(request:Request):boolean{
+  return !!request.acceptedThreadId||!!request.directPlan&&(!!request.directPlan.dispatched||request.requestedAt===undefined);
+}
+/** T3 never got this request, and it is still useful to send it. An agent repeats its own
+ * commands, and a message into a running response belongs to a turn that has probably ended. */
 export function neverSent(request:Request,now=Date.now()):boolean{
-  return !request.cleanupOnly&&!request.directPlan&&!request.acceptedThreadId&&!request.agentCommand&&!request.inlineSteering&&!request.inlineFollow&&request.connection.transport==='direct'&&request.requestedAt!==undefined&&now-request.requestedAt<UNSENT_LIFETIME_MS;
+  return !request.cleanupOnly&&!possiblySent(request)&&!request.agentCommand&&!request.inlineSteering&&!request.inlineFollow&&request.connection.transport==='direct'&&request.requestedAt!==undefined&&now-request.requestedAt<UNSENT_LIFETIME_MS;
 }

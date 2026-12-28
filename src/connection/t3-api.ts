@@ -11,7 +11,7 @@ import {FULL_THREAD_LIST,readThreadRows} from './thread-list';
 
 export const SEND_ACKNOWLEDGEMENT_MS=120_000;
 export interface SendTransmission {onMessageSent:()=>void;onThreadCreateSent:()=>void}
-export interface T3RequestOptions {beforeThreadCreate?:()=>void|Promise<void>;beforeSendTransmission?:()=>void;sendPreparationSignal?:AbortSignal;sendTransmission?:SendTransmission;signal?:AbortSignal;compactImport?:boolean;deferHistoricalDetails?:{messageIds:string[];turnIds:string[]};continueHistory?:()=>boolean;onImportSnapshot?:(snapshot:import('./wire-types').ThreadSnapshot)=>void}
+export interface T3RequestOptions {beforeThreadCreate?:()=>void|Promise<void>;/** Runs just before a command leaves, and must end first. */beforeCommand?:()=>Promise<void>;beforeSendTransmission?:()=>void;sendPreparationSignal?:AbortSignal;sendTransmission?:SendTransmission;signal?:AbortSignal;compactImport?:boolean;deferHistoricalDetails?:{messageIds:string[];turnIds:string[]};continueHistory?:()=>boolean;onImportSnapshot?:(snapshot:import('./wire-types').ThreadSnapshot)=>void}
 export type AbortableT3Api=(path:string,payload?:unknown,options?:T3RequestOptions)=>Promise<unknown>;
 
 export function cancelledRequest(message='Request cancelled.'):Error{return new DOMException(message,'AbortError');}
@@ -221,6 +221,7 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
         // Reservation follows uploads but precedes the creation RPC: failed uploads
         // leave no orphan, while an uncertain creation retains its retry record.
         await options?.beforeThreadCreate?.();
+        await options?.beforeCommand?.();
         return submit('orchestration.launchThread',{...payload,initialMessage},options?.sendTransmission?.onMessageSent);
       });
     }
@@ -231,6 +232,7 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
         if(command.type==='message.dispatch'){if(typeof command.threadId!=='string')throw Error('Invalid saved T3 thread identity.');command={...command,...await persistAttachments(rpc,command.threadId,outgoingMessage(command))};}
         if(command.type==='thread.create')await options?.beforeThreadCreate?.();
         const sent=command.type==='message.dispatch'?options?.sendTransmission?.onMessageSent:command.type==='thread.create'?options?.sendTransmission?.onThreadCreateSent:undefined;
+        await options?.beforeCommand?.();
         return submit('orchestration.dispatchCommand',command,sent);
       });
     }

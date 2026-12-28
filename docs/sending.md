@@ -87,9 +87,11 @@ Only the steps before the message leaves the device run again. If T3 possibly ha
 the message, or if T3 refused the request, nothing is sent again.
 
 The phone can also close Obsidian while a send waits. The next start then sends the
-message once, if it is less than 12 hours old and T3 cannot have it. A message into a
-running response is not sent at a start, because that turn has probably ended. A
-notice names a message that was not sent.
+message once, if it is less than 12 hours old and T3 cannot have it. For this, the
+plugin saves a mark just before the first command leaves. A message with this mark is
+never sent again. A message into a running response is not sent at a start, because
+that turn has probably ended. A notice tells about each message that was not sent or
+that T3 did not confirm.
 
 ## Position of the reply
 

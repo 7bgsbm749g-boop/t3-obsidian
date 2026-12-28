@@ -714,6 +714,20 @@ test('unsent evidence reaches adoption before a settings notification and is nev
 });
 
 
+test('a reply box from before a restart follows the message that the next start sends',async()=>{
+ const binding=request(),h=fixture(binding,undefined,updateResponseBindingData({},binding,'test')),hints:Array<string|undefined>=[],calls:string[]=[];
+ const manager=new LocalResponseManager('vault',h.io,h.notes,undefined,()=>({
+  pendingSend:(id?:string)=>hints.push(id),tick:()=>calls.push('read'),accepted:(id:string)=>calls.push('accepted:'+id),update:()=>{},delivery:()=>{},reconnect:()=>{},suspend:()=>{},restore:()=>{},dispose:()=>{},
+ }) as any);
+ manager.resume();await drain();assert.ok(manager.record(binding.id),'The start adopts the stored box');calls.length=0;
+ await manager.register(binding,false,undefined,binding.messageId,{explicitSend:true,pendingThreadCreation:true});await drain();
+ assert.equal(hints.at(-1),binding.messageId);assert.deepEqual(calls,[],'The thread is not read before the message leaves');
+ manager.accepted(binding.id,binding.messageId);
+ assert.equal(hints.at(-1),undefined);assert.deepEqual(calls,['read','accepted:'+binding.messageId]);
+ assert.deepEqual(responseBindingRequests(h.records())[0],binding);manager.dispose();h.manager.dispose();
+});
+
+
 test('a proven fresh send skips old receipts after durable registration, including synchronous recovery notifications',async()=>{
  const h=fixture();let reads=0,ticks=0,durable=false;
  h.io.loadLocalFinal=async()=>{reads++;};h.io.loadLocalCompletion=async()=>{reads++;};

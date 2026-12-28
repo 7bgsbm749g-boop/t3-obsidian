@@ -73,8 +73,9 @@ test('unload ends a waiting step with its failure',async()=>{
 test('only a recent message that provably never left the device is sent after a restart',()=>{
   const now=Date.now(),request:Request={id:'id',project:{id:'p',title:'P',workspaceRoot:'/'},title:'Note',prompt:'Send',connection:{transport:'direct',host:'direct'},requestedAt:now-60_000};
   assert.equal(neverSent(request,now),true);
+  assert.equal(neverSent({...request,directPlan:{phase:'prepared'}} as Request,now),true,'The saved commands did not leave');
   const steering={jobId:'job',input:{messageId:'message',text:'Send'}},follow={jobId:'job',previousMessageId:'previous',messageId:'message'};
-  for(const change of [{directPlan:{phase:'prepared'}},{acceptedThreadId:'thread'},{cleanupOnly:true},{agentCommand:{id:'command'}},{inlineSteering:steering},{inlineFollow:follow},{connection:{transport:'https',host:'old'}},{requestedAt:undefined},{requestedAt:now-UNSENT_LIFETIME_MS}])
+  for(const change of [{directPlan:{phase:'prepared',dispatched:true}},{directPlan:{phase:'prepared'},requestedAt:undefined},{acceptedThreadId:'thread'},{cleanupOnly:true},{agentCommand:{id:'command'}},{inlineSteering:steering},{inlineFollow:follow},{connection:{transport:'https',host:'old'}},{requestedAt:undefined},{requestedAt:now-UNSENT_LIFETIME_MS}])
     assert.equal(neverSent({...request,...change} as Request,now),false,JSON.stringify(change));
 });
 

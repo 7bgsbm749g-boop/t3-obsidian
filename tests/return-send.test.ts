@@ -16,7 +16,7 @@ async function phone(){
   globalThis.indexedDB=indexedDB;
   const deviceId=randomUUID(),project={id:'p',title:'P',workspaceRoot:'/',connectionId:'c',connectionName:'Laptop'};
   const device='send-to-t3-code-device-v1',values=new Map<string,unknown>([[device,{deviceId,pairedSessions:{c:{url:'https://t3.example',environmentId:'env',token:'synthetic',expiresAt:Date.now()+600_000,permissions:['orchestration:read','orchestration:operate']}}}]]);
-  const state={network:'up' as 'up'|'down'|'before-dispatch'|'no-acknowledgement',hidden:false,commands:[] as any[],notices:[] as string[]};
+  const state={network:'up' as 'up'|'down'|'before-dispatch'|'no-acknowledgement'|'silent-connection'|'silent-dispatch',hidden:false,configured:false,commands:[] as any[],notices:[] as string[]};
   const {document}=parseHTML('<html><head></head><body></body></html>') as any;installDomFactories(document);
   Object.defineProperty(document,'hidden',{get:()=>state.hidden});
   let listeners:Array<()=>void>=[],ready:Array<()=>void>=[];
@@ -32,13 +32,15 @@ async function phone(){
     if(url.endsWith('/.well-known/t3/environment'))return new Response(JSON.stringify({environmentId:'env',label:'Laptop',orchestrationProtocolVersion:2}));
     if(url.endsWith('/websocket-ticket')){
       if(state.network==='before-dispatch')throw TypeError('Synthetic network loss');
+      if(state.network==='silent-connection'&&state.configured)return new Promise<Response>(()=>{});
       return new Response(JSON.stringify({ticket:'ephemeral'}));
     }
     if(url.endsWith('/shell'))return new Response(JSON.stringify({projects:[{...project,defaultModelSelection:{instanceId:'codex',model:'default'}}],threads:[]}));
     return new Response('{}');
   };
-  const socket=settingsSocket(undefined,undefined,async(tag,payload)=>{
+  const socket=settingsSocket(undefined,()=>{state.configured=true;},async(tag,payload)=>{
     assert.equal(tag,'orchestration.dispatchCommand');state.commands.push(payload);
+    if(state.network==='silent-dispatch')return new Promise(()=>{});
     if(state.network==='no-acknowledgement'&&payload.type==='message.dispatch')throw Error('Synthetic network loss');
     return {};
   });
@@ -95,6 +97,27 @@ test('a send that waited while the phone closed Obsidian reaches T3 once at the 
   assert.equal(h.values.get('send-to-t3-code-chat-draft-v1'),'','The sent question leaves the composer');
   const third=await h.start();third.layoutReady();await new Promise(done=>setTimeout(done,20));
   assert.equal(h.messages().length,1);
+});
+
+test('a message that did not leave before the phone closed Obsidian reaches T3 once at the next start',async()=>{
+  const h=await phone(),first=await h.start(),request=h.request();
+  h.state.network='silent-connection';h.show(false);
+  void send(first.plugin,request).catch(()=>{});
+  await until(async()=>(await h.saved())[0]?.directPlan);
+  h.state.network='up';h.state.hidden=false;
+  const second=await h.start();second.layoutReady();await until(()=>h.messages().length&&!second.plugin.busy);
+  assert.deepEqual(h.messages(),[commandId(request.id,'message')]);assert.deepEqual(await h.saved(),[]);
+});
+
+test('a message that possibly left before the phone closed Obsidian is named and not sent again',async()=>{
+  const h=await phone(),first=await h.start(),request=h.request();
+  h.state.network='silent-dispatch';h.show(false);
+  void send(first.plugin,request).catch(()=>{});
+  await until(()=>h.state.commands.length);const sent=h.state.commands.length;
+  h.state.network='up';h.state.hidden=false;
+  const second=await h.start();second.layoutReady();await new Promise(done=>setTimeout(done,20));
+  assert.equal(h.state.commands.length,sent);assert.deepEqual(await h.saved(),[]);
+  assert.equal(h.state.notices.filter(text=>/before T3 confirmed a message/.test(text)).length,1);
 });
 
 test('a start sends a waiting message only once, and names a message that it does not send',async()=>{

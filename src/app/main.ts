@@ -38,7 +38,7 @@ import {randomId} from '../shared/uuid';
 import {scheduleTimeout as setTimeout,cancelTimeout as clearTimeout} from '../shared/clock';
 import {SendPreviews} from '../responses/send-preview';
 import {BackgroundHold} from '../connection/background-hold';
-import {ReturnRetry,neverSent} from '../connection/return-retry';
+import {ReturnRetry,neverSent,possiblySent} from '../connection/return-retry';
 import {savedToDisplay} from '../responses/native-response-projection';
 import {clearSmartSendPreparation,smartRecovery,hasSmartRecovery,rememberSmartRecovery,rememberRecoveredResponses,snapshotSmartSend,loadSmartSend,mergeSmartSend,smartDestination,prepareSmartSend,explicitSelectionText,rememberResponse,rememberNoteEdits,confirmSmartSend,moveSmartNotes,sourceProjection,smartNote,unpackText,type SmartSendData,type SmartCapture,type Span} from '../notes/smart-send';
 import {noteIdentityRanges,withoutNoteIdentity} from '../notes/note-identity';
@@ -725,8 +725,8 @@ export default class SendToT3 extends Plugin {
     this.sharedBaseline=JSON.stringify(this.sharedSnapshot());
     const unsent=Platform.isMobile?this.settings.pending.filter(request=>neverSent(request)):[];
     for(const request of this.settings.pending.filter(request=>!unsent.includes(request))){
-      const uncertain=!request.cleanupOnly&&(Boolean(request.directPlan)||retiredConnection(request.connection));
-      if(Platform.isMobile&&!uncertain&&!request.cleanupOnly&&!request.agentCommand)new Notice('T3 Code: A message was not sent because Obsidian closed. Send it again from its note.',10000);
+      const uncertain=!request.cleanupOnly&&(possiblySent(request)||retiredConnection(request.connection));
+      if(Platform.isMobile&&!request.cleanupOnly&&!request.agentCommand&&!acceptedRequestThread(request))new Notice(uncertain?'T3 Code: Obsidian closed before T3 confirmed a message. Check the thread before sending again.':'T3 Code: A message was not sent because Obsidian closed. Send it again from its note.',10000);
       await this.failRequest(request,Error('The previous send ended without a local confirmation.'),'startup-recovery',Date.now(),uncertain);
     }
     this.settings.settlementJobs=this.settings.settlementJobs.filter(job=>job&&typeof job.requestId==='string'&&typeof job.messageId==='string'&&typeof job.threadId==='string'&&typeof job.projectId==='string'&&job.connection&&!retiredConnection(job.connection));
@@ -3616,7 +3616,9 @@ export default class SendToT3 extends Plugin {
       this.busy=true;
       try{
         // One start sends it: a message that ends Obsidian must not do so at every start.
-        delete request.requestedAt;await this.save();
+        request.requestedAt=0;
+        // The next plan reads the current thread. Nothing of this one left the device.
+        delete request.directPlan;await this.save();
         await this.dispatch(request);
         const draft=this.localDraft();
         if(draft.trim()&&request.prompt.includes(draft))this.app.saveLocalStorage(this.chatDraftKey,'');
