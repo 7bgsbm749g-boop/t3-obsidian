@@ -2,6 +2,8 @@ import type {OutgoingAttachment,OutgoingContext} from '../connection/send-contra
 import type {ThreadStreamItem} from '../connection/thread-events';
 import type {ThreadSnapshot} from '../connection/wire-types';
 import {FuzzySuggestModal,ItemView,MarkdownView,Modal,Notice,Platform,Setting,getLanguage,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
+import {ThreadDetailsCard} from './thread-details-card';
+import type {DetailsSource} from './thread-details';
 import {ChatTranscript} from './chat-transcript';
 import {ChatComposer,type Transcriber} from './chat-composer';
 import {noteSelectionActions,replySelectionActions,type SelectionBars,type SelectionChat} from './selection-actions';
@@ -37,6 +39,7 @@ export interface SidebarHost {
   watch(target:SidebarTarget,callbacks:ThreadStreamCallbacks):{stop():void};
   access(environmentId:string):Promise<ThreadAccess>;
   projects():SidebarProject[];
+  details?:(target:SidebarTarget)=>DetailsSource;
   noteProject?(path:string):SidebarProject|undefined;
   noteContext?(path:string):Promise<SidebarNote>;
   threads(project:SidebarProject):Promise<ThreadChoice[]>;
@@ -290,11 +293,21 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   }
   /** A side chat without a message or a run. */
   private get unused(){return this.kind==='side-chat'&&!!this.target&&this.online&&!this.sending&&!this.pending&&!this.state.messages.length&&!Object.keys(turnsFor(this.state)).length;}
-  private clearComponents(){this.unwatchSelection?.();this.unwatchSelection=undefined;this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';}
+  private details?:ThreadDetailsCard;
+  private clearComponents(){this.details?.close();this.details=undefined;this.unwatchSelection?.();this.unwatchSelection=undefined;this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';}
   private action(parent:HTMLElement,label:string,icon:string|undefined,run:()=>void|Promise<void>){const button=parent.createEl('button',{cls:icon?'clickable-icon t3-chat-icon':'clickable-icon t3-chat-text-action',attr:{type:'button','aria-label':label,title:label}});if(icon)setIcon(button,icon);else button.setText(label);button.addEventListener('click',()=>{void Promise.resolve().then(run).catch(error=>this.owner.report(error));});return button;}
   private layout(){
     this.clearComponents();this.contentEl.empty();this.contentEl.addClass('t3-sidebar-chat');
     const header=this.contentEl.createDiv({cls:'t3-chat-header'});this.title=header.createSpan({cls:'t3-chat-title',text:this.getDisplayText()});
+    const details=this.owner.host.details;
+    if(details){
+      const button=this.action(header,'Toggle thread details','square-menu',()=>{if(this.target)this.details?.toggle(details(this.target));});
+      button.hidden=!this.target;
+      this.details=new ThreadDetailsCard(this.app,this.contentEl,button,{
+        access:id=>this.owner.host.access(id),
+        open:target=>{void this.owner.open(target).catch(error=>this.owner.report(error));},
+      });
+    }
     if(this.kind!=='subagent')this.action(header,'New chat','square-pen',()=>this.owner.startNewChat(this.target));
     if(this.kind==='side-chat'){
       this.action(header,'Delete side chat','trash-2',()=>new DeleteSideChat(this.app,async()=>{await this.owner.transport.deleteSideChat(this.target!);this.online=false;this.leaf.detach();}).open());
@@ -461,6 +474,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   }
   /** Shows what the chat can do now, also beside selected text. */
   showActions(){
+    if(this.details)this.details.button.hidden=!this.target;
     if(this.branchButton){this.branchButton.hidden=!this.target||this.nested||!this.sideChats;this.branchButton.disabled=!this.canAsk;}
     const offered=JSON.stringify([this.canCite,this.canAsk]);if(offered===this.offered)return;
     this.offered=offered;this.owner.refreshSelectionBars();

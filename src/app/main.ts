@@ -6,6 +6,8 @@ import {installedVersion,requestRelease,updatePlugin} from './update-install';
 import {nativeMarkdownView} from '../shared/native-editor';
 import {pendingQuestions,questionTargets,parseQuestionToken,questionKey,removeQuestions,type QuestionTarget} from '../interaction/questions';
 import {pendingApprovals,approvalTargets,parseApprovalUrl,clearApprovalControls,type ApprovalTarget} from '../interaction/approvals';
+import {ThreadDetailsCard} from '../conversations/thread-details-card';
+import type {DetailsSource} from '../conversations/thread-details';
 import {SidebarThreads,type SidebarHost} from '../conversations/sidebar-thread-view';
 import {InlineAgentEdit} from '../conversations/inline-agent-edit';
 import {SidebarThreadTransport,type SidebarProject,type SidebarTarget} from '../conversations/sidebar-thread-model';
@@ -541,6 +543,7 @@ export default class SendToT3 extends Plugin {
     };
     this.addCommand({id:'send-or-ask',name:'Send or ask…',editorCheckCallback:sendCommand(false)});
     this.installComposerButtons();
+    this.installThreadDetails();
     this.addCommand({id:'ask-agent',name:'Ask agent…',editorCheckCallback:(checking,editor,view)=>{if(this.stopped||this.busy||!view.file)return false;if(!checking)this.openAsk(view.file,editor.getSelection(),{editor,view});return true;}});
     this.addCommand({id:'send-or-ask-choose',name:'Send or ask: choose destination…',editorCheckCallback:sendCommand(true)});
     this.settings.pending=this.settings.pending.filter(request=>{
@@ -571,6 +574,7 @@ export default class SendToT3 extends Plugin {
       watch:(target,callbacks)=>{const key=threadTargetKey(target);return this.conversationSources.forSource(key,false,()=>3)(target.threadId,()=>this.conversationSources.access(()=>this.inlineThreadAccess(target.environmentId),key),callbacks);},
       ready:()=>!this.stopped&&!this.chatReadinessError(),
       projects:()=>this.sidebarProjects(),
+      details:target=>this.detailsSource(target),
       noteProject:path=>this.sidebarNoteProject(path),
       noteContext:async path=>({path,footer:this.messageFooter(path,true),file:await this.noteAttachment(path)}),
       threads:async choice=>{const project=this.projects().find(project=>projectKey(project)===choice.key);if(!project)throw Error('This project is no longer available.');return projectThreads(await runBridge(this.connection(project),['threads','--project',project.id]),project.id);},
@@ -1323,6 +1327,7 @@ export default class SendToT3 extends Plugin {
     // Include sends and note moves confirmed while the refresh was awaiting IO.
     const mergedThreads=mergeNoteThreads(remoteThreads,this.settings.noteThreads);
     this.settings.noteThreads=mergedThreads;
+    this.refreshDetails?.();
     if(JSON.stringify(data.smartSend)!==JSON.stringify(this.smartReplica)||restoreNoteInbox||restoreFolderLinks||restoreResponseBindings||restoreNoteContexts||JSON.stringify(mergedThreads)!==JSON.stringify(remoteThreads))await this.save(restoreNoteInbox||restoreFolderLinks||restoreResponseBindings||restoreNoteContexts);
     if(previousBindings!==JSON.stringify(this.responseBindingReplica))this.deviceInline?.resume();
     if(previousSmartSend!==JSON.stringify(this.smartReplica))this.deviceInline?.savedResponsesChanged();
@@ -1391,6 +1396,7 @@ export default class SendToT3 extends Plugin {
     this.settings.noteThreads=bindNoteThreadIds(this.settings.noteThreads,data.notes);
     moveSmartNotes(data,before,after,folder);
     this.settings.noteThreads=mutateNoteThreads(this.settings.noteThreads,before,after,folder);
+    this.refreshDetails?.();
     if(after!==undefined){for(const binding of responseBindingRequests(this.settings.responseBindings??{}))if(affected(binding.notePath))this.responseBindingReplica=updateResponseBindingData(this.responseBindingReplica,{...binding,notePath:after+binding.notePath.slice(before.length)},this.deviceId);this.settings.responseBindings=this.responseBindingReplica;}
     await this.save();
   }
@@ -1539,6 +1545,54 @@ export default class SendToT3 extends Plugin {
   private composerPanel?:SendComposer;
   private activeAgentEdits=new Set<InlineAgentEdit>();
   private agentEdits=new WeakMap<TFile,{edit:InlineAgentEdit;target?:SidebarTarget}>();
+  private refreshDetails?:()=>void;
+  private detailsSource(target:ThreadTarget):DetailsSource {
+    const group=this.connectionGroups().find(item=>item.environmentId===target.environmentId);
+    const project=this.settings.directProjects.find(item=>item.id===target.projectId&&group?.routes.some(route=>route.id===item.connectionId));
+    return {...target,machine:group?.name||target.environmentId,local:!!group?.routes.some(localRoute),
+      workspaceRoot:project?.workspaceRoot,scratch:this.noProjectIds[target.environmentId]===target.projectId};
+  }
+  private installThreadDetails(){
+    const cards=new Map<MarkdownView,{key:string;card:ThreadDetailsCard}>();
+    const toggle=(view:MarkdownView)=>{
+      const target=view.file&&this.sidebarNoteSource(view.file);
+      if(target)cards.get(view)?.card.toggle(this.detailsSource(target));
+    };
+    const refresh=()=>{
+      if(this.stopped)return;
+      const views=new Set(this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view).filter((view):view is MarkdownView=>view instanceof MarkdownView));
+      for(const [view,{card}] of cards)if(!views.has(view)||!card.button.isConnected){card.close();card.button.remove();cards.delete(view);}
+      if(!this.settings.noteThreads.length&&!cards.size)return;
+      const relations=this.settings.threadNoteMode==='one-to-one'?oneToOneNoteThreads(this.modeRelations()):this.noteThreadRelations();
+      for(const view of views){
+        const file=view.file,thread=file&&lastUsedNoteThread(relations,file.path);
+        const environmentId=thread&&(thread.environmentId??this.pairedEnvironment(thread.connectionId));
+        const key=thread&&environmentId?JSON.stringify([file.path,environmentId,thread.projectId,thread.threadId]):undefined;
+        const previous=cards.get(view);
+        if(previous?.key===key)continue;
+        if(previous){previous.card.close();previous.card.button.remove();cards.delete(view);}
+        if(!key)continue;
+        const button=view.addAction('square-menu','Toggle thread details',()=>toggle(view));
+        button.addClass('t3-details-toggle');
+        const card=new ThreadDetailsCard(this.app,view.containerEl,button,{
+          access:id=>this.inlineThreadAccess(id),
+          open:target=>{const sidebar=this.sidebarThreads;if(sidebar)void sidebar.open(target).catch(error=>sidebar.report(error));},
+        });
+        cards.set(view,{card,key});
+      }
+    };
+    this.refreshDetails=refresh;
+    this.app.workspace.onLayoutReady(refresh);
+    this.registerEvent(this.app.workspace.on('file-open',refresh));
+    this.registerEvent(this.app.workspace.on('layout-change',refresh));
+    this.addCommand({id:'toggle-thread-details',name:'Toggle thread details',checkCallback:checking=>{
+      const view=this.app.workspace.getActiveViewOfType(MarkdownView);
+      if(!view||!cards.has(view))return false;
+      if(!checking)toggle(view);
+      return true;
+    }});
+    this.register(()=>{this.refreshDetails=undefined;for(const {card} of cards.values()){card.close();card.button.remove();}cards.clear();});
+  }
   private installComposerButtons(){
     const buttons=new Map<MarkdownView,HTMLButtonElement>(),layout=new ComposerLauncherLayout();
     const refresh=()=>{
@@ -1655,6 +1709,7 @@ export default class SendToT3 extends Plugin {
   private rememberNoteThread(remembered:NonNullable<Request['noteThread']>,threadId:string){
     const selectedAt=new Date().toISOString(),updatedAt=new Date(Math.max(Date.now(),...this.settings.noteThreads.map(entry=>Date.parse(entry.updatedAt??entry.deletedAt??entry.selectedAt)+1).filter(Number.isFinite))).toISOString();
     this.settings.noteThreads=mergeNoteThreads(this.settings.noteThreads,[{...remembered,threadId,selectedAt,updatedAt}]);
+    this.refreshDetails?.();
   }
   private async editorForNoteSend(file:TFile):Promise<MarkdownView> {
     const existing=this.noteView(file.path);
@@ -3660,7 +3715,7 @@ export default class SendToT3 extends Plugin {
     const before={settlementJobs:this.settings.settlementJobs,pending:this.settings.pending,noteThreads:this.settings.noteThreads,folderLinks:this.settings.folderLinks};
     this.rememberStarted(request,result.threadId);
     this.settings.pending=this.settings.pending.filter(r=>r.id!==request.id);
-    try{await this.save();}catch(e){this.settings.pending=before.pending;this.settings.settlementJobs=before.settlementJobs;this.settings.noteThreads=before.noteThreads;this.settings.folderLinks=before.folderLinks;throw e;}
+    try{await this.save();}catch(e){this.settings.pending=before.pending;this.settings.settlementJobs=before.settlementJobs;this.settings.noteThreads=before.noteThreads;this.refreshDetails?.();this.settings.folderLinks=before.folderLinks;throw e;}
     if(!quiet)new Notice('Sent successfully.');return result.threadId;
     }catch(error){
       // A refusal of this attempt cannot rule out delivery by an earlier plan.
