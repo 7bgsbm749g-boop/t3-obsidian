@@ -60,6 +60,8 @@ export class SeveralThreadsPicker extends ImportThreadPicker {
   constructor(app:App,host:ThreadListHost,private options:SeveralThreadsOptions){
     super(app,host,new AbortController(),async()=>{},()=>{});
     this.reopen='Reopen this list';
+    // The message box gets the focus, not the menu button that had it before.
+    this.shouldRestoreSelection=false;
     this.setPlaceholder('Select threads by name, project or machine…');
     this.fresh={id:'new',projectId:'',title:options.newThread.label,updatedAt:'',status:'Idle',project:{id:'',title:options.newThreadProject,workspaceRoot:''},projectLabel:options.newThreadProject};
     for(const destination of options.selected)this.chosen.set(destinationKey(destination),destination);
@@ -80,6 +82,8 @@ export class SeveralThreadsPicker extends ImportThreadPicker {
       if(this.options.previous.includes(item.id))el.querySelector('.send-to-t3-import-meta')?.createSpan({text:'Used in this note'});
     }
     el.addClass('send-to-t3-several-row');
+    // A click on a row keeps the focus in the search box, so the next search can start.
+    el.addEventListener('mousedown',event=>event.preventDefault());
     setIcon(el.createSpan({cls:'send-to-t3-several-check',attr:{'aria-hidden':'true'}}),'check');
     el.setAttribute('aria-checked',String(this.chosen.has(item.id)));
   }
@@ -94,12 +98,12 @@ export class SeveralThreadsPicker extends ImportThreadPicker {
     return item===this.fresh?this.options.newThread:{threadId:item.id,projectKey:projectKey(item.project),label:item.title,status:item.status,detail:`${item.title} · ${item.status}`};
   }
   /** Selected threads in the order of the list. A thread that is not listed now stays selected, last. */
-  private selection():ChatDestination[]{
+  private selectedThreads():ChatDestination[]{
     const listed=this.getItems().flatMap(item=>this.chosen.get(item.id)??[]);
     return [...listed,...[...this.chosen.values()].filter(destination=>!listed.includes(destination))];
   }
   private update(){
-    const selected=this.selection();
+    const selected=this.selectedThreads();
     this.summary?.setText(selected.length?selected.map(destination=>destination.label).join(' · '):'Select the threads that get this prompt.');
     if(this.confirmButton){this.confirmButton.disabled=!selected.length;this.confirmButton.setText(selected.length===1?'Use 1 thread':`Use ${selected.length} threads`);}
   }
@@ -112,7 +116,7 @@ export class SeveralThreadsPicker extends ImportThreadPicker {
     this.update();
   }
   private confirm(){
-    const selected=this.selection();if(!selected.length||this.confirmed)return;
+    const selected=this.selectedThreads();if(!selected.length||this.confirmed)return;
     this.confirmed=true;this.close();this.options.choose(selected);
   }
   onClose(){super.onClose();if(!this.confirmed)this.options.back();}

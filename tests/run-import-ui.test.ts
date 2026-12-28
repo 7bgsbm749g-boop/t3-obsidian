@@ -289,6 +289,8 @@ test('the several-threads picker keeps its selection across searches and returns
  proto.createDiv=function(o:any){return this.createEl('div',o);};proto.createSpan=function(o:any){return this.createEl('span',o);};proto.setText=function(text:string){this.textContent=text;};proto.addClass=function(name:string){this.classList.add(name);};
  let modEnter:any,closed=0;
  class Suggest {
+  // Obsidian keeps the text selection of the page here while a modal is open.
+  selection:unknown=null;
   modalEl=document.createElement('div');inputEl=Object.assign(document.createElement('input'),{value:''});scope={register:(_mods:string[],_key:string,run:any)=>{modEnter=run;}};
   setPlaceholder(){}open(){(this as any).onOpen();}close(){closed++;(this as any).onClose();}onOpen(){}onClose(){}
   getSuggestions(query:string){return (this as any).getItems().filter((item:any)=>item.title.includes(query)).map((item:any)=>({item}));}
@@ -301,7 +303,8 @@ test('the several-threads picker keeps its selection across searches and returns
  assert.deepEqual(Array.from(first.picker.getItems(),(item:any)=>item.id),['a','new','c','b'],'threads of the note come first');
  const button=first.picker.modalEl.querySelector('button'),draw=(query='')=>Array.from(first.picker.getSuggestions(query),(match:any)=>{const el=document.createElement('div');first.picker.renderSuggestion(match,el);first.picker.modalEl.append(el);return {match,el};});
  assert.equal(button.disabled,true);modEnter({preventDefault(){}});assert.equal(first.chosen.length,0,'nothing selected cannot be confirmed');
- const rows=draw();assert.match(rows[0].el.textContent,/Used in this note/);assert.match(rows[1].el.textContent,/Draft project/);
+ const rows=draw(),press=new window.Event('mousedown',{bubbles:true,cancelable:true});rows[0].el.dispatchEvent(press);assert.equal(press.defaultPrevented,true,'a click on a row leaves the focus in the search box');
+ assert.match(rows[0].el.textContent,/Used in this note/);assert.match(rows[1].el.textContent,/Draft project/);
  for(const index of [3,1,0])first.picker.selectSuggestion(rows[index].match);
  assert.equal(closed,0,'a choice keeps the list open');assert.deepEqual(rows.map((item:any)=>item.el.getAttribute('aria-checked')),['true','true','false','true']);
  first.picker.selectSuggestion(rows[1].match);assert.equal(rows[1].el.getAttribute('aria-checked'),'false');first.picker.selectSuggestion(rows[1].match);
