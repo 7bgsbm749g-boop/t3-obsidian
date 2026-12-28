@@ -76,6 +76,7 @@ import {isT3MessageId} from '../connection/t3-message-id';
 import {ProjectDiscovery,type ProjectSource,type ProjectSnapshot} from '../projects/project-discovery';
 import {composerFeedback} from '../conversations/composer-feedback';
 import {ComposerLauncherLayout} from '../conversations/composer-launcher';
+import {supportsPhoneNavigation,watchComposerNavigation} from '../conversations/composer-navigation';
 import {readComposerSettings,composerModels,searchWorkspaceFiles} from '../conversations/composer-models';
 import {resolveNewThreadModel} from '../conversations/model-defaults';
 import {resolveJobOptions,type ResolvedJobOptions} from '../conversations/job-options';
@@ -544,7 +545,6 @@ export default class SendToT3 extends Plugin {
     this.addCommand({id:'send-or-ask',name:'Send or ask…',editorCheckCallback:sendCommand(false)});
     this.installComposerButtons();
     this.installThreadDetails();
-    this.addCommand({id:'ask-agent',name:'Ask agent…',editorCheckCallback:(checking,editor,view)=>{if(this.stopped||this.busy||!view.file)return false;if(!checking)this.openAsk(view.file,editor.getSelection(),{editor,view});return true;}});
     this.addCommand({id:'send-or-ask-choose',name:'Send or ask: choose destination…',editorCheckCallback:sendCommand(true)});
     this.settings.pending=this.settings.pending.filter(request=>{
       if(request.cleanupOnly)return true;
@@ -1595,9 +1595,25 @@ export default class SendToT3 extends Plugin {
   }
   private installComposerButtons(){
     const buttons=new Map<MarkdownView,HTMLButtonElement>(),layout=new ComposerLauncherLayout();
+    const iphone=supportsPhoneNavigation(Platform);
+    let native=false;
+    const toggle=(view:MarkdownView,editor:Editor)=>{
+      if(this.composerPanel?.modalEl.isConnected&&view.containerEl.contains(this.composerPanel.modalEl))this.composerPanel.close();
+      else if(view.file)this.openAsk(view.file,view.getMode?.()==='preview'?'':editor.getSelection(),{editor,view});
+    };
+    // The native bar checks editor commands in reading view as well.
+    const ask=this.addCommand({id:'ask-agent',name:'Ask agent…',icon:'message-circle',...(iphone?{allowPreview:true}:{}),
+      editorCheckCallback:(checking,editor,view)=>{
+        if(this.stopped||this.busy||!view.file||!editor)return false;
+        if(!checking){
+          if(iphone&&view instanceof MarkdownView)toggle(view,editor);
+          else this.openAsk(view.file,editor.getSelection(),{editor,view});
+        }
+        return true;
+      }});
     const refresh=()=>{
       if(this.stopped)return;
-      const views=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView);
+      const views=native?[]:this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView);
       for(const [view,button] of buttons)if(!views.includes(view)||!button.isConnected){button.remove();buttons.delete(view);layout.untrack(view.containerEl);}
       for(const view of views){
         if(!view.file||!view.containerEl.isConnected)continue;
@@ -1606,13 +1622,17 @@ export default class SendToT3 extends Plugin {
           button=view.containerEl.createEl('button',{cls:'clickable-icon t3-composer-launcher',attr:{type:'button','aria-label':'Toggle T3 composer',title:'Toggle T3 composer'}});
           setIcon(button,'message-circle');buttons.set(view,button);
           button.addEventListener('mousedown',event=>event.preventDefault());
-          button.addEventListener('click',()=>{if(this.composerPanel?.modalEl.isConnected&&view.containerEl.contains(this.composerPanel.modalEl))this.composerPanel.close();else if(view.file)this.openAsk(view.file,view.editor.getSelection(),{editor:view.editor,view});});
+          button.addEventListener('click',()=>toggle(view,view.editor));
         }
         layout.track(view.containerEl,button);
       }
       layout.update();
     };
-    this.app.workspace.onLayoutReady(refresh);
+    this.app.workspace.onLayoutReady(()=>{
+      if(this.stopped)return;
+      if(iphone)return watchComposerNavigation(this,ask.id,enabled=>{native=enabled;refresh();});
+      refresh();
+    });
     this.registerEvent(this.app.workspace.on('layout-change',refresh));
     this.registerEvent(this.app.workspace.on('active-leaf-change',refresh));
     this.registerEvent(this.app.workspace.on('resize',()=>layout.update()));

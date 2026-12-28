@@ -3,7 +3,16 @@
 **Send to agent** sends the note or selection at once, to the note's previous thread
 or, without one, to a new thread in its linked project or No project. Control, or
 **choose destination**, opens a small panel with the project and thread. **Ask
-agent…** and the floating icon open the composer.
+agent…** and the speech bubble open the composer.
+
+On iPhone with Obsidian 1.16 or later and the native interface on, T3 Code
+adds **Ask agent…** to the navigation bar once. With the default layout, it
+appears after Search. Tap it to open or close the composer in a note. To move,
+remove, or restore the button, use **Settings → Interface → Navigation**.
+On narrow screens, check **…** for buttons that do not fit. The keyboard
+replaces this bar while editing. You can also add **Ask agent…** to the
+**Editor toolbar**. Where the navigation setting is unavailable, T3 Code
+keeps the floating button.
 
 The **T3 Code** row of the command palette and the **Send or ask…** hotkey open the
 composer with the note or selection as context. With [Smart Send](smart-send.md) on,
