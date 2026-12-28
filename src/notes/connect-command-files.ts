@@ -6,8 +6,9 @@ import {COMMAND_DIRECTORY,COMMAND_MAX_BYTES,type CommandFiles} from './connect-c
 type Rpc={call(tag:string,payload:unknown):Promise<unknown>};
 const CHUNK_BYTES=24_000;
 /** T3 bounds text reads. Large snapshots use immutable, checksum-addressed
- * chunks so a truncated read can never become a valid edit proposal. */
-function scopedFiles(rpc:Rpc,workspaceRoot:string,directory:string,plainWrites=false):CommandFiles {
+ * chunks so a truncated read can never become a valid edit proposal. `plain`
+ * files are for other programs: the exact text is at their path. */
+function scopedFiles(rpc:Rpc,workspaceRoot:string,directory:string,plain=false):CommandFiles {
   function checked(path:string){if(!path.startsWith(directory+'/')||path.length>1000||!/^[a-zA-Z0-9_./-]+$/.test(path)||path.split('/').some(part=>!part||part==='.'||part==='..'))throw Error('Invalid Obsidian transport path.');return path;}
   const rawRead=async(path:string)=>{
     try{
@@ -19,7 +20,7 @@ function scopedFiles(rpc:Rpc,workspaceRoot:string,directory:string,plainWrites=f
   const rawWrite=async(path:string,contents:string)=>{await rpc.call('projects.writeFile',{cwd:workspaceRoot,relativePath:checked(path),contents});};
   return {
     async read(path){
-      const raw=await rawRead(path);if(raw===undefined)return;
+      const raw=await rawRead(path);if(raw===undefined||plain)return raw;
       let value:unknown;try{value=JSON.parse(raw) as unknown;}catch{return raw;}
       if(!isRecord(value)||value.schema!=='t3-obsidian-blob-v1')return raw;
       if(typeof value.hash!=='string'||!/^[a-f0-9]{64}$/.test(value.hash)||typeof value.bytes!=='number'||value.bytes<0||value.bytes>COMMAND_MAX_BYTES||!Number.isInteger(value.parts)||Number(value.parts)<1||Number(value.parts)>Math.ceil(COMMAND_MAX_BYTES/CHUNK_BYTES))throw Error('Invalid Obsidian transport manifest.');
@@ -33,7 +34,7 @@ function scopedFiles(rpc:Rpc,workspaceRoot:string,directory:string,plainWrites=f
     },
     async write(path,text){
       const bytes=new TextEncoder().encode(text);if(bytes.length>COMMAND_MAX_BYTES)throw Error('The Obsidian request is too large.');
-      if(plainWrites||bytes.length<=CHUNK_BYTES){await rawWrite(path,text);return;}
+      if(plain||bytes.length<=CHUNK_BYTES){await rawWrite(path,text);return;}
       const hash=contentHash(text),parts=Math.ceil(bytes.length/CHUNK_BYTES);
       for(let index=0;index<parts;index++)await rawWrite(path+'.parts/'+hash+'/'+index+'.txt',Buffer.from(bytes.slice(index*CHUNK_BYTES,(index+1)*CHUNK_BYTES)).toString('base64'));
       await rawWrite(path,JSON.stringify({schema:'t3-obsidian-blob-v1',hash,bytes:bytes.length,parts}));
@@ -48,8 +49,9 @@ function scopedFiles(rpc:Rpc,workspaceRoot:string,directory:string,plainWrites=f
   };
 }
 export function connectCommandFiles(rpc:Rpc,workspaceRoot:string):CommandFiles{return scopedFiles(rpc,workspaceRoot,COMMAND_DIRECTORY);}
-/** Separate allowlisted scope: installing agent tools never widens commands. */
-export function connectAgentFiles(rpc:Rpc,workspaceRoot:string):CommandFiles{return scopedFiles(rpc,workspaceRoot,'.t3-obsidian/agent-tools');}
+/** Separate allowlisted scope: installing agent tools never widens commands.
+ * Python runs these files, so what is stored must be the source itself. */
+export function connectAgentFiles(rpc:Rpc,workspaceRoot:string):CommandFiles{return scopedFiles(rpc,workspaceRoot,'.t3-obsidian/agent-tools',true);}
 
 /** Plain JSONL files are directly readable by agents; no blob manifests. */
 export function connectDiagnosticFiles(rpc:Rpc,workspaceRoot:string):CommandFiles{return scopedFiles(rpc,workspaceRoot,'.t3-obsidian/diagnostics',true);}
