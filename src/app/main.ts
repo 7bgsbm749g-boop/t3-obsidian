@@ -46,7 +46,7 @@ import {installImageResults} from '../responses/image-result-view';
 import {HtmlResultStore} from '../responses/html-result-store';
 import {HtmlResultViews} from '../responses/html-result-view';
 import {hasResponseMarkers,snapshotState,recoveredReplyCandidates,type InlineThreadState,activeInlineIds,inlineTargetAt,inlineSteeringTarget,selectionOverlapsInlineResponse,selectionAnchor,initialRegion,insertionOffset,endInsertionOffset,failedInlineIds,regionBody,finalizeRegion,type SelectionAnchor} from '../conversations/inline-thread';
-import {responseIds,responseFrame} from '../responses/response-container';
+import {responseIds,responseFrame,textWithoutResponseMarkers} from '../responses/response-container';
 import {noteSteeringTarget} from '../notes/note-steering';
 import {interruptStoppedResponse} from '../responses/response-stop';
 import {localResponseBindings,localResponseRange} from '../responses/local-response-binding';
@@ -1986,6 +1986,12 @@ export default class SendToT3 extends Plugin {
     return this.sendPreviews.begin(view as MarkdownView,offset);
   }
   private notePromptDocument(view:MarkdownView|MarkdownFileInfo){return nativeResponses(this.app).view(view as MarkdownView)?.canonicalDisplayed()??view.editor?.getValue()??'';}
+  /** A full note for a thread. The thread already has its own replies, and T3 shows
+   * the sent text inside the reply that it steers. */
+  private fullNoteText(document:string,threadId?:string){
+    const own=new Set(threadId?responseBindingRequests(this.settings.responseBindings??{}).filter(binding=>binding.threadId===threadId).map(binding=>binding.id):[]);
+    return textWithoutResponseMarkers(document,id=>own.has(id));
+  }
   private async readNoteContent(path:string,source?:MarkdownView|MarkdownFileInfo):Promise<string>{
     const file=this.app.vault.getFileByPath(path);if(!file||file.extension!=='md')return '';
     // The pane the user sends from wins over another pane of the same note.
@@ -2821,6 +2827,7 @@ export default class SendToT3 extends Plugin {
         smartCapture=plan.capture;
         steeringSource={document:context.smartDocument!,ranges:context.referenceSelection?[]:plan.ranges};
       }
+      if(note&&!options?.barePrompt)prompt=textWithoutResponseMarkers(prompt);
       const images=options?.barePrompt?undefined:await this.prepareImages(prompt,note?.path??'',options?.sourceContext?.snapshot);
       const text=(images?.markdown??prompt)+this.messageFooter(note?.path);
       if(text.length>120_000)throw Error('The message and note path exceed T3’s 120,000-character limit. Shorten the message before sending.');
@@ -3378,7 +3385,7 @@ export default class SendToT3 extends Plugin {
       const content = inlineView?this.notePromptDocument(inlineView):await this.app.vault.read(file);
       if (!content.trim()) throw Error('This note is empty. Add Markdown before sending.');
       if(this.settings.smartSendEnabled)await this.recoverSmartReplies(file.path,content);
-      const smart=this.settings.smartSendEnabled?await prepareSmartSend(this.smartData(),file.path,this.smartKey(project,connection,threadId??''),content,undefined,this.smartPreparationGeneration(connection)):{text:content,capture:undefined,ranges:[]};
+      const smart=this.settings.smartSendEnabled?await prepareSmartSend(this.smartData(),file.path,this.smartKey(project,connection,threadId??''),content,undefined,this.smartPreparationGeneration(connection)):{text:this.fullNoteText(content,threadId),capture:undefined,ranges:[]};
       if(!smart.text.trim()){new Notice('Nothing new to send.');return;}
       const images=await this.prepareImages(smart.text,file.path,content);
       if(inlineView&&this.notePromptDocument(inlineView)!==content)throw Error('The note changed while preparing the send. Try again with the current text.');

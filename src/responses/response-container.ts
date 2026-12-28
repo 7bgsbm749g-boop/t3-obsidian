@@ -42,13 +42,18 @@ export function htmlCodeRanges(tags:ReadonlyArray<{from:number;to:number;text:st
   return ranges;
 }
 
+const boundaryMarkers=()=>/<!-- t3-(inline|response):(start|end):([a-z0-9-]+) -->|:::[A-Za-z][\w-]* data-t3-response="([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"|:::\/send-to-t3-response/g;
+/** A container is never written inside a quote. A marker there belongs to quoted
+ * text, for example to a sent message that a reply shows. */
+export const quotedMarker=(linePrefix:string)=>/^[ \t]*>/.test(linePrefix);
+const lineStart=(document:string,offset:number)=>offset?document.lastIndexOf('\n',offset-1)+1:0;
+
 /** Parse a complete Markdown container, excluding literal code. Its directive
  * lines leave the body's native Markdown grammar unchanged. Legacy comments
  * remain readable. Ordinary directives cannot close a response container. */
 export function responseBoundaries(document:string):ResponseBoundary[]{
   if(!document.includes('<!-- t3-')&&!document.includes('data-t3-response='))return [];
-  const expression=/<!-- t3-(inline|response):(start|end):([a-z0-9-]+) -->|:::[A-Za-z][\w-]* data-t3-response="([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"|:::\/send-to-t3-response/g;
-  const candidates=[...document.matchAll(expression)];if(!candidates.length)return [];
+  const candidates=[...document.matchAll(boundaryMarkers())];if(!candidates.length)return [];
   const code=markdownCodeRanges(document),boundaries:ResponseBoundary[]=[],sections:ResponseBoundary[]=[];
   // Native tool groups store escaped commands/output in HTML code elements.
   // Their literal directive text must not close the enclosing live response.
@@ -57,6 +62,7 @@ export function responseBoundaries(document:string):ResponseBoundary[]{
     const from=match.index,to=from+match[0].length;
     if(inRanges(code,from)||escapedAt(document,from))continue;
     if(match[1]){boundaries.push({id:match[3],kind:match[2] as 'start'|'end',format:match[1] as 'inline'|'response',from,to,text:match[0]});continue;}
+    if(quotedMarker(document.slice(lineStart(document,from),from)))continue;
     if(match[0]===containerEnd){
       const opening=sections.pop();if(opening)boundaries.push({...opening,kind:'end',from,to,text:match[0]});
     }else{
@@ -89,4 +95,21 @@ export function responseFrame(document:string,id:string):ResponseFrame|undefined
   const bodyFrom=start.to+(document.slice(start.to,start.to+padding.length)===padding?padding.length:0),bodyTo=end.from-(document.slice(end.from-padding.length,end.from)===padding?padding.length:0);
   if(bodyTo<bodyFrom)throw Error('Malformed response container spacing.');
   return {from:start.from,to:end.to,bodyFrom,bodyTo,body:document.slice(bodyFrom,bodyTo)};
+}
+/** The text of a note or selection for an agent. Markers are private to the note,
+ * so none is left outside code, also not a quoted or unpaired one. `omit` names
+ * replies that are left out completely. A damaged reply keeps its text. */
+export function textWithoutResponseMarkers(document:string,omit:(id:string)=>boolean=()=>false):string{
+  if(!/<!-- t3-(?:inline|response):|data-t3-response=|:::\/send-to-t3-response/.test(document))return document;
+  const code=markdownCodeRanges(document),removed:Array<{from:number;to:number}>=[];
+  for(const id of responseIds(document))if(omit(id))try{const frame=responseFrame(document,id);if(frame)removed.push(frame);}catch{/* Only its markers are removed. */}
+  for(const match of document.matchAll(boundaryMarkers())){
+    const from=match.index,to=from+match[0].length;
+    if(inRanges(code,from)||escapedAt(document,from)||removed.some(range=>from>=range.from&&to<=range.to))continue;
+    // A line that holds only a marker takes its line break with it.
+    removed.push({from,to:to+(lineStart(document,from)===from&&document[to]==='\n'?1:0)});
+  }
+  let text='',cursor=0;
+  for(const {from,to} of removed.sort((a,b)=>a.from-b.from)){text+=document.slice(cursor,from);cursor=to;}
+  return text+document.slice(cursor);
 }

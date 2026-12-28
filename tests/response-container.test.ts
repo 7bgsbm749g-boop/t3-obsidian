@@ -2,8 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EditorState,type StateField} from '@codemirror/state';
 import {responseAnchor,renderResponse,projectResponses,savedProjection,responseRegion} from '../src/responses/native-response-projection';
-import {containerBody,containerStart,containerEnd,responseFrame,responseIds,responseBoundaries} from '../src/responses/response-container';
-import {regionBody,inlineTargetAt,activeInlineIds,initialRegion,finalizeRegion,startMarker,endMarker} from '../src/conversations/inline-thread';
+import {containerBody,containerStart,containerEnd,responseFrame,responseIds,responseBoundaries,textWithoutResponseMarkers} from '../src/responses/response-container';
+import {regionBody,inlineTargetAt,activeInlineIds,hasResponseMarkers,initialRegion,finalizeRegion,renderInlineInput,startMarker,endMarker} from '../src/conversations/inline-thread';
 import {contentHash} from '../src/responses/completion';
 import {editorStream} from '../src/responses/editor-stream';
 import {ResponseNoteLocator} from '../src/responses/response-location';
@@ -48,6 +48,26 @@ test('ordinary section closing tags and literal examples cannot close the active
 });
 test('a generated stray closer cannot truncate the validated projection frame',()=>{
   assert.throws(()=>projectResponses(responseAnchor(id),[{id,body:'Before\n\n'+containerEnd+'\n\nAfter'}]),/boundaries|container/i);
+});
+test('a quoted copy of a container is content, not a second boundary of the reply that shows it',()=>{
+  const saved='Before\n'+responseAnchor(id)+'\nAfter',echo=renderInlineInput('Before\n'+containerBody(id,'> Working')+'\nStop');
+  for(const quoted of [echo,echo.split('\n').map(line=>'> '+line).join('\n'),echo.replace(/^/gm,'  ')]){
+    const projection=projectResponses(saved,[{id,body:'> Working\n\n'+quoted}]);
+    assert.equal(savedProjection(projection.display,projection),saved);
+    assert.equal(responseFrame(projection.display,id)?.body,'> Working\n\n'+quoted);
+    assert.deepEqual(responseIds('Before\n'+quoted+'\nAfter'),[]);assert.equal(hasResponseMarkers('Before\n'+quoted+'\nAfter',id),false);
+  }
+});
+test('text for an agent has no response markers and leaves out its own replies',()=>{
+  const document='Before\n'+containerBody(id,'> Own reply')+'\nMiddle\n'+containerBody(other,'> Other reply')+'\nStop';
+  assert.equal(textWithoutResponseMarkers(document,value=>value===id),'Before\n\nMiddle\n\n> Other reply\n\nStop');
+  assert.equal(textWithoutResponseMarkers(document),'Before\n\n> Own reply\n\nMiddle\n\n> Other reply\n\nStop');
+  // A selection can hold one end of a reply, an older comment marker or a quoted copy.
+  assert.equal(textWithoutResponseMarkers('> Tail\n\n'+containerEnd+'\nStop'),'> Tail\n\nStop');
+  assert.equal(textWithoutResponseMarkers('Before\n'+legacy(id)+'\nStop'),'Before\n\nStop');
+  assert.equal(textWithoutResponseMarkers('> '+containerStart(id)+'\n> Text'),'> \n> Text');
+  const literal='```md\n'+containerBody(id,'Example')+'\n```\n\n`'+containerEnd+'`';assert.equal(textWithoutResponseMarkers(literal,()=>true),literal);
+  assert.equal(textWithoutResponseMarkers('Ordinary ::: text'),'Ordinary ::: text');
 });
 test('literal legacy markers do not change container format',()=>{
   const example='```html\n'+legacy(id)+'\n```\n\n',saved=example+responseAnchor(id);
