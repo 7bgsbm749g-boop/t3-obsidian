@@ -92,6 +92,9 @@ fails as usual, and the message stays in Obsidian. A read that was open during t
 absence and still gets no data two seconds after the return ends, and its step
 starts again: the phone itself could repeat it only a minute later.
 
+iOS can also cancel a local save that is in progress when the phone locks. The plugin
+then saves the same values once more. Full storage is still reported at once.
+
 Only the steps before the message leaves the device run again. If T3 possibly has
 the message, or if T3 refused the request, nothing is sent again.
 

@@ -29,9 +29,9 @@ test('batched replicas commit together and a clone failure rolls back all earlie
 });
 test('aborted durable checkpoints reject and do not erase the last replayable command',async t=>{
   setup(t);await deviceState('pending',{phase:'prepared',messageId:'stable'});
-  const db=await sharedStateDatabase(),transaction=db.transaction.bind(db);
-  t.mock.method(db,'transaction',(...args:Parameters<typeof db.transaction>)=>{
-    const tx=transaction(...args);queueMicrotask(()=>tx.abort());return tx;
+  const connections=Object.getPrototypeOf(await sharedStateDatabase()) as IDBDatabase,{transaction}=connections;
+  t.mock.method(connections,'transaction',function(this:IDBDatabase,...args:Parameters<typeof transaction>){
+    const tx=transaction.apply(this,args);queueMicrotask(()=>tx.abort());return tx;
   });
   await assert.rejects(deviceState('pending',{phase:'started'}),/storage|requests/);
   t.mock.restoreAll();closeSharedStateDatabase();
@@ -54,4 +54,41 @@ test('closing with a live transaction preserves its final save and unrelated opa
   transaction.objectStore('devices').put({pending:[],unknown:{nested:['preserve',7]}},'final');
   closeSharedStateDatabase();await complete;
   assert.deepEqual(await deviceState('final'),{pending:[],unknown:{nested:['preserve',7]}});
+});
+
+type Ending=string|null;
+/** The system ends the first transactions, with this error or without one. */
+async function endTransactions(t:import('node:test').TestContext,reason:Ending,count=1){
+  const connections=Object.getPrototypeOf(await sharedStateDatabase()) as IDBDatabase,{transaction}=connections;let ended=0;
+  const mock=t.mock.method(connections,'transaction',function(this:IDBDatabase,...args:Parameters<typeof transaction>){
+    const tx=transaction.apply(this,args);if(ended<count){ended++;queueMicrotask(()=>(tx as unknown as {_abort(name:Ending):void})._abort(reason));}return tx;
+  });
+  return ()=>{mock.mock.restore();return ended;};
+}
+for(const reason of [null,'UnknownError'])test(`an operation that the system ended ${reason?'with '+reason:'without an error'} works once more`,async t=>{
+  setup(t);await deviceState('pending',{phase:'prepared'});
+  let ended=await endTransactions(t,reason);
+  await deviceState('pending',{phase:'started'});assert.equal(ended(),1);
+  ended=await endTransactions(t,reason);
+  assert.deepEqual(await deviceState('pending'),{phase:'started'});assert.equal(ended(),1);
+  ended=await endTransactions(t,reason);
+  await writeDeviceStates([['bindings',{revision:2}],['history',{revision:3}]]);assert.equal(ended(),1);
+  assert.deepEqual(await deviceState('bindings'),{revision:2});assert.deepEqual(await deviceState('history'),{revision:3});
+});
+test('a closed connection whose close event did not arrive is replaced',async t=>{
+  setup(t);(await sharedStateDatabase()).close();
+  await deviceState('pending',{phase:'closed'});assert.deepEqual(await deviceState('pending'),{phase:'closed'});
+});
+test('a repeated write does not replace a newer value',async t=>{
+  setup(t);await endTransactions(t,null);
+  await Promise.all([deviceState('pending',{revision:1}),deviceState('pending',{revision:2})]);
+  assert.deepEqual(await deviceState('pending'),{revision:2});
+});
+test('full storage fails a write at once, and a second ended transaction fails it too',async t=>{
+  setup(t);await deviceState('pending',{phase:'prepared'});
+  let ended=await endTransactions(t,'QuotaExceededError',9);
+  await assert.rejects(deviceState('pending',{phase:'started'}),/Free device storage/);assert.equal(ended(),1);
+  ended=await endTransactions(t,null,9);
+  await assert.rejects(deviceState('pending',{phase:'started'}),/Free device storage/);assert.equal(ended(),2);
+  assert.deepEqual(await deviceState('pending'),{phase:'prepared'});
 });

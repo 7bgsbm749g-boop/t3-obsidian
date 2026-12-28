@@ -13,11 +13,12 @@ export async function openStateDatabase():Promise<IDBDatabase>{
 // Device-state operations share an opening attempt and a live connection. Other
 // stores can still own/close independent connections from openStateDatabase().
 let shared:Promise<IDBDatabase>|undefined;
+const retire=new WeakMap<IDBDatabase,()=>void>();
 export function sharedStateDatabase():Promise<IDBDatabase>{
   if(shared)return shared;
   const opening=openStateDatabase().then(db=>{
-    const retire=()=>{if(shared===opening)shared=undefined;db.close();};
-    db.onversionchange=retire;
+    const end=()=>{if(shared===opening)shared=undefined;db.close();};
+    retire.set(db,end);db.onversionchange=end;
     db.onclose=()=>{if(shared===opening)shared=undefined;};
     return db;
   });
@@ -25,6 +26,8 @@ export function sharedStateDatabase():Promise<IDBDatabase>{
   void opening.catch(()=>{if(shared===opening)shared=undefined;});
   return opening;
 }
+/** The next use opens a new connection. Transactions that still run can finish. */
+export function retireSharedStateDatabase(db:IDBDatabase):void{retire.get(db)?.();}
 /** Closing allows already-created transactions to finish; next use reopens. */
 export function closeSharedStateDatabase():void{
   const opening=shared;shared=undefined;
