@@ -67,6 +67,19 @@ temporary Reading view element, so it never enters the editor text, the saved no
 the undo history, Sync or the prompt. The real response block replaces it. A failure,
 a cancellation, an empty input and an unload remove it.
 
+## Locking the phone during a send
+
+iOS suspends Obsidian about a second after the screen locks. On iPhone and iPad, a
+send therefore plays an inaudible sound from the tap until T3 confirms the message.
+WebKit asks iOS for time to finish while a page plays audio, so a send that has
+started gets about 10 more seconds. The sound mixes with other audio, does not
+change a recording, and stops with the send or after at most 30 seconds.
+
+This does not let Obsidian receive the reply while the phone is locked: the reply
+continues when Obsidian opens again. A send that needs more time, or that starts
+without a network connection, can still fail. If iOS refuses the sound, the send
+works without the extra time.
+
 ## Position of the reply
 
 By default, a new streaming reply block is inserted at the end of the note,
