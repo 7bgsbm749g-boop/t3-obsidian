@@ -2,7 +2,7 @@ import {DocInput} from '@codemirror/language';
 import {TreeFragment,type ChangedRange,type Tree} from '@lezer/common';
 import {parser,type MarkdownParser} from '@lezer/markdown';
 import type {ChangeDesc,Text} from '@codemirror/state';
-import {htmlCodeRanges,type ResponseBoundary} from './response-container';
+import {htmlCodeRanges,quotedMarker,type ResponseBoundary} from './response-container';
 
 // This private incremental parser does not install a language or change the
 // native editor grammar. Like the canonical code-range query, it recognizes
@@ -32,7 +32,7 @@ function boundaries(doc:Text,candidates:readonly Candidate[],tree?:Tree):Respons
   const result:ResponseBoundary[]=[],sections:ResponseBoundary[]=[];
   const protectedHtml=htmlCodeRanges(candidates.filter(token=>token.text.startsWith('<')),(from,to)=>to<=doc.lineAt(from).to,from=>escaped(doc,from)||codeAt(tree,from));
   for(const token of candidates){
-    if(!token.text.startsWith(':::')||codeAt(tree,token.from)||protectedHtml.some(([from,to])=>token.from>=from&&token.from<to)||escaped(doc,token.from))continue;
+    if(!token.text.startsWith(':::')||codeAt(tree,token.from)||protectedHtml.some(([from,to])=>token.from>=from&&token.from<to)||escaped(doc,token.from)||quotedMarker(doc.sliceString(doc.lineAt(token.from).from,token.from)))continue;
     if(token.text===':::/send-to-t3-response'){
       const opening=sections.pop();if(opening)result.push({...opening,kind:'end',...token});
     }else{
