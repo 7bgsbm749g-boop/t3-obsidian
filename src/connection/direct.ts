@@ -14,6 +14,7 @@ import {existingThreadTurn,responseOwnsActiveTurn} from '../conversations/thread
 import {readNewThreadDefaults,type NewThreadDefaults} from '../conversations/model-defaults';
 import {T3ContentError,T3HttpError} from '../conversations/thread-access-cache';
 import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
+import {trackRead} from './open-reads';
 import {t3Api,abortableRead,requestAborted,type AbortableT3Api,type T3RequestOptions} from './t3-api';
 import {T3_PROTOCOL_VERSION,T3_PROTOCOL_HEADER} from './orchestration-v2';
 import type {ThreadAccess} from '../conversations/thread-stream';
@@ -56,7 +57,9 @@ async function refusalReason(response:Response,signal:AbortSignal):Promise<strin
 export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher=browserFetch,compactImport=false,silenceMs?:number):Promise<unknown>{
  const controller=new AbortController(),cancel=()=>controller.abort(options.signal?.reason);
  let silence:TimerHandle|undefined;
- const heard=()=>{if(silenceMs===undefined)return;cancelTimeout(silence);silence=scheduleTimeout(()=>controller.abort(Error('T3 stopped sending its thread list.')),silenceMs);};
+ // A command or an upload can have changed the machine, so only a read may end early.
+ const read=!options.method||options.method==='GET'||url.endsWith('/api/auth/websocket-ticket')?trackRead(reason=>controller.abort(reason)):undefined;
+ const heard=()=>{read?.heard();if(silenceMs===undefined)return;cancelTimeout(silence);silence=scheduleTimeout(()=>controller.abort(Error('T3 stopped sending its thread list.')),silenceMs);};
  if(options.signal?.aborted)cancel();else options.signal?.addEventListener('abort',cancel,{once:true});
  try{
   requestAborted(controller.signal);heard();
@@ -64,7 +67,7 @@ export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher
   if(!r.ok){if(r.status===401||r.status===403)throw new T3HttpError(r.status,'T3 access denied or expired. Create a fresh pairing link in T3 and pair this device again.');throw new T3HttpError(r.status,`T3 returned HTTP ${r.status}.`,await refusalReason(r,controller.signal));}
   if(compactImport&&r.body?.getReader){
    const reader=r.body.getReader(),decoder=new TextDecoder('utf-8',{ignoreBOM:true}),parser=new StreamingJson(omitImportField);let complete=false;
-   try{for(;;){const {done,value}=await abortableRead(reader.read(),controller.signal);if(done){complete=true;break;}parser.write(decoder.decode(value,{stream:true}));}parser.write(decoder.decode());return parser.finish();}
+   try{for(;;){const {done,value}=await abortableRead(reader.read(),controller.signal);if(done){complete=true;break;}heard();parser.write(decoder.decode(value,{stream:true}));}parser.write(decoder.decode());return parser.finish();}
    finally{if(!complete)void reader.cancel().catch(()=>{});reader.releaseLock();}
   }
   let body='';
@@ -75,7 +78,7 @@ export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher
   else body=await abortableRead(r.text(),controller.signal);
   try{return parseJson(body);}catch{throw new T3ContentError('T3 returned an invalid response; response contents withheld.');}
  }catch(e){requestAborted(options.signal??undefined);if(e instanceof Error&&e.message.startsWith('T3 '))throw e;throw Object.assign(Error('Cannot reach T3 directly. Check its public address, network access, and that T3 is running. Nothing is queued.'),{cause:e});}
- finally{cancelTimeout(silence);options.signal?.removeEventListener('abort',cancel);}
+ finally{read?.done();cancelTimeout(silence);options.signal?.removeEventListener('abort',cancel);}
 }
 export async function descriptor(url:string,fetcher?:Fetcher,signal?:AbortSignal){
  const d=await jsonHttp(endpoint(url)+'/.well-known/t3/environment',{signal},fetcher);

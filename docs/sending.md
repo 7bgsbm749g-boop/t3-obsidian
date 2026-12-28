@@ -67,9 +67,29 @@ started gets about 10 more seconds. The sound mixes with other audio, does not
 change a recording, and stops with the send or after at most 30 seconds.
 
 This does not let Obsidian receive the reply while the phone is locked: the reply
-continues when Obsidian opens again. A send that needs more time, or that starts
-without a network connection, can still fail. If iOS refuses the sound, the send
-works without the extra time.
+continues when Obsidian opens again. If iOS refuses the sound, the send works
+without the extra time.
+
+Android does not suspend Obsidian at once, but it closes its network connection
+about four seconds after Obsidian leaves the screen. The sound does not change that.
+
+## Sending again when Obsidian opens
+
+A slow connection can need more time than the phone gives. On phones and tablets, a
+send that lost its connection while Obsidian was in the background waits, and
+continues when Obsidian opens again. The reply box stays in its place. After the
+return, the send tries up to three more times within about seven seconds. Then it
+fails as usual, and the message stays in Obsidian. A read that was open during the
+absence and still gets no data two seconds after the return ends, and its step
+starts again: the phone itself could repeat it only a minute later.
+
+Only the steps before the message leaves the device run again. If T3 possibly has
+the message, or if T3 refused the request, nothing is sent again.
+
+The phone can also close Obsidian while a send waits. The next start then sends the
+message once, if it is less than 12 hours old and T3 cannot have it. A message into a
+running response is not sent at a start, because that turn has probably ended. A
+notice names a message that was not sent.
 
 ## Position of the reply
 
