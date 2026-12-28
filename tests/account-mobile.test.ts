@@ -115,7 +115,7 @@ test('mobile account sign-in connects all machines, survives restart, renews, an
  assert.match(ui.text.join('\n'),/six-digit verification code sent/);
  const reuseRequests=nativeRequests;await p.startEmailSignIn('user@example.com');assert.equal(nativeRequests,reuseRequests,'An existing unexpired code is reused');
  await p.finishEmailSignIn('123456');assert.equal(p.nativeAccount.userId,'user-native');assert.equal(p.signInExpired,false);assert.equal(dispatches.length,0,'Reauthentication must not resend any prompt');
- const project=p.settings.directProjects.find((p:any)=>p.id==='p-a');p.settings.inlineStreaming.enabled=false;await p.send(new File(),project);assert.equal(dispatches.length,2);assert.ok(dispatches[1].text.startsWith('Account connection test'));assert.equal(p.settings.pending.length,0);p.onunload();
+ const project=p.settings.directProjects.find((p:any)=>p.id==='p-a');await p.send(new File(),project,{streamReply:false});assert.equal(dispatches.length,2);assert.ok(dispatches[1].text.startsWith('Account connection test'));assert.equal(p.settings.pending.length,0);p.onunload();
  const q=new module.exports.default();await q.onload();assert.equal(q.nativeAccount.userId,'user-native');assert.equal(dispatches.length,2,'Reload must not send work');
  const sessions=q.pairedSessions;q.pairedSessions={};assert.doesNotMatch(q.chatReadinessError()??'',/Refresh connections/);q.pairedSessions=sessions;
  await q.signOutCloud();assert.equal(q.nativeAccount,null);assert.equal(q.pairedSessions[c.id],undefined);assert.equal(q.pairedSessions.manual.token,'manual-private');assert.equal(revoked,1);

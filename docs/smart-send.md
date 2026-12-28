@@ -2,7 +2,8 @@
 
 **Settings → T3 Code → Replies → Beta → Smart Send** sends only the new content of a
 note to the same thread. It is off by default: an explicit note send then sends the
-full note. [Sending from a note](sending.md) describes the send itself.
+full note, and the T3 Code command opens the composer instead of sending.
+[Sending from a note](sending.md) describes the send itself.
 
 ## What a send contains
 
@@ -20,7 +21,9 @@ only when it needs more than the message. Clicking the note chip in the composer
 instead inserts the note contents inline as editable prompt text and sends them
 without attaching the file. Selections, Inline agent edits, messages to
 a running thread and provider commands do not attach it. Private tracking comments
-are never sent; the same text inside code is ordinary text.
+and the marker lines of a running reply are never sent; the same text inside code is
+ordinary text. A full note leaves out the running replies of the thread that receives
+it, because T3 shows the sent text inside the reply that it steers.
 
 ## Coverage
 
@@ -40,8 +43,10 @@ response is recorded before its final save, once per SHA-256, with gzip when tha
 smaller. A full match excludes a saved response. For an edited one, unique parts of
 the stored text or its surroundings give the range, and text that the user added
 stays content. An ambiguous copy is content, because a wrong match would hide user
-text. Checked agent edits record their inserted ranges in the same way; direct file
-writes have no record. Replies without a record can be recovered from T3 for known
+text. Checked agent edits and text that Inline agent types record their inserted
+ranges in the same way; direct file writes have no record. An Inline agent message is
+not a Smart Send: it carries the instruction and the text around the caret, and
+records no coverage. Replies without a record can be recovered from T3 for known
 note and thread links; only unique, complete-line matches count.
 
 An imported run becomes the previous thread of the note. Its response and input echo

@@ -400,7 +400,7 @@ export const recoveredReplyCandidates=(text:string)=>[quoteResponse(text.trim())
 function streamingResponse(text:string):string {
   const boundary=completeBlocksEnd(text);
   const prefix=text.slice(0,boundary).trimEnd(),tail=text.slice(boundary);
-  const escaped=tail.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/\n/g,'&#10;');
+  const escaped=tail.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/:::\//g,'&#58;::/').replace(/\n/g,'&#10;');
   return (prefix?closeOpenFence(escapeReplyHtml(prefix))+(tail?'\n\n':''):'')+(tail?`<span class="send-to-t3-stream-tail">${escaped}</span>`:'');
 }
 

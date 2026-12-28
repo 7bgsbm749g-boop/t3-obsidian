@@ -15,6 +15,7 @@ export class InlineAgentEdit {
   private from:number;
   private to:number;
   private written='';
+  private recorded=false;
   private source?:string;
   private earlierSources=new Set<string>();
   private closedBlock=false;
@@ -24,7 +25,7 @@ export class InlineAgentEdit {
   activity:ComposerActivity={status:'Waiting for T3',lines:[],running:true};
   turnId?:string;
 
-  constructor(private editor:Editor,private available:()=>boolean,private token:string,private changed:()=>void,range:{document:string;from:number;to:number}){
+  constructor(private editor:Editor,private available:()=>boolean,private token:string,private changed:()=>void,private range:{document:string;from:number;to:number},private record?:(before:string,after:string)=>void){
     this.expected=range.document;
     this.from=range.from;
     this.to=range.to;
@@ -40,7 +41,11 @@ export class InlineAgentEdit {
   }
   requestState(){return {...this.state,activities:this.state.activities.filter(a=>a.turnId===this.turnId)};}
   subscribe(watch:ThreadWatch){if(this.activity.running)this.watch=watch;else watch.stop();}
-  dispose(){this.watch?.stop();this.watch=undefined;}
+  dispose(){
+    this.watch?.stop();this.watch=undefined;
+    // Partial text stays in the note, so an edit that stops early is recorded too.
+    if(this.written.trim()&&!this.recorded){this.recorded=true;this.record?.(this.range.document,this.expected);}
+  }
   finish(status:string){this.state={messages:[],activities:[]};this.activity={...this.activity,requestKey:undefined,running:false,status};this.dispose();this.changed();}
   reconnect(){if(this.activity.running){this.activity={...this.activity,status:'Reconnecting'};this.changed();}}
   receive(item:ThreadStreamItem,messageId:string){

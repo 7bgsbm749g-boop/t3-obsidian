@@ -46,6 +46,25 @@ test('whole-note Send shows Preparing before discovery, keeps Sending after sele
   assert.deepEqual(events,['preparing','lookup','show','send','clear','prepared']);assert.equal(h.value(),document);
 });
 
+test('every send holds the app awake from its first step until it ends',async()=>{
+  const h=await fixture(),events:string[]=[];
+  h.plugin.backgroundHold={begin:()=>{events.push('hold');return ()=>events.push('release');}};
+  h.plugin.sendPreviews={preparing:()=>()=>{},begin:()=>()=>{}};
+  h.plugin.projectReadinessError=()=>undefined;h.plugin.chatTarget=async()=>({project:{id:'scratch'},link:{}});
+  h.plugin.send=async()=>{events.push('send');throw Error('Synthetic send failure');};
+  const sending=h.plugin.sendNote(h.file,undefined,undefined,true);
+  // The hold starts in the tap itself, before the first wait.
+  assert.deepEqual(events,['hold']);
+  await assert.rejects(sending,/Synthetic send failure/);assert.deepEqual(events,['hold','send','release']);
+  events.length=0;
+  const finish=h.plugin.withSendAvailability({}).beginPreparing();assert.deepEqual(events,['hold']);
+  finish();assert.deepEqual(events,['hold','release']);
+  events.length=0;
+  h.plugin.assertRequestMode=async()=>{events.push('dispatch');throw Error('Synthetic dispatch failure');};h.plugin.failRequest=async()=>{};
+  await assert.rejects(h.plugin.dispatch({id:randomUUID(),connection:{},prompt:'Synthetic'}));
+  assert.deepEqual(events,['hold','dispatch','release']);
+});
+
 test('Inline Off does not create a preparation block',async()=>{
   const h=await fixture(),original=h.value();
   h.plugin.sendPreviews={preparing:()=>()=>{},begin:()=>assert.fail('Disabled inline streaming must not create a preview')};
@@ -101,7 +120,7 @@ for(const question of ['', 'Why this passage?'])test(`palette selection ${questi
   const passage='Repeated passage.',document=passage+'\n\nBetween paragraphs.\n\n'+passage+'\n\nLater paragraph.',h=await fixture(document),start=document.lastIndexOf(passage);
   const manager=new h.exports.InlineChatManager(h.app,'jobs'),errors:unknown[]=[];
   manager.prepare=async()=>{};h.plugin.inlineChat=manager;
-  h.plugin.recoverSmartReplies=async()=>{};h.plugin.smartData=()=>loadSmartSend(undefined);
+  h.plugin.recoverSmartReplies=async()=>{};h.plugin.smartData=()=>loadSmartSend(undefined);h.plugin.settings.smartSendEnabled=!question;
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>options.onPrepared({id:randomUUID(),title:'Synthetic'});
   let sending:Promise<void>|undefined;
   h.plugin.openChatWithNote=(note:any,prompt:any,context:any)=>h.plugin.sendInlineChat(prompt,note,context,{newThread:true,jobOptions});
@@ -171,11 +190,11 @@ test('selecting a projected response places a new answer outside that response a
 });
 
 for(const question of ['', 'Explain'])test(`palette ${question?'questions without selection':'whole-note sends'} default to the bottom of the note regardless of cursor position`,async()=>{
-  const h=await fixture(),document=h.value();
+  const h=await fixture(),document=h.value();h.plugin.settings.smartSendEnabled=!question;
   for(const cursor of [0,3,document.indexOf('Later')-1]){
     h.cursor(cursor);
     const source=h.plugin.capturePaletteSource(),sent:any[]=[];
-    h.plugin.openNoteSend=(_file:any,_choose:any,insertion:any)=>{sent.push(insertion);};
+    h.plugin.openNoteSend=(_file:any,insertion:any)=>{sent.push(insertion);};
     h.plugin.openChatWithNote=(_note:any,_prompt:any,context:any)=>{sent.push(context.insertion);};
     await h.plugin.openPaletteAction(question,'',false,source.context);
     assert.equal(sent.length,1);assert.equal(sent[0],undefined);

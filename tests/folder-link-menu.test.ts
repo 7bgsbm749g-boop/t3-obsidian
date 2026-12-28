@@ -16,7 +16,7 @@ async function folderMenuHarness(initial?:any,customFetch?:(url:string,options:a
   const project={id:'project',title:'Writing',workspaceRoot:'/writing',connectionId:'c',connectionName:'Laptop'};
   const shared:any[]=initial?[initial]:[],modals:any[]=[],notices:string[]=[];
   let threadsReply:any[]|undefined,projectsReply:any[]|undefined;
-  let fileMenu:(...args:any[])=>void=()=>{},failSave=false,networkRequests=0;
+  let fileMenu:(...args:any[])=>void=()=>{},editorMenu:(...args:any[])=>void=()=>{},failSave=false,networkRequests=0;
   class Element {
     text='';cls='';tag='';settings:any[]=[];children:Element[]=[];disabled=false;onclick?:()=>any;oninput?:()=>any;value='';
     attrs:Record<string,string>={};
@@ -66,6 +66,7 @@ async function folderMenuHarness(initial?:any,customFetch?:(url:string,options:a
     setPlaceholder(_value:string){return this;}
   }
   class Base {}
+  const commands=new Map<string,any>();
   class Folder {path='Notes';name='Notes';}
   class File {extension='md';constructor(public path:string){}}
   const folder=new Folder();
@@ -74,12 +75,12 @@ async function folderMenuHarness(initial?:any,customFetch?:(url:string,options:a
   class Plugin {
     manifest={id:'t-three-code'};
     app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},
-      workspace:{getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[],onLayoutReady:()=>{},on:(name:string,callback:(...args:any[])=>void)=>{if(name==='file-menu')fileMenu=callback;}},
+      workspace:{getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[],onLayoutReady:()=>{},on:(name:string,callback:(...args:any[])=>void)=>{if(name==='file-menu')fileMenu=callback;if(name==='editor-menu')editorMenu=callback;}},
       vault:{getName:()=> 'Notes',read:async()=> '# Synthetic note',getAbstractFileByPath:(path:string)=>folders.get(path),getFileByPath:(path:string)=>({path})},
     };
     async loadData(){return {...(shared.at(-1)??{}),paired:[{id:'c',name:'Laptop',url:'https://folder.example',environmentId:'env'}],directProjects:[project]};}
     async saveData(data:any){if(failSave)throw Error('Simulated settings storage failure');shared.push(data);}
-    addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
+    addSettingTab(){}registerEvent(){}addCommand(command:any){commands.set(command.id,command);}register(_cleanup:()=>void){}
   }
   class MenuItem {
     title='';disabled=false;submenu?:Menu;callback:(event?:{ctrlKey?:boolean})=>any=()=>{};
@@ -114,7 +115,7 @@ async function folderMenuHarness(initial?:any,customFetch?:(url:string,options:a
   };
   const setting=(modal:Modal,name:string)=>{const item=descendants(modal.contentEl).flatMap(el=>el.settings).find(item=>item.name===name);assert.ok(item);return item as Setting;};
   const button=(modal:Modal,text:string)=>{const item=descendants(modal.contentEl).flatMap(el=>[el,...el.settings.flatMap((setting:Setting)=>setting.controls)]).find(control=>control.text===text);assert.ok(item);return item as Control;};
-  return {rawDestinationContext:destinationContext,plugin,open,setting,button,shared,notices,project,modals,addFolder,setProjects:(value:any[])=>{projectsReply=value;},setThreads:(value:any[])=>{threadsReply=value;},folderMenu:(root=false)=>{const menu=new Menu();const selected=new Folder();if(root){selected.path='/';selected.name='Notes';}fileMenu(menu,selected,'file-explorer-context-menu');return menu;},fileMenu:(path:string,mobile:boolean)=>{api.Platform.isMobile=mobile;const menu=new Menu();const file=new File(path);fileMenu(menu,file,'file-explorer-context-menu');return {menu,file};},networkRequests:()=>networkRequests,setFailSave:(value:boolean)=>{failSave=value;}};
+  return {rawDestinationContext:destinationContext,plugin,commands,open,setting,button,shared,notices,project,modals,addFolder,setProjects:(value:any[])=>{projectsReply=value;},setThreads:(value:any[])=>{threadsReply=value;},folderMenu:(root=false)=>{const menu=new Menu();const selected=new Folder();if(root){selected.path='/';selected.name='Notes';}fileMenu(menu,selected,'file-explorer-context-menu');return menu;},fileMenu:(path:string,mobile:boolean)=>{api.Platform.isMobile=mobile;const menu=new Menu();const file=new File(path);fileMenu(menu,file,'file-explorer-context-menu');return {menu,file};},editorMenu:(editor:any,view:any)=>{const menu=new Menu();editorMenu(menu,editor,view);return menu;},networkRequests:()=>networkRequests,setFailSave:(value:boolean)=>{failSave=value;}};
 }
 
 test('agent folder commands use verified metadata, UI persistence, and the subsequent note send route',async()=>{
@@ -174,7 +175,7 @@ test('folder menu opens an inactive link dialog; cancel is inert and Link alone 
   }finally{h.plugin.onunload();}
 });
 
-for(const mobile of [false,true])test(`note menu in a linked folder offers new and existing threads on ${mobile?'mobile':'desktop'}`,async()=>{
+for(const mobile of [false,true])test(`choosing a destination in a linked folder offers new and existing threads on ${mobile?'mobile':'desktop'}`,async()=>{
   const h=await folderMenuHarness();
   try{
     const nested={...h.project,id:'nested',title:'Nested'};
@@ -182,9 +183,8 @@ for(const mobile of [false,true])test(`note menu in a linked folder offers new a
     h.plugin.settings.folderLinks=[{id:'parent',folderPath:'Notes',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.project.workspaceRoot,connectionId:'c',self:false},
       {id:'inner',folderPath:'Notes/Inner',projectId:nested.id,projectTitle:nested.title,workspaceRoot:nested.workspaceRoot,connectionId:'c',self:false}];
     const sent:any[]=[];h.plugin.send=async(file:any,project:any,options:any)=>{sent.push({file,project,options});};
-    const {menu,file}=h.fileMenu('Notes/Inner/note.md',mobile);
-    const item=menu.items.find(item=>item.title==='Send to agent');assert.ok(item);
-    await item.callback({ctrlKey:true});
+    const {file}=h.fileMenu('Notes/Inner/note.md',mobile),choose=()=>h.plugin.openPaletteAction('','',true,{file});
+    await choose();
     const choices=h.modals.at(-1);assert.ok(choices);
     assert.equal(choices.constructor.name,'NoteSendDestination');
     assert.equal(choices.titleEl.text,'Send to T3');
@@ -195,7 +195,7 @@ for(const mobile of [false,true])test(`note menu in a linked folder offers new a
     h.setThreads([{id:'thread',projectId:'nested',title:'Existing',updatedAt:'2026-09-19',session:{status:'running',activeTurnId:'turn'},latestTurn:{state:'running'}},
       {id:'foreign',projectId:h.project.id,title:'Remembered project',updatedAt:'2026-09-20'},
       {id:'archived',projectId:'nested',title:'Archived',archivedAt:'2026-09-19'}]);
-    await h.plugin.openNoteSend(file,true);const composer=h.modals.at(-1);await composer.pickExisting();
+    await choose();const composer=h.modals.at(-1);await composer.pickExisting();
     const picker=h.modals.at(-1);assert.equal(picker.getItems().length,1);
     assert.equal(picker.getItems()[0].id,'foreign');
     assert.match(picker.getItemText(picker.getItems()[0]),/Remembered project · Idle/);
@@ -209,18 +209,38 @@ for(const mobile of [false,true])test(`note menu in a linked folder offers new a
 });
 
 test('unlinked and root notes open the project-name destination dialog on desktop',async()=>{
-  const h=await folderMenuHarness(),send=(path:string)=>h.fileMenu(path,false).menu.items.find(item=>item.title==='Send to agent')!;
+  const h=await folderMenuHarness(),choose=(path:string)=>h.plugin.openPaletteAction('','',true,{file:h.fileMenu(path,false).file});
   try{
-    await send('Unlinked/note.md').callback({ctrlKey:true});
+    await choose('Unlinked/note.md');
     let modal=h.modals.at(-1);
     assert.equal(modal.host.getProjectName(),'No project');
     // The guessed machine is fixed for this composer, so its No project row names that machine.
     assert.equal(modal.host.getProjectChoices().slice(0,2).map((item:any)=>item.key).join(','),'folder:new,thread:no-project:c');
     modal.close();
     h.plugin.settings.folderLinks=[{id:'root',folderPath:'/',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.project.workspaceRoot,connectionId:'c',self:false}];
-    await send('note.md').callback({ctrlKey:true});
+    await choose('note.md');
     modal=h.modals.at(-1);assert.equal(modal.host.getProjectName(),'No project');
-    h.plugin.busy=true;assert.equal(send('note.md').disabled,true);
+  }finally{h.plugin.onunload();}
+});
+
+for(const mobile of [false,true])test(`note and selection menus on ${mobile?'mobile':'desktop'} open the composer and offer no direct send`,async()=>{
+  const h=await folderMenuHarness(),asked:any[]=[];h.plugin.openAsk=(...args:any[])=>{asked.push(args);};
+  try{
+    const {menu,file}=h.fileMenu('Notes/note.md',mobile),text='First instruction.';let selected='';
+    const editor={getValue:()=>text,getSelection:()=>selected,getCursor:(which?:string)=>which==='from'?0:selected.length,posToOffset:(offset:number)=>offset,offsetToPos:(offset:number)=>offset};
+    const view={file,editor,getMode:()=>'source',getViewData:()=>text};
+    const check=async(items:ReturnType<typeof h.editorMenu>['items'],selection:string|undefined)=>{
+      assert.equal(items.filter(item=>/send/i.test(item.title)).map(item=>item.title).join(),'');
+      const ask=items.filter(item=>item.title==='Ask agent…');assert.equal(ask.length,1);
+      const count=asked.length;await ask[0].callback();
+      assert.equal(asked.length,count+1);assert.equal(asked.at(-1)[0],file);assert.equal(asked.at(-1)[1],selection);
+    };
+    await check(menu.items,undefined);
+    await check(h.editorMenu(editor,view).items,'');
+    selected='First';await check(h.editorMenu(editor,view).items,'First');
+    assert.ok(asked.at(-1)[2].anchor,'The composer receives the captured selection');
+    h.plugin.busy=true;
+    for(const items of [h.fileMenu('Notes/note.md',mobile).menu.items,h.editorMenu(editor,view).items])assert.equal(items.find(item=>item.title==='Ask agent…')!.disabled,true);
   }finally{h.plugin.onunload();}
 });
 
@@ -828,12 +848,33 @@ async function noteSendHarness(path:string,text:string,threadId:string){
  Object.assign(file,{basename:path.split('/').at(-1)!.replace('.md',''),stat:{ctime:123}});
  vault.read=async()=>note.text;vault.getFileByPath=(path:string)=>path===file.path?file:undefined;
  vault.process=async(_file:any,change:(text:string)=>string)=>note.text=change(note.text);
- h.plugin.settings.inlineStreaming.enabled=false;
+ // These sends check the prompt and its thread. The reply has its own tests.
+ h.plugin.inlineDefaults=(enabled=false)=>({...h.plugin.settings.inlineStreaming,enabled});
  h.plugin.settings.folderLinks=[{id:'link',folderPath:'Notes',connectionId:'c',environmentId:'env',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.project.workspaceRoot}];
  h.plugin.readChatThread=async()=>({id:threadId,projectId:h.project.id,title:'Thread',session:{status:note.running?'running':'ready',activeTurnId:note.running?'turn':null},latestTurn:{turnId:'turn',state:note.running?'running':'completed'}});
  h.plugin.dispatch=async(request:any)=>{sent.push(request);h.plugin.rememberStarted(request,threadId);await h.plugin.save();return threadId;};
  return {...h,note,file,sent};
 }
+
+for(const entry of ['hotkey','palette'])for(const selected of ['','First instruction.'])test(`the ${entry} T3 command opens the composer for ${selected?'a selection':'a fresh note'} and sends at once only with Smart Send`,async()=>{
+ const h=await noteSendHarness('Notes/Fresh.md','First instruction.\n\nLater text.','confirmed-thread'),{file,note,sent,plugin}=h;
+ try{
+  const editor={getValue:()=>note.text,getSelection:()=>selected,getCursor:(which?:string)=>which==='from'?0:selected.length,posToOffset:(offset:number)=>offset,offsetToPos:(offset:number)=>offset};
+  const view={file,editor,getMode:()=>'source',getViewData:()=>note.text},asked:any[]=[];
+  plugin.openAsk=(...args:any[])=>{asked.push(args);};
+  const run=async(done:()=>boolean,showSelector=false)=>{
+   if(entry==='palette')await plugin.openPaletteAction('',selected,showSelector,{file,editor:{editor,view}});
+   else assert.equal(h.commands.get(showSelector?'send-or-ask-choose':'send-or-ask').editorCheckCallback(false,editor,view),true);
+   for(let tries=0;tries<200&&!(done()&&!plugin.busy&&!plugin.defaultSending);tries++)await new Promise(resolve=>setTimeout(resolve,5));
+  };
+  await run(()=>asked.length===1);
+  assert.equal(sent.length,0,'Nothing is sent before the user submits the composer');
+  assert.equal(asked.length,1);assert.equal(asked[0][0],file);assert.equal(asked[0][1],selected);assert.equal(asked[0][2].editor,editor);
+  await run(()=>h.modals.length===1,true);assert.equal(sent.length,0);assert.equal(asked.length,1);assert.equal(h.modals.length,1,'Choose destination keeps its own panel');
+  plugin.settings.smartSendEnabled=true;
+  await run(()=>sent.length===1);assert.equal(asked.length,1);assert.equal(sent.length,1);assert.match(sent[0].prompt,/First instruction/);assert.ok(sent[0].smartSend);
+ }finally{plugin.onunload();}
+});
 
 test('note sends are independent by default and opt-in Smart Send follows a renamed note',async()=>{
  const h=await noteSendHarness('Notes/Fresh.md','First instruction.','confirmed-thread'),{file,note,sent}=h;
@@ -952,7 +993,7 @@ test('explicit selections always send in full while automatic note context keeps
 
 async function runningSmartSendHarness(){
  const h=await noteSendHarness('Notes/Steering.md','First instruction.','smart-thread'),{file,note}=h;let newBlocks=0;
- h.plugin.settings.smartSendEnabled=true;h.plugin.settings.inlineStreaming.enabled=true;note.running=true;
+ h.plugin.settings.smartSendEnabled=true;delete h.plugin.inlineDefaults;note.running=true;
  const editor={getValue:()=>note.text,getSelection:()=>'',getCursor:()=>({line:0,ch:0}),posToOffset:(pos:any)=>pos.offset??0,offsetToPos:(offset:number)=>({line:0,ch:0,offset}),replaceRange:(text:string,from:any,to:any)=>{note.text=note.text.slice(0,from.offset)+text+note.text.slice(to.offset);}};
  const view={file,editor,getMode:()=> 'source',getViewData:()=>note.text,save:async()=>{}};
  h.plugin.app.workspace.getActiveViewOfType=()=>view;h.plugin.app.workspace.getLeavesOfType=()=>[{view}];
@@ -1015,6 +1056,30 @@ for(const entry of ['existing-ask','response-steer'])test(`${entry} retains comp
   }});
   const turn=commands.find(command=>command.type==='thread.turn.start');assert.ok(turn);assert.deepEqual(turn.modelSelection,modelSelection);assert.equal(turn.interactionMode,'plan');assert.equal(turn.message.context.records[0].path,'README.md');
   assert.ok(commands.some(command=>command.type==='thread.interaction-mode.set'&&command.interactionMode==='plan'));assert.equal(request.directPlan.observedActiveTurnId,'turn');
+ }finally{h.plugin.onunload();}
+});
+
+test('a full-note steer leaves out the running reply and every response marker',async()=>{
+ const h=await runningSmartSendHarness();
+ try{
+  const otherId=randomUUID(),block=(id:string,body:string)=>`:::send-to-t3-response data-t3-response="${id}"\n\n${body}\n\n:::/send-to-t3-response`;
+  h.plugin.settings.smartSendEnabled=false;
+  h.note.text='First instruction.\n'+block(h.id,'> Partial own reply')+'\n'+block(otherId,'> Reply of another thread')+'\nStop';
+  await h.plugin.send(h.file,h.project);
+  const request=h.sent.at(-1);assert.equal(request.inlineSteering.jobId,h.id);assert.equal(h.newBlocks(),0);
+  assert.equal(request.inlineSteering.input.text,'First instruction.\n\n\n> Reply of another thread\n\nStop');
+  assert.ok(request.prompt.startsWith(request.inlineSteering.input.text+'\n\nSent from Obsidian.'));
+ }finally{h.plugin.onunload();}
+});
+
+test('a selection across a running reply is sent without its response markers',async()=>{
+ const h=await runningSmartSendHarness();
+ try{
+  h.plugin.settings.smartSendEnabled=false;
+  const document=h.note.text,anchor={text:document,start:0,end:document.length,before:'',after:''};
+  await h.plugin.openManualAction(h.file,'',document,{editor:h.editor,view:h.view,anchor,canonicalAnchor:anchor,snapshot:document});
+  const request=h.sent.at(-1);assert.equal(request.inlineSteering.jobId,h.id);
+  assert.match(request.prompt,/First instruction\.[\s\S]*Second instruction\./);assert.doesNotMatch(request.prompt+request.inlineSteering.input.text,/send-to-t3-response/);
  }finally{h.plugin.onunload();}
 });
 

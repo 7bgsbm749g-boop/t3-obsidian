@@ -1,9 +1,28 @@
 # Sending from a note
 
-**Send to agent** sends the note or selection at once, to the note's previous thread
-or, without one, to a new thread in its linked project or No project. Control, or
-**choose destination**, opens a small panel with the project and thread. **Ask
-agent…** and the floating icon open the composer.
+**Ask agent…** in the menu of a note or selection and the speech bubble open the
+composer, with the note or selection as context.
+
+On iPhone with Obsidian 1.16 or later and the native interface on, T3 Code
+adds **Ask agent…** to the navigation bar once. With the default layout, it
+appears after Search. Tap it to open or close the composer in a note. To move,
+remove, or restore the button, use **Settings → Interface → Navigation**.
+On narrow screens, check **…** for buttons that do not fit. The keyboard
+replaces this bar while editing. You can also add **Ask agent…** to the
+**Editor toolbar**. Where the navigation setting is unavailable, T3 Code
+keeps the floating button.
+
+The **T3 Code** row of the command palette and the **Send or ask…** hotkey open the
+same composer. With [Smart Send](smart-send.md) on, they send at once instead, to the
+note's previous thread or, without one, to a new thread in its linked project or No
+project. Text typed in the palette is a question and is sent at once in both cases.
+
+Control with the **T3 Code** row, or the command **Send or ask: choose destination…**,
+opens a small panel with the project and thread. It sends the note or selection without
+a message.
+
+The reply streams into the note: below a sent selection, otherwise at the captured
+cursor position or after its paragraph. Only the composer offers another mode.
 
 ## Composer
 
@@ -17,8 +36,9 @@ text (and edited leading-slash text keeps its `Note contents:` label when leavin
 inline mode); click **Send note as attachment**, and remove the `Note contents:`
 label if it appears, to run a command.
 
-- Leave the question empty to send the note or selection. Type a question to ask
-  about it.
+- Type a message to send it with the note or selection. Without a message, Send stays
+  disabled; insert the note contents with the note chip, or choose a destination as
+  described above.
 - The thread button starts at the previous thread of the note, or at New thread. A
   selected thread changes the destination; it does not send. In 1:1 mode, the linked
   thread is fixed.
@@ -57,6 +77,19 @@ The box uses the normal response renderer. It lives in a CodeMirror decoration o
 temporary Reading view element, so it never enters the editor text, the saved note,
 the undo history, Sync or the prompt. The real response block replaces it. A failure,
 a cancellation, an empty input and an unload remove it.
+
+## Locking the phone during a send
+
+iOS suspends Obsidian about a second after the screen locks. On iPhone and iPad, a
+send therefore plays an inaudible sound from the tap until T3 confirms the message.
+WebKit asks iOS for time to finish while a page plays audio, so a send that has
+started gets about 10 more seconds. The sound mixes with other audio, does not
+change a recording, and stops with the send or after at most 30 seconds.
+
+This does not let Obsidian receive the reply while the phone is locked: the reply
+continues when Obsidian opens again. A send that needs more time, or that starts
+without a network connection, can still fail. If iOS refuses the sound, the send
+works without the extra time.
 
 ## Position of the reply
 

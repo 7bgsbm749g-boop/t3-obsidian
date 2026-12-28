@@ -8,6 +8,8 @@ import type {NativeStoppedResponse,NativeStoppedStore} from '../src/responses/na
 import {deviceFinalNoteIO,deviceNoteIO} from '../src/conversations/inline-note-io';
 import {renderResponseToolGroup} from '../src/responses/response-tools';
 import {presentToolGroups} from '../src/responses/response-tool-presentation';
+import {containerBody} from '../src/responses/response-container';
+import {renderInlineInput} from '../src/conversations/inline-thread';
 
 const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const body='> Final reply\n\n<details><summary>Tool output</summary><pre>'+ 'retained output '.repeat(1000)+'</pre></details>';
@@ -279,4 +281,18 @@ test('a late frozen-store commit retains the body without rewrapping an unloaded
   const h=nativeFixture(),manager=new NativeResponseManager(h.app),gate=deferred();let retained:NativeStoppedResponse|undefined;
   manager.configurePreviewCache('vault',undefined,async()=>{});await manager.configureStoppedStore({list:async()=>[],readAll:async()=>[],relocate:async()=>{},write:async stop=>{await gate.promise;retained={...stop};}});await manager.receive(record());
   const stop=manager.stop(id,'Note.md');manager.dispose();assert.equal(manager.view(h.view),undefined);gate.resolve();await stop;assert.equal(retained!.body,body);assert.equal(manager.view(h.view),undefined);assert.equal(h.visible(),before);
+});
+
+for(const [name,heading] of [['running','> [!t3-progress]+ **Test · Working for** 1s'],['finished','> [!t3-progress]- **Test · Worked for** 1s <span class="send-to-t3-fold-key" data-t3-fold="thread:turn:complete"></span>']])test(`a ${name} reply that quotes a sent copy of itself saves once and leaves the note readable`,async()=>{
+  const h=nativeFixture(),manager=nativeResponses(h.app),live='> [!t3-progress]+ **Test · Working for** 0s\n>\n> First text';
+  h.app.vault.process=async(_file:unknown,change:(text:string)=>string)=>{h.setDisk(change(h.disk()));h.view.setViewData(h.disk(),false);return h.disk();};
+  const value=record();value.state!.body=live;await manager.receive(value);
+  const sent=before.replace(responseAnchor(id),containerBody(id,live))+'Stop';
+  const reply=[heading,'>','> First text','>',...renderInlineInput(sent).split('\n').map(line=>line?'> '+line:'>'),'','Stopped.'].join('\n');
+  await manager.receive({...value,revision:2,state:{...value.state!,body:reply}});
+  assert.match(h.visible(),/Stopped\./);assert.equal(manager.view(h.view)!.saved(),before);
+  const io=deviceFinalNoteIO(h.app,()=>true),final=before.replace(responseAnchor(id),()=>reply);
+  assert.equal(await io.read('Note.md'),before);assert.equal(await io.compareAndSet('Note.md',before,final),true);
+  assert.equal(h.disk(),final);assert.equal(manager.view(h.view)?.conflictRecord(),undefined);
+  manager.localCompleted(id,'Note.md');assert.equal(await io.read('Note.md'),final);
 });

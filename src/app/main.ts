@@ -6,6 +6,8 @@ import {installedVersion,requestRelease,updatePlugin} from './update-install';
 import {nativeMarkdownView} from '../shared/native-editor';
 import {pendingQuestions,questionTargets,parseQuestionToken,questionKey,removeQuestions,type QuestionTarget} from '../interaction/questions';
 import {pendingApprovals,approvalTargets,parseApprovalUrl,clearApprovalControls,type ApprovalTarget} from '../interaction/approvals';
+import {ThreadDetailsCard} from '../conversations/thread-details-card';
+import type {DetailsSource} from '../conversations/thread-details';
 import {SidebarThreads,type SidebarHost} from '../conversations/sidebar-thread-view';
 import {InlineAgentEdit} from '../conversations/inline-agent-edit';
 import {SidebarThreadTransport,type SidebarProject,type SidebarTarget} from '../conversations/sidebar-thread-model';
@@ -37,6 +39,7 @@ import {errorText as message,isRecord,jsonClone,parseJson} from '../shared/value
 import {randomId} from '../shared/uuid';
 import {scheduleTimeout as setTimeout,cancelTimeout as clearTimeout} from '../shared/clock';
 import {SendPreviews} from '../responses/send-preview';
+import {BackgroundHold} from '../connection/background-hold';
 import {savedToDisplay} from '../responses/native-response-projection';
 import {clearSmartSendPreparation,smartRecovery,hasSmartRecovery,rememberSmartRecovery,rememberRecoveredResponses,snapshotSmartSend,loadSmartSend,mergeSmartSend,smartDestination,prepareSmartSend,explicitSelectionText,rememberResponse,rememberNoteEdits,confirmSmartSend,moveSmartNotes,sourceProjection,smartNote,unpackText,type SmartSendData,type SmartCapture,type Span} from '../notes/smart-send';
 import {noteIdentityRanges,withoutNoteIdentity} from '../notes/note-identity';
@@ -46,7 +49,7 @@ import {installImageResults} from '../responses/image-result-view';
 import {HtmlResultStore} from '../responses/html-result-store';
 import {HtmlResultViews} from '../responses/html-result-view';
 import {hasResponseMarkers,snapshotState,recoveredReplyCandidates,type InlineThreadState,activeInlineIds,inlineTargetAt,inlineSteeringTarget,selectionOverlapsInlineResponse,selectionAnchor,initialRegion,insertionOffset,endInsertionOffset,failedInlineIds,regionBody,finalizeRegion,type SelectionAnchor} from '../conversations/inline-thread';
-import {responseIds,responseFrame} from '../responses/response-container';
+import {responseIds,responseFrame,textWithoutResponseMarkers} from '../responses/response-container';
 import {noteSteeringTarget} from '../notes/note-steering';
 import {interruptStoppedResponse} from '../responses/response-stop';
 import {localResponseBindings,localResponseRange} from '../responses/local-response-binding';
@@ -73,9 +76,10 @@ import {isT3MessageId} from '../connection/t3-message-id';
 import {ProjectDiscovery,type ProjectSource,type ProjectSnapshot} from '../projects/project-discovery';
 import {composerFeedback} from '../conversations/composer-feedback';
 import {ComposerLauncherLayout} from '../conversations/composer-launcher';
+import {supportsPhoneNavigation,watchComposerNavigation} from '../conversations/composer-navigation';
 import {readComposerSettings,composerModels,searchWorkspaceFiles} from '../conversations/composer-models';
 import {resolveNewThreadModel} from '../conversations/model-defaults';
-import {resolveJobOptions,type ResolvedJobOptions} from '../conversations/job-options';
+import {resolveJobOptions,type InlineDefaults,type ResolvedJobOptions} from '../conversations/job-options';
 import {intermediateMode,installResponsePresentation,finalAnswerFormat,type FinalAnswerFormat,type IntermediateMode} from '../responses/response-presentation';
 import {installActivityShine} from '../ui/activity-shine';
 import {activityLeafPath,decorateActivityTabs,decorateMobileActivityTabs,type ActivityLeaf} from '../ui/activity-titles';
@@ -161,15 +165,15 @@ const scopedSend=(context?:EditorChatContext,prompt?:string)=>!!(context?.anchor
 type SteeringSource={document:string;ranges:Span[]};
 type ChatRoute={preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions};
 type PaletteActionContext={file:TFile;editor?:EditorChatContext};
-interface InlineStreamingSettings {enabled:boolean;keepIntermediate:boolean;intermediateMode?:IntermediateMode;finalAnswerFormat?:FinalAnswerFormat}
+interface InlineStreamingSettings {keepIntermediate:boolean;intermediateMode?:IntermediateMode;finalAnswerFormat?:FinalAnswerFormat}
 interface Settings {noteInbox?:NoteInboxData;threadNoteMode:ThreadNoteMode;projectCreationLocations:ProjectCreationLocation[];noteContexts?:NoteContextRecord[];smartSend?:SmartSendData;responseBindings?:ResponseBindingData;codebase?:CodebaseState;threadTitleGeneration:ThreadTitleGeneration; paired:PairedConnection[];directProjects:Project[]; pending: Request[]; vaultHost?:VaultHost; inlineStreaming:InlineStreamingSettings; settlementJobs:ThreadSettlementJob[];autoSettleThreads:boolean;smartSendEnabled:boolean;hideObsidianThreads?:boolean; folderLinks:FolderLink[];folderLinkChanges:FolderLinkChange[];noteThreads:NoteThread[];vaultId:string;vaultLocations:VaultLocation[] }
 type SharedSettings=Omit<Settings,'pending'|'settlementJobs'|'directProjects'>;
-type StoredSettings=Omit<Partial<Settings>,'inlineStreaming'>&{inlineStreaming?:Partial<InlineStreamingSettings>&{askT3?:boolean;sendToT3?:boolean}};
+type StoredSettings=Omit<Partial<Settings>,'inlineStreaming'>&{inlineStreaming?:Partial<InlineStreamingSettings>};
 interface DeviceSettings {connectionMethod?:ConnectionMethod;routeOrder?:string[];noProjectMachine?:string;noProjectIds?:Record<string,string>;deviceId?:string;pairedSessions?:Record<string,PairedSession>;cloudAccount?:CloudAccount|null;nativeAccount?:NativeAccount|null;signInEmail?:string;signInExpired?:boolean;signInRetryAt?:number;vaultRegistrations?:Record<string,VaultRegistration>}
 function storedSettings(value:unknown):StoredSettings|null{return isRecord(value)?value:null;}
 function readSharedSettings(data:StoredSettings|null,newVaultId:string):SharedSettings {
   return {noteInbox:mergeNoteInbox(data?.noteInbox),threadNoteMode:threadNoteMode(data?.threadNoteMode),projectCreationLocations:loadProjectCreationLocations(data?.projectCreationLocations),noteContexts:mergeNoteContexts(data?.noteContexts),codebase:data?.codebase,threadTitleGeneration:threadTitleGeneration(data?.threadTitleGeneration),paired:data?.paired??[],vaultHost:loadVaultHost(data?.vaultHost),
-    inlineStreaming:{enabled:data?.inlineStreaming?.enabled??(data?.inlineStreaming?.askT3!==false&&data?.inlineStreaming?.sendToT3!==false),keepIntermediate:data?.inlineStreaming?.keepIntermediate===true,...(data?.inlineStreaming?.intermediateMode?{intermediateMode:intermediateMode(data.inlineStreaming.intermediateMode,data.inlineStreaming.keepIntermediate)}:{}),...(data?.inlineStreaming?.finalAnswerFormat?{finalAnswerFormat:finalAnswerFormat(data.inlineStreaming.finalAnswerFormat)}:{})},
+    inlineStreaming:{keepIntermediate:data?.inlineStreaming?.keepIntermediate===true,...(data?.inlineStreaming?.intermediateMode?{intermediateMode:intermediateMode(data.inlineStreaming.intermediateMode,data.inlineStreaming.keepIntermediate)}:{}),...(data?.inlineStreaming?.finalAnswerFormat?{finalAnswerFormat:finalAnswerFormat(data.inlineStreaming.finalAnswerFormat)}:{})},
     autoSettleThreads:data?.autoSettleThreads===true,smartSendEnabled:data?.smartSendEnabled===true,hideObsidianThreads:threadHiding(data?.hideObsidianThreads),folderLinks:loadFolderLinks(data),folderLinkChanges:loadFolderLinkChanges(data?.folderLinkChanges),noteThreads:loadNoteThreads(data?.noteThreads),vaultId:vaultIdentity(data)??newVaultId,vaultLocations:loadVaultLocations(data)};
 }
 interface VisibilityFailure { environmentId:string; message:string }
@@ -242,6 +246,7 @@ export default class SendToT3 extends Plugin {
   private sending = false;
   private defaultSending=false;
   private sendPreviews=new SendPreviews();
+  private backgroundHold=new BackgroundHold(()=>Platform.isIosApp);
   private sendGesture=new SendGesture();
   private busyListeners=new Set<()=>void>();
   get busy(){return this.sending;}
@@ -534,12 +539,12 @@ export default class SendToT3 extends Plugin {
     const sendCommand=(choose:boolean)=>(checking:boolean,editor:Editor,view:MarkdownView|MarkdownFileInfo)=>{
       const file=view.file;
       if(this.stopped||this.busy||this.defaultSending||!file||file.extension.toLowerCase()!=='md')return false;
-      if(!checking)void this.openManualAction(file,'',editor.getSelection(),{editor,view},choose||this.commandSendSelector(view)).catch(error=>new Notice(`T3 Code: ${message(error)}`,10000));
+      if(!checking)void this.openCommandAction(file,editor.getSelection(),{editor,view},choose||this.commandSendSelector(view)).catch(error=>new Notice(`T3 Code: ${message(error)}`,10000));
       return true;
     };
     this.addCommand({id:'send-or-ask',name:'Send or ask…',editorCheckCallback:sendCommand(false)});
     this.installComposerButtons();
-    this.addCommand({id:'ask-agent',name:'Ask agent…',editorCheckCallback:(checking,editor,view)=>{if(this.stopped||this.busy||!view.file)return false;if(!checking)this.openAsk(view.file,editor.getSelection(),{editor,view});return true;}});
+    this.installThreadDetails();
     this.addCommand({id:'send-or-ask-choose',name:'Send or ask: choose destination…',editorCheckCallback:sendCommand(true)});
     this.settings.pending=this.settings.pending.filter(request=>{
       if(request.cleanupOnly)return true;
@@ -569,6 +574,7 @@ export default class SendToT3 extends Plugin {
       watch:(target,callbacks)=>{const key=threadTargetKey(target);return this.conversationSources.forSource(key,false,()=>3)(target.threadId,()=>this.conversationSources.access(()=>this.inlineThreadAccess(target.environmentId),key),callbacks);},
       ready:()=>!this.stopped&&!this.chatReadinessError(),
       projects:()=>this.sidebarProjects(),
+      details:target=>this.detailsSource(target),
       noteProject:path=>this.sidebarNoteProject(path),
       noteContext:async path=>({path,footer:this.messageFooter(path,true),file:await this.noteAttachment(path)}),
       threads:async choice=>{const project=this.projects().find(project=>projectKey(project)===choice.key);if(!project)throw Error('This project is no longer available.');return projectThreads(await runBridge(this.connection(project),['threads','--project',project.id]),project.id);},
@@ -883,12 +889,7 @@ export default class SendToT3 extends Plugin {
       }
       if (!(file instanceof TFile) || file.extension.toLowerCase() !== 'md' || (!Platform.isMobile && source !== 'file-explorer-context-menu')) return;
       this.addSidebarNewChat(menu,file.path);
-      menu.addItem(item => {
-        item.setTitle('Send to agent').setIcon('send');
-        item.setDisabled(this.busy||this.defaultSending).onClick(event=>this.openNoteSend(file,Boolean(event?.ctrlKey)));
-      });
       menu.addItem(item=>item.setTitle('Ask agent…').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(()=>this.openAsk(file)));
-      if(Platform.isMobile)menu.addItem(item=>item.setTitle('Send to agent: choose destination…').setIcon('send').setDisabled(this.busy||this.defaultSending).onClick(()=>this.openNoteSend(file,true)));
     }));
     this.registerEvent(this.app.workspace.on('editor-menu',(menu,editor,view)=>{
       const selection=editor.getSelection();
@@ -923,9 +924,6 @@ export default class SendToT3 extends Plugin {
         menu.addItem(item=>item.setTitle('Stop T3 response'+suffix).setIcon('square').onClick(()=>{void this.inlineChat!.stopAt(id,editor,view).catch(error=>new Notice(`T3: ${message(error)}`,10000));}));
       }
       menu.addItem(item=>item.setTitle('Ask agent…').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(()=>this.openAsk(file,selection,{editor,view,...captured})));
-      if(!captured)return;
-      menu.addItem(item=>item.setTitle('Send to agent').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(event=>void this.openManualAction(file,'',selection,{editor,view,...captured},Boolean(event?.ctrlKey))));
-      if(Platform.isMobile)menu.addItem(item=>item.setTitle('Send to agent: choose destination…').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(()=>void this.openManualAction(file,'',selection,{editor,view,...captured},true)));
     }));
   }
   private async renameLinkedFolder(before:string,after:string){
@@ -1321,6 +1319,7 @@ export default class SendToT3 extends Plugin {
     // Include sends and note moves confirmed while the refresh was awaiting IO.
     const mergedThreads=mergeNoteThreads(remoteThreads,this.settings.noteThreads);
     this.settings.noteThreads=mergedThreads;
+    this.refreshDetails?.();
     if(JSON.stringify(data.smartSend)!==JSON.stringify(this.smartReplica)||restoreNoteInbox||restoreFolderLinks||restoreResponseBindings||restoreNoteContexts||JSON.stringify(mergedThreads)!==JSON.stringify(remoteThreads))await this.save(restoreNoteInbox||restoreFolderLinks||restoreResponseBindings||restoreNoteContexts);
     if(previousBindings!==JSON.stringify(this.responseBindingReplica))this.deviceInline?.resume();
     if(previousSmartSend!==JSON.stringify(this.smartReplica))this.deviceInline?.savedResponsesChanged();
@@ -1389,6 +1388,7 @@ export default class SendToT3 extends Plugin {
     this.settings.noteThreads=bindNoteThreadIds(this.settings.noteThreads,data.notes);
     moveSmartNotes(data,before,after,folder);
     this.settings.noteThreads=mutateNoteThreads(this.settings.noteThreads,before,after,folder);
+    this.refreshDetails?.();
     if(after!==undefined){for(const binding of responseBindingRequests(this.settings.responseBindings??{}))if(affected(binding.notePath))this.responseBindingReplica=updateResponseBindingData(this.responseBindingReplica,{...binding,notePath:after+binding.notePath.slice(before.length)},this.deviceId);this.settings.responseBindings=this.responseBindingReplica;}
     await this.save();
   }
@@ -1537,11 +1537,75 @@ export default class SendToT3 extends Plugin {
   private composerPanel?:SendComposer;
   private activeAgentEdits=new Set<InlineAgentEdit>();
   private agentEdits=new WeakMap<TFile,{edit:InlineAgentEdit;target?:SidebarTarget}>();
-  private installComposerButtons(){
-    const buttons=new Map<MarkdownView,HTMLButtonElement>(),layout=new ComposerLauncherLayout();
+  private refreshDetails?:()=>void;
+  private detailsSource(target:ThreadTarget):DetailsSource {
+    const group=this.connectionGroups().find(item=>item.environmentId===target.environmentId);
+    const project=this.settings.directProjects.find(item=>item.id===target.projectId&&group?.routes.some(route=>route.id===item.connectionId));
+    return {...target,machine:group?.name||target.environmentId,local:!!group?.routes.some(localRoute),
+      workspaceRoot:project?.workspaceRoot,scratch:this.noProjectIds[target.environmentId]===target.projectId};
+  }
+  private installThreadDetails(){
+    const cards=new Map<MarkdownView,{key:string;card:ThreadDetailsCard}>();
+    const toggle=(view:MarkdownView)=>{
+      const target=view.file&&this.sidebarNoteSource(view.file);
+      if(target)cards.get(view)?.card.toggle(this.detailsSource(target));
+    };
     const refresh=()=>{
       if(this.stopped)return;
-      const views=this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView);
+      const views=new Set(this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view).filter((view):view is MarkdownView=>view instanceof MarkdownView));
+      for(const [view,{card}] of cards)if(!views.has(view)||!card.button.isConnected){card.close();card.button.remove();cards.delete(view);}
+      if(!this.settings.noteThreads.length&&!cards.size)return;
+      const relations=this.settings.threadNoteMode==='one-to-one'?oneToOneNoteThreads(this.modeRelations()):this.noteThreadRelations();
+      for(const view of views){
+        const file=view.file,thread=file&&lastUsedNoteThread(relations,file.path);
+        const environmentId=thread&&(thread.environmentId??this.pairedEnvironment(thread.connectionId));
+        const key=thread&&environmentId?JSON.stringify([file.path,environmentId,thread.projectId,thread.threadId]):undefined;
+        const previous=cards.get(view);
+        if(previous?.key===key)continue;
+        if(previous){previous.card.close();previous.card.button.remove();cards.delete(view);}
+        if(!key)continue;
+        const button=view.addAction('square-menu','Toggle thread details',()=>toggle(view));
+        button.addClass('t3-details-toggle');
+        const card=new ThreadDetailsCard(this.app,view.containerEl,button,{
+          access:id=>this.inlineThreadAccess(id),
+          open:target=>{const sidebar=this.sidebarThreads;if(sidebar)void sidebar.open(target).catch(error=>sidebar.report(error));},
+        });
+        cards.set(view,{card,key});
+      }
+    };
+    this.refreshDetails=refresh;
+    this.app.workspace.onLayoutReady(refresh);
+    this.registerEvent(this.app.workspace.on('file-open',refresh));
+    this.registerEvent(this.app.workspace.on('layout-change',refresh));
+    this.addCommand({id:'toggle-thread-details',name:'Toggle thread details',checkCallback:checking=>{
+      const view=this.app.workspace.getActiveViewOfType(MarkdownView);
+      if(!view||!cards.has(view))return false;
+      if(!checking)toggle(view);
+      return true;
+    }});
+    this.register(()=>{this.refreshDetails=undefined;for(const {card} of cards.values()){card.close();card.button.remove();}cards.clear();});
+  }
+  private installComposerButtons(){
+    const buttons=new Map<MarkdownView,HTMLButtonElement>(),layout=new ComposerLauncherLayout();
+    const iphone=supportsPhoneNavigation(Platform);
+    let native=false;
+    const toggle=(view:MarkdownView,editor:Editor)=>{
+      if(this.composerPanel?.modalEl.isConnected&&view.containerEl.contains(this.composerPanel.modalEl))this.composerPanel.close();
+      else if(view.file)this.openAsk(view.file,view.getMode?.()==='preview'?'':editor.getSelection(),{editor,view});
+    };
+    // The native bar checks editor commands in reading view as well.
+    const ask=this.addCommand({id:'ask-agent',name:'Ask agent…',icon:'message-circle',...(iphone?{allowPreview:true}:{}),
+      editorCheckCallback:(checking,editor,view)=>{
+        if(this.stopped||this.busy||!view.file||!editor)return false;
+        if(!checking){
+          if(iphone&&view instanceof MarkdownView)toggle(view,editor);
+          else this.openAsk(view.file,editor.getSelection(),{editor,view});
+        }
+        return true;
+      }});
+    const refresh=()=>{
+      if(this.stopped)return;
+      const views=native?[]:this.app.workspace.getLeavesOfType('markdown').map(leaf=>leaf.view as MarkdownView);
       for(const [view,button] of buttons)if(!views.includes(view)||!button.isConnected){button.remove();buttons.delete(view);layout.untrack(view.containerEl);}
       for(const view of views){
         if(!view.file||!view.containerEl.isConnected)continue;
@@ -1550,13 +1614,17 @@ export default class SendToT3 extends Plugin {
           button=view.containerEl.createEl('button',{cls:'clickable-icon t3-composer-launcher',attr:{type:'button','aria-label':'Toggle T3 composer',title:'Toggle T3 composer'}});
           setIcon(button,'message-circle');buttons.set(view,button);
           button.addEventListener('mousedown',event=>event.preventDefault());
-          button.addEventListener('click',()=>{if(this.composerPanel?.modalEl.isConnected&&view.containerEl.contains(this.composerPanel.modalEl))this.composerPanel.close();else if(view.file)this.openAsk(view.file,view.editor.getSelection(),{editor:view.editor,view});});
+          button.addEventListener('click',()=>toggle(view,view.editor));
         }
         layout.track(view.containerEl,button);
       }
       layout.update();
     };
-    this.app.workspace.onLayoutReady(refresh);
+    this.app.workspace.onLayoutReady(()=>{
+      if(this.stopped)return;
+      if(iphone)return watchComposerNavigation(this,ask.id,enabled=>{native=enabled;refresh();});
+      refresh();
+    });
     this.registerEvent(this.app.workspace.on('layout-change',refresh));
     this.registerEvent(this.app.workspace.on('active-leaf-change',refresh));
     this.registerEvent(this.app.workspace.on('resize',()=>layout.update()));
@@ -1611,7 +1679,7 @@ export default class SendToT3 extends Plugin {
       const id=randomId(),messageId=commandId(id,'message');
       const observeInlineQuestions=(state:InlineThreadState)=>{if(entry.target)this.questions?.observe(entry.target.environmentId,entry.target.threadId,state.activities,state.sequence);};
       const changed=()=>{if(edit.activity.running)observeInlineQuestions(edit.requestState());if(!edit.activity.running)this.activeAgentEdits.delete(edit);for(const listener of this.busyListeners)listener();};
-      const edit:InlineAgentEdit=new InlineAgentEdit(context.editor,()=>!this.stopped&&context.view.file===file&&(context.view as MarkdownView).getMode?.()!=='preview'&&this.app.workspace.getLeavesOfType('markdown').some(leaf=>leaf.view===context.view),id,changed,range);
+      const edit:InlineAgentEdit=new InlineAgentEdit(context.editor,()=>!this.stopped&&context.view.file===file&&(context.view as MarkdownView).getMode?.()!=='preview'&&this.app.workspace.getLeavesOfType('markdown').some(leaf=>leaf.view===context.view),id,changed,range,(before,after)=>void this.rememberInlineEdit(file.path,id,before,after));
       const entry:{edit:InlineAgentEdit;target?:SidebarTarget}={edit};
       const prompt=edit.prompt(text);
       this.agentEdits.set(file,entry);this.activeAgentEdits.add(edit);changed();
@@ -1624,7 +1692,7 @@ export default class SendToT3 extends Plugin {
       }catch(error){edit.finish(message(error));throw error;}
     };
     const startsInEditorStream=!this.agentEdits.get(file)?.edit.activity.running;
-    const host=this.withSendAvailability({...base,getInlineDefaults:()=>({...this.settings.inlineStreaming,enabled:startsInEditorStream}),
+    const host=this.withSendAvailability({...base,getInlineDefaults:()=>this.inlineDefaults(startsInEditorStream),
       pendingQuestion:threadId=>this.activeNoteQuestion(file,focusedQuestion,selection,context,threadId),
       onQuestionChange:listener=>this.questions?this.questions.subscribe(listener):()=>{},
       renderInlineRequests:element=>{const entry=this.agentEdits.get(file);return entry?.target&&entry.edit.activity.running?this.renderRunRequests(element,entry.target,entry.edit.requestState(),false):undefined;},
@@ -1634,6 +1702,13 @@ export default class SendToT3 extends Plugin {
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
     });
     this.composerPanel=new SendComposer(this.app,host,this.localDraft());this.composerPanel.open();
+  }
+  /** Keep text that Inline agent typed out of the next Smart Send. */
+  private async rememberInlineEdit(path:string,id:string,before:string,after:string){
+    try{
+      await this.retainSmartChange(()=>rememberNoteEdits(this.smartData(),path,id,before,after));
+      if(!this.stopped)await this.save(true);
+    }catch(error){logEvent('inline-edit.record.failure',{requestId:id,error},'error');}
   }
   private previousNoteThread(path:string,threadId:string){return previousNoteThreads(this.noteThreadRelations(),path).find(entry=>entry.threadId===threadId);}
   private projectForNoteThread(entry:NoteThread):Project{
@@ -1653,6 +1728,7 @@ export default class SendToT3 extends Plugin {
   private rememberNoteThread(remembered:NonNullable<Request['noteThread']>,threadId:string){
     const selectedAt=new Date().toISOString(),updatedAt=new Date(Math.max(Date.now(),...this.settings.noteThreads.map(entry=>Date.parse(entry.updatedAt??entry.deletedAt??entry.selectedAt)+1).filter(Number.isFinite))).toISOString();
     this.settings.noteThreads=mergeNoteThreads(this.settings.noteThreads,[{...remembered,threadId,selectedAt,updatedAt}]);
+    this.refreshDetails?.();
   }
   private async editorForNoteSend(file:TFile):Promise<MarkdownView> {
     const existing=this.noteView(file.path);
@@ -1717,9 +1793,9 @@ export default class SendToT3 extends Plugin {
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
     });
   }
-  async openNoteSend(file:TFile,showSelector=false,insertion?:CursorInsertion|null){
+  async openNoteSend(file:TFile,insertion?:CursorInsertion|null){
     try{
-    showSelector ||= await this.noteNeedsRelink(file.path);
+    const showSelector=await this.noteNeedsRelink(file.path);
     const host=this.noteComposerHost(file,'',undefined,insertion);
     return await openNoteSendFlow(this.app,host,showSelector);
     }catch(error){new Notice(`T3 Code: ${message(error)}`,10000);}
@@ -1874,7 +1950,7 @@ export default class SendToT3 extends Plugin {
     if(binding)await this.deviceInline.register({...binding,notePath},history.snapshot);
     if(pending&&!binding){
       const id=previous?.bindingId??importBindingId(history.source,messageId,notePath),host=await this.localResponseTarget({project,connection:this.connection(project)});
-      const policy=resolveJobOptions(this.settings.inlineStreaming).inline;
+      const policy=resolveJobOptions(this.inlineDefaults()).inline;
       const prompt=history.state.messages.find(message=>message.id===messageId)!;
       const request:ResponseRequest={version:4,id,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath,threadId,messageId,projectId:project.id,threadEnvironmentId:history.source.environmentId,createdAt:run.createdAt,threadTitle:history.title,independent:true,importTurn:run.turn,initialInput:isT3MessageId(messageId)?{messageId,text:prompt.text,label:incomingLabel(prompt)}:undefined,initialHash:initialRegion(id).bodyHash,keepIntermediate:true,intermediateMode:policy.intermediateMode,finalAnswerFormat:policy.finalAnswerFormat};
       const io=deviceNoteIO(this.app),receipt=runImportReceipt({version:1,bindingId:id,...history.source,messageId,runId:run.turnId});
@@ -1896,9 +1972,9 @@ export default class SendToT3 extends Plugin {
   }
   async sendNote(file:TFile,threadId?:string,expectedProjectKey?:string,newThread=false,overrideKey?:string,jobOptions?:ResolvedJobOptions,insertion?:CursorInsertion|null,preparation?:SendPreparation){
     if(this.busy)return;
-    jobOptions??=resolveJobOptions(this.settings.inlineStreaming);
+    jobOptions??=resolveJobOptions(this.inlineDefaults());
     let finishPreview:(()=>void)|undefined;
-    const finishPreparing=this.sendPreviews.preparing();
+    const finishPreparing=this.beginPreparing();
     try{
       const active=this.app.workspace.getActiveViewOfType(MarkdownView);
       const content=active?.file?.path===file.path?this.notePromptDocument(active):await this.app.vault.read(file);
@@ -1926,13 +2002,19 @@ export default class SendToT3 extends Plugin {
   private async openPaletteAction(prompt:string,selection:string,showSelector=false,source?:PaletteActionContext){
     const file=source?.file??this.app.workspace.getActiveFile();
     if(!file||file.extension.toLowerCase()!=='md')throw Error('Open a Markdown note before using T3 Code from the command palette.');
-    if(source&&!prompt.trim()&&!selection.trim())return this.openNoteSend(file,showSelector);
+    if(!prompt.trim())return this.openCommandAction(file,selection,source?.editor,showSelector);
     return this.openManualAction(file,prompt,selection,source?.editor,showSelector);
+  }
+  /** A T3 command without typed text sends at once only with Smart Send, which
+   * limits the send to new content. Otherwise it opens the composer. */
+  private async openCommandAction(file:TFile,selection:string,captured?:EditorChatContext,showSelector=false){
+    if(!showSelector&&!this.settings.smartSendEnabled){this.openAsk(file,selection,captured);return;}
+    return this.openManualAction(file,'',selection,captured,showSelector);
   }
   private async openManualAction(file:TFile,prompt:string,selection:string,captured?:EditorChatContext,showSelector=false,route?:{key?:string;options?:ResolvedJobOptions;destination?:ChatDestination;newThread:boolean}){
     if(showSelector){new NoteSendDestination(this.app,this.noteComposerHost(file,selection,captured),prompt).open();return;}
     if(!prompt.trim()&&!selection.trim()){
-      return this.openNoteSend(file,false,captured?.insertion);
+      return this.openNoteSend(file,captured?.insertion);
     }
     const active=this.app.workspace.getActiveViewOfType(MarkdownView);
     const view=captured?.view??(active?.file?.path===file.path?active:undefined);
@@ -1986,6 +2068,12 @@ export default class SendToT3 extends Plugin {
     return this.sendPreviews.begin(view as MarkdownView,offset);
   }
   private notePromptDocument(view:MarkdownView|MarkdownFileInfo){return nativeResponses(this.app).view(view as MarkdownView)?.canonicalDisplayed()??view.editor?.getValue()??'';}
+  /** A full note for a thread. The thread already has its own replies, and T3 shows
+   * the sent text inside the reply that it steers. */
+  private fullNoteText(document:string,threadId?:string){
+    const own=new Set(threadId?responseBindingRequests(this.settings.responseBindings??{}).filter(binding=>binding.threadId===threadId).map(binding=>binding.id):[]);
+    return textWithoutResponseMarkers(document,id=>own.has(id));
+  }
   private async readNoteContent(path:string,source?:MarkdownView|MarkdownFileInfo):Promise<string>{
     const file=this.app.vault.getFileByPath(path);if(!file||file.extension!=='md')return '';
     // The pane the user sends from wins over another pane of the same note.
@@ -2125,7 +2213,7 @@ export default class SendToT3 extends Plugin {
         }finally{rpc.close();}
       },
       getThreadChoiceRestriction:()=>this.settings.threadNoteMode==='one-to-one'&&this.noteThread(note.path)?'1:1 mode keeps this note in its linked thread. Switch to Free mode to choose another.':undefined,
-      getInlineDefaults:()=>({...this.settings.inlineStreaming}),
+      getInlineDefaults:()=>this.inlineDefaults(),
       steering:!!responseId,
       getNotePath:()=>note.path,
       getProjectName:projectName,
@@ -2183,6 +2271,11 @@ export default class SendToT3 extends Plugin {
     const win=(view as MarkdownView).containerEl?.ownerDocument.defaultView??window;
     return this.sendGesture.selector(win,hotkeys,Platform.isMacOS);
   }
+  /** Runs from the tap, before any wait, so iOS can allow the sound. */
+  private beginPreparing():()=>void{
+    const endHold=this.backgroundHold.begin(),hideNotice=this.sendPreviews.preparing();
+    return ()=>{hideNotice();endHold();};
+  }
   private withSendAvailability(host:ChatHost):ChatHost{
     Object.defineProperty(host,'busy',{get:()=>this.busy||this.defaultSending});
     host.runDefaultSend=async send=>{
@@ -2191,13 +2284,15 @@ export default class SendToT3 extends Plugin {
       const refresh=()=>{for(const listener of this.busyListeners)try{listener();}catch{/* One failed listener must not stop the others. */}};
       try{refresh();await send();}finally{this.defaultSending=false;refresh();}
     };
-    host.beginPreparing=()=>this.sendPreviews.preparing();
+    host.beginPreparing=()=>this.beginPreparing();
     host.onBusyChange=listener=>{this.busyListeners.add(listener);return ()=>this.busyListeners.delete(listener);};
     return host;
   }
 
+  /** Replies stream into the note unless the composer or an agent command says otherwise. */
+  private inlineDefaults(enabled=true):InlineDefaults{return {...this.settings.inlineStreaming,enabled};}
   private async sendResolvedChat(prompt:string,note:{path:string},context:EditorChatContext|undefined,options:ChatRoute){
-    const jobOptions=options.jobOptions??resolveJobOptions(this.settings.inlineStreaming);
+    const jobOptions=options.jobOptions??resolveJobOptions(this.inlineDefaults());
     // Steering extends the existing response, even when this draft says Off.
     const activeId=options.responseId??(!options.threadId&&context?inlineSteeringTarget(context.editor.getValue(),context.editor.posToOffset(context.editor.getCursor()),context.responseId):undefined);
     if(context&&activeId&&!options.newThread)return this.sendInlineSteering(activeId,prompt,note,context,options);
@@ -2821,6 +2916,7 @@ export default class SendToT3 extends Plugin {
         smartCapture=plan.capture;
         steeringSource={document:context.smartDocument!,ranges:context.referenceSelection?[]:plan.ranges};
       }
+      if(note&&!options?.barePrompt)prompt=textWithoutResponseMarkers(prompt);
       const images=options?.barePrompt?undefined:await this.prepareImages(prompt,note?.path??'',options?.sourceContext?.snapshot);
       const text=(images?.markdown??prompt)+this.messageFooter(note?.path);
       if(text.length>120_000)throw Error('The message and note path exceed T3’s 120,000-character limit. Shorten the message before sending.');
@@ -3360,7 +3456,7 @@ export default class SendToT3 extends Plugin {
   }
   async send(file:TFile, project:Project, options?:{preparation?:SendPreparation;id?:string;threadId?:string;newThread?:boolean;projectOverrideKey?:string;folderPicker?:boolean;folderLink?:FolderLink;streamReply?:boolean;jobOptions?:ResolvedJobOptions;destinations?:string[];destinationSection?:string;insertion?:CursorInsertion|null;onPrepared?:(request:Request)=>Promise<void>}) {
     if (this.busy) throw Error('Obsidian is sending another request. Retry shortly.');
-    const finishPreview=this.previewSend(file.path,undefined,options?.destinationSection?null:options?.insertion,options?.jobOptions?.inline.enabled??options?.streamReply??this.settings.inlineStreaming.enabled);
+    const finishPreview=this.previewSend(file.path,undefined,options?.destinationSection?null:options?.insertion,options?.jobOptions?.inline.enabled??this.inlineDefaults(options?.streamReply).enabled);
     this.busy = true;
     const startedAt=Date.now();let request:Request|undefined;
     let early:Promise<EarlyNoteUpload|undefined>|undefined,use:NoteFileUse|undefined;
@@ -3373,12 +3469,12 @@ export default class SendToT3 extends Plugin {
       const connection=this.connection(project);
       await this.assertNoteMode(file.path,{...connection,projectId:project.id,threadId},options?.destinations);
       const preparing=prepareSend(connection,project,threadId,options?.folderLink?.id!=='no-project');
-      const jobOptions=options?.jobOptions??resolveJobOptions({...this.settings.inlineStreaming,enabled:options?.streamReply??this.settings.inlineStreaming.enabled});
+      const jobOptions=options?.jobOptions??resolveJobOptions(this.inlineDefaults(options?.streamReply));
       const inlineView=jobOptions.inline.enabled?await this.editorForNoteSend(file):undefined;
       const content = inlineView?this.notePromptDocument(inlineView):await this.app.vault.read(file);
       if (!content.trim()) throw Error('This note is empty. Add Markdown before sending.');
       if(this.settings.smartSendEnabled)await this.recoverSmartReplies(file.path,content);
-      const smart=this.settings.smartSendEnabled?await prepareSmartSend(this.smartData(),file.path,this.smartKey(project,connection,threadId??''),content,undefined,this.smartPreparationGeneration(connection)):{text:content,capture:undefined,ranges:[]};
+      const smart=this.settings.smartSendEnabled?await prepareSmartSend(this.smartData(),file.path,this.smartKey(project,connection,threadId??''),content,undefined,this.smartPreparationGeneration(connection)):{text:this.fullNoteText(content,threadId),capture:undefined,ranges:[]};
       if(!smart.text.trim()){new Notice('Nothing new to send.');return;}
       const images=await this.prepareImages(smart.text,file.path,content);
       if(inlineView&&this.notePromptDocument(inlineView)!==content)throw Error('The note changed while preparing the send. Try again with the current text.');
@@ -3452,7 +3548,7 @@ export default class SendToT3 extends Plugin {
   }
   private async prepareStreamBindings(request:Request,destinations:string[],startedAt?:string,destinationSection?:string,sourcePath?:string,input?:string,insertion?:CursorInsertion|null,steeringSource?:SteeringSource){
     await this.assertNoteMode(sourcePath,{...request.connection,projectId:request.project.id,threadId:request.threadId},destinations);
-    const policy=request.jobOptions?.inline??resolveJobOptions(this.settings.inlineStreaming).inline;
+    const policy=request.jobOptions?.inline??resolveJobOptions(this.inlineDefaults()).inline;
     const io=deviceNoteIO(this.app),host=await this.localResponseTarget(request);
     for(const path of destinations){const document=await io.readNote(path);if(document===undefined)throw Error(`Destination note unavailable: ${path}`);if(insertion&&path===sourcePath&&!destinationSection)resolveCursorInsertion(document,insertion);else endInsertionOffset(document);}
     const source:ResponseRequest={destinationSection,localOnly:true,nativeProjection:true,responseContainer:true,version:4,finalAnswerFormat:policy.finalAnswerFormat,independent:true,threadTitle:request.title,id:request.id,initialOwner:this.inlineActor,vaultId:this.settings.vaultId,host,notePath:destinations[0],threadId:request.threadId??commandId(request.id,'thread'),messageId:commandId(request.id,'message'),projectId:request.project.id,threadEnvironmentId:request.connection.environmentId??await this.localInlineEnvironment(),initialHash:initialRegion(request.id).bodyHash,createdAt:startedAt??new Date().toISOString(),keepIntermediate:true,intermediateMode:policy.intermediateMode};
@@ -3587,6 +3683,7 @@ export default class SendToT3 extends Plugin {
   async dispatch(request:Request,quiet=false,freshIdentity=false,preparing?:ReturnType<typeof prepareSend>) {
     const startedAt=Date.now();let stage='response-registration';
     if(request.cleanupOnly)throw new RequestDeliveryError('This send ended. Its local reply cleanup is pending.',true);
+    const endHold=this.backgroundHold.begin();
     const hadSavedPlan=Boolean(request.directPlan);
     let messageSent=false,creationSent=false;
     const bindings=request.inlineBindings??(request.inlineHost?[request.inlineHost]:[]);
@@ -3639,7 +3736,7 @@ export default class SendToT3 extends Plugin {
     const before={settlementJobs:this.settings.settlementJobs,pending:this.settings.pending,noteThreads:this.settings.noteThreads,folderLinks:this.settings.folderLinks};
     this.rememberStarted(request,result.threadId);
     this.settings.pending=this.settings.pending.filter(r=>r.id!==request.id);
-    try{await this.save();}catch(e){this.settings.pending=before.pending;this.settings.settlementJobs=before.settlementJobs;this.settings.noteThreads=before.noteThreads;this.settings.folderLinks=before.folderLinks;throw e;}
+    try{await this.save();}catch(e){this.settings.pending=before.pending;this.settings.settlementJobs=before.settlementJobs;this.settings.noteThreads=before.noteThreads;this.refreshDetails?.();this.settings.folderLinks=before.folderLinks;throw e;}
     if(!quiet)new Notice('Sent successfully.');return result.threadId;
     }catch(error){
       // A refusal of this attempt cannot rule out delivery by an earlier plan.
@@ -3652,9 +3749,9 @@ export default class SendToT3 extends Plugin {
       const accepted=acceptedRequestThread(request);
       if(accepted){new Notice(`T3 received your message in thread ${accepted.slice(0,8)}. The local response needs recovery. See the send failure log.`,12000);return accepted;}
       throw new RequestDeliveryError(`${message(error)} ${uncertain?'T3 did not confirm delivery. Check the thread before sending again.':'No message was sent or queued.'}`,true,uncertain);
-    }finally{if(request.hideObsidianThread)void this.syncThreadVisibility(true);}
+    }finally{endHold();if(request.hideObsidianThread)void this.syncThreadVisibility(true);}
   }
-  onunload(){for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.inboxSettleSync?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.inboxOptimistic.clear();this.inboxDispatchedSettle.clear();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
+  onunload(){this.backgroundHold.dispose();for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.inboxSettleSync?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.inboxOptimistic.clear();this.inboxDispatchedSettle.clear();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
   async setThreadHiding(enabled:boolean){
     this.settings.hideObsidianThreads=enabled;
     this.settingsTab?.refreshThreadVisibilityStatus();
@@ -3956,11 +4053,10 @@ export class T3Settings extends PluginSettingTab {
   }
 
   private replyPageDefinitions():SettingDefinitionItem[]{const fields=this.replyDefinitions();return [...fields.slice(0,-1),{type:'page',name:'Beta',desc:'Optional thread and note behavior.',items:[fields.at(-1)!,
-      {name:'Smart Send',desc:'Send only new note content to the selected thread. Turn off to send the full note each time.',render:setting=>{setting.addToggle(toggle=>toggle.setValue(this.plugin.settings.smartSendEnabled).onChange(async enabled=>{this.plugin.settings.smartSendEnabled=enabled;await this.plugin.save();}));}},
+      {name:'Smart Send',desc:'Send only new note content to the selected thread, and send at once from the T3 Code command. When off, the command opens the composer, and a note is sent in full.',render:setting=>{setting.addToggle(toggle=>toggle.setValue(this.plugin.settings.smartSendEnabled).onChange(async enabled=>{this.plugin.settings.smartSendEnabled=enabled;await this.plugin.save();}));}},
     ]}];}
   private replyDefinitions():SettingDefinition[]{
     return [
-      {name:'Stream replies into the editor',desc:'Insert replies from note sends into the note. The composer has its own mode. Selection replies appear below the selection; other replies use the captured cursor position or follow its paragraph.',render:setting=>{setting.addToggle(t=>t.setValue(this.plugin.settings.inlineStreaming.enabled).onChange(async enabled=>{this.plugin.settings.inlineStreaming.enabled=enabled;await this.plugin.save();}));}},
       {name:'Thread title generation',desc:'Use note titles by default, or let T3 name every new thread. Existing titles stay the same.',render:setting=>{setting.addDropdown(d=>d.addOption('untitled-only','Only for untitled notes').addOption('always','Always use T3').setValue(this.plugin.settings.threadTitleGeneration).onChange(async value=>{this.plugin.settings.threadTitleGeneration=threadTitleGeneration(value);await this.plugin.save();}));}},
       {name:'Hide Obsidian threads in T3',desc:'Off by default. Tag new threads t3-obsidian and hide them across all connected T3 environments and clients. Enables T3’s hidden-tag filter. Turning off removes only this tag from that filter.',render:setting=>{
         const status=setting.descEl.createDiv({text:this.plugin.threadVisibilityStatus(),attr:{role:'status'}});

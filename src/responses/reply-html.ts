@@ -58,10 +58,12 @@ export function markdownCodeRanges(markdown:string):Array<[number,number]> {
 export function escapedAt(document:string,position:number):boolean{let count=0;while(position>count&&document[position-count-1]==='\\')count++;return count%2===1;}
 
 /** Treat response HTML as literal Markdown, without changing code or link targets.
- * Edit source offsets rather than serializing the tree: quote/paragraph layout
- * belongs to the inline renderer. Partial tags are escaped during streaming too. */
+ * The lines that mark a live response are literal too, so that a reply which names
+ * them cannot end its own container. Edit source offsets rather than serializing
+ * the tree: quote/paragraph layout belongs to the inline renderer. Partial tags are
+ * escaped during streaming too. */
 export function escapeReplyHtml(markdown:string):string {
-  if(!markdown.includes('<'))return markdown;
+  if(!markdown.includes('<')&&!markdown.includes(':::'))return markdown;
   const protectedRanges=markdownCodeRanges(markdown);
   function walk(node:Root|RootContent){
     const start=node.position?.start.offset,end=node.position?.end.offset;
@@ -84,7 +86,7 @@ export function escapeReplyHtml(markdown:string):string {
   }
   walk(parser.parse(markdown));
   const offsets:number[]=[];
-  for(const match of markdown.matchAll(/<(?:\/?[a-z][a-z0-9-]*(?=[\s/>]|$)|!--|[!?])/gi)){
+  for(const match of markdown.matchAll(/<(?:\/?[a-z][a-z0-9-]*(?=[\s/>]|$)|!--|[!?])|:::(?:\/send-to-t3-response|[a-z][\w-]* data-t3-response=")/gi)){
     const offset=match.index;
     if(inRanges(protectedRanges,offset))continue;
     if(!escapedAt(markdown,offset))offsets.push(offset);
