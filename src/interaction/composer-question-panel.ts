@@ -1,5 +1,6 @@
 import {Component,MarkdownRenderer,Notice,Platform,setIcon,type App} from 'obsidian';
 import {clockForDocument,type TimerHandle} from '../shared/clock';
+import {returnCursor} from '../shared/message-cursor';
 import {errorText} from '../shared/values';
 import {questionKey,type PendingQuestion,type Question,type QuestionDraft,type QuestionDrafts,type QuestionTarget} from './questions';
 import type {QuestionController} from './question-controller';
@@ -95,6 +96,7 @@ export class ComposerQuestionPanel {
   private target?:QuestionTarget;
   private targetKey='';
   private notePath?:string;
+  private answeredHere=false;
   private onFinishedOverride?:(reason:'resolved'|'dismissed')=>void;
   private unsubscribe?:()=>void;
   private untrack?:()=>void;
@@ -350,7 +352,8 @@ export class ComposerQuestionPanel {
   }
 
   private clear(restoreInput:boolean){
-    const wasActive=this.active;
+    const wasActive=this.active,answeredHere=this.answeredHere;
+    this.answeredHere=false;
     this.releaseTarget();
     this.unbindDocumentListeners();
     this.active=false;
@@ -372,6 +375,8 @@ export class ComposerQuestionPanel {
       this.host.input.disabled=this.savedDisabled;
       this.host.input.readOnly=this.savedReadOnly;
       this.host.onStateChange();
+      const area=this.host.drawerSlot.parentElement;
+      if(answeredHere&&area)returnCursor(area,this.host.input);
     }
   }
 
@@ -608,6 +613,9 @@ export class ComposerQuestionPanel {
   private submit(dismiss:boolean){
     if(!this.active||!this.controller||!this.target)return;
     this.clearAutoAdvance();
+    const {activeElement}=this.doc();
+    // The controls are locked during the submission, and a locked control loses the focus.
+    this.answeredHere=[this.host.input,this.host.drawerSlot,this.host.footerSlot].some(el=>el.contains(activeElement));
     const controller=this.controller,target=this.target,notePath=this.notePath;
     void controller.submit(target,dismiss,notePath).catch(error=>{
       new Notice(errorText(error),8000);
