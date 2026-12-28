@@ -6,9 +6,10 @@ import {InlineAgentEdit} from '../src/conversations/inline-agent-edit';
 function fixture(){
   let document='Hello old world',sequence=0;
   const editor={getValue:()=>document,offsetToPos:(n:number)=>n,replaceRange:(text:string,from:number,to:number)=>{document=document.slice(0,from)+text+document.slice(to);}};
-  const edit=new InlineAgentEdit(editor as unknown as Editor,()=>true,'id',()=>{},{document,from:6,to:9});
+  const records:[string,string][]=[];
+  const edit=new InlineAgentEdit(editor as unknown as Editor,()=>true,'id',()=>{},{document,from:6,to:9},(before,after)=>records.push([before,after]));
   const update=(text:string,state='running',streaming=state==='running',id='assistant',snapshotSequence=++sequence)=>edit.receive({kind:'snapshot',snapshot:{snapshotSequence,thread:{latestTurn:{turnId:'turn',state,messageId:'user'},messages:[{id:'user',role:'user',text:'edit',streaming:false,turnId:'turn'},{id,role:'assistant',text,streaming,turnId:'turn'}],activities:[{id:'tool',kind:'tool',summary:'Reading',turnId:'turn'}]}}},'user');
-  return {edit,update,document:()=>document,change:()=>document+='!'};
+  return {edit,records,update,document:()=>document,change:()=>document+='!'};
 }
 test('an inline edit replaces the captured range and appends each streamed suffix once',()=>{
   const f=fixture();f.update('Thinking');assert.equal(f.document(),'Hello old world');assert.deepEqual(f.edit.activity.lines,['Thinking','Reading']);
@@ -60,4 +61,18 @@ test('a trailing open marker preserves the complete edit and reports the incompl
   f.update(text,'completed');
   assert.equal(f.document(),'Hello red world');
   assert.equal(f.edit.activity.status,'The edit ended before its closing marker');
+});
+
+test('typed text is recorded once when the edit completes, stops or is disposed',()=>{
+  const complete=fixture();complete.update('<edit-id>amber</edit-id>');assert.deepEqual(complete.records,[]);
+  complete.update('<edit-id>blue</edit-id>','completed',false,'steered');complete.edit.dispose();
+  assert.deepEqual(complete.records,[['Hello old world','Hello blue world']]);
+  const changed=fixture();changed.update('<edit-id>n');changed.change();changed.update('<edit-id>new');
+  assert.deepEqual(changed.records,[['Hello old world','Hello n world']]);
+  const unloaded=fixture();unloaded.update('<edit-id>part');unloaded.edit.dispose();
+  assert.deepEqual(unloaded.records,[['Hello old world','Hello part world']]);
+});
+test('a run that types nothing records nothing',()=>{
+  const f=fixture();f.update('Only an answer.','completed');f.update('Only an answer.','completed');
+  assert.equal(f.edit.activity.running,false);assert.deepEqual(f.records,[]);
 });

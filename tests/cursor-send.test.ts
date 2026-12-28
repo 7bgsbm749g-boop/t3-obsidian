@@ -120,7 +120,7 @@ for(const question of ['', 'Why this passage?'])test(`palette selection ${questi
   const passage='Repeated passage.',document=passage+'\n\nBetween paragraphs.\n\n'+passage+'\n\nLater paragraph.',h=await fixture(document),start=document.lastIndexOf(passage);
   const manager=new h.exports.InlineChatManager(h.app,'jobs'),errors:unknown[]=[];
   manager.prepare=async()=>{};h.plugin.inlineChat=manager;
-  h.plugin.recoverSmartReplies=async()=>{};h.plugin.smartData=()=>loadSmartSend(undefined);
+  h.plugin.recoverSmartReplies=async()=>{};h.plugin.smartData=()=>loadSmartSend(undefined);h.plugin.settings.smartSendEnabled=!question;
   h.plugin.sendChat=async(_prompt:any,_note:any,options:any)=>options.onPrepared({id:randomUUID(),title:'Synthetic'});
   let sending:Promise<void>|undefined;
   h.plugin.openChatWithNote=(note:any,prompt:any,context:any)=>h.plugin.sendInlineChat(prompt,note,context,{newThread:true,jobOptions});
@@ -190,11 +190,11 @@ test('selecting a projected response places a new answer outside that response a
 });
 
 for(const question of ['', 'Explain'])test(`palette ${question?'questions without selection':'whole-note sends'} default to the bottom of the note regardless of cursor position`,async()=>{
-  const h=await fixture(),document=h.value();
+  const h=await fixture(),document=h.value();h.plugin.settings.smartSendEnabled=!question;
   for(const cursor of [0,3,document.indexOf('Later')-1]){
     h.cursor(cursor);
     const source=h.plugin.capturePaletteSource(),sent:any[]=[];
-    h.plugin.openNoteSend=(_file:any,_choose:any,insertion:any)=>{sent.push(insertion);};
+    h.plugin.openNoteSend=(_file:any,insertion:any)=>{sent.push(insertion);};
     h.plugin.openChatWithNote=(_note:any,_prompt:any,context:any)=>{sent.push(context.insertion);};
     await h.plugin.openPaletteAction(question,'',false,source.context);
     assert.equal(sent.length,1);assert.equal(sent[0],undefined);
