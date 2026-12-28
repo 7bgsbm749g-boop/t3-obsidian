@@ -14,7 +14,7 @@ import {existingThreadTurn,responseOwnsActiveTurn} from '../conversations/thread
 import {readNewThreadDefaults,type NewThreadDefaults} from '../conversations/model-defaults';
 import {T3ContentError,T3HttpError} from '../conversations/thread-access-cache';
 import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
-import {trackRead} from './open-reads';
+import {trackWait} from './open-waits';
 import {t3Api,abortableRead,requestAborted,type AbortableT3Api,type T3RequestOptions} from './t3-api';
 import {T3_PROTOCOL_VERSION,T3_PROTOCOL_HEADER} from './orchestration-v2';
 import type {ThreadAccess} from '../conversations/thread-stream';
@@ -57,8 +57,8 @@ async function refusalReason(response:Response,signal:AbortSignal):Promise<strin
 export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher=browserFetch,compactImport=false,silenceMs?:number):Promise<unknown>{
  const controller=new AbortController(),cancel=()=>controller.abort(options.signal?.reason);
  let silence:TimerHandle|undefined;
- // A command or an upload can have changed the machine, so only a read may end early.
- const read=!options.method||options.method==='GET'||url.endsWith('/api/auth/websocket-ticket')?trackRead(reason=>controller.abort(reason)):undefined;
+ // An upload can still make progress without data from the machine, so only a read ends early.
+ const read=!options.method||options.method==='GET'||url.endsWith('/api/auth/websocket-ticket')?trackWait(reason=>controller.abort(reason)):undefined;
  const heard=()=>{read?.heard();if(silenceMs===undefined)return;cancelTimeout(silence);silence=scheduleTimeout(()=>controller.abort(Error('T3 stopped sending its thread list.')),silenceMs);};
  if(options.signal?.aborted)cancel();else options.signal?.addEventListener('abort',cancel,{once:true});
  try{

@@ -1,17 +1,20 @@
 import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
 import {T3ContentError,T3HttpError} from '../conversations/thread-access-cache';
-import type {Request} from '../app/bridge';
-import {endSilentReads,markReads} from './open-reads';
+import {acceptedRequestThread,type Request} from '../app/bridge';
+import {endSilentWaits,markWaits} from './open-waits';
 import {signInRequired} from './sign-in-state';
 import {T3RpcError} from './t3-rpc';
 
 /** The phone connects again within a few seconds after Obsidian opens. */
 export const RETURN_PAUSES_MS=[250,2000,5000];
 /** A connection that survived the absence answers within this time. */
-export const SILENT_READ_MS=2000;
+export const SILENT_WAIT_MS=2000;
 /** An older message can surprise the user, or was sent from another device meanwhile. */
-export const UNSENT_LIFETIME_MS=12*60*60_000;
+export const WAITING_LIFETIME_MS=12*60*60_000;
+/** A message that ends Obsidian must not do so at every start. */
+export const WAITING_STARTS=5;
 
+/** T3 or its sign-in answered. A lost connection gives no answer. */
 const answered=(error:unknown)=>error instanceof T3HttpError||error instanceof T3RpcError||error instanceof T3ContentError||signInRequired(error);
 
 /** Phones cut the connection of an app in the background: iOS suspends it, and Android
@@ -33,11 +36,11 @@ export class ReturnRetry {
     if(this.hidden()){this.losses++;return;}
     this.wake();
     if(!this.enabled()||this.stopped)return;
-    markReads();
-    this.limit=scheduleTimeout(()=>{this.overdue=true;if(this.running)this.endReads();},SILENT_READ_MS);
+    markWaits();
+    this.limit=scheduleTimeout(()=>{this.overdue=true;if(this.running)this.endReads();},SILENT_WAIT_MS);
   }
   /** `repeatable` runs after each failure, before the wait. It must refuse a step
-   * that can have changed something on the machine. */
+   * that would change something twice. */
   async run<T>(step:()=>Promise<T>,repeatable:(error:unknown)=>boolean|Promise<boolean>=()=>true):Promise<T>{
     let away=this.enabled()&&this.hidden(),losses=this.losses,pauses=0;
     // This step can share a read that began before the return.
@@ -55,7 +58,7 @@ export class ReturnRetry {
     }}finally{this.running--;}
   }
   dispose(){this.stopped=true;cancelTimeout(this.limit);this.wake();}
-  private endReads(){if(endSilentReads())this.losses++;}
+  private endReads(){if(endSilentWaits())this.losses++;}
   private wake(){for(const resume of [...this.waiting])resume();this.waiting.clear();}
   private async opened(pause:number){
     do{
@@ -65,12 +68,17 @@ export class ReturnRetry {
   }
 }
 
-/** A request without `requestedAt` was saved by a version that did not mark sent commands. */
+/** The commands of this request possibly reached T3. A request without `requestedAt` was
+ * saved by a version that did not mark sent commands. */
 export function possiblySent(request:Request):boolean{
-  return !!request.acceptedThreadId||!!request.directPlan&&(!!request.directPlan.dispatched||request.requestedAt===undefined);
+  return !!request.directPlan&&(!!request.directPlan.dispatched||request.requestedAt===undefined);
 }
-/** T3 never got this request, and it is still useful to send it. An agent repeats its own
- * commands, and a message into a running response belongs to a turn that has probably ended. */
-export function neverSent(request:Request,now=Date.now()):boolean{
-  return !request.cleanupOnly&&!possiblySent(request)&&!request.agentCommand&&!request.inlineSteering&&!request.inlineFollow&&request.connection.transport==='direct'&&request.requestedAt!==undefined&&now-request.requestedAt<UNSENT_LIFETIME_MS;
+/** The plugin can finish this send without the user. If T3 possibly has the message, the
+ * same saved commands run again, and T3 answers with their first result. A message into a
+ * running response that never left belongs to a turn that has probably ended. An agent
+ * repeats its own commands. */
+export function awaitsDelivery(request:Request,now=Date.now()):boolean{
+  return !request.cleanupOnly&&!request.agentCommand&&!acceptedRequestThread(request)&&request.connection.transport==='direct'
+    &&request.requestedAt!==undefined&&now-request.requestedAt<WAITING_LIFETIME_MS&&(request.starts??0)<=WAITING_STARTS
+    &&(possiblySent(request)||!request.inlineSteering&&!request.inlineFollow);
 }

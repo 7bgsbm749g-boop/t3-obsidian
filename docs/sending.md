@@ -98,23 +98,34 @@ about four seconds after Obsidian leaves the screen. The sound does not change t
 A slow connection can need more time than the phone gives. On phones and tablets, a
 send that lost its connection while Obsidian was in the background waits, and
 continues when Obsidian opens again. The reply box stays in its place. After the
-return, the send tries up to three more times within about seven seconds. Then it
-fails as usual, and the message stays in Obsidian. A read that was open during the
-absence and still gets no data two seconds after the return ends, and its step
-starts again: the phone itself could repeat it only a minute later.
+return, the send tries up to three more times within about seven seconds. A read or a
+command that was open during the absence and still gets no data two seconds after the
+return ends, and its step starts again: the phone itself could repeat it only a minute
+later.
 
 iOS can also cancel a local save that is in progress when the phone locks. The plugin
 then saves the same values once more. Full storage is still reported at once.
 
-Only the steps before the message leaves the device run again. If T3 possibly has
-the message, or if T3 refused the request, nothing is sent again.
+T3 can have a message although its answer was lost. The plugin finds this out itself, so
+the user does not have to check the thread. It repeats the saved commands with the same
+command IDs. T3 stores a command once and answers a repeated one with its first result.
+The message is therefore in the thread once, whether the first command arrived or not.
 
-The phone can also close Obsidian while a send waits. The next start then sends the
-message once, if it is less than 12 hours old and T3 cannot have it. For this, the
-plugin saves a mark just before the first command leaves. A message with this mark is
-never sent again. A message into a running response is not sent at a start, because
-that turn has probably ended. A notice tells about each message that was not sent or
-that T3 did not confirm.
+If T3 still gives no answer, the message stays saved and waits without a notice. The
+plugin tries again after 1, 3, 10 and 30 seconds and then each minute while Obsidian is
+open, when Obsidian opens, and when the device gets a network. This also works after the
+phone closed Obsidian. A new message goes after the waiting ones, so the order stays the
+same. If a waiting message has the same composer text, that text is not sent twice.
+
+A message waits for at most 12 hours and five starts of Obsidian. A message into a
+running response that did not leave the device is not sent at a later start, because that
+turn has probably ended. A message that ends in one of these ways gets the usual failed
+state in its note, without a notice. The only notice is for a message that T3 refused.
+
+If T3 answers a send with an error, nothing is repeated, and the send fails as usual. T3
+looks for a stored command first, so an error for a repeated command proves that T3 does
+not have the message.
+Desktops keep their connection in the background, so they do not repeat a send.
 
 ## Position of the reply
 

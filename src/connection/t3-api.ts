@@ -5,6 +5,7 @@ import {toError,isRecord,isUuid} from '../shared/values';
 import {HYDRATE_CONCURRENCY,T3UnaryRpcPool,type T3UnaryRpcOwner,connectT3Rpc,type T3Api,type T3RpcConnection,type SocketFactory} from './t3-rpc';
 import {normalizeV2Snapshot,restoreCompactSnapshot,terminal,v2Command} from './orchestration-v2';
 import {htmlRenderFromToolItem} from '../responses/html-results';
+import {trackWait} from './open-waits';
 import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
 import {uploadNoteFiles} from './note-attachment';
 import {FULL_THREAD_LIST,readThreadRows} from './thread-list';
@@ -58,7 +59,7 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
     const cancelRequest=()=>controller.abort(signal?.reason);
     const cancelPreparation=()=>controller.abort(authority?.reason);
     const expired=()=>Error('The T3 pairing session expired before sending.');
-    let expiry:TimerHandle|undefined,acknowledgement:TimerHandle|undefined;
+    let expiry:TimerHandle|undefined,acknowledgement:TimerHandle|undefined,wait:ReturnType<typeof trackWait>|undefined;
     const expire=()=>{
       const remaining=validUntil-Date.now();
       if(remaining<=0)controller.abort(expired());
@@ -85,13 +86,14 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
           return rpc.call(tag,payload,()=>{
             finishPreparation();
             acknowledgement=scheduleTimeout(()=>controller.abort(Error('Timed out waiting for the T3 acknowledgement.')),SEND_ACKNOWLEDGEMENT_MS);
+            wait=trackWait(reason=>controller.abort(reason));
             onSent?.();
           });
         }),controller.signal);
       }finally{rpc.close();}
     }finally{
       finishPreparation();
-      cancelTimeout(acknowledgement);
+      cancelTimeout(acknowledgement);wait?.done();
       signal?.removeEventListener('abort',cancelRequest);
       isolated.dispose();
     }
