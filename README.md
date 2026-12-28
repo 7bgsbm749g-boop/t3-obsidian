@@ -22,6 +22,7 @@ For a local, HTTPS/Tailscale, or existing SSH tunnel connection, choose that met
 
 - **Send a note or selection.** Use **Send to agent** from the editor menu, or **T3 Code** from the command palette. Choose a new conversation or continue an existing thread.
 - **Open the composer.** Click the floating message icon in the editor. Choose a project and thread, then enter a message. A selection supplies context. Click the note chip to insert the note contents inline as editable prompt text instead of attaching the file, and click **Send note as attachment** to switch back.
+- **Ask several threads at once.** Choose **Several threads…** from the thread button of the composer and select threads from any project or machine. Each thread gets the same prompt and adds its own reply block to the note. If some sends fail, the composer keeps your prompt with only those threads selected. This is not available in 1:1 mode.
 - **Choose where the reply goes.** Editor stream adds a reply block to the note. Inline agent types Markdown at the caret or replaces the selection. Activity stays in the composer, where you can steer the run.
 - **Send note content separately.** Enable **Settings / T3 Code / Replies / Beta / Smart Send** to send only new content to the same thread. With Smart Send off, an explicit note send sends the full note.
 

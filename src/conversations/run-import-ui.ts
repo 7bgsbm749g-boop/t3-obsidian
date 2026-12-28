@@ -8,12 +8,14 @@ import {availableImportRun,runImportResultMessage,type ImportRun,type RunImportR
 import type {ThreadDisplay} from './thread-display';
 import type {CatchUpThread} from './response-catch-up';
 
-interface RunImportHost {
+export interface ThreadListHost {
   projects():Project[];projectLabel(project:Project):string;machineKey?(project:Project):string;
   threads(project:Project,signal?:AbortSignal):Promise<ThreadChoice[]>;
   watchThreads?(project:Project,changed:(threads:ThreadChoice[])=>void):()=>void;
   /** Reads threads that the first choices leave out. Undefined when they are complete. */
   olderThreads?(project:Project):Promise<void>|undefined;
+}
+interface RunImportHost extends ThreadListHost {
   runs(project:Project,thread:ThreadChoice,signal?:AbortSignal,progress?:(runs:ImportRun[])=>void):Promise<ImportRun[]>;
   prepareSelection?(project:Project,thread:ThreadChoice,run:ImportRun):Promise<void>;
   attach(project:Project,thread:ThreadChoice,run:ImportRun,follow:boolean):Promise<RunImportResult>;
@@ -131,7 +133,7 @@ export class RunImportPicker extends FuzzySuggestModal<ImportRun>{
   onChooseItem(run:ImportRun){if(run===this.all){if(!this.loading&&this.allAvailable)this.options?.all(this.runs.filter(availableImportRun));}else if(availableImportRun(run))this.choose(run);}
   onClose(){this.closed=true;this.clear();this.observer?.disconnect();this.modalEl.ownerDocument.defaultView!.removeEventListener('keydown',this.keyboard,true);queueMicrotask(()=>this.exited?.());super.onClose();}
 }
-interface ImportThread extends ThreadChoice {project:Project;projectLabel:string}
+export interface ImportThread extends ThreadChoice {project:Project;projectLabel:string}
 function importDate(value:string){const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'Unknown date';}
 function recentImportThreads(groups:Array<{project:Project;label:string;threads:ThreadChoice[]}>):ImportThread[]{
   return groups.flatMap(group=>group.threads.map(thread=>({...thread,project:group.project,projectLabel:group.label})))
@@ -141,7 +143,8 @@ export class ImportThreadPicker extends FuzzySuggestModal<ImportThread>{
   private selected=false;private closed=false;private stops:Array<()=>void>=[];
   private reads=new AbortController();
   private items:ImportThread[]=[];private status?:HTMLElement;private observer?:MutationObserver;private restoreSelection?:{key:string;query:string};
-  constructor(app:App,private host:RunImportHost,private flow:AbortController,private choose:(item:ImportThread)=>Promise<void>,private prepare:(item:ImportThread|undefined)=>void){super(app);this.setPlaceholder('Search recent threads, projects or machines…');this.emptyStateText='Loading T3 threads…';}
+  protected reopen='Reopen import';
+  constructor(app:App,private host:ThreadListHost,private flow:AbortController,private choose:(item:ImportThread)=>Promise<void>,private prepare:(item:ImportThread|undefined)=>void){super(app);this.setPlaceholder('Search recent threads, projects or machines…');this.emptyStateText='Loading T3 threads…';}
   getItems(){return this.items;}
   getItemText(item:ImportThread){return `${item.title} ${item.projectLabel} ${item.branch??''} ${item.status} ${item.id}`;}
   getSuggestions(query:string){const matches=super.getSuggestions(query);this.prepare(query.trim()&&matches.length===1?matches[0].item:undefined);return matches;}
@@ -169,8 +172,8 @@ export class ImportThreadPicker extends FuzzySuggestModal<ImportThread>{
     const publish=()=>{
       if(this.closed||this.flow.signal.aborted)return;
       const selected=this.modalEl.querySelector<HTMLElement>('.suggestion-item.is-selected')?.dataset.t3ImportThread;this.restoreSelection=selected?{key:selected,query:this.inputEl.value}:undefined;
-      this.items=recentImportThreads(groups);this.emptyStateText=pending||older?'Loading T3 threads…':failed.length||incomplete?'Threads could not be loaded. Check the T3 connection and reopen import.':'No recent threads in your connected projects.';
-      this.status?.setText(pending?`Recent threads · loading ${pending} projects…`:failed.length?`Could not load ${failed.join(', ')}. Other projects are shown. Reopen import to retry.`:older?'Recent threads · loading older threads…':incomplete?'Older threads could not be loaded. Reopen import to retry.':`Recent threads · all ${projects.length} projects`);
+      this.items=recentImportThreads(groups);this.emptyStateText=pending||older?'Loading T3 threads…':failed.length||incomplete?'Threads could not be loaded. Check the T3 connection. '+this.reopen+' to retry.':'No recent threads in your connected projects.';
+      this.status?.setText(pending?`Recent threads · loading ${pending} projects…`:failed.length?`Could not load ${failed.join(', ')}. Other projects are shown. ${this.reopen} to retry.`:older?'Recent threads · loading older threads…':incomplete?`Older threads could not be loaded. ${this.reopen} to retry.`:`Recent threads · all ${projects.length} projects`);
       this.inputEl.dispatchEvent(new Event('input'));
     };
     // One list answers for many projects at once. Show them together, because

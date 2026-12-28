@@ -14,15 +14,15 @@ import {sendDirect} from '../src/connection/direct';
 import {resolveJobOptions} from '../src/conversations/job-options';
 
 const require=createRequire(import.meta.url),jobOptions=resolveJobOptions({enabled:true});
-const compiled=build({stdin:{contents:"export {default} from './src/app/main'; export {RequestDeliveryError} from './src/app/bridge'; export {nativeResponses} from './src/responses/native-response-manager'; export {InlineChatManager} from './src/conversations/inline-chat';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
+const compiled=build({stdin:{contents:"export {default} from './src/app/main'; export {RequestDeliveryError} from './src/app/bridge'; export {nativeResponses} from './src/responses/native-response-manager'; export {InlineChatManager} from './src/conversations/inline-chat'; export {nextReplyOffset,rememberReply} from './src/conversations/several-threads';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
 async function fixture(document='First paragraph.\n\nLater paragraph.'){
   class Base{}
   class Plugin extends Base{async loadData(){return null;}}
   const notices:string[]=[];
   class Notice{constructor(text:string){notices.push(text);}}
-  const api={Plugin,MarkdownView:Base,Modal:Base,FuzzySuggestModal:Base,ItemView:Base,PluginSettingTab:Base,Notice,Platform:{isMobile:false}};
+  const api={Plugin,MarkdownView:Base,Modal:class extends Base{constructor(public app:any){super();}open(){}},FuzzySuggestModal:Base,ItemView:Base,PluginSettingTab:Base,Notice,Platform:{isMobile:false}};
   const module={exports:{} as any};
-  runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?api:require(id),process,Buffer,Uint8Array,console,TextEncoder,TextDecoder,crypto:webcrypto,URL,setTimeout,clearTimeout,setInterval,clearInterval,performance,AbortController});
+  runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?api:require(id),process,Buffer,Uint8Array,console,TextEncoder,TextDecoder,crypto:webcrypto,URL,setTimeout,clearTimeout,setInterval,clearInterval,performance,AbortController,structuredClone});
   let value=document,disk=document,cursor=document.indexOf('Later')-1,mode='source',active=true,selection: [number,number]|undefined;
   const file={path:'Note.md',extension:'md'};
   const editor={getValue:()=>value,getCursor:(which?:string)=>selection?(which==='from'?selection[0]:selection[1]):cursor,getSelection:()=>selection?value.slice(...selection):'',posToOffset:(position:number)=>position,offsetToPos:(offset:number)=>offset,replaceRange:(text:string,from:number,to=from)=>{value=value.slice(0,from)+text+value.slice(to);}};
@@ -640,4 +640,60 @@ test('inline-note send with cached Idle status rejects a live running thread in 
  assert.equal(directRequest.directPlan,undefined,'must reject before constructing or saving directPlan');
  assert.equal(saves,0,'must not persist a plan for a rejected inline-note send');
  assert.equal(dispatches,0,'must not dispatch a turn to a running thread');
+});
+
+async function severalFixture(document:string,selected=''){
+ const h=await fixture(document),manager=new h.exports.InlineChatManager(h.app,'jobs'),data=loadSmartSend(undefined),sent:any[]=[],steering:any[]=[],stored:Record<string,unknown>={},failing=new Map<string,Error>(),accepted:Array<(request:any)=>void>=[];
+ manager.prepare=async()=>{};h.app.loadLocalStorage=((key:string)=>stored[key]) as any;h.app.saveLocalStorage=((key:string,value:unknown)=>{stored[key]=value;}) as any;
+ Object.assign(h.plugin,{inlineChat:manager,sendPreviews:{preparing:()=>()=>{},begin:()=>()=>{},hide:()=>{}},preUploadNote:()=>{},smartData:()=>data,assertNoteMode:async()=>{},projectReadinessError:()=>undefined,requestTitle:async()=>'Synthetic',folderLinkIntent:()=>({}),
+  destinationContext:()=>({getNotePath:()=>h.file.path,getDefaultThread:()=>undefined,getDefaultProjectKey:()=>'project',getProjectName:()=>'Project'}),connection:()=>({connectionId:'connection',environmentId:'environment'}),
+  chatTarget:async(_path:string,_preferred:unknown,_ignore:boolean,key:string)=>({project:{id:key,title:key,workspaceRoot:'/'+key,connectionId:''},link:{}}),
+  prepareImages:async(markdown:string)=>({markdown,attachments:[]}),prepareNoteSteering:async(...args:any[])=>{steering.push(args[3]);return false;},
+  dispatch:async(request:any,quiet:boolean)=>{
+   const id=request.threadId??'created';sent.push({id,quiet,request,draft:stored[h.plugin.chatDraftKey]});
+   const error=failing.get(id);if(error)throw error;
+   h.plugin.rememberNoteThread(request.noteThread,id);accepted.shift()?.(request);return id;
+  }});
+ h.plugin.settings.pending=[];if(selected)h.select(document.indexOf(selected),document.indexOf(selected)+selected.length);
+ h.plugin.openAsk(h.file,selected,{editor:h.editor,view:h.view});stored[h.plugin.chatDraftKey]='Compare';
+ const thread=(id:string)=>({threadId:id,projectKey:'project',label:'Thread '+id}),fresh={projectKey:'other',label:'New thread'};
+ return {...h,sent,steering,failing,accepted,thread,fresh,draft:()=>stored[h.plugin.chatDraftKey],previous:()=>h.plugin.noteThread(h.file.path)?.threadId,send:(destinations:any[])=>h.plugin.composerPanel.host.sendToSeveral('Compare',destinations,()=>jobOptions),block:(index:number)=>h.value().indexOf(`t3-inline:start:${sent[index].request.id}`)};
+}
+test('several threads get the same prompt and note; no earlier reply enters a later message',async()=>{
+ const document='First paragraph.\n\nLater paragraph.',h=await severalFixture(document);
+ assert.equal((await h.send([h.thread('a'),h.fresh,h.thread('c')])).length,0);
+ assert.deepEqual(h.sent.map(item=>[item.id,item.request.project.id,item.quiet]),[['a','project',true],['created','other',true],['c','project',true]]);
+ assert.equal(new Set(h.sent.map(item=>item.request.id)).size,3);
+ for(const {request,draft} of h.sent){assert.equal(request.prompt,h.sent[0].request.prompt);assert.match(request.prompt,/^Compare/);assert.equal(request.attachments[0].text,document);assert.equal(draft,'Compare','the draft stays until the last send');}
+ assert.ok(document.length<h.block(0)&&h.block(0)<h.block(1)&&h.block(1)<h.block(2),'replies follow the note in list order');
+ assert.equal(h.draft(),'');assert.equal(h.previous(),'a','the next normal send continues the first thread');assert.deepEqual(h.notices,['Sent to 3 threads.']);
+});
+test('replies to a selection keep list order below it when one reply is saved and another send fails',async()=>{
+ const h=await severalFixture('First paragraph.\n\nLater paragraph.','First paragraph.');h.failing.set('b',Error('Synthetic refusal.'));
+ h.accepted.push(request=>{
+  // A saved reply is ordinary note text: its markers are gone before the next send.
+  const end=`<!-- t3-inline:end:${request.id} -->`,from=h.value().indexOf(`<!-- t3-inline:start:${request.id} -->`);h.editor.replaceRange('Saved answer A',from,h.value().indexOf(end)+end.length);
+ });
+ const failed=await h.send([h.thread('a'),h.thread('b'),h.thread('c'),h.fresh]);
+ assert.deepEqual(Array.from(failed,(item:any)=>item.threadId),['b']);assert.deepEqual(h.sent.map(item=>item.id),['a','b','c','created']);
+ const at=[h.value().indexOf('First paragraph.'),h.value().indexOf('Saved answer A'),h.block(2),h.block(3),h.value().indexOf('Later paragraph.')];
+ assert.deepEqual([...at].sort((a,b)=>a-b),at);assert.ok(at.every(offset=>offset>=0));assert.equal(h.block(1),-1,'a refused send leaves no reply block');
+ assert.ok(h.steering.every(context=>context.referenceSelection===true),'the selected text stays in the note for the next thread');
+ assert.equal(h.draft(),'Compare');assert.equal(h.previous(),'a');assert.match(h.notices.at(-1)!,/^Sent to 3 of 4 threads\.\nThread b: .*Synthetic refusal\./);
+});
+test('a thread without a delivery receipt is reported and not offered again',async()=>{
+ const h=await severalFixture('Note text.');h.plugin.failRequest=async()=>{};h.failing.set('b',new h.exports.RequestDeliveryError('T3 did not confirm delivery.',true,true));
+ assert.equal((await h.send([h.thread('a'),h.thread('b')])).length,0);
+ assert.match(h.notices.at(-1)!,/Sent to 1 of 2 threads\.\nThread b: T3 did not confirm delivery\./);assert.equal(h.draft(),'Compare');
+});
+test('the next reply goes below live, edited and removed replies',async()=>{
+ const h=await fixture(),{nextReplyOffset,rememberReply}=h.exports,first=randomUUID(),second=randomUUID(),group={ids:[] as string[]};
+ assert.equal(nextReplyOffset('Text',group),undefined);
+ const below='Below the selection.',document='Selection\n'+initialRegion(first).text+below;rememberReply(document,first,group);
+ assert.equal(nextReplyOffset(document,group),document.length-below.length);
+ const changed=document.replace(below,'Below the selection, edited.');
+ assert.equal(nextReplyOffset(changed,group),changed.indexOf('Below'),'the block places the next reply after a change below it');
+ const third='Selection\n'+initialRegion(first).text+initialRegion(second).text+below;rememberReply(third,second,group);
+ assert.equal(nextReplyOffset(third,group),third.indexOf(below));
+ assert.equal(nextReplyOffset('Selection\nSaved\n\nOther text',group),'Selection\nSaved\n\nOther text'.length,'without any trace the reply goes to the end of the note');
 });

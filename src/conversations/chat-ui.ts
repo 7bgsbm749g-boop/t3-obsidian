@@ -71,6 +71,11 @@ export interface ChatHost {
   getAlternativeProjectKey?():string|undefined;
   sendChat(prompt:string,projectKey?:string,resolve?:()=>ResolvedJobOptions,destination?:ChatDestination):Promise<void>;
   sendToNew(prompt:string,projectKey?:string,resolve?:()=>ResolvedJobOptions):Promise<void>;
+  /** False when the note can use only one thread. */
+  canSendToSeveral?():boolean;
+  chooseSeveral?(projectKey:string|undefined,selected:ChatDestination[],choose:(destinations:ChatDestination[])=>void,back:()=>void):void;
+  /** Resolves with the destinations that did not get the prompt and can get it again. */
+  sendToSeveral?(prompt:string,destinations:ChatDestination[],resolve:()=>ResolvedJobOptions):Promise<ChatDestination[]>;
 }
 
 class ChatProjectModal extends FuzzySuggestModal<{key:string;label:string}> {
@@ -123,7 +128,8 @@ export class NoteSendDestination extends NoteTabPanel {
   onClose(){this.controller.abort();}
 }
 
-type Destination='default'|'new'|'existing';
+type Destination='default'|'new'|'existing'|'several';
+const running=(destination?:ChatDestination)=>['Active','Running'].includes(destination?.status??'');
 
 export function normalizeInlineNote(noteContent:string):string {
   return noteContent.replace(/\r\n?/g,'\n').replace(/\n+$/,'');
@@ -167,6 +173,7 @@ export class SendComposer extends NoteTabPanel {
   private projectKey?:string;
   private target:Destination='new';
   private destination?:ChatDestination;
+  private several:ChatDestination[]=[];
   private check?:{key?:string;controller:AbortController;work:Promise<ChatDestination>};
   private models:ComposerModel[]=[];
   private modelPicker?:ComposerModelPicker;
@@ -209,6 +216,7 @@ export class SendComposer extends NoteTabPanel {
   private selectedModel(){return composerModel(this.models,this.overrides.modelSelection??this.defaultSelection);}
   private canAttachNote():boolean {
     if(!this.host.getNoteContent)return false;
+    if(this.target==='several')return !this.several.some(running);
     const inline=resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},this.overrides).inline;
     if(!inline.enabled||this.host.composerActivity?.()?.running)return false;
     if(this.inlineNote&&this.insertedNote&&!this.inlineNoteState().intact)return true;
@@ -223,6 +231,8 @@ export class SendComposer extends NoteTabPanel {
   }
   private resolvedOptions(){
     const state=this.inlineNoteState();
+    // Each thread keeps its own model and mode, and each reply needs its own block.
+    if(this.target==='several')return resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:true},{inline:{enabled:true},...(this.inlineNote?{inlineNote:true,inlineUserPrompt:state.intact||!this.insertedNote?state.draft:undefined}:{})});
     const command=!this.inlineNote?this.prompt.trimStart().match(/^\/(\S+)/)?.[1]?.toLowerCase():undefined;
     const inlineUserPrompt=this.inlineNote&&(state.intact||!this.insertedNote)?state.draft:undefined;
     return resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},{...this.overrides,...(this.inlineNote?{inlineNote:true,inlineUserPrompt}:{}),modelSelection:this.overrides.modelSelection??this.defaultSelection,...(command&&this.selectedModel()?.commands.some(item=>item.name.replace(/^\//,'').toLowerCase()===command)?{providerCommand:command}:{})});
@@ -280,6 +290,11 @@ export class SendComposer extends NoteTabPanel {
       if(this.opened)this.refreshAvailability?.();
     }
   }
+  private setProject(key?:string){
+    this.projectKey=key;
+    this.overrides.modelSelection=undefined;this.overrides.interactionMode=undefined;this.overrides.context=undefined;
+    this.models=[];this.defaultSelection=undefined;this.modelLoadKey=undefined;
+  }
   private async changeProject(key:string){
     if(!this.opened||this.choosing||this.host.busy)return;
     this.capture();this.choosing=true;this.refreshAvailability?.();
@@ -287,9 +302,7 @@ export class SendComposer extends NoteTabPanel {
       const selected=this.host.chooseProject?await this.host.chooseProject(key):key;
       if(!this.opened)return;
       this.capture();this.suggestions?.dispose();this.suggestions=undefined;
-      this.projectKey=selected;this.target='new';this.destination=undefined;
-      this.overrides.modelSelection=undefined;this.overrides.interactionMode=undefined;this.overrides.context=undefined;
-      this.models=[];this.defaultSelection=undefined;this.modelLoadKey=undefined;this.cancelCheck();
+      this.target='new';this.destination=undefined;this.setProject(selected);this.cancelCheck();
     }catch(error){if(!(error instanceof ProjectCreationCancelled))new Notice(errorText(error));}
     finally{this.choosing=false;if(this.opened)this.onOpen();}
   }
@@ -335,7 +348,7 @@ export class SendComposer extends NoteTabPanel {
     const events=activity.createDiv({cls:'t3-composer-events'});
     const controls=composer.createDiv({cls:'t3-send-controls'});
     const options=controls.createDiv({cls:'t3-send-options'});
-    const resolved=()=>resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},this.overrides);
+    const resolved=()=>this.target==='several'?this.resolvedOptions():resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},this.overrides);
     const streaming=this.button(options,'Composer mode','text-cursor-input',()=>{this.overrides.inline={...this.overrides.inline,enabled:!resolved().inline.enabled};this.refreshAvailability?.();},'t3-send-streaming');streaming.setAttribute('role','switch');const streamingLabel=streaming.createSpan();
     const streamingName=options.createSpan({text:'Composer mode',attr:{id:`t3-send-streaming-${crypto.randomUUID()}`,hidden:''}});streaming.setAttribute('aria-labelledby',streamingName.id);streaming.removeAttribute('aria-label');streaming.removeAttribute('title');
     const actions=controls.createDiv({cls:'t3-send-actions'});
@@ -345,7 +358,9 @@ export class SendComposer extends NoteTabPanel {
       const menu=new Menu();
       menu.addItem(item=>item.setTitle('New thread').setIcon('plus').setChecked(this.target==='new').onClick(()=>this.select('new')));
       if(this.host.getDefaultThread(this.projectKey)||this.host.steering)menu.addItem(item=>item.setTitle('Previous thread').setIcon('history').setChecked(this.target==='default').onClick(()=>this.select('default')));
-      menu.addItem(item=>item.setTitle('Existing thread…').setIcon('messages-square').onClick(()=>{void this.pickExisting();}));const rect=thread.getBoundingClientRect();menu.showAtPosition({x:rect.left,y:rect.bottom});
+      menu.addItem(item=>item.setTitle('Existing thread…').setIcon('messages-square').onClick(()=>{void this.pickExisting();}));
+      if(this.host.chooseSeveral&&this.host.canSendToSeveral?.()!==false)menu.addItem(item=>item.setTitle('Several threads…').setIcon('list-checks').setChecked(this.target==='several').onClick(()=>this.pickSeveral()));
+      const rect=thread.getBoundingClientRect();menu.showAtPosition({x:rect.left,y:rect.bottom});
     },'t3-send-thread');
     thread.empty();const threadIcon=thread.createSpan({cls:'t3-send-thread-icon'});setIcon(threadIcon,'message-circle');const threadLabel=thread.createSpan();setIcon(thread.createSpan(),'chevron-down');
     const send=this.button(actions,'Send message','arrow-up',()=>{void this.choose();},'t3-send-submit');
@@ -390,12 +405,13 @@ export class SendComposer extends NoteTabPanel {
       context.hidden=answering;
       options.hidden=answering;
       actions.hidden=answering;
-      this.suggestions?.setSuppressed(answering);
+      const several=this.target==='several';
+      this.suggestions?.setSuppressed(answering||several);
       if(answering)this.modelPicker?.close(false);
 
       const disabled=Boolean(this.host.busy||this.choosing),inline=resolved().inline,continuing=Boolean(this.target==='default'&&this.destination?.responseId);
       const attachable=this.canAttachNote();
-      if(!this.choosing&&!attachable&&(this.inlineNote||this.loadingNote)){this.noteToggleRevision++;this.loadingNote=false;if(this.inlineNote)this.exitInlineNote(false,false,'Switched to Inline agent. Kept your edited text in the composer.');}
+      if(!this.choosing&&!attachable&&(this.inlineNote||this.loadingNote)){this.noteToggleRevision++;this.loadingNote=false;if(this.inlineNote)this.exitInlineNote(false,false,several?undefined:'Switched to Inline agent. Kept your edited text in the composer.');}
       if(noteToggle&&noteIcon&&noteLabel){
         noteToggle.disabled=disabled||this.loadingNote||!attachable;
         noteToggle.dataset.inlineNote=String(this.inlineNote);
@@ -412,15 +428,17 @@ export class SendComposer extends NoteTabPanel {
       activity.hidden=!run||(answering&&!hasRequests);
       runStatus.setText(run?.status??'');const log=run?.lines.join('\n')??'';if(events.textContent!==log){events.setText(log);events.scrollTop=events.scrollHeight;}
       const selection=this.overrides.modelSelection??this.defaultSelection;
-      modelLabel.setText(selection?composerModelLabel(selection,this.models):this.modelError?'Model unavailable':'Loading model…');
-      setComposerProviderIcon(providerIcon,this.selectedModel()?.driver);
-      model.title=this.modelError??[modelLabel.textContent,this.overrides.interactionMode==='plan'?'Plan mode':undefined].filter(Boolean).join(' · ');model.setAttribute('aria-description',model.title);
+      modelLabel.setText(several?'Model of each thread':selection?composerModelLabel(selection,this.models):this.modelError?'Model unavailable':'Loading model…');
+      setComposerProviderIcon(providerIcon,several?undefined:this.selectedModel()?.driver);
+      model.title=several?'Each thread keeps its own model':this.modelError??[modelLabel.textContent,this.overrides.interactionMode==='plan'?'Plan mode':undefined].filter(Boolean).join(' · ');model.setAttribute('aria-description',model.title);
       if(disabled)this.modelPicker?.close(false);
-      project.disabled=thread.disabled=disabled||Boolean(run?.running)||Boolean(this.host.getThreadChoiceRestriction?.());model.disabled=disabled||Boolean(run?.running)||!this.host.getModels;
-      streaming.disabled=disabled||continuing||Boolean(run?.running);streaming.setAttribute('aria-checked',String(inline.enabled));streamingLabel.setText(run?.running||!inline.enabled?'Inline agent':'Editor stream');streaming.setAttribute('aria-description',continuing?'This running response keeps its streaming choices':streamingLabel.textContent??'');
-      threadLabel.setText(this.target==='new'?'New thread':this.destination?.label??'Previous thread');
-      const status=this.destination?.status;thread.dataset.state=this.target==='new'?'new':this.destination?.unavailable?'unavailable':status?.toLowerCase()??'idle';setIcon(threadIcon,status&&['Active','Running'].includes(status)?'loader-circle':'message-circle');
-      thread.title=this.target==='new'?'Send to a new thread':this.destination?.unavailable?this.destination.detail??'Thread unavailable':[threadLabel.textContent,status].filter(Boolean).join(' · ');thread.setAttribute('aria-description',status??'');
+      project.disabled=thread.disabled=disabled||Boolean(run?.running)||Boolean(this.host.getThreadChoiceRestriction?.());model.disabled=disabled||several||Boolean(run?.running)||!this.host.getModels;
+      project.hidden=several;
+      streaming.disabled=disabled||several||continuing||Boolean(run?.running);streaming.setAttribute('aria-checked',String(inline.enabled));streamingLabel.setText(run?.running||!inline.enabled?'Inline agent':'Editor stream');streaming.setAttribute('aria-description',continuing?'This running response keeps its streaming choices':streamingLabel.textContent??'');
+      threadLabel.setText(several?`${this.several.length} threads`:this.target==='new'?'New thread':this.destination?.label??'Previous thread');
+      const status=this.destination?.status;thread.dataset.state=several?'several':this.target==='new'?'new':this.destination?.unavailable?'unavailable':status?.toLowerCase()??'idle';setIcon(threadIcon,several?'list-checks':status&&['Active','Running'].includes(status)?'loader-circle':'message-circle');
+      const names=this.several.map(destination=>destination.label).join(' · ');
+      thread.title=several?names:this.target==='new'?'Send to a new thread':this.destination?.unavailable?this.destination.detail??'Thread unavailable':[threadLabel.textContent,status].filter(Boolean).join(' · ');thread.setAttribute('aria-description',status??'');
       send.disabled=disabled||this.loadingNote||!this.prompt.trim()||!run?.running&&this.target!=='new'&&Boolean(this.destination?.unavailable);
       const label=run?.running?'Steer run':'Send message';send.setAttribute('aria-label',label);send.title=label;
       if(!answering){
@@ -428,7 +446,7 @@ export class SendComposer extends NoteTabPanel {
         this.field!.readOnly=disabled;
       }
       busyDetail.hidden=answering||!this.host.busy;
-      detail.setText(answering?'':(restriction??(this.destination?.unavailable?this.destination.detail??'Thread unavailable':'')));detail.hidden=!detail.textContent;
+      detail.setText(answering?'':(restriction??(several?`Sends to ${names}`:this.destination?.unavailable?this.destination.detail??'Thread unavailable':'')));detail.hidden=!detail.textContent;
     };
     this.unwatchBusy?.();this.unwatchBusy=this.host.onBusyChange?.(()=>{if(this.opened&&revision===this.revision)this.refreshAvailability?.();});
     this.unwatchQuestions?.();this.unwatchQuestions=this.host.onQuestionChange?.(()=>{if(this.opened&&revision===this.revision)this.refreshAvailability?.();});
@@ -444,8 +462,38 @@ export class SendComposer extends NoteTabPanel {
     if(!this.opened||this.choosing||this.host.busy)return;
     this.capture();this.target=target;this.destination=destination;this.cancelCheck();this.onOpen();
   }
+  private pickSeveral(){
+    if(!this.opened||this.choosing||this.host.busy||!this.host.chooseSeveral)return;
+    this.capture();if(this.projectKey===undefined&&this.host.steering)this.projectKey=this.host.getAlternativeProjectKey?.();
+    const revision=this.revision,selected=this.target==='several'?this.several:this.target!=='new'&&this.destination?.threadId&&!this.destination.unavailable?[{...this.destination,preparation:undefined,responseId:undefined}]:[];
+    this.host.chooseSeveral(this.projectKey,selected,destinations=>{
+      if(!this.opened||revision!==this.revision||this.choosing||this.host.busy)return;
+      this.capture();this.setThreads(destinations);this.onOpen();
+    },()=>this.field?.focus());
+  }
+  private setThreads(destinations:ChatDestination[]){
+    this.cancelCheck();
+    if(destinations.length>1){this.target='several';this.several=destinations;this.destination=undefined;return;}
+    const [only]=destinations;
+    if(only.projectKey!==this.projectKey)this.setProject(only.projectKey);
+    this.target=only.threadId?'existing':'new';this.destination=only.threadId?only:undefined;
+  }
+  private async sendToThreads(){
+    const destinations=this.several,options=this.resolvedOptions();
+    const prompt=this.inlineNote?inlineNoteDispatchPrompt(this.prompt):this.prompt;
+    this.choosing=true;this.refreshAvailability?.();
+    const finishPreparing=this.host.beginPreparing?.();
+    try{
+      this.close();
+      const failed=await this.host.sendToSeveral!(prompt,destinations,()=>structuredClone(options));
+      if(failed.length){this.setThreads(failed);this.choosing=false;this.open();}
+    }catch(error){
+      new Notice(`T3 Code: ${errorText(error)}`,10000);
+      if(!this.opened){this.choosing=false;this.open();}
+    }finally{finishPreparing?.();this.choosing=false;this.refreshAvailability?.();}
+  }
   private async loadModels(revision:number){
-    if(!this.host.getModels)return;
+    if(!this.host.getModels||this.target==='several')return;
     const destination=this.target==='default'?await this.ready:this.destination;
     if(!this.opened||revision!==this.revision)return;
     const key=JSON.stringify([this.projectKey,this.target,destination?.threadId]);
@@ -501,6 +549,7 @@ export class SendComposer extends NoteTabPanel {
     if(this.choosing||this.loadingNote||this.host.busy||!this.opened)return;
     this.capture();if(!this.prompt.trim())return;
     const steer=this.host.composerActivity?.()?.running;
+    if(this.target==='several'&&!steer)return this.sendToThreads();
     const target=this.target,revision=this.revision;
     const staleRunning=this.inlineNote&&target==='default'&&Boolean(this.host.getDefaultDestination&&(this.destination?.responseId||this.destination?.status&&['Active','Running'].includes(this.destination.status)));
     this.choosing=true;this.refreshAvailability?.();

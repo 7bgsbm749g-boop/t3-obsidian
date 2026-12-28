@@ -46,6 +46,32 @@ project has no file search.
 Codex `/feedback` needs an existing thread and uploads feedback after an explicit
 send. It refuses file and skill references.
 
+## Several threads
+
+**Several threads…** in the menu of the thread button sends one prompt to more than
+one thread. The list has the threads of all projects and machines, with the previous
+threads of the note first, and **New thread** for the project of the composer. A
+click or Enter selects a thread and keeps the list open; Ctrl/Cmd+Enter or **Use N
+threads** closes it. One selected thread gives a normal send. 1:1 mode does not offer
+the list.
+
+- The sends run one after the other in list order, as normal sends with their own
+  request and reply block. Stop, steering and recovery work for each reply.
+- Every message has the note text from before the first send, so a reply never enters
+  the message of a later thread. Selected text stays in the note, also when one of the
+  threads is running.
+- The reply blocks have the order of the list. A saved reply has no markers, so the
+  next block is placed by the text below the replies. If that text changed, it goes
+  below the newest reply that still has its block, or else to the end of the note.
+- Each thread keeps its model, permissions and mode; a new thread uses the defaults
+  of its project. The model button, Inline agent, and the `@`, `$` and `/`
+  suggestions are off, because they belong to one thread.
+- A failed send does not stop the others. The composer opens again with the prompt
+  and only the failed threads. A thread without a delivery receipt is named in the
+  notice but not selected again, because the message can be there.
+- The selection is for one send. The next normal send continues the first thread that
+  received the prompt.
+
 ## Send feedback
 
 A **Preparing send…** notice shows from the submission until the preparation ends,
