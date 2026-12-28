@@ -20,11 +20,11 @@ For a local, HTTPS/Tailscale, or existing SSH tunnel connection, choose that met
 
 ## Work from your notes
 
-- **Send a note or selection.** Right-click a note in the file list, or a selection in the editor, and choose **Send to agent**. Choose a new conversation or continue an existing thread.
-- **Open the composer.** Click the floating message icon in the editor, or run **T3 Code** from the command palette. Choose a project and thread, then enter a message. A selection supplies context. Click the note chip to insert the note contents inline as editable prompt text instead of attaching the file, and click **Send note as attachment** to switch back.
+- **Send a note or selection.** Right-click a note in the file list, or a selection in the editor, and choose **Ask agent…**. You can also click the floating message icon in the editor, or run **T3 Code** from the command palette.
+- **Use the composer.** Choose a project and thread, then enter a message. The note or selection supplies context. Click the note chip to insert the note contents inline as editable prompt text instead of attaching the file, and click **Send note as attachment** to switch back.
 - **Check thread details.** Use the square menu icon in a linked note or sidebar chat. A note shows its last used thread. Expand **Changes** for changes by file, or select a related thread to open it in the sidebar. Right-click the card to refresh it or choose which rows to show. Drag a handle or focus it and use the arrow keys to reorder rows.
 - **Choose where the reply goes.** Editor stream adds a reply block to the note. Inline agent types Markdown at the caret or replaces the selection. Activity stays in the composer, where you can steer the run.
-- **Send note content separately.** Enable **Settings / T3 Code / Replies / Beta / Smart Send** to send only new content to the same thread. The **T3 Code** command then sends at once. With Smart Send off, the command opens the composer, and **Send to agent** sends the full note.
+- **Send note content separately.** Enable **Settings / T3 Code / Replies / Beta / Smart Send** to send only new content to the same thread. The **T3 Code** command then sends at once. With Smart Send off, the command opens the composer, and a send contains the full note.
 
 ![Ask an agent without leaving your note](docs/images/ask-agent.png)
 
