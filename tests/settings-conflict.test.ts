@@ -1,4 +1,4 @@
-import {loadSmartSend,prepareSmartSend,rememberResponse,smartDestination} from '../src/notes/smart-send';
+import {confirmSmartSend,loadSmartSend,prepareSmartSend,rememberResponse,smartDestination} from '../src/notes/smart-send';
 import {applyThreadItem} from '../src/conversations/inline-thread';
 import {updateResponseBindingData} from '../src/responses/response-binding-data';
 import {test} from 'node:test';
@@ -911,4 +911,25 @@ test('question discovery reads only changed notes and keeps polling known target
   await plugin.refreshQuestions();
   assert.equal(reads,3);
   assert.deepEqual(polled,[]);
+});
+
+test('the next Smart Send leaves out text that Inline agent typed and keeps the text of the user',async()=>{
+  const h=await harness({vaultId:'vault'}),p=h.plugin,path='Synthetic/Trip.md',destination=smartDestination('environment','project','thread');
+  let text='Plan the trip.\n\nPack a bag.\n';const at=text.indexOf('Pack');
+  const editor={getValue:()=>text,getCursor:()=>at,posToOffset:(offset:number)=>offset,offsetToPos:(offset:number)=>offset,replaceRange:(value:string,from:number,to=from)=>{text=text.slice(0,from)+value+text.slice(to);}};
+  const file={path},view={file,editor,getMode:()=>'source'};let host:any;
+  p.app.workspace={...p.app.workspace,getLeavesOfType:()=>[{view}]};
+  p.captureChatContext=()=>({editor,view});p.noteComposerHost=()=>({});p.localDraft=()=>'';
+  p.withSendAvailability=(value:any)=>{host=value;throw Error('captured');};
+  assert.throws(()=>p.openAsk(file),/captured/);
+  const first=await prepareSmartSend(p.smartData(),path,destination,text);confirmSmartSend(p.smartData(),'first',destination,first.capture!);
+  p.sendChat=async()=>{};await host.sendChat('Add a step',undefined,()=>({inline:{enabled:false}}),{threadId:'thread'});
+  const {edit}=p.agentEdits.get(file),tag=/<(edit-[^>]+)>/.exec(edit.prompt('Add a step'))![1],turnId='turn';
+  const message=(id:string,role:string,value:string)=>({id,role,text:value,streaming:false,turnId});
+  edit.receive({kind:'snapshot',snapshot:{snapshotSequence:1,thread:{latestTurn:{turnId,state:'completed',messageId:'user'},messages:[message('user','user','Add a step'),message('answer','assistant',`<${tag}>Book the early train.\n\n</${tag}>`)],activities:[]}}},'user');
+  assert.equal(edit.activity.status,'Edit complete');assert.match(text,/Book the early train/);
+  for(let n=0;n<50&&!Object.keys(h.current().smartSend?.noteEdits??{}).length;n++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(Object.keys(h.current().smartSend.noteEdits).length,1,'The record is saved with the shared settings');
+  text+='\nMy new line.\n';
+  assert.equal((await prepareSmartSend(p.smartData(),path,destination,text)).text.trim(),'My new line.');
 });

@@ -1613,7 +1613,7 @@ export default class SendToT3 extends Plugin {
       const id=randomId(),messageId=commandId(id,'message');
       const observeInlineQuestions=(state:InlineThreadState)=>{if(entry.target)this.questions?.observe(entry.target.environmentId,entry.target.threadId,state.activities,state.sequence);};
       const changed=()=>{if(edit.activity.running)observeInlineQuestions(edit.requestState());if(!edit.activity.running)this.activeAgentEdits.delete(edit);for(const listener of this.busyListeners)listener();};
-      const edit:InlineAgentEdit=new InlineAgentEdit(context.editor,()=>!this.stopped&&context.view.file===file&&(context.view as MarkdownView).getMode?.()!=='preview'&&this.app.workspace.getLeavesOfType('markdown').some(leaf=>leaf.view===context.view),id,changed,range);
+      const edit:InlineAgentEdit=new InlineAgentEdit(context.editor,()=>!this.stopped&&context.view.file===file&&(context.view as MarkdownView).getMode?.()!=='preview'&&this.app.workspace.getLeavesOfType('markdown').some(leaf=>leaf.view===context.view),id,changed,range,(before,after)=>void this.rememberInlineEdit(file.path,id,before,after));
       const entry:{edit:InlineAgentEdit;target?:SidebarTarget}={edit};
       const prompt=edit.prompt(text);
       this.agentEdits.set(file,entry);this.activeAgentEdits.add(edit);changed();
@@ -1636,6 +1636,13 @@ export default class SendToT3 extends Plugin {
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
     });
     this.composerPanel=new SendComposer(this.app,host,this.localDraft());this.composerPanel.open();
+  }
+  /** Keep text that Inline agent typed out of the next Smart Send. */
+  private async rememberInlineEdit(path:string,id:string,before:string,after:string){
+    try{
+      await this.retainSmartChange(()=>rememberNoteEdits(this.smartData(),path,id,before,after));
+      if(!this.stopped)await this.save(true);
+    }catch(error){logEvent('inline-edit.record.failure',{requestId:id,error},'error');}
   }
   private previousNoteThread(path:string,threadId:string){return previousNoteThreads(this.noteThreadRelations(),path).find(entry=>entry.threadId===threadId);}
   private projectForNoteThread(entry:NoteThread):Project{
