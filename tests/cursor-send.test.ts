@@ -657,7 +657,7 @@ async function severalFixture(document:string,selected=''){
  h.plugin.settings.pending=[];if(selected)h.select(document.indexOf(selected),document.indexOf(selected)+selected.length);
  h.plugin.openAsk(h.file,selected,{editor:h.editor,view:h.view});stored[h.plugin.chatDraftKey]='Compare';
  const thread=(id:string)=>({threadId:id,projectKey:'project',label:'Thread '+id}),fresh={projectKey:'other',label:'New thread'};
- return {...h,sent,steering,failing,accepted,thread,fresh,draft:()=>stored[h.plugin.chatDraftKey],previous:()=>h.plugin.noteThread(h.file.path)?.threadId,send:(destinations:any[])=>h.plugin.composerPanel.host.sendToSeveral('Compare',destinations,()=>jobOptions),block:(index:number)=>h.value().indexOf(`t3-inline:start:${sent[index].request.id}`)};
+ return {...h,sent,steering,failing,accepted,thread,fresh,draft:()=>stored[h.plugin.chatDraftKey],previous:()=>h.plugin.noteThread(h.file.path)?.threadId,send:(destinations:any[],prompt='Compare')=>h.plugin.composerPanel.host.sendToSeveral(prompt,destinations,()=>jobOptions),block:(index:number)=>h.value().indexOf(`t3-inline:start:${sent[index].request.id}`)};
 }
 test('several threads get the same prompt and note; no earlier reply enters a later message',async()=>{
  const document='First paragraph.\n\nLater paragraph.',h=await severalFixture(document);
@@ -694,6 +694,21 @@ test('after a send that no thread accepted, the next one has the current note',a
  const failed=await h.send([h.thread('a'),h.thread('b')]);assert.equal(failed.length,2);h.failing.clear();
  h.editor.replaceRange('Corrected paragraph.',0,'First paragraph.'.length);const corrected=h.value();await h.send(failed);
  assert.deepEqual(h.sent.slice(2).map(item=>item.request.attachments[0].text),[corrected,corrected]);assert.ok(h.block(2)<h.block(3));
+});
+test('a selection that no thread accepted can be sent again, but not after it changed',async()=>{
+ const h=await severalFixture('First paragraph.\n\nLater paragraph.','First paragraph.'),both=[h.thread('a'),h.thread('b')];
+ h.failing.set('a',Error('Waiting for approval.'));h.failing.set('b',Error('Waiting for approval.'));
+ assert.equal((await h.send(both)).length,2);assert.equal((await h.send(both)).length,2);h.failing.clear();
+ h.editor.replaceRange('Changed',0,'First'.length);await assert.rejects(h.send(both),/selected text moved or changed/);assert.equal(h.sent.length,4,'a changed selection is not sent');
+ h.editor.replaceRange('First',0,'Changed'.length);assert.equal((await h.send(both)).length,0);
+ assert.ok(h.value().indexOf('First paragraph.')<h.block(4)&&h.block(4)<h.block(5)&&h.block(5)<h.value().indexOf('Later paragraph.'),'the replies stay below the selected text');
+});
+test('another prompt from the same composer has the current note and its own first thread',async()=>{
+ const h=await severalFixture('First paragraph. Private line.');h.failing.set('b',Error('Synthetic refusal.'));
+ await h.send([h.thread('a'),h.thread('b')]);h.editor.replaceRange('',h.value().indexOf(' Private line.'),h.value().indexOf(' Private line.')+' Private line.'.length);
+ const current=h.value();assert.equal((await h.send([h.thread('d'),h.thread('e')],'Something else')).length,0);
+ assert.deepEqual(h.sent.slice(2).map(item=>item.request.attachments[0].text),[current,current]);
+ assert.equal(h.previous(),'d','the next normal send continues the first thread of the new list');assert.ok(h.block(0)<h.block(2)&&h.block(2)<h.block(3));
 });
 test('a thread without a delivery receipt is reported and not offered again',async()=>{
  const h=await severalFixture('Note text.');h.plugin.failRequest=async()=>{};h.failing.set('b',new h.exports.RequestDeliveryError('T3 did not confirm delivery.',true,true));

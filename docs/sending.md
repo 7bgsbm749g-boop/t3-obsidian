@@ -63,7 +63,8 @@ threads** closes it. 1:1 mode does not offer the list.
 - The reply blocks have the order of the list. A saved reply has no markers, so the
   next block goes below the newest reply while that has its block, or else above the
   text that was below the replies. If that text changed, it goes below an earlier reply
-  that still has its block, or to the end of the note.
+  that still has its block, or to the end of the note. If there was no text below the
+  replies, it goes to the end of the note.
 - Each thread keeps its model, permissions and mode; a new thread uses the defaults
   of its project. The model button, Inline agent, and the `@`, `$` and `/`
   suggestions are off, because they belong to one thread. A `/` command and a reference
@@ -71,10 +72,10 @@ threads** closes it. 1:1 mode does not offer the list.
 - Keep the note open in its tab until all sends end. The remaining sends fail if
   another note replaces it.
 - A failed send does not stop the others. The composer opens again with the prompt
-  and only the failed threads. The next send to them has the same note text, and its
-  replies go below the first ones. If no thread got the prompt, it has the current
-  note. A thread without a delivery receipt is named in the notice but not selected
-  again, because the message can be there.
+  and only the failed threads. The replies of the next send go below the first ones. The
+  same prompt has the same note text again. A changed prompt, or one that no thread got,
+  has the current note. A thread without a delivery receipt is named in the notice but
+  not selected again, because the message can be there.
 - The selection is for one send. The next normal send continues the first thread that
   received the prompt.
 

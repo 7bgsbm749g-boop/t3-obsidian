@@ -10,8 +10,8 @@ import {ImportThreadPicker,type ImportThread,type ThreadListHost} from './run-im
 /** Where the replies of one prompt are in the note. `tail` is the text below the
  * newest one. A saved reply has no markers left, so its ID alone cannot place the next. */
 export interface ReplyGroup {tail?:string;ids:string[]}
-/** The parts that all sends of one prompt share. */
-export interface SeveralSend {replies:ReplyGroup;noteFile?:NoteFileAttachment;accepted:string[];placed?:boolean}
+/** What the sends of one composer share. `noteFile` and `accepted` belong to `prompt`, which at least one thread got. */
+export interface SeveralSend {replies:ReplyGroup;prompt?:string;noteFile?:NoteFileAttachment;accepted:string[]}
 
 export function rememberReply(document:string,id:string,group:ReplyGroup):void {
   const end=responseRegion(document,id)?.to;
