@@ -6,10 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Version increment (0.0.x graduates to 0.1.0 automatically; thereafter patch or minor)
+        description: Number to raise. With auto, a merged feat PR raises the middle number (minor), else the last one (patch)
         type: choice
-        default: patch
+        default: auto
         options:
+          - auto
           - patch
           - minor
 
@@ -34,5 +35,5 @@ jobs:
       - name: Assign the version and start its build
         env:
           GH_TOKEN: ${{ github.token }}
-          T3_RELEASE_BUMP: ${{ inputs.bump || 'patch' }}
+          T3_RELEASE_BUMP: ${{ inputs.bump || 'auto' }}
         run: python3 scripts/github_release.py start

@@ -262,6 +262,7 @@ class FakeGitHub:
                   'versions.json': {'1.0.0': '1.5.0', '2.45.81': '1.8.7', initial: '1.13.0'}}
         self.files = {}
         self.parents = {}
+        self.titles = {}
         self.trees = {}
         self.tagged = self.commit(values, [])
         self.head = self.commit({**values, 'src/first.ts': 'First merge'}, [self.tagged])
@@ -278,8 +279,9 @@ class FakeGitHub:
         self.files[key], self.parents[key] = copy.deepcopy(values), parents
         return key
 
-    def merge(self, name):
+    def merge(self, name, title='fix: later'):
         self.head = self.commit({**self.files[self.head], name: 'Later merge'}, [self.head])
+        self.titles[self.head] = title
 
     def api(self, path, *, missing=False, payload=None, method=None):
         path = path.removeprefix('repos/owner/repo/')
@@ -312,6 +314,12 @@ class FakeGitHub:
             self.versions_committed += 1
             self.after_update()
             return {}
+        if path == 'releases/generate-notes':
+            commit, rows = payload['target_commitish'], []
+            while commit != self.tags[payload['previous_tag_name']]:
+                rows += [f'* {self.titles[commit]} by @owner in https://example.invalid/pull/1'] if commit in self.titles else []
+                commit, = self.parents[commit]
+            return {'body': '\n'.join(rows)}
         if path == 'releases/latest':
             return {'tag_name': max(self.published, key=release.version_key)}
         if path.startswith('releases/tags/'):
@@ -357,10 +365,39 @@ class StagedReleaseTests(unittest.TestCase):
         self.assertEqual(alpha.tags['0.1.0'], alpha.head)
         self.assertEqual(release.metadata_version(alpha.files[alpha.head]), '0.1.0')
 
-    def test_minor_bump_increments_minor_and_resets_patch(self):
-        release.start('owner/repo', 'minor')
+    def test_a_merged_feature_raises_the_middle_number_of_one_release(self):
+        self.github.merge('src/feature.ts', 'feat(sidebar): start chats about a note')
+        self.github.merge('src/fix.ts', 'fix: after the feature')
+        with patch('builtins.print') as log:
+            release.start('owner/repo')
         self.assertEqual(self.github.dispatched, ['0.2.0'])
         self.assertEqual(release.metadata_version(self.github.files[self.github.head]), '0.2.0')
+        log.assert_any_call('New since 0.1.0: feat(sidebar): start chats about a note')
+        self.github.published.add('0.2.0')
+        self.github.merge('src/next.ts')
+        release.start('owner/repo')
+        self.assertEqual(self.github.dispatched, ['0.2.0', '0.2.1'])
+
+    def test_a_feature_that_is_merged_during_the_run_counts(self):
+        def race():
+            self.github.before_update = lambda: None
+            self.github.merge('src/late.ts', 'feat: late')
+        self.github.before_update = race
+        release.start('owner/repo')
+        self.assertEqual(self.github.dispatched, ['0.2.0'])
+
+    def test_a_chosen_number_overrides_the_rule(self):
+        release.start('owner/repo', 'minor')
+        self.assertEqual(self.github.dispatched, ['0.2.0'])
+        self.github.published.add('0.2.0')
+        self.github.merge('src/feature.ts', 'feat: something new')
+        release.start('owner/repo', 'patch')
+        self.assertEqual(self.github.dispatched, ['0.2.0', '0.2.1'])
+
+    def test_no_version_is_assigned_when_the_merged_changes_cannot_be_read(self):
+        with patch.object(release, 'release_part', side_effect=RuntimeError('HTTP 502')), self.assertRaisesRegex(RuntimeError, '502'):
+            release.start('owner/repo')
+        self.assertEqual((self.github.dispatched, self.github.versions_committed), ([], 0))
 
     def test_nothing_is_released_when_main_has_no_later_change(self):
         self.github.head = self.github.tagged
@@ -428,6 +465,9 @@ class StagedReleaseTests(unittest.TestCase):
             os.environ['GITHUB_REF'] = 'refs/heads/main'
             release.main()
             start.assert_called_once_with('owner/repo', 'minor')
+            del os.environ['T3_RELEASE_BUMP']
+            release.main()
+            start.assert_called_with('owner/repo', 'auto')
 
 
 if __name__ == '__main__':
