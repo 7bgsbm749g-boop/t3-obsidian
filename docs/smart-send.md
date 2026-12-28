@@ -2,7 +2,8 @@
 
 **Settings → T3 Code → Replies → Beta → Smart Send** sends only the new content of a
 note to the same thread. It is off by default: an explicit note send then sends the
-full note. [Sending from a note](sending.md) describes the send itself.
+full note, and the T3 Code command opens the composer instead of sending.
+[Sending from a note](sending.md) describes the send itself.
 
 ## What a send contains
 
