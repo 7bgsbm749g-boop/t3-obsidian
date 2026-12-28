@@ -762,6 +762,12 @@ test('locked tabs share one text; unlocked tabs have their own; a new lock can b
  unlocked().click();h.type('First, edited');lock();assert.deepEqual(texts(),['First, edited','First, edited']);
  h.type('Only here');await h.modal.choose();assert.deepEqual(list(h.several[0],(item:any)=>item.prompt),['Only here','First, edited']);
 });
+test('closing the lock over an inserted note can be taken back',async()=>{
+ const h=await tabsFixture([],{noteContent:'Note body.'});h.type('For the running thread');await h.existing('Live',{status:'Active'});await h.add();h.button('Same text in all tabs').click();h.type('Ask');
+ h.button('Insert Synthetic.md contents into composer').click();await h.settle();const inserted=h.modal.field.value;assert.match(inserted,/Note body\./);
+ h.button('Own text in each tab').click();assert.equal(h.modal.field.value,'Ask','a running thread cannot get the note text');
+ h.button('Same text in all tabs').click();assert.deepEqual(list(h.modal.tabs,(tab:any)=>[tab.text.prompt,tab.text.inlineNote]),[['For the running thread',false],[inserted,true]]);
+});
 test('collapsed tabs name what the text goes to',async()=>{
  const h=await tabsFixture();h.type('Ask');await h.add();await h.use('other');
  h.button('Hide tabs').click();assert.deepEqual(h.names(),['2 threads']);
@@ -793,6 +799,10 @@ test('a thread that is not available does not stop the other tabs',async()=>{
  await h.modal.choose();assert.equal(h.several[0].length,1);assert.equal(h.detail().textContent,'This thread was deleted.');assert.equal(h.notices.at(-1),'Sent to 1 of 2 threads.');
  h.button('Choose thread');h.modal.select('new');assert.equal(h.detail().hidden,true,'another choice removes the reason');
 });
+test('the last refused tab returns when the composer opens again',async()=>{
+ const h=await tabsFixture([{1:{error:'Offline.'}}]);h.type('Compare');await h.existing('A');await h.add();await h.existing('B');await h.modal.choose();
+ assert.equal(h.modal.tabs.length,1);h.modal.close();const kept=h.kept.at(-1);assert.deepEqual(list(kept.tabs,(tab:any)=>[tab.destination.threadId,tab.failure]),[['B','Offline.']]);
+});
 test('a refused group keeps all tabs and texts',async()=>{
  const h=await tabsFixture([Error('Another send is in progress.')]);h.type('One');await h.add();h.button('Same text in all tabs').click();h.type('Two');
  await h.modal.choose();assert.match(h.notices.at(-1)!,/Another send is in progress/);assert.equal(h.modal.opened,true);assert.deepEqual(list(h.modal.tabs,(tab:any)=>tab.text.prompt),['One','Two']);
@@ -820,7 +830,7 @@ test('tabs and their texts return when the composer opens again',async()=>{
  const again:any=new h.exports.SendComposer(h.app,h.host,'One draft',h.kept.at(-1));again.open();await Promise.all(again.tabs.map((tab:any)=>tab.modelReady));
  assert.equal(again.field.value,'Two');assert.deepEqual(list(again.tabs,(tab:any)=>[tab.projectKey,tab.text.prompt]),[['project','One'],['other','Two']]);
  assert.deepEqual(Array.from(again.contentEl.querySelectorAll('.t3-send-tab-name'),(el:any)=>el.textContent),['Opus','Sol · other']);
- again.removeTab(again.tabs[0]);again.close();assert.equal(h.kept.at(-1),undefined,'one thread has no tabs to keep');
+ again.removeTab(again.tabs[0]);const kept=h.kept.length;again.close();assert.equal(h.kept.length,kept,'one thread has no tabs to keep');
 });
 test('files, skills and commands go only to the tabs that have them',async()=>{
  const h=await tabsFixture();h.host.searchFiles=async()=>['README.md'];const select=async(text:string)=>{h.type(text);await new Promise(done=>setImmediate(done));const event=new h.window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});h.modal.field.dispatchEvent(event);};

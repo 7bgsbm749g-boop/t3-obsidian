@@ -78,7 +78,7 @@ export interface ChatHost {
   /** Resolves with the messages that were not accepted. */
   sendToSeveral?(sends:TabSend[]):Promise<FailedSend[]>;
   /** The tabs of a composer that closes before its send. Undefined when it has none. */
-  keepTabs?(tabs?:ComposerTabs):void;
+  keepTabs?(tabs:ComposerTabs):void;
 }
 
 class ChatProjectModal extends FuzzySuggestModal<{key:string;label:string}> {
@@ -369,7 +369,7 @@ export class SendComposer extends NoteTabPanel {
     if(!this.canChangeTabs())return;
     this.capture();const shared=this.tab.text;
     if(this.locked)for(const tab of this.tabs){tab.text=tab.kept??structuredClone(shared);tab.kept=undefined;}
-    else for(const tab of this.tabs){tab.kept=tab.text;tab.text=shared;}
+    else for(const tab of this.tabs){tab.kept=tab===this.tab?structuredClone(shared):tab.text;tab.text=shared;}
     this.locked=!this.locked;this.show(this.tab);
   }
   private collapse(collapsed:boolean){this.collapsed=collapsed;this.refreshAvailability?.();this.field?.focus({preventScroll:true});}
@@ -532,7 +532,10 @@ export class SendComposer extends NoteTabPanel {
 
       const disabled=Boolean(this.host.busy||this.choosing),inline=resolved().inline,continuing=Boolean(tab.target==='default'&&tab.destination?.responseId);
       const attachable=this.canAttachNote();
-      if(!this.choosing&&!attachable&&(tab.text.inlineNote||this.loadingNote)){this.noteToggleRevision++;this.loadingNote=false;if(tab.text.inlineNote)this.exitInlineNote(false,false,several?undefined:'Switched to Inline agent. Kept your edited text in the composer.');}
+      if(!this.choosing&&!attachable&&(tab.text.inlineNote||this.loadingNote)){this.noteToggleRevision++;this.loadingNote=false;if(tab.text.inlineNote){
+        // The user did not change the text, so the lock can still be taken back.
+        const kept=this.tabs.map(item=>item.kept);this.exitInlineNote(false,false,several?undefined:'Switched to Inline agent. Kept your edited text in the composer.');this.tabs.forEach((item,index)=>{item.kept=kept[index];});
+      }}
       if(noteToggle&&noteIcon&&noteLabel){
         noteToggle.disabled=disabled||this.loadingNote||!attachable;
         noteToggle.dataset.inlineNote=String(tab.text.inlineNote);
@@ -649,7 +652,7 @@ export class SendComposer extends NoteTabPanel {
   }
   onClose(){
     this.noteToggleRevision++;this.loadingNote=false;this.disposeRequests?.();this.disposeRequests=undefined;this.modelPicker?.close(false);this.picker?.abort();this.capture();this.questionPanel?.dispose();this.questionPanel=undefined;this.suggestions?.dispose();this.suggestions=undefined;this.opened=false;this.modalEl.classList.remove('t3-has-question-drawer');this.unwatchBusy?.();this.unwatchBusy=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;for(const tab of this.tabs)this.cancelCheck(tab);
-    if(!this.sending)this.host.keepTabs?.(this.tabs.length>1?{tabs:this.tabs,open:this.tab,locked:this.locked,collapsed:this.collapsed}:undefined);
+    if(!this.sending&&(this.tabs.length>1||this.tab.failure))this.host.keepTabs?.({tabs:this.tabs,open:this.tab,locked:this.locked,collapsed:this.collapsed});
   }
   private clearMessage(){
     Object.assign(this.tab.text,{prompt:'',inlineNote:false,insertedNote:null});
@@ -708,7 +711,7 @@ export class SendComposer extends NoteTabPanel {
       new Notice([failures.length?`Sent to ${tabs.length-failures.length} of ${total}.`:`Sent to ${total}.`,...unconfirmed.map(({item,error})=>`${names[tabs.indexOf(item)]}: ${error}`)].join('\n'),failures.length?15000:undefined);
       // An unconfirmed message can be in its thread already, so its tab must not send it again.
       const left=tabs.filter(tab=>failures.some(failure=>failure.item===tab&&!failure.unconfirmed));
-      if(!left.length){this.host.keepTabs?.();return;}
+      if(!left.length)return;
       this.tabs=left;if(!left.includes(this.tab))this.tab=left[0];
       this.field=undefined;this.collapsed=false;this.choosing=false;this.open();
     }catch(error){
@@ -721,7 +724,7 @@ export class SendComposer extends NoteTabPanel {
     this.capture();const tab=this.tab,{target,text}=tab,steer=this.host.composerActivity?.()?.running;
     if(!steer&&(this.tabs.length>1||this.grouped&&this.resolvedOptions().inline.enabled))return this.sendTabs();
     if(!text.prompt.trim())return;
-    const revision=this.revision;
+    tab.failure=undefined;const revision=this.revision;
     this.choosing=true;this.refreshAvailability?.();
     const resolve=()=>this.resolvedOptions(tab);
     let finishPreview:(()=>void)|undefined;let finishPreparing:(()=>void)|undefined;

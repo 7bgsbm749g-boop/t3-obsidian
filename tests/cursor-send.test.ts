@@ -20,7 +20,7 @@ async function fixture(document='First paragraph.\n\nLater paragraph.'){
   class Plugin extends Base{async loadData(){return null;}}
   const notices:string[]=[];
   class Notice{constructor(text:string){notices.push(text);}}
-  const api={Plugin,MarkdownView:Base,Modal:class extends Base{constructor(public app:any){super();}open(){}},FuzzySuggestModal:Base,ItemView:Base,PluginSettingTab:Base,Notice,Platform:{isMobile:false}};
+  const api={Plugin,MarkdownView:Base,Modal:class extends Base{modalEl={classList:{remove:()=>{}}};constructor(public app:any){super();}open(){}close(){(this as any).onClose();}},FuzzySuggestModal:Base,ItemView:Base,PluginSettingTab:Base,Notice,Platform:{isMobile:false}};
   const module={exports:{} as any};
   runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?api:require(id),process,Buffer,Uint8Array,console,TextEncoder,TextDecoder,crypto:webcrypto,URL,setTimeout,clearTimeout,setInterval,clearInterval,performance,AbortController,structuredClone});
   let value=document,disk=document,cursor=document.indexOf('Later')-1,mode='source',active=true,selection: [number,number]|undefined;
@@ -746,12 +746,24 @@ test('a provider command of one thread keeps its place among the replies',async(
  assert.equal((await h.send([h.thread('a'),command,h.thread('c')])).length,0);
  assert.match(h.sent[1].request.prompt,/^\/compact/);assert.equal(h.sent[1].quiet,true);assert.ok(h.block(0)<h.block(1)&&h.block(1)<h.block(2)&&h.block(2)<h.value().indexOf('Later paragraph.'));
 });
-test('closed tabs return for their own note only',async()=>{
- const h=await severalFixture('Note text.'),composer=h.plugin.composerPanel,open=(file=h.file)=>{h.plugin.openAsk(file,'',{editor:h.editor,view:h.view});return h.plugin.composerPanel;};
- const tabs={tabs:[composer.tab,{...composer.tab}],open:composer.tab,locked:true,collapsed:false};composer.host.keepTabs(tabs);
- assert.equal(open({path:'Other.md',extension:'md'} as any).tabs.length,1);assert.equal(open().tabs,tabs.tabs);
+test('a running reply as the first tab belongs to the group: it is continued, and the selected text stays in the note',async()=>{
+ const responseId=randomUUID(),h=await severalFixture('Selected text.\n\n'+initialRegion(responseId).text,'Selected text.'),contexts:any[]=[];
+ const request={threadId:'live',projectId:'project',threadEnvironmentId:'environment',notePath:h.file.path,finalAnswerFormat:'raw-markdown'},project={id:'project',title:'project',workspaceRoot:'/project',connectionId:''};
+ Object.assign(h.plugin,{deviceInline:{localResponse:(id:string)=>id===responseId?{host:{},record:{request,state:{turnId:'turn-1',notePath:h.file.path}}}:undefined},recoveryProject:async()=>project,projectForKey:async()=>project,sameMachineProject:()=>true,checkRecoveryBlock:async()=>{},titlePreparation:()=>undefined,
+  readChatThread:async()=>({id:'live',title:'Existing',session:{status:'running',activeTurnId:'turn-1'}}),
+  prepareNoteSteering:async(sent:any,_path:string,_prompt:string,context:any)=>{contexts.push(context);if(sent.threadId==='live')sent.inlineSteering={jobId:responseId};return false;}});
+ const live=h.thread('live');assert.deepEqual(Array.from(await h.send([{...live,destination:{...live.destination,responseId}},h.fresh]),(failure:any)=>failure.error),[]);
+ assert.deepEqual(h.sent.map(item=>[item.id,item.quiet,item.draft]),[['live',true,'Compare'],['created',true,'Compare']]);assert.equal(h.previous(),'live','the next normal send continues the first tab');
+ assert.deepEqual(contexts.map(context=>context.referenceSelection),[true,true]);assert.equal(h.draft(),'');
+});
+test('closed tabs return once for their own note, also when another composer replaces theirs',async()=>{
+ const h=await severalFixture('Note text.'),other={path:'Other.md',extension:'md'} as any,open=(file=h.file,extra={})=>{h.plugin.openAsk(file,'',{editor:h.editor,view:h.view,...extra});return h.plugin.composerPanel;},texts=(composer:any)=>Array.from(composer.tabs,(tab:any)=>tab.text.prompt).slice(1);
+ const add=(composer:any,text:string)=>{composer.locked=false;composer.tabs.push({...composer.tab,text:{...composer.tab.text,prompt:text}});};
+ add(open(),'For the first note');assert.deepEqual(texts(open()),['For the first note'],'a new composer of this note takes them from the open one');
+ add(open(other),'For the other note');assert.deepEqual(texts(open()),['For the first note']);assert.deepEqual(texts(open(other)),['For the other note']);
+ assert.equal(open(h.file,{responseId:randomUUID()}).tabs.length,1,'a chosen response has its own composer');assert.deepEqual(texts(open()),['For the first note']);
  h.plugin.settings.threadNoteMode='one-to-one';assert.equal(open().tabs.length,1);h.plugin.settings.threadNoteMode='many';
- h.plugin.composerPanel.host.keepTabs();assert.equal(open().tabs.length,1);
+ const sending=open();assert.deepEqual(texts(sending),['For the first note']);sending.sending=true;assert.equal(open().tabs.length,1,'tabs that are being sent do not return');
 });
 test('the next reply goes below live, edited and removed replies',async()=>{
  const h=await fixture(),{nextReplyOffset,rememberReply}=h.exports,first=randomUUID(),second=randomUUID(),group={ids:[] as string[]};

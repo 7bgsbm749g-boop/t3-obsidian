@@ -94,7 +94,7 @@ and reply block. Stop, steering and recovery work for each reply.
   there.
 - The next normal send continues the thread of the first tab that sent.
 - Tabs that were not sent return when the composer opens again for the same note, until
-  Obsidian closes.
+  Obsidian closes. Their next send is a new one: it has the current note.
 
 ## Send feedback
 

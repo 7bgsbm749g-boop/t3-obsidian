@@ -1544,8 +1544,8 @@ export default class SendToT3 extends Plugin {
         return ()=>{for(const dispose of disposers)dispose();};
   }
   private composerPanel?:SendComposer;
-  /** The tabs of a composer that closed before its send. */
-  private closedTabs?:{path:string;tabs:ComposerTabs};
+  /** The tabs of composers that closed before their send. The next composer of the note takes them. */
+  private closedTabs=new WeakMap<TFile,ComposerTabs>();
   private activeAgentEdits=new Set<InlineAgentEdit>();
   private agentEdits=new WeakMap<TFile,{edit:InlineAgentEdit;target?:SidebarTarget}>();
   private refreshDetails?:()=>void;
@@ -1699,9 +1699,12 @@ export default class SendToT3 extends Plugin {
         await host.runDefaultSend!(async()=>{failures=await this.sendToSeveral(file,context,group,sends,(item,several)=>send(item.prompt,item.projectKey,item.options,item.destination,!item.destination,several));});
         return failures;
       },
-      ...(focusedQuestion?{}:{keepTabs:(tabs?:ComposerTabs)=>{if(tabs)this.closedTabs={path:file.path,tabs};else if(this.closedTabs?.path===file.path)this.closedTabs=undefined;}}),
+      keepTabs:tabs=>{this.closedTabs.set(file,tabs);},
     });
-    const tabs=!focusedQuestion&&startsInEditorStream&&host.canSendToSeveral!()&&this.closedTabs?.path===file.path?this.closedTabs.tabs:undefined;
+    // An open composer keeps its tabs when it closes, so it must close before they are read.
+    this.composerPanel?.close(false);
+    const tabs=!focusedQuestion&&!captured?.responseId&&startsInEditorStream&&host.canSendToSeveral!()?this.closedTabs.get(file):undefined;
+    if(tabs)this.closedTabs.delete(file);
     this.composerPanel=new SendComposer(this.app,host,this.localDraft(),tabs);this.composerPanel.open();
   }
   /** The messages of several tabs, as one normal send after the other. Every send
@@ -2359,7 +2362,7 @@ export default class SendToT3 extends Plugin {
     if(!threadIsActive(current)||!responseOwnsActiveTurn(current,hosted.record.state))throw Error('This response no longer owns the active turn. Reopen the chooser or explicitly choose a thread. No message was sent.');
     if(responsePath!==note.path)hosted={...hosted,record:await this.deviceInline!.relocateResponse(hosted.record,note.path)};
     const jobOptions=resolveJobOptions({enabled:true,finalAnswerFormat:hosted.record.request.finalAnswerFormat},{modelSelection:options.jobOptions?.modelSelection,interactionMode:options.jobOptions?.interactionMode,context:options.jobOptions?.context});
-    await this.sendChat(prompt,note,{preparation:this.titlePreparation(connection,current),threadId,responseId:id,projectOverrideKey:projectKey(project),jobOptions,sourceContext:context,onPrepared:request=>{
+    await this.sendChat(prompt,note,{several:options.several,preparation:this.titlePreparation(connection,current),threadId,responseId:id,projectOverrideKey:projectKey(project),jobOptions,sourceContext:context,onPrepared:request=>{
       if(request.inlineSteering?.jobId!==id)throw Error('This response no longer owns the active turn. Reopen the chooser before sending.');
     }});
   }
