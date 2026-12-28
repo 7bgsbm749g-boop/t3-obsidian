@@ -21,7 +21,9 @@ only when it needs more than the message. Clicking the note chip in the composer
 instead inserts the note contents inline as editable prompt text and sends them
 without attaching the file. Selections, Inline agent edits, messages to
 a running thread and provider commands do not attach it. Private tracking comments
-are never sent; the same text inside code is ordinary text.
+and the marker lines of a running reply are never sent; the same text inside code is
+ordinary text. A full note leaves out the running replies of the thread that receives
+it, because T3 shows the sent text inside the reply that it steers.
 
 ## Coverage
 

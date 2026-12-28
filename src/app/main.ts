@@ -37,6 +37,7 @@ import {errorText as message,isRecord,jsonClone,parseJson} from '../shared/value
 import {randomId} from '../shared/uuid';
 import {scheduleTimeout as setTimeout,cancelTimeout as clearTimeout} from '../shared/clock';
 import {SendPreviews} from '../responses/send-preview';
+import {BackgroundHold} from '../connection/background-hold';
 import {savedToDisplay} from '../responses/native-response-projection';
 import {clearSmartSendPreparation,smartRecovery,hasSmartRecovery,rememberSmartRecovery,rememberRecoveredResponses,snapshotSmartSend,loadSmartSend,mergeSmartSend,smartDestination,prepareSmartSend,explicitSelectionText,rememberResponse,rememberNoteEdits,confirmSmartSend,moveSmartNotes,sourceProjection,smartNote,unpackText,type SmartSendData,type SmartCapture,type Span} from '../notes/smart-send';
 import {noteIdentityRanges,withoutNoteIdentity} from '../notes/note-identity';
@@ -46,7 +47,7 @@ import {installImageResults} from '../responses/image-result-view';
 import {HtmlResultStore} from '../responses/html-result-store';
 import {HtmlResultViews} from '../responses/html-result-view';
 import {hasResponseMarkers,snapshotState,recoveredReplyCandidates,type InlineThreadState,activeInlineIds,inlineTargetAt,inlineSteeringTarget,selectionOverlapsInlineResponse,selectionAnchor,initialRegion,insertionOffset,endInsertionOffset,failedInlineIds,regionBody,finalizeRegion,type SelectionAnchor} from '../conversations/inline-thread';
-import {responseIds,responseFrame} from '../responses/response-container';
+import {responseIds,responseFrame,textWithoutResponseMarkers} from '../responses/response-container';
 import {noteSteeringTarget} from '../notes/note-steering';
 import {interruptStoppedResponse} from '../responses/response-stop';
 import {localResponseBindings,localResponseRange} from '../responses/local-response-binding';
@@ -242,6 +243,7 @@ export default class SendToT3 extends Plugin {
   private sending = false;
   private defaultSending=false;
   private sendPreviews=new SendPreviews();
+  private backgroundHold=new BackgroundHold(()=>Platform.isIosApp);
   private sendGesture=new SendGesture();
   private busyListeners=new Set<()=>void>();
   get busy(){return this.sending;}
@@ -1898,7 +1900,7 @@ export default class SendToT3 extends Plugin {
     if(this.busy)return;
     jobOptions??=resolveJobOptions(this.settings.inlineStreaming);
     let finishPreview:(()=>void)|undefined;
-    const finishPreparing=this.sendPreviews.preparing();
+    const finishPreparing=this.beginPreparing();
     try{
       const active=this.app.workspace.getActiveViewOfType(MarkdownView);
       const content=active?.file?.path===file.path?this.notePromptDocument(active):await this.app.vault.read(file);
@@ -1992,6 +1994,12 @@ export default class SendToT3 extends Plugin {
     return this.sendPreviews.begin(view as MarkdownView,offset);
   }
   private notePromptDocument(view:MarkdownView|MarkdownFileInfo){return nativeResponses(this.app).view(view as MarkdownView)?.canonicalDisplayed()??view.editor?.getValue()??'';}
+  /** A full note for a thread. The thread already has its own replies, and T3 shows
+   * the sent text inside the reply that it steers. */
+  private fullNoteText(document:string,threadId?:string){
+    const own=new Set(threadId?responseBindingRequests(this.settings.responseBindings??{}).filter(binding=>binding.threadId===threadId).map(binding=>binding.id):[]);
+    return textWithoutResponseMarkers(document,id=>own.has(id));
+  }
   private async readNoteContent(path:string,source?:MarkdownView|MarkdownFileInfo):Promise<string>{
     const file=this.app.vault.getFileByPath(path);if(!file||file.extension!=='md')return '';
     // The pane the user sends from wins over another pane of the same note.
@@ -2189,6 +2197,11 @@ export default class SendToT3 extends Plugin {
     const win=(view as MarkdownView).containerEl?.ownerDocument.defaultView??window;
     return this.sendGesture.selector(win,hotkeys,Platform.isMacOS);
   }
+  /** Runs from the tap, before any wait, so iOS can allow the sound. */
+  private beginPreparing():()=>void{
+    const endHold=this.backgroundHold.begin(),hideNotice=this.sendPreviews.preparing();
+    return ()=>{hideNotice();endHold();};
+  }
   private withSendAvailability(host:ChatHost):ChatHost{
     Object.defineProperty(host,'busy',{get:()=>this.busy||this.defaultSending});
     host.runDefaultSend=async send=>{
@@ -2197,7 +2210,7 @@ export default class SendToT3 extends Plugin {
       const refresh=()=>{for(const listener of this.busyListeners)try{listener();}catch{/* One failed listener must not stop the others. */}};
       try{refresh();await send();}finally{this.defaultSending=false;refresh();}
     };
-    host.beginPreparing=()=>this.sendPreviews.preparing();
+    host.beginPreparing=()=>this.beginPreparing();
     host.onBusyChange=listener=>{this.busyListeners.add(listener);return ()=>this.busyListeners.delete(listener);};
     return host;
   }
@@ -2827,6 +2840,7 @@ export default class SendToT3 extends Plugin {
         smartCapture=plan.capture;
         steeringSource={document:context.smartDocument!,ranges:context.referenceSelection?[]:plan.ranges};
       }
+      if(note&&!options?.barePrompt)prompt=textWithoutResponseMarkers(prompt);
       const images=options?.barePrompt?undefined:await this.prepareImages(prompt,note?.path??'',options?.sourceContext?.snapshot);
       const text=(images?.markdown??prompt)+this.messageFooter(note?.path);
       if(text.length>120_000)throw Error('The message and note path exceed T3’s 120,000-character limit. Shorten the message before sending.');
@@ -3384,7 +3398,7 @@ export default class SendToT3 extends Plugin {
       const content = inlineView?this.notePromptDocument(inlineView):await this.app.vault.read(file);
       if (!content.trim()) throw Error('This note is empty. Add Markdown before sending.');
       if(this.settings.smartSendEnabled)await this.recoverSmartReplies(file.path,content);
-      const smart=this.settings.smartSendEnabled?await prepareSmartSend(this.smartData(),file.path,this.smartKey(project,connection,threadId??''),content,undefined,this.smartPreparationGeneration(connection)):{text:content,capture:undefined,ranges:[]};
+      const smart=this.settings.smartSendEnabled?await prepareSmartSend(this.smartData(),file.path,this.smartKey(project,connection,threadId??''),content,undefined,this.smartPreparationGeneration(connection)):{text:this.fullNoteText(content,threadId),capture:undefined,ranges:[]};
       if(!smart.text.trim()){new Notice('Nothing new to send.');return;}
       const images=await this.prepareImages(smart.text,file.path,content);
       if(inlineView&&this.notePromptDocument(inlineView)!==content)throw Error('The note changed while preparing the send. Try again with the current text.');
@@ -3593,6 +3607,7 @@ export default class SendToT3 extends Plugin {
   async dispatch(request:Request,quiet=false,freshIdentity=false,preparing?:ReturnType<typeof prepareSend>) {
     const startedAt=Date.now();let stage='response-registration';
     if(request.cleanupOnly)throw new RequestDeliveryError('This send ended. Its local reply cleanup is pending.',true);
+    const endHold=this.backgroundHold.begin();
     const hadSavedPlan=Boolean(request.directPlan);
     let messageSent=false,creationSent=false;
     const bindings=request.inlineBindings??(request.inlineHost?[request.inlineHost]:[]);
@@ -3658,9 +3673,9 @@ export default class SendToT3 extends Plugin {
       const accepted=acceptedRequestThread(request);
       if(accepted){new Notice(`T3 received your message in thread ${accepted.slice(0,8)}. The local response needs recovery. See the send failure log.`,12000);return accepted;}
       throw new RequestDeliveryError(`${message(error)} ${uncertain?'T3 did not confirm delivery. Check the thread before sending again.':'No message was sent or queued.'}`,true,uncertain);
-    }finally{if(request.hideObsidianThread)void this.syncThreadVisibility(true);}
+    }finally{endHold();if(request.hideObsidianThread)void this.syncThreadVisibility(true);}
   }
-  onunload(){for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.inboxSettleSync?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.inboxOptimistic.clear();this.inboxDispatchedSettle.clear();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
+  onunload(){this.backgroundHold.dispose();for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.inboxSettleSync?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.inboxOptimistic.clear();this.inboxDispatchedSettle.clear();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
   async setThreadHiding(enabled:boolean){
     this.settings.hideObsidianThreads=enabled;
     this.settingsTab?.refreshThreadVisibilityStatus();

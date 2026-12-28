@@ -46,6 +46,25 @@ test('whole-note Send shows Preparing before discovery, keeps Sending after sele
   assert.deepEqual(events,['preparing','lookup','show','send','clear','prepared']);assert.equal(h.value(),document);
 });
 
+test('every send holds the app awake from its first step until it ends',async()=>{
+  const h=await fixture(),events:string[]=[];
+  h.plugin.backgroundHold={begin:()=>{events.push('hold');return ()=>events.push('release');}};
+  h.plugin.sendPreviews={preparing:()=>()=>{},begin:()=>()=>{}};
+  h.plugin.projectReadinessError=()=>undefined;h.plugin.chatTarget=async()=>({project:{id:'scratch'},link:{}});
+  h.plugin.send=async()=>{events.push('send');throw Error('Synthetic send failure');};
+  const sending=h.plugin.sendNote(h.file,undefined,undefined,true);
+  // The hold starts in the tap itself, before the first wait.
+  assert.deepEqual(events,['hold']);
+  await assert.rejects(sending,/Synthetic send failure/);assert.deepEqual(events,['hold','send','release']);
+  events.length=0;
+  const finish=h.plugin.withSendAvailability({}).beginPreparing();assert.deepEqual(events,['hold']);
+  finish();assert.deepEqual(events,['hold','release']);
+  events.length=0;
+  h.plugin.assertRequestMode=async()=>{events.push('dispatch');throw Error('Synthetic dispatch failure');};h.plugin.failRequest=async()=>{};
+  await assert.rejects(h.plugin.dispatch({id:randomUUID(),connection:{},prompt:'Synthetic'}));
+  assert.deepEqual(events,['hold','dispatch','release']);
+});
+
 test('Inline Off does not create a preparation block',async()=>{
   const h=await fixture(),original=h.value();
   h.plugin.sendPreviews={preparing:()=>()=>{},begin:()=>assert.fail('Disabled inline streaming must not create a preview')};
