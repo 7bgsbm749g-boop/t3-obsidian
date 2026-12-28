@@ -975,9 +975,8 @@ body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-composer-launche
       flex-shrink: var(--t3-keyboard-up);
       min-height: 0;
     }
-    body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-send-panel .t3-send-composer:has(.t3-send-detail:not([hidden])) .t3-send-input {
+    body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-send-panel .t3-send-input {
       min-height: 44px;
-      padding-block: 8px;
     }
     body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-send-panel .t3-send-detail {
       padding-block: 2px;
