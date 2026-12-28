@@ -75,8 +75,8 @@ export interface ChatHost {
   sendToNew(prompt:string,projectKey?:string,resolve?:()=>ResolvedJobOptions):Promise<void>;
   /** False when the note can use only one thread. */
   canSendToSeveral?():boolean;
-  /** Resolves with the messages that were not accepted. */
-  sendToSeveral?(sends:TabSend[]):Promise<FailedSend[]>;
+  /** Resolves with the messages that were not accepted. `prompts` has those of all tabs, also of tabs that cannot send yet. */
+  sendToSeveral?(sends:TabSend[],prompts:string[]):Promise<FailedSend[]>;
 }
 
 class ChatProjectModal extends FuzzySuggestModal<{key:string;label:string}> {
@@ -174,6 +174,7 @@ export function splitInlineNote(insertedNote:string,value:string):{intact:boolea
 export function inlineNoteDispatchPrompt(prompt:string):string {
   return prompt.trimStart().startsWith('/')?`Note contents:\n\n${prompt}`:prompt;
 }
+const dispatchPrompt=(text:ComposerText)=>text.inlineNote?inlineNoteDispatchPrompt(text.prompt):text.prompt;
 
 /** One draft and one submit action for notes, selections, questions and steering.
  * Each tab sends to its own thread; the buttons and the text are those of the open tab. */
@@ -669,7 +670,7 @@ export class SendComposer extends NoteTabPanel {
     const destination=await this.readDestination(tab),{text}=tab;
     if(tab.target!=='new'&&(!destination||destination.unavailable))throw Error(destination?.detail??'Choose an available thread.');
     if(text.inlineNote&&tab.target!=='new'&&(destination?.responseId||running(destination)))throw Error('Steering a running thread cannot send inline note contents. Wait for the run to finish or choose New thread.');
-    return {prompt:text.inlineNote?inlineNoteDispatchPrompt(text.prompt):text.prompt,projectKey:tab.projectKey,options:this.resolvedOptions(tab),...(tab.target==='new'?{}:{destination:{...destination!,preparation:undefined}})};
+    return {prompt:dispatchPrompt(text),text:this.inlineNoteState(text).draft,projectKey:tab.projectKey,options:this.resolvedOptions(tab),...(tab.target==='new'?{}:{destination:{...destination!,preparation:undefined}})};
   }
   private repeatsThread(tab:ComposerTab){
     const id=tab.target==='new'?undefined:tab.destination?.threadId;
@@ -695,7 +696,7 @@ export class SendComposer extends NoteTabPanel {
       if(fresh.length>1)for(const tab of fresh)tab.oneOfSeveral=true;
       for(const item of prepared)if(item)sends.set({...item.send,...(item.tab.target==='new'&&item.tab.oneOfSeveral?{titleSuffix:names[tabs.indexOf(item.tab)]}:{})},item.tab);
       this.close();
-      if(sends.size)for(const failure of await this.host.sendToSeveral!([...sends.keys()]))failures.push({...failure,item:sends.get(failure.item)!});
+      if(sends.size)for(const failure of await this.host.sendToSeveral!([...sends.keys()],tabs.map(tab=>dispatchPrompt(tab.text))))failures.push({...failure,item:sends.get(failure.item)!});
       this.grouped=true;
       for(const {item,error} of failures)item.failure=error;
       const total=`${tabs.length} ${tabs.length===1?'thread':'threads'}`,unconfirmed=failures.filter(failure=>failure.unconfirmed);
@@ -737,7 +738,7 @@ export class SendComposer extends NoteTabPanel {
       }
       const keepOpen=!resolve().inline.enabled;
       if(!keepOpen)this.close();
-      const prompt=text.inlineNote?inlineNoteDispatchPrompt(text.prompt):text.prompt;
+      const prompt=dispatchPrompt(text);
       if(target==='new')await this.host.sendToNew(prompt,tab.projectKey,resolve);
       else await this.host.sendChat(prompt,tab.projectKey,resolve,{...destination!,preparation:undefined});
       if(keepOpen){

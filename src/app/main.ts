@@ -1711,9 +1711,9 @@ export default class SendToT3 extends Plugin {
       sendChat:(text,key,resolve,destination)=>send(text,key,resolve?.(),destination),
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
       canSendToSeveral:()=>this.settings.threadNoteMode!=='one-to-one',
-      sendToSeveral:async sends=>{
+      sendToSeveral:async(sends,prompts)=>{
         let failures:FailedSend[]=[];
-        await host.runDefaultSend!(async()=>{failures=await this.sendToSeveral(file,context,group,sends,(item,several)=>send(item.prompt,item.projectKey,item.options,item.destination,!item.destination,several));});
+        await host.runDefaultSend!(async()=>{failures=await this.sendToSeveral(file,context,group,sends,prompts,(item,several)=>send(item.prompt,item.projectKey,item.options,item.destination,!item.destination,several));});
         return failures;
       },
     });
@@ -1724,22 +1724,21 @@ export default class SendToT3 extends Plugin {
   }
   /** The messages of several tabs, as one normal send after the other. Every send
    * uses the note text from before the first one, so no reply enters a later message. */
-  private async sendToSeveral(file:TFile,context:EditorChatContext|undefined,group:SendGroup,sends:TabSend[],send:(item:TabSend,several:GroupedSend)=>Promise<void>):Promise<FailedSend[]>{
-    const startedAt=Date.now(),known=(item:TabSend)=>group.notes.has(item.prompt),notes=new Map(group.notes);
-    if(!sends.every(known)){
+  private async sendToSeveral(file:TFile,context:EditorChatContext|undefined,group:SendGroup,sends:TabSend[],prompts:string[],send:(item:TabSend,several:GroupedSend)=>Promise<void>):Promise<FailedSend[]>{
+    const startedAt=Date.now(),known=(prompt:string)=>group.notes.has(prompt),notes=new Map(group.notes);
+    if(!prompts.every(known)){
       // The earlier replies place the next one without the anchor, so the anchor cannot refuse a changed selection.
       if(context?.anchor&&!context.referenceSelection&&!context.editor.getValue().includes(context.anchor.text))throw Error('The selected text moved or changed. Select it again before asking T3.');
       const noteFile=await this.noteAttachment(file.path,context?.view);
-      for(const item of sends)if(!known(item))notes.set(item.prompt,noteFile);
+      for(const prompt of prompts)if(!known(prompt))notes.set(prompt,noteFile);
     }
-    if(!sends.some(known))group.accepted=[];
+    if(!sends.some(item=>known(item.prompt)))group.accepted=[];
     const failures=await sendToEach(sends,item=>send(item,{group,noteFile:notes.get(item.prompt),titleSuffix:item.titleSuffix}));
     // Without a new reply, the next send reads the current note again.
     if(failures.length<sends.length||failures.some(failure=>failure.unconfirmed))group.notes=notes;
     try{
-      const draft=(items:TabSend[])=>draftOf(items.map(item=>item.options.inlineUserPrompt??item.prompt));
-      // The draft of another composer is not the one that was sent.
-      if(JSON.stringify([this.localDraft()].flat())===JSON.stringify([draft(sends)].flat()))this.app.saveLocalStorage(this.chatDraftKey,draft(failures.map(failure=>failure.item)));
+      const unsent=failures.map(failure=>failure.item.text);
+      this.clearDraft(text=>!unsent.includes(text)&&sends.some(item=>item.text===text));
       // The next normal send continues the thread of the first tab.
       const first=group.accepted.length>1?this.previousNoteThread(file.path,group.accepted[0]):undefined;
       if(first){this.rememberNoteThread(first,first.threadId);await this.save();}
@@ -1747,8 +1746,13 @@ export default class SendToT3 extends Plugin {
     return failures;
   }
   private clearSentDraft(prompt:string,options?:ResolvedJobOptions){
-    const [draft,...waiting]=[this.localDraft()].flat(),submitted=options?.inlineNote?(options.inlineUserPrompt??prompt):prompt;
-    if(draft&&(draft===submitted||!options?.inlineNote&&prompt.endsWith(`\n\n**USER ASKS:**\n${draft}`)))this.app.saveLocalStorage(this.chatDraftKey,draftOf(waiting));
+    const submitted=options?.inlineNote?(options.inlineUserPrompt??prompt):prompt;
+    this.clearDraft(text=>text===submitted||!options?.inlineNote&&prompt.endsWith(`\n\n**USER ASKS:**\n${text}`));
+  }
+  /** Removes only the texts that were sent. The others, also of another composer, stay. */
+  private clearDraft(sent:(text:string)=>boolean){
+    const draft=this.localDraft(),left=[draft].flat().filter(text=>!sent(text));
+    this.app.saveLocalStorage(this.chatDraftKey,Array.isArray(draft)&&left.length?left:left[0]??'');
   }
   /** Keep text that Inline agent typed out of the next Smart Send. */
   private async rememberInlineEdit(path:string,id:string,before:string,after:string){

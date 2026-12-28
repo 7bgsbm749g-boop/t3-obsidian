@@ -9,6 +9,8 @@ import type {ResolvedJobOptions} from './job-options';
 /** One composer tab as a message that is ready to send. */
 export interface TabSend {
   prompt:string;projectKey?:string;options:ResolvedJobOptions;
+  /** The words of the user, without an inserted note, as in the draft. */
+  text:string;
   /** Undefined for a new thread. */
   destination?:ChatDestination;
   /** Tells several new threads of one note apart. */

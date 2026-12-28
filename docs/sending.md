@@ -114,12 +114,14 @@ and reply block. Stop, steering and recovery work for each reply.
   receipt is named in a notice and its tab does not stay, because the message can be
   there.
 - The next normal send continues the thread of the first tab that sent.
-- Closing the composer ends its tabs. The draft, which is the same for all notes, keeps
-  each different text that no thread confirmed. The first text opens with the usual
-  thread. Each other text opens in a tab with **Choose a thread** and is not sent until
-  you choose one. Where only one thread is possible, as in 1:1 mode, the composer shows
-  the first text and the others stay in the draft. The command palette does not show or
-  change the texts of closed tabs.
+- Closing the composer ends its tabs, and so does opening it again from a menu or a
+  command. The draft, which is the same for all notes, keeps the different texts of the
+  tabs. A text leaves it when all threads that it went to confirmed it. The first text
+  opens with the usual thread. Each other text opens in a tab with **Choose a thread**
+  and is not sent until you choose one. Where only one thread is possible, as in 1:1
+  mode, the composer shows the first text and the others stay in the draft. While such
+  texts wait, the command palette does not show or change them, and it does not keep a
+  question that you typed there but did not send.
 
 ## Send feedback
 

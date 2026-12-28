@@ -676,8 +676,8 @@ async function severalFixture(document:string,selected=''){
   }});
  h.plugin.settings.pending=[];if(selected)h.select(document.indexOf(selected),document.indexOf(selected)+selected.length);
  h.plugin.openAsk(h.file,selected,{editor:h.editor,view:h.view});stored[h.plugin.chatDraftKey]='Compare';
- const thread=(id:string,prompt='Compare')=>({prompt,projectKey:'project',options:jobOptions,destination:{threadId:id,projectKey:'project',label:'Thread '+id}}),fresh={prompt:'Compare',projectKey:'other',options:jobOptions,titleSuffix:'Sol · other'};
- return {...h,sent,steering,failing,accepted,thread,fresh,draft:()=>stored[h.plugin.chatDraftKey],save:(draft:unknown)=>{stored[h.plugin.chatDraftKey]=draft;},previous:()=>h.plugin.noteThread(h.file.path)?.threadId,send:(sends:any[])=>h.plugin.composerPanel.host.sendToSeveral(sends),block:(index:number)=>h.value().indexOf(`t3-inline:start:${sent[index].request.id}`)};
+ const thread=(id:string,prompt='Compare')=>({prompt,text:prompt,projectKey:'project',options:jobOptions,destination:{threadId:id,projectKey:'project',label:'Thread '+id}}),fresh={prompt:'Compare',text:'Compare',projectKey:'other',options:jobOptions,titleSuffix:'Sol · other'};
+ return {...h,sent,steering,failing,accepted,thread,fresh,draft:()=>stored[h.plugin.chatDraftKey],save:(draft:unknown)=>{stored[h.plugin.chatDraftKey]=draft;},previous:()=>h.plugin.noteThread(h.file.path)?.threadId,send:(sends:any[])=>h.plugin.composerPanel.host.sendToSeveral(sends,sends.map(item=>item.prompt)),block:(index:number)=>h.value().indexOf(`t3-inline:start:${sent[index].request.id}`)};
 }
 test('several threads get the same prompt and note; no earlier reply enters a later message',async()=>{
  const document='First paragraph.\n\nLater paragraph.',h=await severalFixture(document);
@@ -774,17 +774,35 @@ test('a composer for one thread shows the first text and keeps the others',async
  const h=await severalFixture('Selected text.\n\nMore.','Selected text.'),one=()=>{h.save(['First','Second']);return composerOf(h);};
  h.plugin.agentEdits.set(h.file,{edit:{activity:{running:true}}});assert.deepEqual(prompts(one()),['First'],'an Inline agent edit is running');h.plugin.agentEdits.delete(h.file);
  h.plugin.settings.threadNoteMode='one-to-one';const composer=one();assert.deepEqual(prompts(composer),['First']);closeWith(composer,'First, edited');assert.deepEqual(stored(h),['First, edited','Second']);
- await composer.host.sendChat('First, edited','project',()=>jobOptions,h.thread('a').destination);assert.equal(h.sent.length,1);assert.equal(stored(h),'Second');
+ await composer.host.sendChat('First, edited','project',()=>jobOptions,h.thread('a').destination);assert.equal(h.sent.length,1);assert.deepEqual(stored(h),['Second']);assert.equal(h.plugin.paletteDraft().getDraft(),'','the palette does not get the waiting text');
  const base=h.plugin.noteComposerHost.bind(h.plugin),feedback:string[]=[];h.plugin.noteComposerHost=(...args:any[])=>({...base(...args),sendChat:async(text:string)=>{feedback.push(text);}});
  h.save(['/feedback A test report','Second']);await composerOf(h).host.sendChat('/feedback A test report','project',()=>({...jobOptions,providerCommand:'feedback'}),h.thread('a').destination);
- assert.deepEqual(feedback,['/feedback A test report'],'no other text goes along');assert.equal(stored(h),'Second');
+ assert.deepEqual(feedback,['/feedback A test report'],'no other text goes along');assert.deepEqual(stored(h),['Second']);
 });
 test('after a send the draft has the texts that no thread confirmed',async()=>{
  const h=await severalFixture('Note text.'),{save}=h,both=[h.thread('a','One'),h.thread('b','Two')];h.plugin.failRequest=async()=>{};
  save(['One','Two']);assert.equal((await h.send(both)).length,0);assert.equal(stored(h),'');
  save(['Same']);assert.equal((await h.send([h.thread('a','Same'),h.thread('b','Same')])).length,0);assert.equal(stored(h),'');
- h.failing.set('a',new h.exports.RequestDeliveryError('T3 did not confirm delivery.',true,true));save(['One','Two']);assert.equal((await h.send(both))[0].unconfirmed,true);assert.equal(stored(h),'One');
+ h.failing.set('a',new h.exports.RequestDeliveryError('T3 did not confirm delivery.',true,true));save(['One','Two']);assert.equal((await h.send(both))[0].unconfirmed,true);assert.deepEqual(stored(h),['One']);
+ save(['Same']);assert.equal((await h.send([h.thread('a','Same'),h.thread('b','Same')])).length,1);assert.deepEqual(stored(h),['Same'],'one thread has no receipt');
  h.failing.clear();save('Typed in another note');await h.send(both);assert.equal(stored(h),'Typed in another note');
+});
+/** Sends the tabs of a real composer. The window of the fixture is not drawn. */
+const sendTabs=async(composer:any,...tabs:any[])=>{
+ Object.assign(composer,{opened:true,open(){this.opened=true;},close(){this.opened=false;},...(tabs.length?{tabs,tab:tabs[0],locked:false}:{})});await composer.sendTabs();
+ return prompts(composer);
+};
+const tabOf=(h:any,id:string,prompt:string,note?:string)=>({projectKey:'project',target:'existing',destination:h.thread(id).destination,overrides:{},models:[],text:{prompt,inlineNote:note!==undefined,insertedNote:note??null}});
+test('only the sent texts leave the draft: a tab with just the note has none, and a text that waits stays',async()=>{
+ const h=await severalFixture('Note body.'),composer=composerOf(h);h.save(['Two']);
+ await sendTabs(composer,tabOf(h,'a','Note body.','Note body.'),tabOf(h,'b','Two'));assert.deepEqual(h.sent.map(item=>item.id),['a','b']);assert.equal(composer.opened,false);assert.equal(stored(h),'');
+ h.save(['One','Waits']);await sendTabs(composerOf(h),tabOf(h,'a','One'),tabOf(h,'b','One'));assert.equal(h.sent.length,4);assert.deepEqual(stored(h),['Waits']);
+});
+test('a tab that could not send yet has the note from before the first replies',async()=>{
+ const document='First paragraph.',h=await severalFixture(document);h.save(['One','Two']);const composer=composerOf(h);
+ Object.assign(composer.tabs[0],{target:'existing',destination:h.thread('a').destination});assert.deepEqual(await sendTabs(composer),['Two']);assert.deepEqual(h.sent.map(item=>item.id),['a']);
+ Object.assign(composer.tab,{destination:h.thread('b').destination});await sendTabs(composer);assert.deepEqual(h.sent.map(item=>[item.id,item.request.prompt.split('\n')[0],item.request.attachments[0].text]),[['a','One',document],['b','Two',document]]);
+ assert.equal(h.previous(),'a','the next normal send continues the first thread');assert.equal(stored(h),'');
 });
 test('the command palette does not change the texts of closed tabs',async()=>{
  const h=await severalFixture('First paragraph.\n\nLater paragraph.'),{save}=h,palette=h.plugin.paletteDraft();h.plugin.recoverSmartReplies=async()=>{};
