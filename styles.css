@@ -1202,7 +1202,7 @@ body .t3-composer-events[hidden] { display: none; }
 .t3-detail-icon svg { width: 16px; height: 16px; }
 .t3-detail-label, .t3-detail-muted { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .t3-detail-muted { margin-left: -4px; font-weight: 400; color: var(--text-muted); }
-.t3-detail-label:has(+ .t3-detail-muted) { flex: none; }
+.t3-detail-row[aria-expanded] .t3-detail-label { flex: none; }
 .t3-detail-counts { display: flex; flex: none; gap: 8px; margin-left: auto; font-family: var(--font-monospace); font-variant-numeric: tabular-nums; color: var(--text-muted); }
 .t3-detail-added, .t3-detail-row[data-state="open"] .t3-detail-icon { color: var(--text-success); }
 .t3-detail-removed, .t3-detail-row[data-state="closed"] .t3-detail-icon { color: var(--text-error); }
