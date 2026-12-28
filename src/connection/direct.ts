@@ -12,7 +12,7 @@ import type {Connection,Project,Request} from '../app/bridge';
 import type {InlineStartRequest} from '../conversations/inline-thread';
 import {existingThreadTurn,responseOwnsActiveTurn} from '../conversations/thread-target';
 import {readNewThreadDefaults,type NewThreadDefaults} from '../conversations/model-defaults';
-import {T3HttpError} from '../conversations/thread-access-cache';
+import {T3ContentError,T3HttpError} from '../conversations/thread-access-cache';
 import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
 import {t3Api,abortableRead,requestAborted,type AbortableT3Api,type T3RequestOptions} from './t3-api';
 import {T3_PROTOCOL_VERSION,T3_PROTOCOL_HEADER} from './orchestration-v2';
@@ -48,6 +48,11 @@ export function pairingInput(address:string,code=''):{url:string;code:string}{
  if(!['/','/pair',''].includes(u.pathname)||u.search)throw Error('Use a T3 address or its /pair link. Companion addresses are not T3 pairing links.');
  u.hash='';u.pathname='/';return {url:endpoint(u.href),code:token};
 }
+/** T3's short code for a refusal, such as `thread_not_found`. Nothing else of the reply is kept. */
+async function refusalReason(response:Response,signal:AbortSignal):Promise<string|undefined>{
+ if(!response.headers?.get('content-type')?.includes('json'))return;
+ try{const reply:unknown=parseJson(await abortableRead(response.text(),signal)),reason=isRecord(reply)?reply.reason:undefined;return typeof reason==='string'&&/^[a-z_-]{1,64}$/.test(reason)?reason:undefined;}catch{return;}
+}
 export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher=browserFetch,compactImport=false,silenceMs?:number):Promise<unknown>{
  const controller=new AbortController(),cancel=()=>controller.abort(options.signal?.reason);
  let silence:TimerHandle|undefined;
@@ -56,7 +61,7 @@ export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher
  try{
   requestAborted(controller.signal);heard();
   const r=await abortableRead(fetcher(url,{...options,credentials:'omit',redirect:'error',cache:'no-store',signal:controller.signal}),controller.signal);
-  if(!r.ok){if(r.status===401||r.status===403)throw new T3HttpError(r.status,'T3 access denied or expired. Create a fresh pairing link in T3 and pair this device again.');throw new T3HttpError(r.status,`T3 returned HTTP ${r.status}.`);}
+  if(!r.ok){if(r.status===401||r.status===403)throw new T3HttpError(r.status,'T3 access denied or expired. Create a fresh pairing link in T3 and pair this device again.');throw new T3HttpError(r.status,`T3 returned HTTP ${r.status}.`,await refusalReason(r,controller.signal));}
   if(compactImport&&r.body?.getReader){
    const reader=r.body.getReader(),decoder=new TextDecoder('utf-8',{ignoreBOM:true}),parser=new StreamingJson(omitImportField);let complete=false;
    try{for(;;){const {done,value}=await abortableRead(reader.read(),controller.signal);if(done){complete=true;break;}parser.write(decoder.decode(value,{stream:true}));}parser.write(decoder.decode());return parser.finish();}
@@ -68,7 +73,7 @@ export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher
    // code-point arrays. Preserve BOM handling.
    body=new TextDecoder('utf-8',{ignoreBOM:true}).decode(Buffer.concat(parts));}
   else body=await abortableRead(r.text(),controller.signal);
-  try{return parseJson(body);}catch{throw Error('T3 returned an invalid response; response contents withheld.');}
+  try{return parseJson(body);}catch{throw new T3ContentError('T3 returned an invalid response; response contents withheld.');}
  }catch(e){requestAborted(options.signal??undefined);if(e instanceof Error&&e.message.startsWith('T3 '))throw e;throw Object.assign(Error('Cannot reach T3 directly. Check its public address, network access, and that T3 is running. Nothing is queued.'),{cause:e});}
  finally{cancelTimeout(silence);options.signal?.removeEventListener('abort',cancel);}
 }
@@ -113,6 +118,7 @@ export async function environmentApi(c:Connection,s:PairedSession|undefined,fetc
   }
   catch(error){if(error instanceof T3HttpError&&(error.status===401||error.status===403)){cache.delete(identity);if(!unary)api.disposeUnaryRpc?.();}throw error;}
  };
+ routed.capabilities=isRecord(d.capabilities)?d.capabilities:undefined;
  routed.acquireUnaryRpc=api.acquireUnaryRpc;
  routed.disposeUnaryRpc=api.disposeUnaryRpc;
  routed.cachedImportThreads=projectId=>cache.read(identity,projectId);

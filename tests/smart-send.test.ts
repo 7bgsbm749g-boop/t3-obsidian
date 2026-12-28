@@ -14,6 +14,10 @@ test('explicit selection keeps exact Markdown and generated text while excluding
  assert.equal(explicitSelectionText(source,[0,source.length]),'**Selected user text.**\n> Selected agent reply.\n\n\nTail.');
  const from=source.indexOf(importReceipt)+7,to=source.indexOf('Tail.');assert.equal(explicitSelectionText(source,[from,to]),'\n\n');
 });
+test('an explicit selection leaves out further ranges, also when they overlap or are cut by its ends',()=>{
+ const source='One '+importReceipt+' two three',at=source.indexOf(importReceipt),end=at+importReceipt.length;
+ assert.equal(explicitSelectionText(source,[0,source.length],[{from:0,to:4},{from:end-3,to:end+1}]),'two three');assert.equal(explicitSelectionText(source,[2,end+5],[{from:0,to:3},{from:end+3,to:source.length}]),'  tw');
+});
 test('explicit selections preserve receipt examples even when the surrounding code fences are not selected',()=>{
  const source='```md\n'+importReceipt+'\n<!-- t3-note-id:'+'b'.repeat(64)+' -->\n```';
  assert.equal(explicitSelectionText(source,[6,source.length-4]),source.slice(6,-4));

@@ -76,3 +76,10 @@ test('shared vault context remains in the saved prompt and stays out of the proj
   assert.equal(obsidianFooter('Phone copy','Task.md','bad\nidentity'),obsidianFooter('Phone copy','Task.md'));
   assert.equal(obsidianFooter('Phone copy',undefined,'shared-id'),obsidianFooter('Phone copy'));
 });
+
+test('a chat in the sidebar tells the agent that no note receives its replies, and hides that line',()=>{
+  for(const id of ['shared-id',undefined]){
+    const footer=obsidianFooter('Vault','Task.md',id,true);
+    assert.equal(footer,obsidianFooter('Vault','Task.md',id)+'\nReplies: stay in T3. This chat has no note stream.');assert.equal(visibleInlineInput('Do the work.'+footer),'Do the work.');
+  }
+});

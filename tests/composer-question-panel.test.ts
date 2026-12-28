@@ -530,7 +530,8 @@ test('SidebarThreadView mounts attached question drawer directly on ChatComposer
       },
       watch:(_target:any,cb:any)=>{callbacks=cb;return {stop:()=>{}};},
     },
-    transport:{send:async()=>{},stop:async()=>{}},
+    selectionBars:new Set(),refreshSelectionBars(){},isForking:()=>false,
+    transport:{send:async()=>{},stop:async()=>{},sideChats:async()=>true},
     report:()=>{},
   };
 
@@ -902,7 +903,8 @@ test('sidebar question footer shows Stop button while running and wires it to tr
       renderRequests:()=>()=>{},
       watch:(_target:any,cb:any)=>{callbacks=cb;return {stop:()=>{}};},
     },
-    transport:{send:async()=>{},stop:async()=>{stops++;}},
+    selectionBars:new Set(),refreshSelectionBars(){},isForking:()=>false,
+    transport:{send:async()=>{},stop:async()=>{stops++;},sideChats:async()=>true},
     report:()=>{},
   };
 
@@ -1254,7 +1256,8 @@ test('document digit shortcuts ignore hidden or inactive sidebar tabs',async()=>
       renderRequests:()=>()=>{},
       watch:(_target:any,cb:any)=>{callbacks=cb;return {stop:()=>{}};},
     },
-    transport:{send:async()=>{},stop:async()=>{}},
+    selectionBars:new Set(),refreshSelectionBars(){},isForking:()=>false,
+    transport:{send:async()=>{},stop:async()=>{},sideChats:async()=>true},
     report:()=>{},
   };
 
@@ -1315,7 +1318,8 @@ test('SidebarThreadView rebinds question shortcuts when migrated to a popout win
       renderRequests:()=>()=>{},
       watch:(_target:any,cb:any)=>{callbacks=cb;return {stop:()=>{}};},
     },
-    transport:{send:async()=>{},stop:async()=>{}},
+    selectionBars:new Set(),refreshSelectionBars(){},isForking:()=>false,
+    transport:{send:async()=>{},stop:async()=>{},sideChats:async()=>true},
     report:()=>{},
   };
 

@@ -90,18 +90,20 @@ Use **New T3 chat in right sidebar** from a note’s file or editor menu, or
 If the note has a connected T3 project, the draft starts in that project.
 Otherwise, choose a connected project. If none are available, connect to T3
 first. The first message carries the note's text as a file, so the agent can read
-it in every project. If you rename or move the note before that, the draft follows it.
-Remove the reference before sending to leave the note out.
+it in every project. An empty note, a note larger than 1 MB and a failed upload send
+only the path, and a notice says so. If you rename or move the note before that, the
+draft follows it. Remove the reference before sending to leave the note out.
 Sidebar replies stay in T3 and do not create note response bindings or stream
 into the note.
 
 On desktop, select text in a note's editor (not in Reading view) or in a sidebar
 reply to get T3's two actions. **Cite** puts the text into the message box of the
-open sidebar chat, with the note's path and line. For text in a table, the line is
+open sidebar chat, with the note's vault, path and line. For text in a table, the line is
 the first line of the table. **Ask in side chat** opens a new side chat with the text in
 its message box, and the draft of the open chat stays as it is. Nothing is sent
 until you send it. The actions appear while a chat is visible in the right
-sidebar; **Ask in side chat** needs a chat that has its first message.
+sidebar; **Ask in side chat** needs a chat that has its first message, and a T3
+version with side chats.
 
 Use **T3 Code: Open thread in right sidebar…** to select a connected project
 and reopen an existing thread. Choose **New thread (no note stream)** there to
@@ -121,8 +123,8 @@ continue or stop the work from its parent. Tasks without a child thread and
 remote child tasks do not offer a local thread page.
 
 All three pages use native Obsidian workspace tabs and theme variables. Close
-the tab to stop its live reader. Closing a side chat tab does not delete its T3
-conversation. Saved layouts retain open targets and unsent drafts. The sidebar
+the tab to stop its live reader. Closing the tab does not delete the T3
+conversation, except for a side chat without any message. Saved layouts retain open targets and unsent drafts. The sidebar
 shows the most recent 200 messages. Approval and question requests still use the
 existing T3 controls.
 
@@ -131,15 +133,16 @@ completed work folds above the answer. The composer provides image attachments,
 provider/model and reasoning options, permissions, plan mode when supported,
 and file/skill/command suggestions. Enter sends, Shift+Enter inserts a new line,
 and an empty composer shows Stop while a reply runs. On desktop, voice input
-records until you click the microphone again, then transcribes on the connected
-T3 machine with its installed speech model, or else its first configured cloud
-speech key (OpenAI, xAI or ElevenLabs), after asking once before audio goes to
-that company. The cross beside the microphone discards a recording. If the
-transcription fails, the recording is kept until you close the chat: click the
-microphone to try again. A model that cannot detect the spoken language uses the
-language that Obsidian is set to, or English when it does not support that
-language. On mobile, voice input is available only where the browser provides
-speech recognition.
+records until you click the microphone again, for up to 25 minutes. It then
+transcribes on the connected T3 machine with its installed speech model, or else
+its first configured cloud speech key (OpenAI, xAI or ElevenLabs), after asking
+once before audio goes to that company. Another click stops the transcription.
+Only the cross beside the microphone, or closing the chat, discards a recording.
+After a failed or stopped transcription, or when the microphone disconnects, the
+recording is kept: click the round arrow to transcribe it. A model that knows
+several languages but cannot detect the spoken one uses the language that
+Obsidian is set to, or English when it does not support that language. On mobile,
+voice input is available only where the browser provides speech recognition.
 
 ## Let agents edit notes
 

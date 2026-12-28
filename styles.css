@@ -671,9 +671,6 @@ body.is-mobile .modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-bottom: cal
 .t3-chat-use-reply { flex: none; white-space: nowrap; }
 .t3-chat-status { color: var(--text-muted); font-size: var(--font-ui-small); padding: var(--size-4-2) var(--size-4-4); }
 .t3-chat-transcript { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; overflow-wrap: anywhere; padding: var(--size-4-3) clamp(var(--size-4-4), 5%, 32px) var(--size-4-2); font-size: var(--font-ui-small); line-height: 1.55; user-select: text; }
-/* The log's label is for screen readers. Obsidian would also show it as a hover tooltip over the whole chat. */
-.t3-chat-transcript { --no-tooltip: true; }
-.t3-chat-transcript > * { --no-tooltip: initial; }
 .t3-chat-transcript::before { content: ''; flex: 1 0 0; }
 .t3-chat-turn { flex-shrink: 0; margin-bottom: var(--size-4-6); }
 .t3-chat-turn:last-child { margin-bottom: 0; }

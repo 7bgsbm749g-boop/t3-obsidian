@@ -274,10 +274,11 @@ async function computeSourceProjection(data:SmartSendData,document:string,record
   return {text,segments};
 }
 /** An explicit selection keeps all selected content and formatting. Private
- * tracking comments remain excluded; examples inside code stay literal text. */
-export function explicitSelectionText(document:string,[start,end]:Span):string {
+ * tracking comments remain excluded; examples inside code stay literal text.
+ * `more` are further ranges to leave out. */
+export function explicitSelectionText(document:string,[start,end]:Span,more:readonly {from:number;to:number}[]=[]):string {
   const code=markdownCodeRanges(document);
-  const hidden=union([...noteIdentityRanges(document),...[...runImportReceipts(document)].filter(receipt=>!inRanges(code,receipt.from))].map(({from,to})=>[from,to] as Span));
+  const hidden=union([...more,...noteIdentityRanges(document),...[...runImportReceipts(document)].filter(receipt=>!inRanges(code,receipt.from))].map(({from,to})=>[from,to] as Span));
   let text='',cursor=start;
   for(const [from,to] of hidden){
     if(to<=cursor||from>=end)continue;

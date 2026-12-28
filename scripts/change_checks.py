@@ -32,7 +32,7 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parent.parent
 CACHE = maintainer_config.evidence_root() / 'checks'
-RUNNER_INPUTS = {'tests/fixtures/desktop-sdk.cjs', 'tests/desktop-sdk-port.mjs', 'scripts/change_checks.py', 'scripts/test-impact.json', 'scripts/lint.mjs',
+RUNNER_INPUTS = {'tests/fixtures/desktop-sdk.cjs', 'tests/desktop-sdk-port.mjs', 'tests/assert-guard.mjs', 'scripts/change_checks.py', 'scripts/test-impact.json', 'scripts/lint.mjs',
                  'eslint.config.mjs', 'scripts/check-platform-boundaries.mjs',
                  'scripts/check-review-styles.mjs', 'scripts/build-review-linter.mjs', 'esbuild.config.d.mts'}
 CODE_SUFFIXES = {'.ts', '.js', '.mjs', '.cjs', '.py', '.css'}

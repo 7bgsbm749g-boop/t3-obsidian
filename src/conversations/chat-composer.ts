@@ -5,10 +5,12 @@ import {ComposerModelPicker} from './composer-model-picker';
 import {clockForDocument,type TimerHandle} from '../shared/clock';
 import {renderProviderIcon} from './provider-icons';
 import {SpeechSetupError} from '../connection/speech';
+import {abortableRead} from '../connection/t3-api';
 import {errorText} from '../shared/values';
 import {ComposerQuestionPanel,type ComposerQuestionOptions} from '../interaction/composer-question-panel';
 import type {QuestionController} from '../interaction/question-controller';
 import type {QuestionTarget} from '../interaction/questions';
+import {noteReferences} from './sidebar-thread-model';
 import {VoiceRecorder} from './voice-recorder';
 import {VoiceOrb} from './voice-orb';
 
@@ -16,7 +18,13 @@ export type Transcriber=(samples:Float32Array,signal:AbortSignal)=>Promise<strin
 interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>;app?:App;isActive?(target:EventTarget|null):boolean;/** Undefined when the user declines the service. */transcriber?(signal:AbortSignal):Promise<Transcriber|undefined>}
 interface SpeechResult {results:ArrayLike<ArrayLike<{transcript:string}>>}
 interface Speech {interimResults:boolean;onresult:((event:SpeechResult)=>void)|null;onend:(()=>void)|null;onerror:(()=>void)|null;start():void;abort():void}
-interface VoiceInput {state:'starting'|'recording'|'transcribing'|'failed';controller:AbortController;service?:Promise<Transcriber|undefined>;recorder?:VoiceRecorder}
+/** A `kept` recording has no text yet, and nothing works on it. */
+interface VoiceInput {state:'starting'|'recording'|'transcribing'|'kept';controller:AbortController;service?:Promise<Transcriber|undefined>;recorder?:VoiceRecorder}
+/** Scripts that write no spaces between words, with their punctuation. */
+const SPACELESS='\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}\\u3000-\\u303f\\uff00-\\uffef';
+const JOINED_AFTER=new RegExp(`(?:^|[\\s${SPACELESS}]\\p{M}*)$`,'u'),JOINED_BEFORE=new RegExp(`^[${SPACELESS}]`,'u');
+/** `text` with the space that it needs behind `draft`. */
+const spoken=(draft:string,text:string)=>(JOINED_AFTER.test(draft)||JOINED_BEFORE.test(text)?'':' ')+text;
 export class ChatComposer extends Component {
  readonly input:HTMLTextAreaElement;private submit:HTMLButtonElement;private modelButton:HTMLButtonElement;private mic:HTMLButtonElement;private discard:HTMLButtonElement;private attach:HTMLButtonElement;private chips:HTMLElement;private suggestions:HTMLElement;private fileInput:HTMLInputElement;
  private drawerSlot:HTMLElement;private questionFooter:HTMLElement;private questionPanel:ComposerQuestionPanel;
@@ -32,8 +40,12 @@ export class ChatComposer extends Component {
   const controls=surface.createDiv({cls:'t3-composer-controls'});this.attach=this.icon(controls,'paperclip','Attach images',()=>this.fileInput.click());
   const spacer=controls.createSpan({cls:'t3-composer-spacer'});spacer.setAttribute('aria-hidden','true');
   this.modelButton=controls.createEl('button',{cls:'clickable-icon t3-composer-model',attr:{type:'button','aria-label':'Choose model and permissions'}});this.modelButton.addEventListener('click',()=>{void this.openSettings();});
-  this.discard=this.icon(controls,'x','Discard recording',()=>{if(this.voice)this.discardVoice(this.voice);});
-  this.mic=this.icon(controls,'mic','Voice input',()=>this.speech());this.submit=this.icon(controls,'arrow-up','Send message',()=>{void (this.running&&!this.hasInput()?this.host.stop():this.host.send()).catch(error=>this.failure(error));});this.submit.classList.add('t3-composer-submit');
+  this.discard=this.icon(controls,'x','Discard recording',()=>{
+   if(!this.voice)return;
+   // The button hides itself, and the focus would go with it.
+   const focused=this.discard.ownerDocument.activeElement===this.discard;this.discardVoice(this.voice);if(focused)(this.mic.disabled||this.mic.hidden?this.input:this.mic).focus();
+  });
+  this.mic=this.icon(controls,'mic','Voice input',event=>this.speech(event));this.submit=this.icon(controls,'arrow-up','Send message',()=>{void (this.running&&!this.hasInput()?this.host.stop():this.host.send()).catch(error=>this.failure(error));});this.submit.classList.add('t3-composer-submit');
   this.questionFooter=controls.createDiv({cls:'t3-question-footer'});
   this.questionPanel=new ComposerQuestionPanel({
    drawerSlot:this.drawerSlot,
@@ -74,9 +86,9 @@ export class ChatComposer extends Component {
   if(Observer){this.resizer=new Observer(()=>{const next=this.el.clientWidth;if(next!==width){width=next;this.resizeInput();}});this.resizer.observe(this.el);}
  }
  private resizeInput(){this.input.setCssProps({'--t3-composer-height':'auto'});this.input.setCssProps({'--t3-composer-height':this.input.scrollHeight+'px'});}
- private icon(parent:HTMLElement,icon:string,label:string,action:()=>void){const button=parent.createEl('button',{cls:'clickable-icon t3-chat-icon',attr:{type:'button','aria-label':label,title:label}});setIcon(button,icon);button.addEventListener('click',action);return button;}
+ private icon(parent:HTMLElement,icon:string,label:string,action:(event:MouseEvent)=>void){const button=parent.createEl('button',{cls:'clickable-icon t3-chat-icon',attr:{type:'button','aria-label':label,title:label}});setIcon(button,icon);button.addEventListener('click',action);return button;}
  private failure(error:unknown){if(this.dead)return;new Notice(errorText(error),8000);}
- update(available:boolean,running:boolean,busy:boolean,settings:ComposerSettings,locked:boolean){this.locked=locked;this.available=available;this.running=running;this.busy=busy;this.settings={...settings};if(locked||busy||!available)this.closePicker();else this.picker?.update(this.settings);this.controls();}
+ update(available:boolean,running:boolean,busy:boolean,settings:ComposerSettings,locked:boolean){this.locked=locked;this.available=available;this.running=running;this.busy=busy;this.settings={...settings};if(locked||busy)this.hideSuggestions();if(locked||busy||!available)this.closePicker();else this.picker?.update(this.settings);this.controls();}
  async refreshModels(refresh=false){this.catalog=await this.host.models(refresh);if(!this.dead)this.controls();}
  private closePicker(){this.picker?.close();this.picker=undefined;}
  private async openSettings(){
@@ -89,51 +101,66 @@ export class ChatComposer extends Component {
  private canSpeak(){return !!this.host.transcriber||!!this.speechConstructor();}
  private addSpeech(text:string){
   // A question that opened after the recording started uses the message box now. The words belong to the draft behind it.
-  const asking=this.questionPanel.isActive,draft=asking?this.questionPanel.prompt:this.input.value,next=draft+(draft?' ':'')+text;
-  if(asking)this.questionPanel.setSavedPrompt(next);else this.input.value=next;
-  this.host.changed(next);this.resizeInput();this.controls();
+  if(this.questionPanel.isActive){const draft=this.questionPanel.prompt,next=draft+spoken(draft,text);this.questionPanel.setSavedPrompt(next);this.host.changed(next);}
+  else{this.append(text);this.host.changed(this.input.value);}
+  this.resizeInput();this.controls();
  }
- private speech(){
-  if(this.host.transcriber){void this.record();return;}
+ /** Puts spoken words behind the text of the message box. A cursor inside the text stays there. */
+ private append(text:string){
+  const end=this.input.value.length;this.input.setRangeText(spoken(this.input.value,text),end,end,this.input.selectionStart===end?'end':'preserve');
+ }
+ private speech(event:MouseEvent){
+  if(this.host.transcriber){void this.record(event);return;}
   if(this.recognition){this.recognition.abort();this.recognition=undefined;this.controls();return;}
   const Speech=this.speechConstructor();if(!Speech)return;const recognition=this.recognition=new Speech();recognition.interimResults=false;
-  recognition.onresult=event=>{const text=Array.from(event.results).map(result=>result[0]?.transcript??'').join(' ');this.input.value+=(this.input.value?' ':'')+text;if(!this.questionPanel.handleInput())this.host.changed(this.input.value);this.resizeInput();this.controls();};
+  recognition.onresult=event=>{const text=Array.from(event.results).map(result=>result[0]?.transcript??'').join(' ');this.append(text);if(!this.questionPanel.handleInput())this.host.changed(this.input.value);this.resizeInput();this.controls();};
   recognition.onend=()=>{this.recognition=undefined;this.controls();};recognition.onerror=()=>{this.recognition=undefined;this.controls();this.failure(Error('Voice input is unavailable. Check microphone access on this device.'));};
   try{recognition.start();this.controls();}catch(error){this.recognition=undefined;this.controls();this.failure(error);}
  }
  /** The first click records, the second transcribes on the connected T3 machine. The service is checked,
   * and allowed by the user if needed, while recording: a slow machine must not cost the first words.
   * It is needed only when the recording ends, so a failed check does not stop the recording and is done again then.
-  * After a failed transcription the recording is kept, and the next click tries again. */
- private async record(){
+  * A click during the transcription stops it. The recording is kept then, and the next click transcribes it. */
+ private async record(event:MouseEvent){
   const current=this.voice;
-  if(current){if(current.state==='recording'||current.state==='failed')await this.transcribe(current);return;}
+  if(current){
+   if(current.state==='recording'||current.state==='kept')await this.transcribe(current);
+   // The second click of a double click belongs to the first one.
+   else if(current.state==='transcribing'&&!(event.detail>1))this.keep(current,'The transcription was stopped.');
+   return;
+  }
   const controller=new AbortController(),service=this.host.transcriber!(controller.signal),voice:VoiceInput=this.voice={state:'starting',controller,service};this.controls();
-  service.then(allowed=>{if(!allowed)this.discardVoice(voice);},error=>{
-   if(error instanceof SpeechSetupError&&(voice.state==='starting'||voice.state==='recording'))this.discardVoice(voice,error);else voice.service=undefined;
+  // The transcription handles what it waits for by itself.
+  const checking=()=>voice.service===service&&voice.state!=='transcribing';
+  service.then(allowed=>{if(!allowed&&checking())this.keep(voice,'Nothing was sent.');},error=>{
+   if(!checking())return;
+   if(error instanceof SpeechSetupError)this.discardVoice(voice,error);else voice.service=undefined;
   });
   try{
-   const recorder=await VoiceRecorder.start();
-   if(this.voice!==voice){recorder.cancel();return;}voice.recorder=recorder;voice.state='recording';this.controls();
+   const recorder=await VoiceRecorder.start(reason=>this.keep(voice,reason));
+   if(this.voice!==voice){recorder.stop();return;}voice.recorder=recorder;voice.state='recording';this.controls();
   }catch(error){this.discardVoice(voice,error);}
  }
  private async transcribe(voice:VoiceInput){
-  voice.state='transcribing';this.controls();
+  const {signal}=voice.controller;voice.state='transcribing';this.controls();
   try{
-   const samples=await voice.recorder!.finish();if(this.voice!==voice)return;
-   const service=await (voice.service??=this.host.transcriber!(voice.controller.signal));if(this.voice!==voice)return;
-   if(!service){this.discardVoice(voice);return;}
-   const text=samples.length?await service(samples,voice.controller.signal):'';if(this.voice!==voice)return;
+   const samples=await abortableRead(voice.recorder!.finish(),signal);
+   const service=await abortableRead(voice.service??=this.host.transcriber!(signal),signal);
+   if(!service){this.keep(voice,'Nothing was sent.');return;}
+   const text=samples.length?await abortableRead(service(samples,signal),signal):'';
    this.voice=undefined;if(text)this.addSpeech(text);else{this.controls();new Notice('No speech was heard.');}
-  }catch(error){
-   if(this.voice!==voice)return;
-   voice.service=undefined;voice.state='failed';this.controls();
-   this.failure(Error(errorText(error).replace(/[^.!?]$/,'$&.')+' Your recording is kept until you close this chat. Click the microphone to try again, or the cross to discard it.',{cause:error}));
-  }
+  }catch(error){if(!signal.aborted)this.keep(voice,errorText(error));}
+ }
+ /** Ends the work on a recording without the loss of its words: only the user deletes them. */
+ private keep(voice:VoiceInput,reason:string){
+  if(this.voice!==voice)return;
+  if(!voice.recorder){this.discardVoice(voice);return;}
+  voice.controller.abort();voice.controller=new AbortController();voice.service=undefined;voice.recorder.stop();voice.state='kept';this.controls();
+  this.failure(Error(reason.replace(/[^.!?]$/,'$&.')+' Your recording is kept until you close this chat. Click the round arrow to transcribe it, or the cross to discard it.'));
  }
  private discardVoice(voice:VoiceInput,error?:unknown){
   if(this.voice!==voice)return;
-  this.voice=undefined;voice.controller.abort();voice.recorder?.cancel();if(this.dead){this.orb?.stop();this.orb=undefined;return;}this.controls();if(error)this.failure(error);
+  this.voice=undefined;voice.controller.abort();voice.recorder?.stop();if(this.dead){this.orb?.stop();this.orb=undefined;return;}this.controls();if(error)this.failure(error);
  }
  private controls(){
   const answering=this.questionPanel.isActive;
@@ -152,17 +179,18 @@ export class ChatComposer extends Component {
   this.modelButton.createSpan({text:composerModelLabel(selection,this.catalog)});
  }
  private drawMic(){
-  const voice=this.voice,recording=voice?.state==='recording',failed=voice?.state==='failed';this.discard.hidden=!voice;
-  this.mic.disabled=voice?!recording&&!failed:this.busy||this.locked||!this.available||!this.canSpeak();this.mic.title=recording?'Stop recording':failed?'Try the transcription again':voice?.state==='transcribing'?'Transcribing…':this.canSpeak()?'Voice input':'Voice input is not available on this device';this.mic.setAttribute('aria-label',this.mic.title);
-  if(voice?.recorder&&!failed){this.orb??=new VoiceOrb(this.mic,()=>voice.recorder!.level());this.orb.busy=voice.state==='transcribing';return;}
-  this.orb?.stop();this.orb=undefined;setIcon(this.mic,failed?'rotate-cw':this.recognition?'mic-off':'mic');
+  const voice=this.voice,recording=voice?.state==='recording',kept=voice?.state==='kept';this.discard.hidden=!voice;
+  // A disabled button would lose the focus of the keyboard while the microphone starts.
+  this.mic.disabled=!voice&&(this.busy||this.locked||!this.available||!this.canSpeak());this.mic.setAttribute('aria-disabled',String(voice?.state==='starting'));this.mic.title=recording?'Stop recording':kept?'Transcribe the recording':voice?.state==='transcribing'?'Transcribing… Click to stop':this.canSpeak()?'Voice input':'Voice input is not available on this device';this.mic.setAttribute('aria-label',this.mic.title);
+  if(voice?.recorder&&!kept){this.orb??=new VoiceOrb(this.mic,()=>voice.recorder!.level());this.orb.busy=voice.state==='transcribing';return;}
+  this.orb?.stop();this.orb=undefined;setIcon(this.mic,kept?'rotate-cw':this.recognition?'mic-off':'mic');
  }
  /** False while a send holds the text, and while a question uses the message box. */
  get canInsert(){return this.input.isConnected&&!this.busy&&!this.locked&&!this.questionPanel.isActive;}
  /** Keeps the references to a file that has another path now. */
  moveReference(from:string,to:string){
   for(const record of this.references.values())if(record.kind==='mention'&&record.path===from){record.path=to;record.label=to.slice(-200);}
-  for(let at=this.input.value.indexOf('@'+from);at>=0;at=this.input.value.indexOf('@'+from,at+to.length+1))this.input.setRangeText('@'+to,at,at+from.length+1,'preserve');
+  for(const at of noteReferences(this.input.value,from).reverse())this.input.setRangeText('@'+to,at,at+from.length+1,'preserve');
   this.host.changed(this.input.value);this.resizeInput();
  }
  private hasInput(){return !!this.input.value.trim()||this.attachments.length>0;}
@@ -202,6 +230,6 @@ export class ChatComposer extends Component {
   })().catch(error=>{this.hideSuggestions();this.failure(error);});},180);
  }
  private drawSuggestions(){this.suggestions.empty();this.suggestions.hidden=!this.candidates.length;for(const [index,text] of this.candidates.entries()){const button=this.suggestions.createEl('button',{cls:'suggestion-item',text:(this.token?.[1]??'')+text,attr:{type:'button',role:'option','aria-selected':String(index===this.selection)}});button.addEventListener('mousedown',event=>{event.preventDefault();this.insertCandidate(text);});}}
- private insertCandidate(text:string){const token=this.token;if(!token)return;if(token[1]==='@'||token[1]==='$'){const id=this.host.uuid();if(this.references.size<100)this.references.set(id,{version:1,contextId:id,label:text.slice(0,200),kind:token[1]==='@'?'mention':'skill',...(token[1]==='@'?{path:text}:{name:text})});}const end=this.input.selectionStart??this.input.value.length,start=end-token[2].length;this.input.setRangeText(text+' ',start,end,'end');this.host.changed(this.input.value);this.resizeInput();this.hideSuggestions();this.input.focus();this.controls();}
+ private insertCandidate(text:string){const token=this.token;if(!token||this.busy||this.locked)return;if(token[1]==='@'||token[1]==='$'){const id=this.host.uuid();if(this.references.size<100)this.references.set(id,{version:1,contextId:id,label:text.slice(0,200),kind:token[1]==='@'?'mention':'skill',...(token[1]==='@'?{path:text}:{name:text})});}const end=this.input.selectionStart??this.input.value.length,start=end-token[2].length;this.input.setRangeText(text+' ',start,end,'end');this.host.changed(this.input.value);this.resizeInput();this.hideSuggestions();this.input.focus();this.controls();}
  onunload(){this.dead=true;this.questionPanel.dispose();this.closePicker();this.resizer?.disconnect();for(const reader of this.readers)reader.abort();this.readers.clear();this.recognition?.abort();if(this.voice)this.discardVoice(this.voice);clockForDocument(this.el.ownerDocument).clearTimeout(this.timer);this.search++;}
 }

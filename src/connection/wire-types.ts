@@ -5,7 +5,7 @@ import type {ModelSelection} from '../conversations/model-defaults';
 /** Server Orchestrator v2 values. Provider IDs never substitute for app run IDs. */
 export interface WireRun {
   id:string;status:string;ordinal:number;userMessageId?:string;requestedAt?:string;
-  startedAt?:string|null;completedAt?:string|null;delegatedCompletion?:InlineTurn['delegatedCompletion'];
+  startedAt?:string|null;completedAt?:string|null;delegatedCompletion?:InlineTurn['delegatedCompletion'];workspacePreparation?:{type?:string};
 }
 export interface WireRuntimeRequest {
   id:string;kind:string;status:string;responseCapability?:{type:string};
