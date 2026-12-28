@@ -446,6 +446,35 @@ test('keyboard shortcuts (1-9 outside textarea, Alt+1 inside textarea, Enter to 
   env.controller.dispose();
 });
 
+test('the message box has the cursor again after an answer from here, and not after an answer from another device',async()=>{
+  for(const here of [true,false]){
+    const env=await createEnv();
+    const root=env.document.createElement('div');
+    const drawerSlot=root.createDiv();
+    const input=root.createEl('textarea') as HTMLTextAreaElement;
+    const footerSlot=root.createDiv();
+    env.document.body.appendChild(root);
+    const [question]=makeQuestions();
+    env.activities.splice(0,env.activities.length,{...question,payload:{...question.payload,questions:[question.payload.questions[0]]}});
+    const panel=new env.exports.ComposerQuestionPanel({drawerSlot,footerSlot,input,onStateChange:()=>{}});
+    panel.setTarget(env.controller,target);
+    await env.controller.refresh([target]);
+    if(here){
+      env.focus(input);input.value='My answer';panel.handleInput();
+      footerSlot.querySelector<HTMLButtonElement>('.t3-question-submit')!.click();
+      await new Promise(resolve=>setTimeout(resolve,0));
+      assert.equal(env.sent.length,1);
+      // A browser takes the focus from a locked control.
+      (env.document.activeElement as HTMLElement).blur();
+    }
+    env.activities.push({...question,id:'done',kind:'user-input.resolved',payload:{requestId:target.requestId,answers:{choice:'My answer'}}});
+    await env.controller.refresh([target]);
+    assert.equal(panel.isActive,false);
+    assert.equal(env.document.activeElement===input,here);
+    panel.dispose();env.controller.dispose();
+  }
+});
+
 test('failed submission preserves draft and retries safely; dismiss dispatches dismissal',async()=>{
   const env=await createEnv({responseMode:'message',failDispatch:true});
   const root=env.document.createElement('div');
