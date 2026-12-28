@@ -14,6 +14,9 @@ replaces this bar while editing. You can also add **Ask agent…** to the
 **Editor toolbar**. Where the navigation setting is unavailable, T3 Code
 keeps the floating button.
 
+The reply streams into the note: below a sent selection, otherwise at the captured
+cursor position or after its paragraph. Only the composer offers another mode.
+
 ## Composer
 
 The composer captures the note or selection as context. For a whole note in Editor
