@@ -18,7 +18,8 @@ test('incremental marker visibility preserves CommonMark code and native HTML co
     marker.split('\n').map(line=>'    '+line).join('\n')+'\n\n'+marker,'`'+marker+'`\n\n'+marker,'``'+marker+'``\n\n'+marker,
     '<pre><code>'+marker+'</code></pre>\n\n'+marker,'<code class="example"\n data-label="literal">'+marker+'</code>\n\n'+marker,
     '> ```md\n'+marker.split('\n').map(line=>'> '+line).join('\n')+'\n> ```\n\n'+marker,
-    '\\'+marker+'\n\n'+marker];
+    '\\'+marker+'\n\n'+marker,
+    marker.split('\n').map(line=>'> > '+line).join('\n')+'\n\n'+marker,containerBody(id,marker.split('\n').map(line=>' > '+line).join('\n'))];
   for(const source of documents)check(source,ContainerMarkerIndex.create(EditorState.create({doc:source}).doc));
 });
 
@@ -46,7 +47,7 @@ test('marker edits, line joins, undo and code-context edits update the complete 
   edit(0,0,'Ordinary typing ');edit(0,0,'```md\n');edit(state.doc.length,state.doc.length,'\n```');
   edit(0,6,'');edit(state.doc.length-4,state.doc.length,'');
   edit(state.doc.toString().indexOf('A reply.'),state.doc.toString().indexOf('A reply.')+8,'Changed\nreply.');
-  const start=state.doc.toString().indexOf(containerStart(id));edit(start,start,'\\');edit(start,start+1,'');
+  const start=state.doc.toString().indexOf(containerStart(id));edit(start,start,'\\');edit(start,start+1,'');edit(start,start,'> ');edit(start,start+2,'');
   const close=state.doc.toString().indexOf(containerEnd);edit(close,close+containerEnd.length,'');edit(close,close,containerEnd);
   edit(0,0,marker+'\n\n');edit(0,marker.length+2,'');
 });
