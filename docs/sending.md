@@ -92,7 +92,8 @@ and reply block. Stop, steering and recovery work for each reply.
   next block goes below the newest reply while that has its block, or else above the
   text that was below the replies. If that text changed, it goes below an earlier reply
   that still has its block, or to the end of the note. If there was no text below the
-  replies, it goes to the end of the note.
+  replies, it goes to the end of the note. A tab that continues a running reply keeps the
+  place of that reply.
 - Keep the note open in its tab until all sends end. The remaining sends fail if
   another note replaces it.
 - A failed send does not stop the others. The composer opens again with only the failed
@@ -102,8 +103,12 @@ and reply block. Stop, steering and recovery work for each reply.
   receipt is named in a notice and its tab does not stay, because the message can be
   there.
 - The next normal send continues the thread of the first tab that sent.
-- Tabs that were not sent return when the composer opens again for the same note, until
-  Obsidian closes. Their next send is a new one: it has the current note.
+- Closing the composer ends its tabs. The draft, which is the same for all notes, keeps
+  each different text that no thread confirmed. The first text opens with the usual
+  thread. Each other text opens in a tab with **Choose a thread** and is not sent until
+  you choose one. Where only one thread is possible, as in 1:1 mode, the composer shows
+  the first text and the others stay in the draft. The command palette does not show or
+  change the texts of closed tabs.
 
 ## Send feedback
 

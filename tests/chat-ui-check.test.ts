@@ -6,7 +6,7 @@ import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 const compiled=build({stdin:{contents:"export * from './src/conversations/chat-ui'; export {ProjectCreationCancelled} from './src/projects/project-create-ui'; export {RequestDeliveryError} from './src/app/bridge';",resolveDir:process.cwd(),sourcefile:'chat-ui-fixture.ts'},bundle:true,platform:'node',format:'cjs',write:false});
-interface FixtureOptions {automatic?:boolean;remembered?:boolean;steering?:boolean;busy?:boolean;restriction?:string;noteContent?:string|(()=>Promise<string>);drafts?:string[];contextLabel?:string}
+interface FixtureOptions {automatic?:boolean;remembered?:boolean;steering?:boolean;busy?:boolean;restriction?:string;noteContent?:string|(()=>Promise<string>);drafts?:string[];draft?:string|string[];contextLabel?:string}
 async function fixture({automatic=false,remembered=false,steering=false,busy=false,restriction='',noteContent,drafts,contextLabel}:FixtureOptions={}){
  const {document,window}=parseHTML('<html><body></body></html>'),modals:any[]=[],notices:string[]=[],sent:any[]=[],checks:any[]=[],previews:string[]=[],preparing:string[]=[];
  const proto=window.HTMLElement.prototype as any;
@@ -703,22 +703,22 @@ const catalog:Record<string,{model:string;label:string;driver:string}>={project:
 const list=(items:any,map:(item:any)=>unknown)=>Array.from(items as any[],map);
 /** `results` has, for each send, the failures by position. Without one, every thread accepts. */
 async function tabsFixture(results:Array<Record<number,{error:string;unconfirmed?:boolean}>|Error>=[],options:FixtureOptions={}){
- const h=await fixture({drafts:[],...options}),several:any[][]=[],kept:any[]=[];let allowed=true;
+ const drafts:any[]=[],h=await fixture({...options,drafts}),several:any[][]=[];let allowed=true;
  h.modal.close();
  Object.assign(h.host,{
-  canSendToSeveral:()=>allowed,keepTabs:(tabs:any)=>{kept.push(tabs);},
+  canSendToSeveral:()=>allowed,
   sendToSeveral:async(sends:any[])=>{several.push(sends);const result=results.shift()??{};if(result instanceof Error)throw result;return Object.entries(result).map(([index,failure])=>({item:sends[Number(index)],unconfirmed:false,...failure}));},
   getModels:async(key:string,destination?:any)=>{
    const model=(name:string)=>({selection:{instanceId:catalog[name].driver,model:catalog[name].model},label:catalog[name].label,driver:catalog[name].driver,options:[],commands:name==='other'?[{name:'compact'}]:[],skills:[{name:'review',path:`/${name}/review`}],plan:name==='project'});
    return {models:[model('project'),model('other')],selection:model(destination?'other':key==='other'?'other':'project').selection};
   }});
- const modal:any=new h.exports.SendComposer(h.app,h.host,'');modal.open();
+ const modal:any=new h.exports.SendComposer(h.app,h.host,options.draft??'');modal.open();
  const settle=async()=>{await Promise.all(modal.tabs.map((tab:any)=>tab.modelReady));await new Promise(done=>setImmediate(done));};await settle();
  const button=(label:string)=>Array.from(modal.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')===label)!;
  const strip=()=>modal.contentEl.querySelector('.t3-send-tabs'),names=()=>Array.from(strip().querySelectorAll('.t3-send-tab-name'),(el:any)=>el.textContent);
  const type=(text:string)=>{modal.field.value=text;modal.field.dispatchEvent(new h.window.Event('input'));};
  const use=async(projectKey:string)=>{await modal.changeProject(projectKey);await settle();};
- return {...h,modal,several,kept,settle,button,strip,names,type,use,
+ return {...h,modal,several,drafts,settle,button,strip,names,type,use,
   add:async()=>{button('Add a thread').click();await settle();},open:(index:number)=>strip().querySelectorAll('[role="tab"]')[index].click(),
   existing:async(label:string,extra={})=>{await modal.pickExisting();h.pick().choose({threadId:label,projectKey:'project',label,...extra});await settle();},
   detail:()=>modal.contentEl.querySelector('.t3-send-detail'),setAllowed:(value:boolean)=>{allowed=value;}};
@@ -744,7 +744,7 @@ test('plus copies the open tab, and each tab sends to its own project, model and
  assert.deepEqual(list(h.several[0],(item:any)=>[item.prompt,item.projectKey,item.destination?.threadId,item.options.modelSelection.model,item.titleSuffix]),[
   ['Compare','project','Harbour docs','sol',undefined],['Compare','project',undefined,'sol','Sol'],['Compare','other',undefined,'sol','Sol · other'],['Compare','other',undefined,'opus','Opus · other']]);
  assert.ok(h.several[0].every((item:any)=>item.options.inline.enabled));assert.equal(h.several[0][1].options.interactionMode,'plan','the mode belongs to the copy');
- assert.equal(h.modal.opened,false);assert.equal(h.notices.at(-1),'Sent to 4 threads.');assert.equal(h.kept.at(-1),undefined);assert.deepEqual(h.preparing,['show','clear']);
+ assert.equal(h.modal.opened,false);assert.equal(h.notices.at(-1),'Sent to 4 threads.');assert.deepEqual(h.preparing,['show','clear']);
 });
 test('plus turns Inline agent off, because each thread needs its own reply',async()=>{
  const h=await tabsFixture();h.modal.tab.overrides.inline={enabled:false};h.modal.refreshAvailability();h.type('Ask');await h.add();
@@ -799,10 +799,6 @@ test('a thread that is not available does not stop the other tabs',async()=>{
  await h.modal.choose();assert.equal(h.several[0].length,1);assert.equal(h.detail().textContent,'This thread was deleted.');assert.equal(h.notices.at(-1),'Sent to 1 of 2 threads.');
  h.button('Choose thread');h.modal.select('new');assert.equal(h.detail().hidden,true,'another choice removes the reason');
 });
-test('the last refused tab returns when the composer opens again',async()=>{
- const h=await tabsFixture([{1:{error:'Offline.'}}]);h.type('Compare');await h.existing('A');await h.add();await h.existing('B');await h.modal.choose();
- assert.equal(h.modal.tabs.length,1);h.modal.close();const kept=h.kept.at(-1);assert.deepEqual(list(kept.tabs,(tab:any)=>[tab.destination.threadId,tab.failure]),[['B','Offline.']]);
-});
 test('a refused group keeps all tabs and texts',async()=>{
  const h=await tabsFixture([Error('Another send is in progress.')]);h.type('One');await h.add();h.button('Same text in all tabs').click();h.type('Two');
  await h.modal.choose();assert.match(h.notices.at(-1)!,/Another send is in progress/);assert.equal(h.modal.opened,true);assert.deepEqual(list(h.modal.tabs,(tab:any)=>tab.text.prompt),['One','Two']);
@@ -825,12 +821,19 @@ test('two tabs cannot send to the same thread',async()=>{
  h.open(0);h.button('Remove this tab').click();assert.equal(h.strip().querySelectorAll('.t3-send-tab-failed').length,0,'the other tab is gone');
  await h.modal.choose();assert.deepEqual(list(h.several[0],(item:any)=>item.destination.threadId),['B','A']);
 });
-test('tabs and their texts return when the composer opens again',async()=>{
- const h=await tabsFixture();h.type('One');await h.add();await h.use('other');h.button('Same text in all tabs').click();h.type('Two');h.modal.close();
- const again:any=new h.exports.SendComposer(h.app,h.host,'One draft',h.kept.at(-1));again.open();await Promise.all(again.tabs.map((tab:any)=>tab.modelReady));
- assert.equal(again.field.value,'Two');assert.deepEqual(list(again.tabs,(tab:any)=>[tab.projectKey,tab.text.prompt]),[['project','One'],['other','Two']]);
- assert.deepEqual(Array.from(again.contentEl.querySelectorAll('.t3-send-tab-name'),(el:any)=>el.textContent),['Opus','Sol · other']);
- again.removeTab(again.tabs[0]);const kept=h.kept.length;again.close();assert.equal(h.kept.length,kept,'one thread has no tabs to keep');
+test('the draft has each different text of the tabs, without an inserted note',async()=>{
+ const h=await tabsFixture([{1:{error:'Offline.'}}],{noteContent:'Note body.'});h.type('Shared');await h.add();h.modal.close();assert.deepEqual(list(h.drafts.at(-1),text=>text),['Shared'],'equal texts are one text');
+ h.modal.open();h.button('Same text in all tabs').click();h.type('Second');h.modal.close();assert.deepEqual(list(h.drafts.at(-1),text=>text),['Shared','Second']);
+ h.modal.open();h.button('Insert Synthetic.md contents into composer').click();await h.settle();assert.match(h.modal.field.value,/Note body\./);
+ h.open(0);h.modal.close();assert.deepEqual(list(h.drafts.at(-1),text=>text),['Shared','Second']);
+ h.modal.open();await h.settle();await h.modal.choose();assert.equal(h.several[0].length,2);assert.equal(h.drafts.at(-1),'Second','only the refused text stays');
+});
+test('each text of the draft gets a tab, and only the first one is sent before the user chooses a thread',async()=>{
+ const h=await tabsFixture([],{draft:['One','Two','Three']});assert.deepEqual(h.names(),['Opus','Choose a thread 1','Choose a thread 2']);assert.ok(h.button('Own text in each tab'),'each tab has its own text');
+ h.type('One, edited');await h.modal.choose();assert.deepEqual(list(h.several[0],(item:any)=>item.prompt),['One, edited']);
+ assert.deepEqual(list(h.modal.tabs,(tab:any)=>[tab.text.prompt,tab.failure]),[['Two','Choose a thread for this text.'],['Three','Choose a thread for this text.']]);assert.deepEqual(list(h.drafts.at(-1),text=>text),['Two','Three']);
+ h.modal.select('new');await h.settle();h.open(1);await h.existing('A');await h.modal.choose();
+ assert.deepEqual(list(h.several[1],(item:any)=>[item.prompt,item.destination?.threadId]),[['Two',undefined],['Three','A']]);assert.equal(h.modal.opened,false);
 });
 test('files, skills and commands go only to the tabs that have them',async()=>{
  const h=await tabsFixture();h.host.searchFiles=async()=>['README.md'];const select=async(text:string)=>{h.type(text);await new Promise(done=>setImmediate(done));const event=new h.window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});h.modal.field.dispatchEvent(event);};

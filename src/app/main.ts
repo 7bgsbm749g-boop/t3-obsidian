@@ -126,8 +126,8 @@ import {loadFolderLinks,upsertFolderLink,folderLinkForPath,sameWorkspacePath,typ
 import {loadFolderLinkChanges,mergeFolderLinkChanges,applyFolderLinkChanges,changedFolderLinks,mergeLegacyFolderLinks,type FolderLinkChange} from '../projects/folder-link-sync';
 import {installPaletteChat,type PaletteChatController} from '../conversations/palette-chat';
 import {SendGesture} from '../responses/send-gesture';
-import {nextReplyOffset,rememberReply,sendToEach,type FailedSend,type GroupedSend,type ReplyGroup,type SendGroup,type TabSend} from '../conversations/several-threads';
-import {NoteSendDestination,SendComposer,openChatFlow,openNoteSendFlow,type ChatHost,type ChatDestination,type ComposerTabs,type PendingComposerQuestion,type SendPreparation} from '../conversations/chat-ui';
+import {draftOf,nextReplyOffset,rememberReply,sendToEach,type Draft,type FailedSend,type GroupedSend,type ReplyGroup,type SendGroup,type TabSend} from '../conversations/several-threads';
+import {NoteSendDestination,SendComposer,openChatFlow,openNoteSendFlow,type ChatHost,type ChatDestination,type PendingComposerQuestion,type SendPreparation} from '../conversations/chat-ui';
 import {assertThreadNoteMode,oneToOneNoteThreads,threadNoteMode,type ThreadNoteMode,type ModeThread} from '../conversations/thread-note-mode';
 import {lastUsedNoteThread,loadNoteThreads,mergeNoteThreads,mutateNoteThreads,previousNoteThreads,bindNoteThreadIds,resolveNoteThreadPaths,type NoteThread} from '../notes/note-threads';
 import {noteIndicators,type NoteIndicator} from '../responses/explorer-responses';
@@ -434,7 +434,11 @@ export default class SendToT3 extends Plugin {
     try{await this.save();}catch(saveError){this.recordSendFailure(request,saveError,'failure-save',startedAt);}
   }
   private async loadSettings():Promise<StoredSettings|null>{return storedSettings(await this.loadData());}
-  private localDraft(){const value:unknown=this.app.loadLocalStorage(this.chatDraftKey);return typeof value==='string'?value:'';}
+  private localDraft():Draft{const value:unknown=this.app.loadLocalStorage(this.chatDraftKey);return Array.isArray(value)?value.filter((text):text is string=>typeof text==='string'):typeof value==='string'?value:'';}
+  /** The line of the command palette has the draft of one tab. A list waits unchanged for the composer. */
+  private paletteDraft(){
+    return {getDraft:()=>{const draft=this.localDraft();return typeof draft==='string'?draft:'';},saveDraft:(text:string)=>{if(typeof this.localDraft()==='string')this.app.saveLocalStorage(this.chatDraftKey,text);}};
+  }
   private stopContentHash?:()=>void;
   private pluginUpdates?:PluginUpdates;
   private startPluginUpdates(){
@@ -744,7 +748,7 @@ export default class SendToT3 extends Plugin {
         this.registerDomEvent(document,'touchstart',remember,true);
       }
       this.noteInboxView?.refresh();
-      this.paletteChat=installPaletteChat(this.app,(prompt,selection,showSelector,source)=>this.openPaletteAction(prompt,selection,showSelector,source),{pluginId:this.manifest.id,onError:error=>new Notice(`T3 Code: ${message(error)}`,10000),getDraft:()=>this.localDraft(),saveDraft:draft=>this.app.saveLocalStorage(this.chatDraftKey,draft),captureSource:()=>this.capturePaletteSource()});
+      this.paletteChat=installPaletteChat(this.app,(prompt,selection,showSelector,source)=>this.openPaletteAction(prompt,selection,showSelector,source),{pluginId:this.manifest.id,onError:error=>new Notice(`T3 Code: ${message(error)}`,10000),...this.paletteDraft(),captureSource:()=>this.capturePaletteSource()});
       this.registerInterval(window.setInterval(()=>this.paletteChat?.reconcile(),2000));
       this.folderIndicators=installFolderIndicators(()=>indicatorRoots,()=>this.settings.folderLinks,()=>{
         const all=this.explorerResponses();
@@ -1544,8 +1548,6 @@ export default class SendToT3 extends Plugin {
         return ()=>{for(const dispose of disposers)dispose();};
   }
   private composerPanel?:SendComposer;
-  /** The tabs of composers that closed before their send. The next composer of the note takes them. */
-  private closedTabs=new WeakMap<TFile,ComposerTabs>();
   private activeAgentEdits=new Set<InlineAgentEdit>();
   private agentEdits=new WeakMap<TFile,{edit:InlineAgentEdit;target?:SidebarTarget}>();
   private refreshDetails?:()=>void;
@@ -1680,7 +1682,10 @@ export default class SendToT3 extends Plugin {
       }
       const route={...(several?{several}:{}),threadId:destination?.threadId,responseId:destination?.responseId,expectedProjectKey:destination?.projectKey,projectOverrideKey:key,newThread,jobOptions:options};
       const command=options?.providerCommand;
-      if(command&&(!several||command==='feedback'))return newThread?base.sendToNew(text,key,()=>options):base.sendChat(text,key,()=>options,destination);
+      if(command&&(!several||command==='feedback')){
+        await (newThread?base.sendToNew(text,key,()=>options):base.sendChat(text,key,()=>options,destination));
+        if(!several&&command==='feedback')this.clearSentDraft(text,options);return;
+      }
       if(options?.inline.enabled!==false){
         const selected=command?'':context?.canonicalAnchor?.text??selection;
         const initialQuestion=options?.inlineNote?options.inlineUserPrompt:text;
@@ -1719,13 +1724,11 @@ export default class SendToT3 extends Plugin {
         await host.runDefaultSend!(async()=>{failures=await this.sendToSeveral(file,context,group,sends,(item,several)=>send(item.prompt,item.projectKey,item.options,item.destination,!item.destination,several));});
         return failures;
       },
-      keepTabs:tabs=>{this.closedTabs.set(file,tabs);},
     });
-    // An open composer keeps its tabs when it closes, so it must close before they are read.
-    this.composerPanel?.close(false);
-    const tabs=!focusedQuestion&&!captured?.responseId&&startsInEditorStream&&host.canSendToSeveral!()?this.closedTabs.get(file):undefined;
-    if(tabs)this.closedTabs.delete(file);
-    this.composerPanel=new SendComposer(this.app,host,this.localDraft(),tabs);this.composerPanel.open();
+    // A composer for one thread shows the first text. The others wait for the next composer with tabs.
+    const texts=[this.localDraft()].flat(),waiting=focusedQuestion||!startsInEditorStream||!host.canSendToSeveral!()?texts.splice(1):[];
+    if(waiting.length)host.draftChanged=draft=>base.draftChanged?.(draftOf([draft,waiting].flat()));
+    this.composerPanel=new SendComposer(this.app,host,draftOf(texts));this.composerPanel.open();
   }
   /** The messages of several tabs, as one normal send after the other. Every send
    * uses the note text from before the first one, so no reply enters a later message. */
@@ -1742,7 +1745,9 @@ export default class SendToT3 extends Plugin {
     // Without a new reply, the next send reads the current note again.
     if(failures.length<sends.length||failures.some(failure=>failure.unconfirmed))group.notes=notes;
     try{
-      if(!failures.length)for(const item of sends)this.clearSentDraft(item.prompt,item.options);
+      const draft=(items:TabSend[])=>draftOf(items.map(item=>item.options.inlineUserPrompt??item.prompt));
+      // The draft of another composer is not the one that was sent.
+      if(JSON.stringify([this.localDraft()].flat())===JSON.stringify([draft(sends)].flat()))this.app.saveLocalStorage(this.chatDraftKey,draft(failures.map(failure=>failure.item)));
       // The next normal send continues the thread of the first tab.
       const first=group.accepted.length>1?this.previousNoteThread(file.path,group.accepted[0]):undefined;
       if(first){this.rememberNoteThread(first,first.threadId);await this.save();}
@@ -1750,8 +1755,8 @@ export default class SendToT3 extends Plugin {
     return failures;
   }
   private clearSentDraft(prompt:string,options?:ResolvedJobOptions){
-    const draft:unknown=this.app.loadLocalStorage(this.chatDraftKey),submitted=options?.inlineNote?(options.inlineUserPrompt??prompt):prompt;
-    if(typeof draft==='string'&&draft&&(draft===submitted||!options?.inlineNote&&prompt.endsWith(`\n\n**USER ASKS:**\n${draft}`)))this.app.saveLocalStorage(this.chatDraftKey,'');
+    const [draft,...waiting]=[this.localDraft()].flat(),submitted=options?.inlineNote?(options.inlineUserPrompt??prompt):prompt;
+    if(draft&&(draft===submitted||!options?.inlineNote&&prompt.endsWith(`\n\n**USER ASKS:**\n${draft}`)))this.app.saveLocalStorage(this.chatDraftKey,draftOf(waiting));
   }
   private previousNoteThread(path:string,threadId:string){return previousNoteThreads(this.noteThreadRelations(),path).find(entry=>entry.threadId===threadId);}
   private projectForNoteThread(entry:NoteThread):Project{
@@ -2993,8 +2998,8 @@ export default class SendToT3 extends Plugin {
       // The draft of several sends stays until the last one.
       if(options?.several){if(accepted)options.several.group.accepted.push(accepted);}
       else try{
-        if(options?.sourceContext?.smartQuestion)this.app.saveLocalStorage(this.chatDraftKey,'');
-        this.clearSentDraft(prompt,options?.jobOptions);
+        if(options?.sourceContext?.smartQuestion&&typeof this.localDraft()==='string')this.app.saveLocalStorage(this.chatDraftKey,'');
+        this.clearSentDraft(options?.sourceContext?.initialQuestion??prompt,options?.jobOptions);
       }catch(error){this.recordSendFailure(request,error,'draft-cleanup',startedAt);}
     }catch(e){if(request)await this.failRequest(request,e,'preparation',startedAt);else if(!(e instanceof ProjectCreationCancelled))this.recordSendFailure(undefined,e,'preparation',startedAt);if(e instanceof ProjectCreationCancelled||e instanceof RequestDeliveryError)throw e;throw new RequestDeliveryError(`${message(e)} No message was sent or queued.`,Boolean(request));}
     finally{clearSmartSendPreparation(this.smartData());this.busy=false;if(early&&note)this.discardUnusedUpload(early,Promise.resolve(use));}

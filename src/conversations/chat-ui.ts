@@ -7,7 +7,7 @@ import {ComposerModelPicker} from './composer-model-picker';
 import {ComposerSuggestions} from './composer-suggestions';
 import {setComposerProviderIcon} from './composer-provider';
 import type {ModelSelection} from './model-defaults';
-import {failedSend,type FailedSend,type TabSend} from './several-threads';
+import {draftOf,failedSend,type Draft,type FailedSend,type TabSend} from './several-threads';
 import {NoteTabPanel} from '../notes/note-tab-panel';
 import {RequestDeliveryError} from '../app/bridge';
 import {ProjectCreationCancelled} from '../projects/project-create-ui';
@@ -44,7 +44,7 @@ export interface ChatHost {
   pendingQuestion?(threadId?:string):PendingComposerQuestion|undefined;
   onQuestionChange?(listener:()=>void):()=>void;
   composerActivity?():ComposerActivity|undefined;
-  draftChanged?(text:string):void;
+  draftChanged?(draft:Draft):void;
   getNoteContent?():Promise<string>;
   contextLabel?:string;
   chooseProject?(key:string):Promise<string>;
@@ -77,8 +77,6 @@ export interface ChatHost {
   canSendToSeveral?():boolean;
   /** Resolves with the messages that were not accepted. */
   sendToSeveral?(sends:TabSend[]):Promise<FailedSend[]>;
-  /** The tabs of a composer that closes before its send. Undefined when it has none. */
-  keepTabs?(tabs:ComposerTabs):void;
 }
 
 class ChatProjectModal extends FuzzySuggestModal<{key:string;label:string}> {
@@ -151,7 +149,6 @@ interface ComposerTab {
   /** The newest read of the thread and the models. An older one must not change the tab. */
   read?:object;
 }
-export interface ComposerTabs {tabs:ComposerTab[];open:ComposerTab;locked:boolean;collapsed:boolean}
 const createTab=(value:Pick<ComposerTab,'target'|'text'>&Partial<ComposerTab>):ComposerTab=>({overrides:{},models:[],ready:Promise.resolve(undefined),modelReady:Promise.resolve(),...value});
 const running=(destination?:ChatDestination)=>['Active','Running'].includes(destination?.status??'');
 const NO_TEXT='This tab has no message.',SAME_THREAD='An earlier tab already sends to this thread.';
@@ -184,7 +181,6 @@ export class SendComposer extends NoteTabPanel {
   private revision=0;
   private opened=false;
   private choosing=false;
-  private sending=false;
   private loadingNote=false;
   private noteToggleRevision=0;
   private disposeRequests?:()=>void;
@@ -205,15 +201,13 @@ export class SendComposer extends NoteTabPanel {
   private modelOpening?:HTMLButtonElement;
   private picker?:AbortController;
   private suggestions?:ComposerSuggestions;
-  constructor(app:App,private host:ChatHost,prompt='',closed?:ComposerTabs){
+  constructor(app:App,private host:ChatHost,draft:Draft=''){
     super(app,host.getNotePath());
-    if(closed){
-      this.tabs=closed.tabs;this.tab=closed.open;this.locked=closed.locked;this.collapsed=closed.collapsed;
-      for(const tab of this.tabs)tab.modelLoadKey=undefined;
-      return;
-    }
     const projectKey=host.getDefaultProjectKey?.(),previous=host.steering||host.getThreadChoiceRestriction?.()||host.getDefaultThread(projectKey);
-    this.tab=createTab({projectKey,target:previous?'default':'new',text:{prompt,inlineNote:false,insertedNote:null}});this.tabs=[this.tab];
+    // Only the text in view gets the usual thread. Enter would send the others unseen, maybe in a wrong project.
+    this.tabs=[draft].flat().map((prompt,index)=>createTab({projectKey,target:index?'existing':previous?'default':'new',
+      destination:index?{label:'Choose a thread',unavailable:true,detail:'Choose a thread for this text.'}:undefined,text:{prompt,inlineNote:false,insertedNote:null}}));
+    this.tab=this.tabs[0];this.locked=this.tabs.length===1;
   }
   protected override initialFocusElement():HTMLElement|null {
     if(this.field&&!this.field.disabled&&!this.field.hidden)return this.field;
@@ -273,9 +267,7 @@ export class SendComposer extends NoteTabPanel {
     const inlineUserPrompt=text.inlineNote&&(state.intact||!text.insertedNote)?state.draft:undefined;
     return resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},{...tab.overrides,context:this.outgoingContext(tab),...(text.inlineNote?{inlineNote:true,inlineUserPrompt}:{}),modelSelection:this.tabSelection(tab),...(command&&this.selectedModel(tab)?.commands.some(item=>item.name.replace(/^\//,'').toLowerCase()===command)?{providerCommand:command}:{})});
   }
-  private userDraft():string {
-    return this.tab.text.inlineNote?this.inlineNoteState().draft:this.tab.text.prompt;
-  }
+  private userDraft(){return draftOf(this.tabs.map(tab=>this.inlineNoteState(tab.text).draft));}
   private setPrompt(value:string){
     if(this.tab.text.prompt===value)return;
     this.tab.text.prompt=value;
@@ -305,7 +297,7 @@ export class SendComposer extends NoteTabPanel {
       this.captureContext();
       if(focus){this.field.focus();this.field.setSelectionRange?.(draft.length,draft.length);}
     }
-    this.host.draftChanged?.(draft);
+    this.host.draftChanged?.(this.userDraft());
     if(keptEdited&&notice)new Notice(notice);
     if(refresh)this.refreshAvailability?.();
     return keptEdited;
@@ -652,7 +644,6 @@ export class SendComposer extends NoteTabPanel {
   }
   onClose(){
     this.noteToggleRevision++;this.loadingNote=false;this.disposeRequests?.();this.disposeRequests=undefined;this.modelPicker?.close(false);this.picker?.abort();this.capture();this.questionPanel?.dispose();this.questionPanel=undefined;this.suggestions?.dispose();this.suggestions=undefined;this.opened=false;this.modalEl.classList.remove('t3-has-question-drawer');this.unwatchBusy?.();this.unwatchBusy=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;for(const tab of this.tabs)this.cancelCheck(tab);
-    if(!this.sending&&(this.tabs.length>1||this.tab.failure))this.host.keepTabs?.({tabs:this.tabs,open:this.tab,locked:this.locked,collapsed:this.collapsed});
   }
   private clearMessage(){
     Object.assign(this.tab.text,{prompt:'',inlineNote:false,insertedNote:null});
@@ -662,7 +653,7 @@ export class SendComposer extends NoteTabPanel {
       if(this.field)this.field.value='';
       this.questionPanel?.notifySend();
     }
-    this.host.draftChanged?.('');
+    this.host.draftChanged?.(this.userDraft());
   }
   /** The thread that a tab sends to, read again when it was running before the note text was inserted. */
   private async readDestination(tab:ComposerTab){
@@ -703,7 +694,7 @@ export class SendComposer extends NoteTabPanel {
       const names=this.tabNames(),fresh=tabs.filter(tab=>tab.target==='new');
       if(fresh.length>1)for(const tab of fresh)tab.oneOfSeveral=true;
       for(const item of prepared)if(item)sends.set({...item.send,...(item.tab.target==='new'&&item.tab.oneOfSeveral?{titleSuffix:names[tabs.indexOf(item.tab)]}:{})},item.tab);
-      this.sending=true;this.close();
+      this.close();
       if(sends.size)for(const failure of await this.host.sendToSeveral!([...sends.keys()]))failures.push({...failure,item:sends.get(failure.item)!});
       this.grouped=true;
       for(const {item,error} of failures)item.failure=error;
@@ -713,11 +704,11 @@ export class SendComposer extends NoteTabPanel {
       const left=tabs.filter(tab=>failures.some(failure=>failure.item===tab&&!failure.unconfirmed));
       if(!left.length)return;
       this.tabs=left;if(!left.includes(this.tab))this.tab=left[0];
-      this.field=undefined;this.collapsed=false;this.choosing=false;this.open();
+      this.field=undefined;this.collapsed=false;this.choosing=false;this.open();this.host.draftChanged?.(this.userDraft());
     }catch(error){
       new Notice(`T3 Code: ${errorText(error)}`,10000);
       if(!this.opened){this.choosing=false;this.open();}
-    }finally{finishPreparing?.();this.choosing=false;this.sending=false;this.refreshAvailability?.();}
+    }finally{finishPreparing?.();this.choosing=false;this.refreshAvailability?.();}
   }
   private async choose(){
     if(this.choosing||this.loadingNote||this.host.busy||!this.opened)return;

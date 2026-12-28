@@ -21,6 +21,12 @@ export interface ReplyGroup {tail?:string;ids:string[]}
 export interface SendGroup {replies:ReplyGroup;accepted:string[];notes:Map<string,NoteFileAttachment|undefined>}
 export interface GroupedSend {group:SendGroup;noteFile?:NoteFileAttachment;titleSuffix?:string}
 
+/** The unsent text of one tab, or a list with each different text of several tabs. */
+export type Draft=string|string[];
+export function draftOf(tabs:string[]):Draft {
+  const texts=[...new Set(tabs.filter(text=>text.trim()))];return texts.length&&tabs.length>1?texts:texts[0]??'';
+}
+
 export function rememberReply(document:string,id:string,group:ReplyGroup):void {
   const end=responseRegion(document,id)?.to;
   if(end===undefined)return;
