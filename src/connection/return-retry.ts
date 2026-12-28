@@ -76,9 +76,9 @@ export function possiblySent(request:Request):boolean{
 /** The plugin can finish this send without the user. If T3 possibly has the message, the
  * same saved commands run again, and T3 answers with their first result. A message into a
  * running response that never left belongs to a turn that has probably ended. An agent
- * repeats its own commands. */
+ * repeats its own commands, and an inline edit ends with its open note. */
 export function awaitsDelivery(request:Request,now=Date.now()):boolean{
-  return !request.cleanupOnly&&!request.agentCommand&&!acceptedRequestThread(request)&&request.connection.transport==='direct'
+  return !request.cleanupOnly&&!request.agentCommand&&!request.inlineAgentPath&&!acceptedRequestThread(request)&&request.connection.transport==='direct'
     &&request.requestedAt!==undefined&&now-request.requestedAt<WAITING_LIFETIME_MS&&(request.starts??0)<=WAITING_STARTS
     &&(possiblySent(request)||!request.inlineSteering&&!request.inlineFollow);
 }

@@ -115,12 +115,15 @@ If T3 still gives no answer, the message stays saved and waits without a notice.
 plugin tries again after 1, 3, 10 and 30 seconds and then each minute while Obsidian is
 open, when Obsidian opens, and when the device gets a network. This also works after the
 phone closed Obsidian. A new message goes after the waiting ones, so the order stays the
-same. If a waiting message has the same composer text, that text is not sent twice.
+same. If the composer still shows the text of a waiting message, that text is not sent
+twice to the same destination.
 
 A message waits for at most 12 hours and five starts of Obsidian. A message into a
 running response that did not leave the device is not sent at a later start, because that
 turn has probably ended. A message that ends in one of these ways gets the usual failed
-state in its note, without a notice. The only notice is for a message that T3 refused.
+state in its note, without a notice. The only notice is for a message that T3 refused. In
+each case, the text of the message goes back into an empty composer. An inline edit does
+not wait, because it can only change the note while that note stays open.
 
 If T3 answers a send with an error, nothing is repeated, and the send fails as usual. T3
 looks for a stored command first, so an error for a repeated command proves that T3 does

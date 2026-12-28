@@ -736,7 +736,7 @@ export default class SendToT3 extends Plugin {
         request.starts=(request.starts??0)+1;
         if(awaitsDelivery(request)){waiting.push(request);continue;}
       }
-      await this.failRequest(request,Error('The previous send ended without a local confirmation.'),'startup-recovery',Date.now(),!request.cleanupOnly&&(possiblySent(request)||retiredConnection(request.connection)));
+      await this.endWaiting(request,Error('The previous send ended without a local confirmation.'),'startup-recovery',!request.cleanupOnly&&(possiblySent(request)||retiredConnection(request.connection)));
     }
     this.settings.settlementJobs=this.settings.settlementJobs.filter(job=>job&&typeof job.requestId==='string'&&typeof job.messageId==='string'&&typeof job.threadId==='string'&&typeof job.projectId==='string'&&job.connection&&!retiredConnection(job.connection));
     this.threadVisibility=new ThreadVisibility({load:()=>this.app.loadLocalStorage(`t3-thread-tags:${this.deviceId}:${this.settings.vaultId}`) as unknown,save:jobs=>this.app.saveLocalStorage(`t3-thread-tags:${this.deviceId}:${this.settings.vaultId}`,jobs)});
@@ -2903,7 +2903,10 @@ export default class SendToT3 extends Plugin {
     return !!draft&&(draft===(inline?options.jobOptions!.inlineUserPrompt??prompt:prompt)||!inline&&prompt.endsWith(`\n\n**USER ASKS:**\n${draft}`));
   }
   async sendChat(prompt:string,note?:{path:string},options?:ChatRoute&{requestId?:string;barePrompt?:boolean;inlineAgent?:boolean;onAccepted?:(request:Request,threadId:string)=>void;sourceContext?:EditorChatContext;onTargetResolved?:()=>void;onPrepared?:(request:Request)=>void|Promise<void>}):Promise<void> {
-    if(!this.busy&&await this.sendWaitingFirst())return;
+    if(!this.busy){
+      const draft=this.sendsDraft(prompt,options)?this.localDraft():'',sent=await this.sendWaitingFirst();
+      if(draft&&sent.some(request=>request.draft===draft&&this.sameDestination(request,note?.path,options)))return;
+    }
     if(this.busy)throw Error('Another send is in progress. Wait for it to finish.');
     if(!prompt.trim())throw Error('Enter a message before sending.');
     if(options?.jobOptions?.providerCommand)options={...options,barePrompt:true,sourceContext:undefined};
@@ -2963,7 +2966,7 @@ export default class SendToT3 extends Plugin {
       const attachments=[...(images?.attachments??[]),...(noteFile?[noteFile]:[])];
       request={...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(options?.inlineAgent&&note?{inlineAgentPath:note.path}:{}),...(smartCapture?{smartSend:smartCapture}:{}),...(options?.jobOptions?{jobOptions:options.jobOptions}:{}),id:options?.requestId??randomId(),requestedAt:Date.now(),project:{...project},title,prompt:text,connection,...(attachments.length?{attachments}:{}),...(images?.attachments.length?{context:images.context}:{}),...(threadId?{threadId}:{}),...(note?{noteThread:this.noteThreadIntent(note.path,project,connection)}:{}),...this.folderLinkIntent(link)};
       if(options?.jobOptions?.context?.records?.length)request.context={version:1,records:[...(request.context?.records??[]),...structuredClone(options.jobOptions.context.records)]};
-      if(this.sendsDraft(prompt,options))request.draft=contentHash(this.localDraft());
+      if(this.sendsDraft(prompt,options))request.draft=this.localDraft();
       if(note&&!options?.barePrompt)await this.prepareNoteSteering(request,note.path,prompt,options?.sourceContext,options?.responseId,steeringSource);
       await options?.onPrepared?.(request);
       this.settings.pending.push(request);
@@ -3390,7 +3393,7 @@ export default class SendToT3 extends Plugin {
     if(old)try{await revokeNativeAccount(old,nativeAccountFetch);}catch{new Notice('Signed out on this device. T3 could not be reached to revoke the account session; you can revoke it in your T3 account.');}
   }
   async removeConnection(id:string){
-    for(const request of this.waitingSends.items)if(request.connection.connectionId===id){this.waitingSends.delete(request);await this.failRequest(request,Error('The connection of a waiting message was removed.'),'waiting-delivery',Date.now(),possiblySent(request));}
+    for(const request of this.waitingSends.items)if(request.connection.connectionId===id){this.waitingSends.delete(request);await this.endWaiting(request,Error('The connection of a waiting message was removed.'),'waiting-delivery',possiblySent(request));}
     if(this.settings.pending.some(r=>!r.cleanupOnly&&r.connection.connectionId===id)||this.settings.settlementJobs.some(j=>j.connection.connectionId===id))throw Error('This connection has an unconfirmed request or completion check. Resolve or stop it before removing the connection.');
     this.invalidateSendPairing(id);this.disposeUnaryOwner(id);this.projectDiscovery?.invalidate();for(const [key,c] of this.accountCandidates)if(c.id===id)this.accountCandidates.delete(key);
     this.noProjectProjects.delete(id);this.noProjectIdentities.delete(id);
@@ -3706,7 +3709,7 @@ export default class SendToT3 extends Plugin {
   /** One attempt for a message that waits for its machine. False: another attempt follows. */
   private async deliverWaiting(request:Request):Promise<boolean>{
     const startedAt=Date.now(),sent=possiblySent(request);
-    if(!awaitsDelivery(request)){await this.failRequest(request,Error('The message waited too long for its machine.'),'waiting-delivery',startedAt,sent);return true;}
+    if(!awaitsDelivery(request)){await this.endWaiting(request,Error('The message waited too long for its machine.'),'waiting-delivery',sent);return true;}
     if(!sent&&this.busy)return false;
     try{
       if(sent)await this.confirmSent(request);
@@ -3719,19 +3722,29 @@ export default class SendToT3 extends Plugin {
       logFailure('response.send.waiting',error,{requestId:request.id,threadId:request.threadId});
       if(acceptedRequestThread(request)){await this.failRequest(request,error,'local-confirmation',startedAt);return true;}
       if(!(error instanceof RequestDeliveryError)&&!this.refused(error,sent))return false;
-      await this.failRequest(request,error,'waiting-delivery',startedAt);
+      await this.endWaiting(request,error,'waiting-delivery');
       new Notice(`T3 Code: T3 refused a message that waited for a connection. ${message(error)}`,10000);
       return true;
     }
     if(!acceptedRequestThread(request))return false;
-    if(request.draft===contentHash(this.localDraft()))this.app.saveLocalStorage(this.chatDraftKey,'');
+    if(request.draft&&request.draft===this.localDraft())this.app.saveLocalStorage(this.chatDraftKey,'');
     return true;
   }
-  /** Messages keep their order. True: T3 now has a waiting message with this composer text. */
-  private async sendWaitingFirst():Promise<boolean>{
-    const waiting=this.waitingSends.items;if(!waiting.length)return false;
-    const draft=contentHash(this.localDraft());await this.waitingSends.flush();
-    return waiting.some(request=>request.draft===draft&&acceptedRequestThread(request));
+  /** A message that ends without delivery gives its text back to an empty composer. */
+  private async endWaiting(request:Request,error:unknown,stage:string,uncertain=false){
+    await this.failRequest(request,error,stage,Date.now(),uncertain);
+    if(request.draft&&!acceptedRequestThread(request)&&!this.localDraft())this.app.saveLocalStorage(this.chatDraftKey,request.draft);
+  }
+  /** Messages keep their order. Returns the waiting messages that T3 now has. */
+  private async sendWaitingFirst():Promise<Request[]>{
+    const waiting=this.waitingSends.items;if(!waiting.length)return [];
+    await this.waitingSends.flush();return waiting.filter(request=>acceptedRequestThread(request));
+  }
+  /** The composer can still show the text of a waiting message. The same text for another
+   * thread is a new message. */
+  private sameDestination(request:Request,notePath:string|undefined,options?:ChatRoute):boolean{
+    return request.noteThread?.notePath===notePath&&(!options?.projectOverrideKey||options.projectOverrideKey===projectKey(request.project))
+      &&(options?.threadId?options.threadId===acceptedRequestThread(request):!options?.newThread||!request.threadId);
   }
   /** Repeats the saved commands of a message without an answer. T3 stores a command once
    * and answers a repeated one with its first result. */

@@ -76,7 +76,7 @@ test('a recent message without an answer is finished by the plugin, in every sta
   const prepared={phase:'prepared'},dispatched={phase:'prepared',dispatched:true},awaits=(change:object)=>awaitsDelivery({...request,...change} as Request,now);
   for(const change of [{},{directPlan:prepared},{directPlan:dispatched},{directPlan:dispatched,inlineSteering:steering},{directPlan:dispatched,inlineFollow:follow},{starts:WAITING_STARTS}])
     assert.equal(awaits(change),true,JSON.stringify(change));
-  for(const change of [{acceptedThreadId:'thread'},{directPlan:{phase:'started',turn:{threadId:'thread'}}},{cleanupOnly:true},{agentCommand:{id:'command'}},{inlineSteering:steering},{inlineFollow:follow},{connection:{transport:'https',host:'old'}},{requestedAt:undefined},{directPlan:prepared,requestedAt:undefined},{requestedAt:now-WAITING_LIFETIME_MS},{starts:WAITING_STARTS+1}])
+  for(const change of [{acceptedThreadId:'thread'},{directPlan:{phase:'started',turn:{threadId:'thread'}}},{cleanupOnly:true},{agentCommand:{id:'command'}},{directPlan:dispatched,inlineAgentPath:'Note.md'},{inlineSteering:steering},{inlineFollow:follow},{connection:{transport:'https',host:'old'}},{requestedAt:undefined},{directPlan:prepared,requestedAt:undefined},{requestedAt:now-WAITING_LIFETIME_MS},{starts:WAITING_STARTS+1}])
     assert.equal(awaits(change),false,JSON.stringify(change));
   assert.deepEqual([{},{directPlan:prepared},{directPlan:dispatched},{directPlan:prepared,requestedAt:undefined}].map(change=>possiblySent({...request,...change} as Request)),[false,false,true,true]);
 });

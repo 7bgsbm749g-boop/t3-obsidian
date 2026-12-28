@@ -6,7 +6,6 @@ import {parseHTML} from 'linkedom';
 import {commandId} from '../src/connection/direct';
 import {RETURN_PAUSES_MS,SILENT_WAIT_MS,WAITING_LIFETIME_MS} from '../src/connection/return-retry';
 import {WAITING_PAUSES_MS} from '../src/connection/waiting-sends';
-import {contentHash} from '../src/responses/completion';
 import {deviceState} from '../src/storage/device-state';
 import {installDomFactories} from './dom-factories';
 import {loadPlugin} from './plugin-fixture';
@@ -127,7 +126,7 @@ test('a refusal of a repeated command shows that T3 does not have the message',a
 });
 
 test('a send that waited while the phone closed Obsidian reaches T3 once at the next start',async()=>{
-  const h=await phone(),first=await h.start(),request=h.request({draft:contentHash('Synthetic message')});
+  const h=await phone(),first=await h.start(),request=h.request({draft:'Synthetic message'});
   h.state.network='down';h.show(false);
   void send(first.plugin,request).catch(()=>{});
   await until(()=>first.plugin.returnRetry.waiting.size);
@@ -189,17 +188,32 @@ test('a new message goes after a waiting one, and the same composer text is not 
   plugin.onunload();
 });
 
-test('a waiting message that T3 refuses is named once and not repeated',async()=>{
-  const h=await phone(),first=await h.start(),request=h.request();
+test('the same composer text for another destination is a new message, and other text in the composer has no effect',async()=>{
+  const h=await phone(),{plugin}=await h.start(),draft='send-to-t3-code-chat-draft-v1';
+  const texts=()=>[...h.state.stored.values()].filter(command=>command.type==='message.dispatch').map(command=>/Continue|Action/.exec(command.text)![0]);
+  const waiting=async()=>{h.values.set(draft,'Continue');h.state.network='no-acknowledgement';await plugin.sendChat('Continue',undefined,{newThread:true,projectOverrideKey:'c:p'});h.state.network='up';};
+  await waiting();h.values.set(draft,'Continue');await plugin.sendChat('Action',undefined,{newThread:true,projectOverrideKey:'c:p'});
+  assert.deepEqual(texts(),['Continue','Action']);
+  await waiting();const [request]=plugin.settings.pending;h.values.set(draft,'Continue');
+  assert.equal(plugin.sameDestination(request,undefined,{threadId:'other'}),false);
+  assert.equal(plugin.sameDestination(request,'Other note.md',{newThread:true}),false);
+  assert.equal(plugin.sameDestination(request,undefined,{newThread:true,projectOverrideKey:'c:other'}),false);
+  assert.equal(plugin.sameDestination(request,undefined,{newThread:true}),true);
+  plugin.onunload();
+});
+
+test('a waiting message that T3 refuses is named once, not repeated, and its text goes back to the composer',async()=>{
+  const h=await phone(),first=await h.start(),request=h.request({draft:'Synthetic message'}),draft='send-to-t3-code-chat-draft-v1';h.values.set(draft,'');
   first.plugin.settings.pending.push(request);await first.plugin.save();h.state.network='refused';
   const second=await h.start();second.layoutReady();await until(async()=>!(await h.saved()).length);await new Promise(done=>setTimeout(done,20));
-  assert.equal(h.state.notices.filter(text=>/refused a message/.test(text)).length,1);assert.equal(h.state.notices.length,1);assert.deepEqual(h.messages(),[]);
+  assert.equal(h.state.notices.filter(text=>/refused a message/.test(text)).length,1);assert.equal(h.state.notices.length,1);assert.deepEqual(h.messages(),[]);assert.equal(h.values.get(draft),'Synthetic message');
   second.plugin.onunload();
 });
 
-test('a start removes a message that is too old without a notice',async()=>{
-  const h=await phone(),first=await h.start();
-  first.plugin.settings.pending.push(h.request({requestedAt:Date.now()-WAITING_LIFETIME_MS}));await first.plugin.save();
+test('a start removes a message that is too old without a notice, and does not replace newer composer text',async()=>{
+  const h=await phone(),first=await h.start(),draft='send-to-t3-code-chat-draft-v1';h.values.set(draft,'Newer text');
+  first.plugin.settings.pending.push(h.request({draft:'Old text',requestedAt:Date.now()-WAITING_LIFETIME_MS}));await first.plugin.save();
   const second=await h.start();second.layoutReady();await new Promise(done=>setTimeout(done,20));
   assert.deepEqual(await h.saved(),[]);assert.deepEqual(h.state.commands,[]);assert.deepEqual(h.state.notices,[]);
+  assert.equal(h.values.get(draft),'Newer text');
 });
