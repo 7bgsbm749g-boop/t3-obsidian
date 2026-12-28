@@ -92,11 +92,12 @@ gh workflow run publish-release.yml --ref main
 
 The release contains everything that was merged since the last one. To see what is
 waiting, compare the last release tag with `main`:
-`git log --first-parent LAST_TAG..origin/main`. Pass `-f bump=minor` to start the
-next `0.MINOR.0` series instead of a patch bump (graduating from `0.0.x` assigns
-`0.1.0` automatically).
+`git log --first-parent LAST_TAG..origin/main`.
 
-The run reads the version files and the existing tags, and writes the next unused
+The run reads the version files, the existing tags and the titles of the merged PRs.
+A PR with a `feat` title raises the middle number, otherwise the last number goes up;
+see the [version policy](versioning.md). The log of the run names the PRs that decided
+it. `-f bump=minor` or `-f bump=patch` overrides the rule. The run writes the next unused
 number to `manifest.json`, `package.json`, `package-lock.json` and `versions.json` in
 one commit. It advances `main` without force, so a merge that arrives during the run
 is not overwritten: the run reads `main` again and includes it. Then it tags that

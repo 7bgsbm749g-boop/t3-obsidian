@@ -6,6 +6,8 @@ import re
 NUMERIC_VERSION = re.compile(r'0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z')
 FIRST_ALPHA_BUILD = 377
 GRADUATED_VERSION = (0, 1, 0)
+# A line of GitHub's generated notes: "* TITLE by @AUTHOR in URL".
+NEW_FEATURE = re.compile(r'^\* (feat(?:\([^)\n]*\))?!?:.*) by @\S+ in \S+$', re.IGNORECASE | re.MULTILINE)
 
 
 def version_key(version: str) -> tuple[int, int, int]:
@@ -20,6 +22,11 @@ def version_key(version: str) -> tuple[int, int, int]:
 
 def require_target(version: str) -> tuple[int, int, int]:
     return version_key(version)
+
+
+def features(notes: str) -> list[str]:
+    """Titles of the merged PRs that add something new, from GitHub's generated notes."""
+    return NEW_FEATURE.findall(notes.replace('\r\n', '\n'))
 
 
 def bump(version: str, part: str = 'patch') -> str:

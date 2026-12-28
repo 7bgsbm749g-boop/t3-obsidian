@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from release_policy import bump, require_target, version_key
+from release_policy import bump, features, require_target, version_key
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = {'main.js': 'dist/main.js', 'manifest.json': 'manifest.json', 'styles.css': 'styles.css'}
@@ -130,7 +130,16 @@ def parsed_version(value: str) -> tuple[int, int, int] | None:
         return None
 
 
-def next_version(repo: str, values: dict, part: str = 'patch') -> str:
+def release_part(repo: str, previous: str, source: str) -> str:
+    """A PR that adds something new since `previous` raises the middle number. Otherwise the last number goes up."""
+    notes = api(f'repos/{repo}/releases/generate-notes',
+                payload={'tag_name': 'next', 'target_commitish': source, 'previous_tag_name': previous})
+    new = features(notes['body'])
+    print(f'New since {previous}: ' + ('; '.join(new) if new else 'no feature, only fixes and other changes'))
+    return 'minor' if new else 'patch'
+
+
+def next_version(repo: str, values: dict, part: str) -> str:
     used = [metadata_version(values), *values['versions.json'], *(row['name'] for row in pages(f'repos/{repo}/tags'))]
     candidates = [(key, value) for value in used if (key := parsed_version(value)) is not None]
     return bump(max(candidates)[1], part)
@@ -149,8 +158,8 @@ def commit_version(repo: str, source: str, values: dict, selected: str) -> str:
     return created['sha']
 
 
-def start(repo: str, part: str = 'patch') -> None:
-    """Release everything on main under one new version."""
+def start(repo: str, part: str = 'auto') -> None:
+    """Release everything on main under one new version. With `auto`, the merged PRs decide which number goes up."""
     notes = written_notes(repo)
     print('Release notes: ' + (notes['html_url'] if notes else 'generated list of the merged PRs'))
     for attempt in range(5):
@@ -160,7 +169,7 @@ def start(repo: str, part: str = 'patch') -> None:
         # An untagged version comes from an interrupted run, and a version tagged
         # at this commit has no later changes. Both continue without a new number.
         if tag_commit(repo, selected) not in (None, source):
-            selected = next_version(repo, values, part)
+            selected = next_version(repo, values, release_part(repo, selected, source) if part == 'auto' else part)
             set_version(values, selected)
             try:
                 source = commit_version(repo, source, values, selected)
@@ -244,7 +253,7 @@ def publish(repo: str, selected: str, source: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['validate', 'start', 'publish'])
-    parser.add_argument('--bump', choices=['patch', 'minor'], default=os.environ.get('T3_RELEASE_BUMP') or 'patch')
+    parser.add_argument('--bump', choices=['auto', 'patch', 'minor'], default=os.environ.get('T3_RELEASE_BUMP') or 'auto')
     args = parser.parse_args()
     selected = version()
     if args.action == 'validate':

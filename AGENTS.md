@@ -117,7 +117,9 @@ then report its version and the PRs that it contains.
 
 Do not bump versions on PR branches or on `main` by hand, and never put
 feature-labelled test versions into tracked metadata or public releases. Never ask
-the user to pick a version. If a run fails, inspect it and start it again; it
+the user to pick a version: a merged PR with a `feat` title raises the middle number,
+otherwise the last number goes up. Use `feat` only for something new that users can
+do. If a run fails, inspect it and start it again; it
 continues with the same version when the source did not change. See
 [Review and release checks](docs/review-and-release.md#publish-a-release).
 
