@@ -54,6 +54,11 @@ function record(value:string|undefined,environmentId:string,provider:AgentProvid
   if(item.environment!==undefined&&(!isRecord(item.environment)||provider.driver!=='opencode'||item.environment.name!=='OPENCODE_CONFIG'||item.environment.value!==join(root,directory+'/opencode-'+contentHash(item.runtime).slice(0,16)+'.json')))throw Error('Invalid MCP environment receipt.');
   return item as unknown as InstallRecord;
 }
+/** Versions 0.0.475 to 0.1.1 stored a source over 24,000 bytes as a list of its
+ * parts, which Python cannot run. That list names the hash of the source. */
+function storedInParts(stored:string,source:string){
+  try{const value:unknown=JSON.parse(stored);return isRecord(value)&&value.schema==='t3-obsidian-blob-v1'&&value.hash===contentHash(source);}catch{return false;}
+}
 /** One full folder path per line. The agent tools read this list for each call. */
 export function parseVaultFolders(input:string,windows:boolean):string[]{
   const share=/^\\\\[^\\?.][^\\]*\\[^\\]+/;
@@ -120,15 +125,20 @@ export class AgentSetup {
     const config=JSON.stringify({mcpServers:{'t3-obsidian':{type:'stdio',command:runtime,args:[server,'--transport-root',this.root]}}},null,2);
     return {directory,server,config,path:directory+'/mcp-'+contentHash(runtime).slice(0,16)+'.json'};
   }
+  /** True when the computer has the exact source of every bundled file. */
+  private async complete(directory:string){
+    for(const [name,source] of Object.entries(this.bundle.files))if(await this.files.read(directory+'/'+name)!==source)return false;
+    return true;
+  }
   async manual(runtime:string):Promise<ManualSetup|undefined>{
-    const item=this.shared(runtime);if(await this.files.read(item.path)!==item.config)return;
+    const item=this.shared(runtime);if(await this.files.read(item.path)!==item.config||!await this.complete(item.directory))return;
     return {config:item.config,path:join(this.root,item.path)};
   }
   async prepare(runtime:string):Promise<ManualSetup>{
     const item=this.shared(runtime);
     for(const [name,source] of [...Object.entries(this.bundle.files).map(([name,value])=>[item.directory+'/'+name,value]),[item.path,item.config]]){
-      const existing=await this.files.read(name);if(existing!==undefined&&existing!==source)throw Error('An installed agent tool changed. It was kept; automatic setup stopped.');
-      if(existing===undefined)await this.files.write(name,source);
+      const existing=await this.files.read(name);if(existing!==undefined&&existing!==source&&!storedInParts(existing,source))throw Error('An installed agent tool changed. It was kept; automatic setup stopped.');
+      if(existing!==source)await this.files.write(name,source);
       if(await this.files.read(name)!==source)throw Error('T3 did not verify the complete agent tool. Agent options were not changed.');
     }
     return {config:item.config,path:join(this.root,item.path)};
@@ -184,7 +194,7 @@ export class AgentSetup {
     const current=await this.current(provider,true),receipt=record(await this.files.read(this.receipt(provider)),this.environmentId,provider,this.root);
     if(!receipt||receipt.status==='removed')return {installed:args(current.config).includes('t3-obsidian'),owned:false,custom:args(current.config).includes('t3-obsidian')};
     let installed=args(current.config)===receipt.installedArgs&&(!receipt.environment||records(current.instance?.environment).some(entry=>entry.name===receipt.environment!.name&&entry.value===receipt.environment!.value));
-    if(installed&&receipt.bundle===DIRECTORY+'/bundles/'+this.bundle.hash)for(const [name,source] of Object.entries(this.bundle.files))if(await this.files.read(receipt.bundle+'/'+name)!==source){installed=false;break;}
+    if(installed&&receipt.bundle===DIRECTORY+'/bundles/'+this.bundle.hash)installed=await this.complete(receipt.bundle);
     const raw=await this.files.read(receipt.bundle+'/last-connected.json');let lastConnected:number|undefined;
     if(raw){const value:unknown=JSON.parse(raw);if(isRecord(value)&&typeof value.at==='number'&&value.at<=Date.now()+60_000)lastConnected=value.at;}
     return {installed,owned:true,needsUpdate:receipt.bundle!==DIRECTORY+'/bundles/'+this.bundle.hash,lastConnected};

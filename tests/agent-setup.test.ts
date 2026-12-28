@@ -1,5 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname,join} from 'node:path';
 import {AgentSetup,parseVaultFolders,type AgentProvider} from '../src/agents/setup';
 import {agentLaunchArguments} from '../src/agents/adapters';
 import {contentHash} from '../src/responses/completion';
@@ -78,6 +82,42 @@ test('real file adapters isolate setup assets from command requests and permit a
   await assert.rejects(agent.read('.t3-obsidian/clients/secret'),/transport path/);
   await assert.rejects(commands.read('.t3-obsidian/agent-tools/bundle'),/transport path/);
   await assert.rejects(agent.write('.t3-obsidian/agent-tools/../../outside','bad'),/transport path/);
+});
+/** T3's file calls on a real folder, with the sources that the plugin bundles. */
+function diskLab(){
+  const h=lab(),root=mkdtempSync(join(tmpdir(),'agent-tools-'));
+  const rpc={call:async(method:string,input:unknown):Promise<unknown>=>{
+    const payload=input as {cwd:string;relativePath:string;contents:string};
+    if(method!=='projects.writeFile'&&method!=='projects.readFile')return h.rpc.call(method,input);
+    const path=join(payload.cwd,payload.relativePath);
+    if(method==='projects.writeFile'){mkdirSync(dirname(path),{recursive:true});writeFileSync(path,payload.contents);return {relativePath:payload.relativePath};}
+    if(!existsSync(path))throw {kind:'ProjectReadFileError'};return {contents:readFileSync(path,'utf8'),truncated:false};
+  }};
+  const listed=readFileSync('src/agents/assets.ts','utf8'),files=Object.fromEntries([...listed.matchAll(/from '\.\.\/\.\.\/([^']+)'/g)].map(match=>[match[1].split('/').pop()!,readFileSync(match[1],'utf8')]));
+  const bundle={files,hash:contentHash(JSON.stringify(files))},path=(name:string)=>`.t3-obsidian/agent-tools/bundles/${bundle.hash}/${name}`;
+  const start=()=>spawnSync('python3',[join(root,path('mcp_server.py')),'--transport-root',root],{input:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'test',version:'1'}}})+'\n',encoding:'utf8',timeout:20_000});
+  return {root,rpc,files,path,start,setup:new AgentSetup(rpc,connectAgentFiles(rpc,root),'env',root,bundle),stored:(name:string)=>readFileSync(join(root,path(name)),'utf8')};
+}
+test('the installed server is the source itself, also when it is large, and it answers an agent',async t=>{
+  const h=diskLab();t.after(()=>rmSync(h.root,{recursive:true}));
+  assert.ok(h.files['mcp_server.py'].length>24_000,'The server is larger than one transport chunk');
+  await h.setup.install(provider,'python3');
+  for(const [name,source] of Object.entries(h.files))assert.ok(h.stored(name)===source,name+' is stored as it is');
+  const result=h.start();assert.equal(result.stderr,'');assert.equal(JSON.parse(result.stdout).result.instructions,h.files['SKILL.md']);
+});
+test('a server that an earlier version stored in parts shows as incomplete, and setup replaces it',async t=>{
+  const h=diskLab();t.after(()=>rmSync(h.root,{recursive:true}));await h.setup.install(provider,'python3');
+  const manual=await h.setup.manual('python3'),server=h.path('mcp_server.py'),source=h.files['mcp_server.py'];assert.ok(manual);
+  const inParts=async(text:string)=>{
+    // The command transport still stores a large text in parts, as setup did before.
+    const command='.t3-obsidian/clients/'+contentHash(text);await connectCommandFiles(h.rpc,h.root).write(command,text);
+    writeFileSync(join(h.root,server),readFileSync(join(h.root,command)));assert.match(h.stored('mcp_server.py'),/^\{"schema":"t3-obsidian-blob-v1"/);
+  };
+  await inParts(source);assert.equal(h.start().stdout,'','Python has no server to run');
+  assert.equal((await h.setup.status(provider)).installed,false);assert.equal(await h.setup.manual('python3'),undefined,'A manual setup is offered again too');
+  await h.setup.install(provider,'python3');assert.ok(h.stored('mcp_server.py')===source);assert.equal((await h.setup.status(provider)).installed,true);assert.deepEqual(await h.setup.manual('python3'),manual);
+  await inParts(source);await h.setup.prepare('python3');assert.ok(h.stored('mcp_server.py')===source);
+  await inParts(source+'# changed');await assert.rejects(h.setup.prepare('python3'),/tool changed/);assert.match(h.stored('mcp_server.py'),/blob-v1/,'Another source is kept');
 });
 
 test('default instances without the removed legacy providers map can be configured',async()=>{

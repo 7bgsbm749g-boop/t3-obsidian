@@ -26,9 +26,12 @@ an offline computer without an error for the others.
 
 A conflicting custom MCP option or a changed setup receipt stops the setup, so
 user configuration is not overwritten. The uploaded files are checked and kept
-under content hashes in `.t3-obsidian/agent-tools/`. A receipt lets an interrupted
-setup continue. **Remove agent tools** restores the recorded launch arguments while
-they still match; it keeps the files, because a running agent can use them.
+under content hashes in `.t3-obsidian/agent-tools/`. Each file is stored whole,
+because Python runs it as it is, and the check compares the stored file itself.
+Setup replaces a file that versions 0.0.475 to 0.1.1 stored in parts. A receipt
+lets an interrupted setup continue. **Remove agent tools** restores the recorded
+launch arguments while they still match; it keeps the files, because a
+running agent can use them.
 
 The agent starts the stdio server in a new session. The server supplies the skill
 in its initialize instructions, a resource, a prompt and the `instructions` tool,
