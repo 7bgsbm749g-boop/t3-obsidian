@@ -927,6 +927,9 @@ body > .t3-selection-actions { position: fixed; z-index: var(--layer-popover); }
 .t3-selection-actions svg { display: block; width: 14px; height: 14px; }
 .send-to-t3-panel-host .t3-composer-launcher { z-index: 12; }
 body.is-mobile .t3-composer-launcher { --t3-launcher-bottom: var(--size-4-2); }
+body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-composer-launcher { --t3-launcher-bottom: calc(var(--native-toolbar-clearance, 76px) + var(--size-4-2)); }
+body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-bottom: calc(var(--native-toolbar-clearance, 76px) + var(--size-4-2)); }
+body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-composer-launcher ~ .modal.send-to-t3-tab-panel.t3-send-panel { --t3-send-bottom: calc(var(--native-toolbar-clearance, 76px) + var(--size-4-2) + 3rem); }
 .t3-composer-activity { max-height: min(28vh, 12rem); overflow: auto; margin: 0 var(--size-4-2); border-inline-start: 2px solid var(--interactive-accent); padding-inline-start: var(--size-4-2); }
 .t3-composer-status { font-size: var(--font-ui-small); font-weight: var(--font-semibold); }
 .t3-composer-events { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--font-ui-small); }
