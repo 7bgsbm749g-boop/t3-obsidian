@@ -1,4 +1,5 @@
 import type {TurnStartCommand} from '../connection/send-contracts';
+import type {WireThread} from '../connection/wire-types';
 import {isRecord} from '../shared/values';
 
 export interface ThreadTarget {threadId:string;projectId:string;environmentId:string}
@@ -9,31 +10,49 @@ export interface ThreadSummary {
   branch?:string;runtimeMode?:string;interactionMode?:string;hasPendingApprovals?:boolean;hasPendingUserInput?:boolean;
   session?:{activeTurnId?:string|null;status?:string;runtimeMode?:string};
   latestTurn?:{turnId?:string;state?:string};
+  lineage?:{relationshipToParent?:string;sideChat?:boolean};
 }
 function threadSummary(value:unknown):Partial<ThreadSummary>{
   // Read-only state checks accept absent metadata. Mutation callers verify the
   // exact thread/project identity before they use this contract.
   return isRecord(value)?value:{};
 }
+const v2ActiveStatus=(status:string)=>status==='preparing'||status==='starting'||status==='running'||status==='waiting';
+export const compareUpdatedAtDesc=(a:string,b:string)=>a<b?1:a>b?-1:0;
 export function projectThreads(value:unknown,projectId:string):ThreadChoice[]{
   if(!isRecord(value)||!Array.isArray(value.threads))throw Error('T3 returned an invalid thread list.');
-  const candidates:unknown[]=value.threads;
-  return candidates.map(threadSummary).filter((thread):thread is ThreadSummary&{title:string}=>thread.projectId===projectId&&!thread.archivedAt&&!thread.deletedAt&&typeof thread.id==='string'&&typeof thread.title==='string')
-    .map(thread=>({...thread,updatedAt:typeof thread.updatedAt==='string'?thread.updatedAt:'',status:threadIsActive(thread)?'Active' as const:'Idle' as const}))
-    .sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
+  const candidates:unknown[]=value.threads,result:ThreadChoice[]=[];
+  for(let i=0;i<candidates.length;i++){
+    const candidate=candidates[i];
+    if(!isRecord(candidate))continue;
+    const thread=candidate as Partial<ThreadSummary>;
+    if(thread.projectId!==projectId||thread.archivedAt||thread.deletedAt||typeof thread.id!=='string'||typeof thread.title!=='string')continue;
+    result.push({...thread,id:thread.id,projectId:thread.projectId,title:thread.title,updatedAt:typeof thread.updatedAt==='string'?thread.updatedAt:'',status:threadIsActive(thread)?'Active':'Idle'});
+  }
+  result.sort((a,b)=>compareUpdatedAtDesc(a.updatedAt,b.updatedAt));
+  return result;
 }
 export function threadIsActive(value:unknown):boolean {
   const thread=threadSummary(value);
-  return Boolean(thread.session?.activeTurnId)
-    || ['running','starting'].includes(thread.session?.status??'')
-    || ['running','starting'].includes(thread.latestTurn?.state??'')
-    || thread.hasPendingApprovals===true||thread.hasPendingUserInput===true;
+  const sessionStatus=thread.session?.status,turnState=thread.latestTurn?.state;
+  if(Boolean(thread.session?.activeTurnId)
+    || sessionStatus==='running'||sessionStatus==='starting'
+    || turnState==='running'||turnState==='starting'
+    || thread.hasPendingApprovals===true||thread.hasPendingUserInput===true)return true;
+  if(thread.session===undefined&&thread.latestTurn===undefined&&thread.hasPendingApprovals===undefined&&thread.hasPendingUserInput===undefined&&Object.hasOwn(thread,'activeRunId')){
+    const wire=thread as Partial<WireThread>;
+    if(wire.activeRunId&&v2ActiveStatus(wire.activityRunStatus??wire.status??''))return true;
+    if(wire.latestRunId&&v2ActiveStatus(wire.status??''))return true;
+    if(wire.pendingRuntimeRequest)return true;
+  }
+  return false;
 }
 
 /** Only exact retained run bindings permit extending the selected response. */
 export function responseOwnsActiveTurn(value:unknown,response:{turnId?:string;turnIds?:string[]}|undefined):boolean{
   const thread=threadSummary(value);
-  const active=thread.session?.activeTurnId??(['running','starting'].includes(thread.latestTurn?.state??'')?thread.latestTurn?.turnId:undefined);
+  const latestState=thread.latestTurn?.state;
+  const active=thread.session?.activeTurnId??(latestState==='running'||latestState==='starting'?thread.latestTurn?.turnId:undefined);
   return typeof active==='string'&&!!response&&(response.turnId===active||response.turnIds?.includes(active)===true);
 }
 

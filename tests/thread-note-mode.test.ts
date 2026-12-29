@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {loadPlugin} from './plugin-fixture';
-import {assertThreadNoteMode,oneToOneNoteThreads,threadNoteMode} from '../src/conversations/thread-note-mode';
+import {assertThreadNoteMode,filterAvailableModeThreads,oneToOneNoteThreads,threadNoteMode} from '../src/conversations/thread-note-mode';
 import {mutateNoteThreads,type NoteThread} from '../src/notes/note-threads';
 import {displayCommand,tickDisplay,type DisplayHost,type ThreadDisplay} from '../src/conversations/thread-display';
 
@@ -63,6 +63,17 @@ test('real Send, Ask, import, attachment and dispatch boundaries reject conflict
   assert.equal(p.noteThread('A.md').threadId,'one');
   assert.deepEqual(Array.from(await p.availableModeThreads('B.md',project,[{id:'one'},{id:'two'}]),(thread:any)=>thread.id),['two']);
   p.settings.threadNoteMode='free';assert.deepEqual(Array.from(await p.availableModeThreads('B.md',project,[{id:'one'},{id:'two'}]),(thread:any)=>thread.id),['one','two']);
+});
+
+test('filterAvailableModeThreads matches assertThreadNoteMode for linked, unlinked, and multi-environment notes',()=>{
+  const entries=[pair('A.md','one'),pair('B.md','two'),{...pair('C.md','three'),environmentId:'other-machine'}];
+  const threads=[{id:'one'},{id:'two'},{id:'three'},{id:'free'}];
+  for(const path of [undefined,'A.md','B.md','Unlinked.md']){
+    for(const env of ['machine','other-machine']){
+      const expected=threads.filter(thread=>{try{assertThreadNoteMode(entries,path,{environmentId:env,projectId:'project',threadId:thread.id});return true;}catch{return false;}});
+      assert.deepEqual(filterAvailableModeThreads(entries,path,{environmentId:env,projectId:'project'},threads),expected);
+    }
+  }
 });
 
 test('legacy background streams wait in 1:1 and resume without destroying their history in Free',async()=>{
