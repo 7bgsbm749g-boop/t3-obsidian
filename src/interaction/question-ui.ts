@@ -8,7 +8,7 @@ import {observeDocumentChanges,closestWhere} from '../ui/dom-changes';
 function buttonLabel(controller:QuestionController,target:QuestionTarget){const view=controller.view(target);return view.status==='submitting'?(view.accepted?'Answer sent':'Submitting…'):view.status==='resolved'?'Answered':'Answer';}
 export function questionButton(controller:QuestionController,target:QuestionTarget,open:(target:QuestionTarget)=>void,doc:Document=activeDocument){
   const untrack=controller.track(target);
-  const button=doc.win.createEl('button');button.className='send-to-t3-question-answer';
+  const button=doc.win.createEl('button');button.className='clickable-icon send-to-t3-question-answer';
   const update=()=>{button.textContent=buttonLabel(controller,target);button.disabled=controller.view(target).status==='resolved';const row=button.closest<HTMLElement>('[data-t3-question], blockquote');if(row)row.hidden=controller.isHidden(target);};
   update();button.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();open(target);});
   const stop=controller.subscribe(update);return {button,unsubscribe:()=>{stop();untrack();}};

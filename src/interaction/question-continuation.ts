@@ -3,7 +3,7 @@ import {snapshotState,inlineBindingCheckpoint,turnForMessage} from '../conversat
 import {responseAnchor} from '../responses/native-response-projection';
 import {inRanges,markdownCodeRanges} from '../responses/reply-html';
 import {lateQuestionAnswer} from './inline-questions';
-import {questionKey,questionSections,type QuestionTarget} from './questions';
+import {questionKey,questionTargets,type QuestionTarget} from './questions';
 import type {QuestionAnswerFollow} from './question-controller';
 import {localResponseRange} from '../responses/local-response-binding';
 import {safeNotePath,type ResponseRequest} from '../responses/response-model';
@@ -28,6 +28,7 @@ export async function continueQuestionAnswer(target:QuestionTarget,follow:Questi
   if(!io.allowed())return false;
   const {request,command}=follow;
   if(request.responseMode!=='message'||request.requestId!==target.requestId||command.type!=='thread.user-input.respond'||command.requestId!==target.requestId||command.threadId!==target.threadId)throw Error('The saved question answer target changed.');
+  const asksIn=(document:string)=>questionTargets(document).some(asked=>questionKey(asked)===questionKey(target));
   const related=io.bindings().filter(binding=>binding.threadEnvironmentId===target.environmentId&&binding.threadId===target.threadId);
   const messageId=`async-answer:${target.requestId}`,access=await io.access(target.environmentId);
   const snapshot=await readInlineSnapshot(access,target.threadId,undefined,{messageIds:[messageId,...related.map(binding=>binding.localMessageId??binding.messageId)],turnIds:request.turnId?[request.turnId]:[]});
@@ -42,11 +43,11 @@ export async function continueQuestionAnswer(target:QuestionTarget,follow:Questi
   const destinations:Array<{path:string;document:string}>=[];
   for(const path of candidates){
     const document=await io.readNote(path);if(document===undefined)continue;
-    const hasQuestion=questionSections(document).some(section=>questionKey(section.target)===questionKey(target));
+    const hasQuestion=asksIn(document);
     if(path===follow.notePath||!follow.notePath&&hasQuestion)destinations.push({path,document});
   }
   // A renamed origin may be found through the surviving generated question.
-  if(!destinations.length&&follow.notePath)for(const path of candidates){const document=await io.readNote(path);if(document!==undefined&&questionSections(document).some(section=>questionKey(section.target)===questionKey(target)))destinations.push({path,document});}
+  if(!destinations.length&&follow.notePath)for(const path of candidates){const document=await io.readNote(path);if(document!==undefined&&asksIn(document))destinations.push({path,document});}
   if(!destinations.length)return false;
   const projectId=snapshot.thread.projectId;if(typeof projectId!=='string'||!projectId)throw Error('The answered question has no T3 project.');
   for(const {path,document} of destinations){
@@ -58,7 +59,7 @@ export async function continueQuestionAnswer(target:QuestionTarget,follow:Questi
     const sources:ResponseRequest[]=[];
     for(const binding of related.filter(binding=>(binding.notePath===path||binding.notePath===follow.notePath)&&binding.projectId===projectId)){
       const bound=turnForMessage(state,binding.localMessageId??binding.messageId)===request.turnId||state.turns?.[request.turnId]?.messageId===(binding.localMessageId??binding.messageId)||binding.importTurn?.turnId===request.turnId||io.ownsQuestion?.(binding,target.requestId,request.turnId);
-      const retained=bound?false:(await io.savedBodies?.(binding)??[]).some(body=>questionSections(body).some(section=>questionKey(section.target)===questionKey(target)));
+      const retained=bound?false:(await io.savedBodies?.(binding)??[]).some(asksIn);
       if(bound||retained)sources.push(binding);
     }
     if(sources.length!==1)return false;

@@ -728,7 +728,7 @@ async function tabsFixture(results:Array<Record<number,{error:string;unconfirmed
    for(const [index,item] of sends.entries()){await options.beforeResult?.(index);settle(result[index]?{item,unconfirmed:false,...result[index]}:{item,thread:item.destination??{threadId:`created-${++created}`,projectKey:item.projectKey,label:`Synthetic ${created}`}});}
   },
   getDefaultDestination:async()=>continuation,
-  getDestination:async(destination:any)=>{const reason=gone.get(destination.threadId);if(reason)throw Error(reason);return {...destination,unavailable:undefined,detail:undefined,status:'Idle'};},
+  getDestination:async(destination:any)=>{const reason=gone.get(destination.threadId);if(reason)throw Error(reason);return {...destination,unavailable:undefined,detail:undefined,status:destination.status==='Active'?'Running':'Idle'};},
   getModels:async(key:string,destination?:any)=>{
    const model=(name:string)=>({selection:{instanceId:catalog[name].driver,model:catalog[name].model},label:catalog[name].label,driver:catalog[name].driver,options:[],commands:name==='other'?[{name:'compact'}]:[],skills:[{name:'review',path:`/${name}/review`}],plan:name==='project'});
    return {models:[model('project'),model('other')],selection:model(destination?'other':key==='other'?'other':'project').selection};

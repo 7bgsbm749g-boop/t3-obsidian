@@ -96,7 +96,7 @@ model for a message that you did not send yet. The command palette has a text of
   runs in the tabs that have it; the others get it as text.
 - **After the send.** Each tab is empty and continues its thread with the next message.
 - Inline agent has one place in the note, so several threads always use Editor stream.
-  A pending question of an existing thread opens in the composer only without tabs.
+  Each tab shows the open [question](questions.md) of its own thread.
 
 The sends run one after the other in tab order, as normal sends with their own request
 and reply block. Stop, steering and recovery work for each reply.
@@ -128,7 +128,9 @@ and reply block. Stop, steering and recovery work for each reply.
 - **Ask T3 in this response** always has one thread, so the message goes only to that
   response. It has no tabs and no plus. Use **Ask agent…** for more threads. If an
   earlier message comes back while this panel is empty, the panel closes, so nothing goes
-  to another thread. The next composer shows that message; so does this panel.
+  to another thread. The next composer shows that message. This panel shows it too when
+  it opens again, and Enter then sends that text to the response. In 1:1 mode, an empty
+  composer for a running reply closes in the same way.
 
 ## Send feedback
 

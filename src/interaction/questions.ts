@@ -1,4 +1,4 @@
-import {escapeHtml as html,isRecord,parseJson,records} from '../shared/values';
+import {isRecord,parseJson,records} from '../shared/values';
 import {insideResponse} from '../responses/response-container';
 import type {InlineActivity} from '../conversations/inline-thread';
 import {inRanges,markdownCodeRanges} from '../responses/reply-html';
@@ -52,12 +52,9 @@ export const questionUrl=(target:QuestionTarget)=>`t3-question:${questionToken(t
 export function questionTargets(document:string):QuestionTarget[]{
   return [...document.matchAll(/^> \[Answer\]\(t3-question:([^\s)]+)\)$|<a href="t3-question:([^"\s]+)">Answer<\/a>/gm)].flatMap(match=>{const target=parseQuestionToken(match[1]??match[2]);return target?[target]:[];});
 }
-export function renderQuestion(request:PendingQuestion,target:QuestionTarget):string {
-  const token=questionToken(target);
-  const body=request.questions.map(q=>`<p class="send-to-t3-question-prompt">${html(q.question)}</p>${q.options.length?`<ul>${q.options.map(o=>`<li>${html(o.label)}${o.description?`: ${html(o.description)}`:''}</li>`).join('')}</ul>`:''}`).join('');
-  return [`<!-- t3-question:start:${token} -->`,`<div class="send-to-t3-question" data-t3-question="${token}"><div class="send-to-t3-question-heading"><span data-t3-tool-icon="message-circle" aria-hidden="true"></span><strong>${request.responseMode==='message'?'Question pending':'Answer needed'}</strong><a href="${questionUrl(target)}">Answer</a></div>${body}</div>`,`<!-- t3-question:end:${token} -->`].join('\n');
-}
-/** Exact generated sections only; examples inside code remain ordinary text. */
+/** Opens the composer at the question. The note never has the question itself. */
+export const renderAnswerButton=(target:QuestionTarget)=>`<span class="send-to-t3-answer" data-t3-question="${questionToken(target)}"><a href="${questionUrl(target)}">Answer</a></span>`;
+/** Question blocks that earlier versions wrote into notes. Examples inside code remain ordinary text. */
 export function questionSections(document:string):{from:number;to:number;target:QuestionTarget}[]{
   const candidates=[...document.matchAll(/^<!-- t3-question:(start|end):([^\s]+) -->$/gm)];
   if(!candidates.some(match=>match[1]==='start'))return [];

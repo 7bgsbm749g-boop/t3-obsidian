@@ -355,9 +355,9 @@ test('a completed local turn waits without a spinner and restores its pending qu
  const h=fixture(false,async()=>finalItem('Source final'));h.record.request.localOnly=true;h.record.request.intermediateMode='collapse';h.preview.tick(true);
  const item=completeV2(h,2,'Source final') as any;item.snapshot.thread.activities=[{id:'asked',kind:'user-input.requested',turnId:'turn',summary:'Question',createdAt:'2026-10-06T03:00:10Z',payload:{requestId:'pending',responseMode:'message',questions:[{id:'choice',header:'Choice',question:'Continue here?',options:[]}]}}];
  h.item(item);await settle();const waiting=h.updates.at(-1)!;
- assert.equal(waiting.phase,'complete');assert.equal(waiting.completionVerified,true);assert.equal(waiting.questionsPending,true);assert.match(waiting.body,/Waiting for answer/);assert.match(waiting.body,/Source final/);assert.doesNotMatch(waiting.body,/send-to-t3-inline-spinner/);assert.match(waiting.body,/class="send-to-t3-question"/);
+ assert.equal(waiting.phase,'complete');assert.equal(waiting.completionVerified,true);assert.equal(waiting.questionsPending,true);assert.match(waiting.body,/Waiting for answer/);assert.match(waiting.body,/Source final/);assert.doesNotMatch(waiting.body,/send-to-t3-inline-spinner|Continue here/);assert.match(waiting.body,/^> \[!t3-progress\].*class="send-to-t3-answer"/);
  const next=fixture(false,async()=>finalItem('Source final'));next.record.request.localOnly=true;next.record.request.intermediateMode='collapse';next.preview.restore(waiting.resume);next.preview.tick(true);next.item(completeV2(next,3,'Source final'));await settle();
- const restored=next.updates.at(-1)!;assert.equal(restored.questionsPending,true);assert.match(restored.body,/Continue here\?/);assert.match(restored.body,/Waiting for answer/);h.preview.dispose();next.preview.dispose();
+ const restored=next.updates.at(-1)!;assert.equal(restored.questionsPending,true);assert.match(restored.body,/Waiting for answer.*class="send-to-t3-answer"/);h.preview.dispose();next.preview.dispose();
 });
 
 test('an omitted question control resolves from its explicit runtime request after reload',async()=>{
