@@ -17,6 +17,7 @@ const compiled=build({
       "export * from './src/conversations/chat-composer';",
       "export * from './src/conversations/sidebar-thread-view';",
       "export * from './src/conversations/chat-ui';",
+      "export {createTab,emptyText} from './src/conversations/note-composers';",
       "export * from './src/conversations/inline-agent-edit';",
       "export {default as T3Plugin} from './src/app/main';",
     ].join('\n'),
@@ -645,7 +646,7 @@ test('SendComposer mounts attached question drawer, suppresses suggestions, and 
   assert.ok(composer.contentEl.querySelector('fieldset')===null,'does not render legacy fieldset modal');
   assert.equal(composer.modalEl.classList.contains('t3-has-question-drawer'),true);
   assert.equal((composer.contentEl.querySelector('.t3-send-options') as HTMLElement).hidden,true);
-  assert.equal((composer.contentEl.querySelector('.t3-send-actions') as HTMLElement).hidden,true);
+  for(const control of ['model','thread','submit'])assert.equal((composer.contentEl.querySelector('.t3-send-'+control) as HTMLElement).hidden,true);
 
   // Typing @ in custom answer does not trigger file suggestions.
   const field=composer.contentEl.querySelector('textarea.t3-send-input') as HTMLTextAreaElement;
@@ -755,7 +756,7 @@ test('inline agent question arrival does not recurse through activeNoteQuestion 
     getProjectChoices:()=>[],
     getDefaultThread:()=>undefined,
     getInlineDefaults:()=>({enabled:false}),
-    pendingQuestion:(threadId?:string)=>plugin.activeNoteQuestion(file,undefined,'',undefined,threadId),
+    pendingQuestion:(threadId?:string)=>plugin.activeNoteQuestion(file,undefined,threadId),
     onQuestionChange:(fn:()=>void)=>env.controller.subscribe(fn),
     onBusyChange:(fn:()=>void)=>{busyListeners.add(fn);return ()=>busyListeners.delete(fn);},
     renderInlineRequests:(element:HTMLElement)=>{
@@ -865,14 +866,12 @@ test('SendComposer with real controller.subscribe closes and notifies on resolve
   env.controller.dispose();
 });
 
-test('activeNoteQuestion does not attach loading, offline error, or unavailable note-text questions and avoids refresh loops',async()=>{
+test('the composer gets no question that is loading, offline or unavailable, and reads nothing itself',async()=>{
   const env=await createEnv({responseMode:'message'});
   const plugin=new env.exports.T3Plugin();
   plugin.questions=env.controller;
   const noteTarget={environmentId:'env',threadId:'thread',requestId:'req-note-status'};
-  const noteText=env.exports.renderQuestion({requestId:noteTarget.requestId,questions:[{id:'q',header:'H',question:'Q?',multiSelect:false,options:[]}],turnId:'t',createdAt:''},noteTarget);
   const file:any={path:'Note.md',name:'Note.md'};
-  plugin.noteView=()=>({editor:{getValue:()=>noteText}});
 
   // Replace controller access with controllable promise.
   let mode:'offline'|'unavailable'|'ready'='offline';
@@ -889,28 +888,24 @@ test('activeNoteQuestion does not attach loading, offline error, or unavailable 
   );
   plugin.questions=offlineController;
 
-  // Loading state: returns undefined (does not lock composer) and triggers one background refresh.
-  assert.equal(plugin.activeNoteQuestion(file,undefined,'',undefined,'thread'),undefined);
+  assert.equal(plugin.activeNoteQuestion(file,undefined,'thread'),undefined);
+  await offlineController.load('env','thread');await offlineController.refresh([noteTarget]);
+  assert.equal(refreshCalls,2);assert.equal(offlineController.view(noteTarget).status,'error');
+  assert.equal(plugin.activeNoteQuestion(file,undefined,'thread'),undefined);
   await new Promise(resolve=>setTimeout(resolve,0));
-  assert.equal(refreshCalls,1);
-  assert.equal(offlineController.view(noteTarget).status,'error');
-
-  // Offline error state: returns undefined and does NOT trigger a refresh loop.
-  assert.equal(plugin.activeNoteQuestion(file,undefined,'',undefined,'thread'),undefined);
-  await new Promise(resolve=>setTimeout(resolve,0));
-  assert.equal(refreshCalls,1);
+  assert.equal(refreshCalls,2);
 
   // Unavailable state (outside bounded read): returns undefined.
   mode='unavailable';
   await offlineController.refresh([noteTarget]);
   assert.equal(offlineController.view(noteTarget).status,'unavailable');
-  assert.equal(plugin.activeNoteQuestion(file,undefined,'',undefined,'thread'),undefined);
+  assert.equal(plugin.activeNoteQuestion(file,undefined,'thread'),undefined);
 
   // Ready state: attaches once request payload exists.
   mode='ready';
   await offlineController.refresh([noteTarget]);
   assert.equal(offlineController.view(noteTarget).status,'pending');
-  const attached=plugin.activeNoteQuestion(file,undefined,'',undefined,'thread');
+  const attached=plugin.activeNoteQuestion(file,undefined,'thread');
   assert.ok(attached);
   assert.equal(attached.target.requestId,noteTarget.requestId);
 
@@ -1486,14 +1481,12 @@ test('SendComposer hides status and events while answering but keeps inline appr
   env.controller.dispose();
 });
 
-test('activeNoteQuestion only auto-attaches note-text questions matching selected destination thread and never hijacks selection asks',async()=>{
+test('a composer has the question of its thread, or the one that it was opened for',async()=>{
   const env=await createEnv({responseMode:'message'});
   const plugin=new env.exports.T3Plugin();
   plugin.questions=env.controller;
   const qTarget={environmentId:'env',threadId:'thread-A',requestId:'req-thread-match'};
-  const noteText=env.exports.renderQuestion({requestId:qTarget.requestId,questions:[{id:'q',header:'H',question:'Q?',multiSelect:false,options:[]}],turnId:'t',createdAt:''},qTarget);
   const file:any={path:'Note.md',name:'Note.md'};
-  plugin.noteView=()=>({editor:{getValue:()=>noteText}});
 
   env.controller.observe('env','thread-A',[{
     id:'o',
@@ -1503,26 +1496,76 @@ test('activeNoteQuestion only auto-attaches note-text questions matching selecte
     payload:{requestId:qTarget.requestId,responseMode:'message',questions:[{id:'q',header:'H',question:'Q?',multiSelect:false,options:[{label:'Yes',description:''}]}]},
   }],1);
 
-  // Selection-anchored Ask agent… must not be hijacked.
-  assert.equal(plugin.activeNoteQuestion(file,undefined,'selected text',undefined,'thread-A'),undefined);
-  assert.equal(plugin.activeNoteQuestion(file,undefined,'',{anchor:{text:'selected'}},'thread-A'),undefined);
+  assert.equal(plugin.activeNoteQuestion(file,undefined,undefined),undefined,'a new thread');
+  assert.equal(plugin.activeNoteQuestion(file,undefined,'thread-B'),undefined);
 
-  // New thread (undefined) or unrelated thread ('thread-B') must not be hijacked.
-  assert.equal(plugin.activeNoteQuestion(file,undefined,'',undefined,undefined),undefined);
-  assert.equal(plugin.activeNoteQuestion(file,undefined,'',undefined,'thread-B'),undefined);
-
-  // Matching destination thread ('thread-A') attaches.
-  const matched=plugin.activeNoteQuestion(file,undefined,'',undefined,'thread-A');
+  const matched=plugin.activeNoteQuestion(file,undefined,'thread-A');
   assert.ok(matched);
   assert.equal(matched.target.requestId,qTarget.requestId);
 
-  // Explicit Answer click always attaches immediately.
-  const explicit=plugin.activeNoteQuestion(file,{target:qTarget,notePath:file.path,closeOnFinish:true},'selected text',{anchor:{text:'selected'}},'thread-B');
-  assert.ok(explicit);
+  const focused={target:qTarget,notePath:file.path};
+  const explicit=plugin.activeNoteQuestion(file,focused,'thread-B');
+  assert.ok(explicit,'a composer for one thread shows it at once');
   assert.equal(explicit.explicit,true);
   assert.equal(explicit.target.requestId,qTarget.requestId);
+  assert.equal(plugin.activeNoteQuestion(file,{...focused,tab:true},'thread-B'),undefined,'with tabs it is in the tab of its thread');
+  assert.equal(plugin.activeNoteQuestion(file,{...focused,tab:true},'thread-A').closeOnFinish,true);
 
   env.controller.dispose();
+});
+
+/** A composer with one tab for each thread, and questions that arrive and end. */
+async function tabComposer(text='Compare',ids=['a','b','c']){
+  const env=await createEnv({responseMode:'message'}),sent:any[]=[],reads:string[]=[],waiting=new Set<string>(),{createTab,emptyText,SendComposer}=env.exports;
+  const threads=new Map<string,any[]>(ids.map(id=>[id,[]])),controller=new env.exports.QuestionController(async()=>({api:async(path:string)=>{const id=/threads\/([^?]+)/.exec(path)![1];return {thread:{id,activities:threads.get(id)}};}}),{load:()=>[],save:()=>{}},()=>'command');
+  const arrive=(id:string,activity:any)=>{threads.get(id)!.push(activity);controller.observe('env',id,threads.get(id));};
+  const ask=(id:string,name=id)=>arrive(id,{id:'asked-'+name,kind:'user-input.requested',summary:'Question',turnId:'turn',createdAt:'2026-10-01T00:00:00Z',payload:{requestId:'request-'+name,responseMode:'message',questions:[{id:'choice',header:'Choice '+name,question:'Which one?',multiSelect:false,options:[{label:'One',description:'First'}]}]}});
+  const answer=(id:string,name=id)=>{waiting.delete(id);arrive(id,{id:'answered-'+name,kind:'user-input.resolved',summary:'Answered',turnId:'turn',payload:{requestId:'request-'+name,answers:{choice:'One'}}});};
+  const shared={...emptyText(),prompt:text},tabs=ids.map(id=>createTab({target:'existing',chosen:true,projectKey:'project',destination:{threadId:id,projectKey:'project',label:'Thread '+id},text:shared})),state:any={tabs,tab:tabs[0],locked:true};
+  let closeOnFinish=false;
+  const host:any={getNotePath:()=>'Note.md',getProjectName:()=>'Project',getTargetDescription:()=>'',getProjectChoices:()=>[],getDefaultThread:()=>undefined,getInlineDefaults:()=>({enabled:true}),canSendToSeveral:()=>true,
+    getDestination:async({threadId,projectKey,label}:any)=>{reads.push(threadId);return {threadId,projectKey,label,status:'Idle',...(waiting.has(threadId)?{unavailable:true,waiting:true,detail:'Waiting for an answer.'}:{})};},
+    pendingQuestion:(id?:string)=>{const open=id?controller.openQuestions(id)[0]:undefined;return open&&{controller,target:open,closeOnFinish};},onQuestionChange:(fn:()=>void)=>controller.subscribe(fn),
+    sendToSeveral:async(sends:any[])=>{sent.push(...sends.map(item=>[item.destination?.threadId??'new',item.prompt]));return sends.map(item=>({item,thread:item.destination}));},sendChat:async()=>{},sendToNew:async()=>{}};
+  const composer=new SendComposer(env.app,host,state);composer.open();const settle=()=>new Promise(resolve=>setTimeout(resolve,0));await settle();
+  const find=(selector:string)=>composer.contentEl.querySelector(selector) as any;
+  return {...env,controller,composer,state,sent,reads,waiting,ask,answer,settle,find,field:()=>find('textarea.t3-send-input'),closeAfter:()=>{closeOnFinish=true;},
+    strip:()=>Array.from(composer.contentEl.querySelectorAll('.t3-send-tab-button') as any[],(el:any)=>el.getAttribute('aria-label')),marks:()=>Array.from(composer.contentEl.querySelectorAll('.t3-send-tab') as any[],(el:any)=>Boolean(el.querySelector('.t3-send-tab-question'))),
+    open:(index:number)=>composer.contentEl.querySelectorAll('.t3-send-tab-button')[index].click()};
+}
+test('each tab has its own open question, and the tabs stay in view',async()=>{
+  const h=await tabComposer();h.ask('b');h.ask('c');
+  assert.deepEqual(h.marks(),[false,true,true]);assert.deepEqual(h.strip(),['Thread a','Thread b: Question','Thread c: Question']);assert.equal(h.find('.t3-question-drawer'),null,'the open tab has no question');
+  assert.equal(h.find('.t3-send-submit').getAttribute('aria-label'),'Send to 1 thread');assert.equal(h.field().value,'Compare');
+  h.open(1);assert.equal(h.find('.t3-send-tabs').hidden,false);assert.equal(h.find('.t3-send-composer .t3-question-drawer-title').textContent,'Choice b','the question is below the tabs');
+  assert.deepEqual(['model','thread','submit','add'].map(name=>h.find('.t3-send-'+name).hidden),[true,true,true,false]);assert.equal(h.find('.t3-question-footer [data-pending-user-input-dismiss]').textContent,'Dismiss');
+  h.field().value='My own answer';h.field().dispatchEvent(new h.window.Event('input'));h.open(2);assert.equal(h.find('.t3-question-drawer-title').textContent,'Choice c');assert.equal(h.field().value,'');
+  h.open(1);assert.equal(h.field().value,'My own answer','each question keeps its answer');h.open(0);assert.equal(h.field().value,'Compare','an answer is not a message');
+  h.open(1);h.answer('b');assert.equal(h.state.tab,h.state.tabs[2],'the next open question follows');assert.deepEqual(h.marks(),[false,false,true]);
+  h.answer('c');assert.equal(h.state.tab,h.state.tabs[2]);assert.equal(h.find('.t3-question-drawer'),null);assert.equal(h.field().value,'Compare');assert.equal(h.composer.opened,true);
+  h.composer.close();h.controller.dispose();
+});
+test('a composer that opened for an answer closes after the last open question',async()=>{
+  const h=await tabComposer('');h.closeAfter();h.ask('b');h.ask('b','later');h.ask('c');h.open(1);
+  h.answer('b');assert.equal(h.find('.t3-question-drawer-title').textContent,'Choice later','the same thread comes first');h.answer('b','later');assert.equal(h.find('.t3-question-drawer-title').textContent,'Choice c');
+  h.answer('c');assert.equal(h.composer.opened,false);assert.equal(h.state.tabs.length,3);h.controller.dispose();
+});
+test('a send goes past the threads that wait for an answer, and their text stays',async()=>{
+  const h=await tabComposer();h.ask('b');await h.composer.choose();
+  assert.deepEqual(h.sent,[['a','Compare'],['c','Compare']]);assert.equal(h.notices.at(-1),'Sent to 2 of 3 threads.');assert.equal(h.composer.opened,true);assert.equal(h.state.tab,h.state.tabs[1]);
+  assert.deepEqual(h.state.tabs.map((tab:any)=>tab.text.prompt),['','Compare','']);h.answer('b');assert.equal(h.field().value,'Compare');
+  await h.settle();await h.composer.choose();assert.deepEqual(h.sent.slice(2),[['b','Compare']]);h.controller.dispose();
+});
+test('Enter shows a question that waited while the user typed',async()=>{
+  const h=await tabComposer();h.field().focus();h.field().value='Compare both';h.field().dispatchEvent(new h.window.Event('input'));h.ask('a');
+  assert.deepEqual(h.marks(),[true,false,false]);assert.equal(h.find('.t3-question-drawer'),null);await h.composer.choose();
+  assert.ok(h.find('.t3-question-drawer'));assert.deepEqual(h.sent,[]);h.answer('a');assert.equal(h.field().value,'Compare both');h.composer.close();h.controller.dispose();
+});
+test('a thread that waited is read again after the answer',async()=>{
+  const h=await tabComposer('Compare',['a','b']);h.composer.close();h.waiting.add('a');h.ask('a');h.reads.length=0;
+  const next=new h.exports.SendComposer(h.app,h.composer.host,h.state);next.open();await h.settle();assert.equal(h.state.tabs[0].destination.waiting,true);assert.ok(next.contentEl.querySelector('.t3-question-drawer'));
+  h.answer('a');await h.settle();assert.equal(h.state.tabs[0].destination.unavailable,undefined);assert.deepEqual(h.reads,['a','b','a']);
+  await next.choose();assert.deepEqual(h.sent,[['a','Compare'],['b','Compare']]);h.controller.dispose();
 });
 
 test('styles keep note panel max-height cap, shrinkable drawer flex chain, and zero !important or :has()',async()=>{
@@ -1679,9 +1722,7 @@ test('transient poll error keeps an already-loaded note question open without re
   const env=await createEnv({responseMode:'message'});
   const plugin=new env.exports.T3Plugin();
   const noteTarget={environmentId:'env',threadId:'thread',requestId:'req-transient-err'};
-  const noteText=env.exports.renderQuestion({requestId:noteTarget.requestId,questions:[{id:'q',header:'H',question:'Q?',multiSelect:false,options:[{label:'Yes',description:''}]}],turnId:'t',createdAt:''},noteTarget);
   const file:any={path:'Note.md',name:'Note.md'};
-  plugin.noteView=()=>({editor:{getValue:()=>noteText}});
 
   let offline=false;
   const controller=new env.exports.QuestionController(
@@ -1702,7 +1743,7 @@ test('transient poll error keeps an already-loaded note question open without re
     getProjectChoices:()=>[],
     getDefaultThread:()=>'thread',
     getInlineDefaults:()=>({enabled:true}),
-    pendingQuestion:(threadId?:string)=>plugin.activeNoteQuestion(file,undefined,'',undefined,threadId),
+    pendingQuestion:(threadId?:string)=>plugin.activeNoteQuestion(file,undefined,threadId),
     onQuestionChange:(fn:()=>void)=>controller.subscribe(fn),
     sendChat:async()=>{},
     sendToNew:async()=>{},
@@ -1719,7 +1760,7 @@ test('transient poll error keeps an already-loaded note question open without re
   offline=true;
   await controller.refresh([noteTarget]);
   assert.equal(controller.view(noteTarget).status,'error');
-  assert.ok(plugin.activeNoteQuestion(file,undefined,'',undefined,'thread'),'loaded question remains active across a single failed poll');
+  assert.ok(plugin.activeNoteQuestion(file,undefined,'thread'),'loaded question remains active across a single failed poll');
   assert.ok(composer.contentEl.querySelector('.t3-question-drawer'),'question drawer stays mounted');
   assert.equal(field.value,'In-progress answer','user answer stays in textarea instead of flipping back to saved draft');
   assert.equal((composer.contentEl.querySelector('.t3-question-submit') as HTMLButtonElement).disabled,false);

@@ -4,7 +4,7 @@ import type {ThreadSnapshot,WireRuntimeRequest,WireTurnItem} from '../connection
 import {escapeReplyHtml,inRanges,markdownCodeRanges} from '../responses/reply-html';
 import {markdownFlowEvents} from '../notes/markdown-flow';
 import {contentHash} from '../responses/completion';
-import {pendingQuestions,renderQuestion} from '../interaction/questions';
+import {pendingQuestions,renderAnswerButton} from '../interaction/questions';
 import {interactiveApproval,pendingApprovals,renderApproval} from '../interaction/approvals';
 import {runTimer,type IntermediateMode,type RunTiming,type FinalAnswerFormat} from '../responses/response-presentation';
 import {completeBlocksEnd,selectionRange,steeringSegments,type InlineSteering} from './inline-steering';
@@ -61,7 +61,7 @@ function safeInsertionOffset(document:string,offset:number):number {
 export function startMarker(id:string){return `<!-- t3-inline:start:${id} -->`;}
 export function endMarker(id:string){return `<!-- t3-inline:end:${id} -->`;}
 export function activeInlineIds(document:string):string[]{
-  return responseIds(document).filter(id=>/^(?:> \[!t3-progress\][+-] )?\*\*[^\n]+ · (?:Sending…?|Importing|Working(?: for)?|Waiting for subagents|Reconnecting)\*\*/m.test(regionBody(document,id)?.body??''));
+  return responseIds(document).filter(id=>/^(?:> \[!t3-progress\][+-] )?\*\*[^\n]+ · (?:Sending…?|Importing|Working(?: for)?|Waiting for subagents|Waiting for answer(?=\*\* <span class="send-to-t3-run-timer" data-t3-start="\d+" aria)|Reconnecting)\*\*/m.test(regionBody(document,id)?.body??''));
 }
 export function failedInlineIds(document:string):string[]{
   return responseIds(document).filter(id=>/^(?:> \[!t3-progress\][+-] )?\*\*[^\n]+ · Error\*\*/m.test(regionBody(document,id)?.body??''));
@@ -466,12 +466,15 @@ export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:
   const formatProse=(text:string)=>closeOpenFence(escapeReplyHtml(text.replace(/\n+$/,'')));
   const assistant=(text:string,id?:string)=>quotedFinal(id)?closeOpenFence(quoteResponse(text.trim())):growing(id)?streamingResponse(text):formatProse(text);
   const label=inlineThreadLabel(state.title??threadTitle);
+  const answer=pending.length?' '+renderAnswerButton({environmentId:environmentId!,threadId,requestId:pending[0].requestId}):'';
+  // The run stops at this question. It continues during other questions.
+  const blocked=phase==='running'&&pending.some(request=>request.responseMode!=='message');
   const delegated=delegatedWork(state,[turnId]),waiting=phase==='running'&&delegated.paused;
   const handoffError=phase==='error'&&delegated.handoffFailed?'Worktree continuation failed. The response output has been kept.':'';
   const pendingLabel=phase==='importing'?'Importing':'Sending';
-  const heading=`**${label} · ${phase==='sending'||phase==='importing'?pendingLabel:delegated.moving&&phase==='running'?'Moving to worktree':waiting?'Waiting for subagents':phase==='running'?'Working for':phase==='cancelled'?'Stopped':phase==='interrupted'?'Interrupted':'Error'}**`;
+  const heading=`**${label} · ${phase==='sending'||phase==='importing'?pendingLabel:blocked?'Waiting for answer':delegated.moving&&phase==='running'?'Moving to worktree':waiting?'Waiting for subagents':phase==='running'?'Working for':phase==='cancelled'?'Stopped':phase==='interrupted'?'Interrupted':'Error'}**`;
   const timer=timing?' '+runTimer(timing):'';
-  const spinner=['running','sending','importing'].includes(phase)?' <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>':'';
+  const spinner=['running','sending','importing'].includes(phase)&&!blocked?' <span class="send-to-t3-inline-spinner" aria-label="Loading"></span>':'';
   const displayedTurns=[...new Set([turnId,...all.map(message=>message.turnId).filter((id):id is string=>!!id)])];
   const {toolGroups,imageRows,workRows,historyRows,currentTool,currentEmission,activityGroup}=responseWork(state,displayedTurns,turnId,phase,mode,waiting,text=>closeOpenFence(escapeReplyHtml(text.trim())),environmentId?{environmentId,threadId}:undefined);
   const htmlResults=responseHtmlResults(state.activities,displayedTurns,environmentId,threadId);
@@ -502,7 +505,7 @@ export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:
     const rendered=segment.role==='user'?renderInput(segment):assistant(segment.text,segment.messageId);
     const embedded=mode!=='collapse'?htmlBefore(Date.parse(segment.createdAt??all.find(message=>message.id===segment.messageId)?.createdAt??'')||0,all.find(message=>message.id===segment.messageId)?.sequence??Infinity):'';
     const next=(body?body+'\n\n':'')+embedded+rendered;
-    return index===followupIndex?`${next}\n\n${heading}${timer}${spinner}`:next;
+    return index===followupIndex?`${next}\n\n${heading}${timer}${spinner}${answer}`:next;
   },''):messages.map(message=>message.text.replace(/\n+$/,'')?assistant(message.text,message.id):'').filter(Boolean).join('\n\n');
   if(mode!=='collapse'&&htmlBodies.length){
     if(!transcript)prose=messages.map(message=>htmlBefore(Date.parse(message.createdAt??'')||0,message.sequence??Infinity)+assistant(message.text,message.id)).filter(Boolean).join('\n\n');
@@ -510,7 +513,6 @@ export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:
   }
   // Separate the quote from the inline end marker. Without the blank line,
   // Obsidian treats the marker as a lazy continuation of the last paragraph.
-  const questions=pending.map(request=>renderQuestion(request,{environmentId:environmentId!,threadId,requestId:request.requestId})).join('\n\n');
   const approvals=!['complete','interrupted','cancelled'].includes(phase)?pendingApprovals(state.activities).filter(request=>request.turnId===turnId).map(request=>environmentId&&interactiveApproval(request.kind)?renderApproval(request,{environmentId,threadId,requestId:request.requestId}):'Action needed in T3: '+safeStatus(request.summary)).join('\n\n'):'';
   const input=initialInput?`${renderInitialInput(initialInput,timing?.startedAt)}\n\n`:'';
   if(mode==='collapse'){
@@ -541,16 +543,16 @@ export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:
     // Inputs from every source share one response fold and its total timer.
     // Steering and automatic continuations must not replace its live identity.
     // Completion alone changes the key so the finished history defaults closed.
-    const fold=`> [!t3-progress]${finalReady?'-':'+'} ${title}${timer}${spinner} <span class="send-to-t3-fold-key" data-t3-fold="${encodeURIComponent(`${threadId}:${timing?.startedAt??turnId}:0`)+(finalReady?':complete':':active')}"></span>`+(history.length?'\n>\n'+quoteLines(history.join('\n\n').split('\n')):'');
+    const fold=`> [!t3-progress]${finalReady?'-':'+'} ${title}${timer}${spinner}${answer} <span class="send-to-t3-fold-key" data-t3-fold="${encodeURIComponent(`${threadId}:${timing?.startedAt??turnId}:0`)+(finalReady?':complete':':active')}"></span>`+(history.length?'\n>\n'+quoteLines(history.join('\n\n').split('\n')):'');
     const status=handoffError||errorStatus||approvals;
-    return fold+(htmlBodies.length?'\n\n'+htmlBodies.map(value=>value.body).join('\n\n'):'')+(final?'\n\n'+final:'')+(status?'\n\n'+status:'')+(questions?'\n\n'+questions:'')+'\n';
+    return fold+(htmlBodies.length?'\n\n'+htmlBodies.map(value=>value.body).join('\n\n'):'')+(final?'\n\n'+final:'')+(status?'\n\n'+status:'')+'\n';
   }
   const toolHistory=(retain||phase!=='complete'?historyRows:[]).map(item=>item.body).join('\n\n');
-  if(phase==='complete')return input+(prose?`${prose}\n`:'')+(toolHistory?'\n'+toolHistory+'\n':'')+(questions?`\n${questions}\n`:'');
+  if(phase==='complete')return input+(prose?`${prose}\n`:'')+(toolHistory?'\n'+toolHistory+'\n':'')+(answer?`\n${answer.trim()}\n`:'');
   const status=handoffError?'\n\n'+handoffError:errorStatus?'\n\n'+errorStatus:approvals?'\n\n'+approvals:'';
   const contents=[input.trimEnd(),prose].filter(Boolean).join('\n\n');
   const body=contents?`\n\n${contents}\n`:'';
-  return `${followupIndex<0?heading+timer+spinner:''}${status}${body}${toolHistory?'\n\n'+toolHistory:''}${questions?`\n\n${questions}\n`:''}${bottom}${bottom?'\n':''}`;
+  return `${followupIndex<0?heading+timer+spinner+answer:''}${status}${body}${toolHistory?'\n\n'+toolHistory:''}${bottom}${bottom?'\n':''}`;
 }
 
 export function turnPhase(state:InlineThreadState,turnId:string):'running'|'complete'|'interrupted'|'error' {

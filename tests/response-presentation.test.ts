@@ -227,8 +227,8 @@ test('questions and pending actions remain outside progress folds',()=>{
     {id:'question',kind:'user-input.requested',turnId:'turn',summary:'Question',payload:{requestId:'request',questions:[{id:'choice',header:'Choice',question:'Which option?',options:[{label:'One',description:'First'}]}]}},
   ]};
   const text=render(live,'running');
-  assert.match(text,/Action needed in T3: Approve the next action/);assert.match(text,/Which option\?|t3-question:/);
-  for(const fold of foldsOf(text))assert.doesNotMatch(fold,/Action needed|Which option|t3-question:/);
+  assert.match(text,/Action needed in T3: Approve the next action/);assert.doesNotMatch(text,/Which option/,'the question is only in the composer');
+  for(const fold of foldsOf(text))assert.doesNotMatch(fold,/Action needed/);
 });
 
 test('native fold transitions finish, hidden clones do not cause repeated clicks, and rerenders retain user expansion',async()=>{

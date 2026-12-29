@@ -105,13 +105,11 @@
 }
 
 .send-to-t3-question-answer { margin: 0.3em 0; padding: 2px 10px; height: auto; border-radius: 999px; font-size: var(--font-ui-smaller); color: var(--text-accent); }
-.send-to-t3-question { margin: .8em 0; padding: .55em .75em; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-primary-alt); font-size: .9em; }
-body .send-to-t3-question[hidden] { display: none; }
-.send-to-t3-question-heading { display: flex; align-items: center; gap: .5em; color: var(--text-muted); }
-.send-to-t3-question-heading strong { font-size: var(--font-ui-small); font-weight: var(--font-semibold); color: var(--text-normal); }
-.send-to-t3-question-heading .send-to-t3-question-answer { margin: 0 0 0 auto; }
+/* Questions are only in the composer. Earlier versions wrote them into the note. */
+.send-to-t3-question { display: none; }
 .send-to-t3-question-prompt { margin: .4em 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.send-to-t3-question ul { margin: .35em 0 0; padding-inline-start: 1.3em; color: var(--text-muted); }
+.send-to-t3-answer { white-space: nowrap; }
+.send-to-t3-answer .send-to-t3-question-answer { margin: 0 .3em; padding-block: 0; }
 
 .send-to-t3-panel-host { position: relative; container: t3-note-pane / inline-size; }
 .modal.send-to-t3-tab-panel {
@@ -624,6 +622,7 @@ body.is-ios.is-phone .t3-send-panel :is(.t3-send-project, .t3-send-model, .t3-se
 .t3-send-tab.is-open .t3-send-tab-button:hover { background: transparent; }
 .t3-send-tab-button:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: -3px; }
 .t3-send-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t3-send-tab-question { display: flex; flex-shrink: 0; color: var(--interactive-accent); }
 .t3-send-tab-failed { flex-shrink: 0; width: 7px; height: 7px; margin: 0 3px; border-radius: 50%; background: var(--text-error); }
 .t3-send-tabs .t3-send-tab-remove { min-width: 20px; height: 20px; margin-inline: -6px 6px; padding: 3px; border-radius: 4px; }
 .t3-send-tabs .t3-send-tab-remove svg { width: 13px; height: 13px; }
@@ -1049,6 +1048,8 @@ body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-composer-launche
   box-shadow: 0 -2px 12px var(--background-modifier-box-shadow);
   box-sizing: border-box;
 }
+.t3-send-composer .t3-question-drawer { width: 100%; margin: 0; padding: 0; border: 0; border-block-end: 1px solid var(--background-modifier-border); border-radius: 0; background: transparent; box-shadow: none; }
+.t3-send-composer .t3-question-drawer-header { padding: 8px 40px 2px 8px; }
 .t3-question-drawer-header {
   display: flex;
   flex-shrink: 0;
@@ -1246,6 +1247,7 @@ body .t3-send-project[hidden],
 body .t3-send-model[hidden],
 body .t3-send-thread[hidden],
 body .t3-send-add[hidden],
+body .t3-send-submit[hidden],
 body .t3-send-controls .t3-send-count[hidden],
 body .t3-send-options[hidden],
 body .t3-send-actions[hidden],

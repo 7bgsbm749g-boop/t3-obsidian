@@ -94,7 +94,7 @@ message that you did not send yet. The command palette has a text of its own.
   runs in the tabs that have it; the others get it as text.
 - **After the send.** Each tab is empty and continues its thread with the next message.
 - Inline agent has one place in the note, so several threads always use Editor stream.
-  A pending question of an existing thread opens in the composer only without tabs.
+  Each tab shows the open [question](questions.md) of its own thread.
 
 The sends run one after the other in tab order, as normal sends with their own request
 and reply block. Stop, steering and recovery work for each reply.

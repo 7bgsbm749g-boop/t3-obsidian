@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {interruptStoppedResponse,stopResponseEdit,stoppedResponseBody} from '../src/responses/response-stop';
 import {initialRegion,regionBody} from '../src/conversations/inline-thread';
-import {renderQuestion} from '../src/interaction/questions';
+import {renderAnswerButton} from '../src/interaction/questions';
+import {questionBlock} from './question-block';
 import {normalizeV2Snapshot} from '../src/connection/orchestration-v2';
 import {handoffProjection,handoffSource,handoffRun,interruptedHandoffItem} from './fixtures/worktree-handoff';
 
@@ -90,12 +91,12 @@ test('late Stop access and acknowledgement remain valid after a long delay',asyn
  context.mock.timers.tick(80_000);await Promise.resolve();assert.equal(settled,false);ack();await work;
 });
 
-test('stopping removes pending question controls while preserving the prompt and code examples',()=>{
-  const question=renderQuestion({requestId:'q',turnId:'turn',createdAt:'',questions:[{id:'choice',header:'Choice',question:'Which approach?',options:[],multiSelect:false}]},{environmentId:'env',threadId:'thread',requestId:'q'});
+test('stopping removes open questions and their buttons, but not code examples',()=>{
+  const target={environmentId:'env',threadId:'thread',requestId:'q'},question=questionBlock({requestId:'q',turnId:'turn',createdAt:'',questions:[{id:'choice',header:'Choice',question:'Which approach?',options:[],multiSelect:false}]},target);
   const stopped=stoppedResponseBody('**T3 · Working**\n\n'+question+'\n\n```text\n'+question+'\n```');
-  assert.match(stopped,/<p class="send-to-t3-question-prompt">Which approach\?<\/p>/);assert.ok(stopped.startsWith('<p'));
-  assert.equal(stopped.split('<!-- t3-question:start:').length-1,1,'The code example remains literal');
-  assert.equal(stopped.split('href="t3-question:').length-1,1);
+  assert.equal(stopped,'```text\n'+question+'\n```');
+  const live='> [!t3-progress]+ **T3 · Waiting for answer** <span class="send-to-t3-run-timer" data-t3-start="1000" aria-label="Elapsed run time">1s</span> '+renderAnswerButton(target)+' <span class="send-to-t3-fold-key" data-t3-fold="key:active"></span>\n>\n> Progress';
+  assert.match(stoppedResponseBody(live),/^> \[!t3-progress\]\+ \*\*T3 · Interrupted\*\* <span class="send-to-t3-run-timer" data-t3-start="1000" data-t3-end="\d+"[^>]*>[^<]+<\/span> <span class="send-to-t3-fold-key" data-t3-fold="key:active"><\/span>\n>\n> Progress$/);
 });
 
 test('an unbound stop resolves the completed original turn and does not interrupt a newer turn',async()=>{

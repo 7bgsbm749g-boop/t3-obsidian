@@ -128,7 +128,7 @@ import {loadFolderLinks,upsertFolderLink,folderLinkForPath,sameWorkspacePath,typ
 import {loadFolderLinkChanges,mergeFolderLinkChanges,applyFolderLinkChanges,changedFolderLinks,mergeLegacyFolderLinks,type FolderLinkChange} from '../projects/folder-link-sync';
 import {installPaletteChat,type PaletteChatController} from '../conversations/palette-chat';
 import {SendGesture} from '../responses/send-gesture';
-import {NoteComposers,oneTab} from '../conversations/note-composers';
+import {createTab,emptyText,NoteComposers,oneTab,type NoteComposer} from '../conversations/note-composers';
 import {nextReplyOffset,rememberReply,sendToEach,type GroupedSend,type ReplyGroup,type SendGroup,type SendResult,type TabSend} from '../conversations/several-threads';
 import {NoteSendDestination,SendComposer,openChatFlow,openNoteSendFlow,type ChatHost,type ChatDestination,type PendingComposerQuestion,type SendPreparation} from '../conversations/chat-ui';
 import {assertThreadNoteMode,oneToOneNoteThreads,threadNoteMode,type ThreadNoteMode,type ModeThread} from '../conversations/thread-note-mode';
@@ -168,6 +168,8 @@ const directConnection=(paired:PairedConnection):Connection&{connectionId:string
 const scopedSend=(context?:EditorChatContext,prompt?:string)=>!!(context?.anchor||context?.canonicalAnchor||context?.smartScope||context?.referenceSelection)||!!prompt?.startsWith('Selected text:\n');
 type SteeringSource={document:string;ranges:Span[]};
 type ChatRoute={/** What the user typed in the composer. */words?:string;several?:GroupedSend;preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions};
+/** `tab`: the composer has a tab for the thread of the question. */
+type FocusedQuestion={target:QuestionTarget;notePath:string;tab?:boolean};
 type PaletteActionContext={file:TFile;editor?:EditorChatContext};
 interface InlineStreamingSettings {keepIntermediate:boolean;intermediateMode?:IntermediateMode;finalAnswerFormat?:FinalAnswerFormat}
 interface Settings {noteInbox?:NoteInboxData;threadNoteMode:ThreadNoteMode;projectCreationLocations:ProjectCreationLocation[];noteContexts?:NoteContextRecord[];smartSend?:SmartSendData;responseBindings?:ResponseBindingData;codebase?:CodebaseState;threadTitleGeneration:ThreadTitleGeneration; paired:PairedConnection[];directProjects:Project[]; pending: Request[]; vaultHost?:VaultHost; inlineStreaming:InlineStreamingSettings; settlementJobs:ThreadSettlementJob[];autoSettleThreads:boolean;smartSendEnabled:boolean;hideObsidianThreads?:boolean; folderLinks:FolderLink[];folderLinkChanges:FolderLinkChange[];noteThreads:NoteThread[];vaultId:string;vaultLocations:VaultLocation[] }
@@ -981,7 +983,7 @@ export default class SendToT3 extends Plugin {
     const abstract=notePath?this.app.vault.getAbstractFileByPath(notePath):this.app.workspace.getActiveFile();
     const file=abstract instanceof TFile?abstract:this.app.workspace.getActiveFile();
     if(file){
-      this.openAsk(file,'',undefined,{target,notePath:notePath??file.path,closeOnFinish:true});
+      this.openAsk(file,'',undefined,{target,notePath:notePath??file.path});
       return;
     }
     const controller=this.questions;
@@ -1669,33 +1671,41 @@ export default class SendToT3 extends Plugin {
     this.registerEvent(this.app.workspace.on('css-change',()=>layout.update()));
     this.register(()=>{layout.dispose();for(const button of buttons.values())button.remove();});
   }
-  private activeNoteQuestion(file:TFile,focusedQuestion?:{target:QuestionTarget;notePath?:string;closeOnFinish?:boolean},selection='',captured?:EditorChatContext,selectedThreadId?:string):PendingComposerQuestion|undefined {
+  /** The question that a composer shows for a thread. A focused one without its own tab is there for every thread. */
+  private activeNoteQuestion(file:TFile,focused?:FocusedQuestion,threadId?:string):PendingComposerQuestion|undefined {
     const controller=this.questions;
     if(!controller)return;
-    if(focusedQuestion){
-      return !controller.isDismissed(focusedQuestion.target)&&controller.view(focusedQuestion.target).status!=='resolved'
-        ?{controller,target:focusedQuestion.target,notePath:focusedQuestion.notePath??file.path,closeOnFinish:focusedQuestion.closeOnFinish,explicit:true}
-        :undefined;
-    }
+    if(focused&&(!focused.tab||threadId===focused.target.threadId)&&!controller.isHidden(focused.target))return {controller,target:focused.target,notePath:focused.notePath,closeOnFinish:true,explicit:true};
+    if(focused&&!focused.tab)return;
     const entry=this.agentEdits.get(file);
     if(entry?.target&&entry.edit.activity.running){
       const state=entry.edit.requestState();
       const pending=pendingQuestions(state.activities).map(request=>({environmentId:entry.target!.environmentId,threadId:entry.target!.threadId,requestId:request.requestId})).find(identity=>!controller.isDismissed(identity)&&controller.view(identity).status!=='resolved'&&Boolean(controller.view(identity).request));
       if(pending)return {controller,target:pending,notePath:file.path};
     }
-    if(selection.trim()||captured?.anchor||!selectedThreadId)return;
-    const view=this.noteView(file.path);
-    const noteText=view?.editor?.getValue?.();
-    if(noteText){
-      const candidates=questionTargets(noteText).filter(identity=>identity.threadId===selectedThreadId&&!controller.isDismissed(identity)&&controller.view(identity).status!=='resolved');
-      const ready=candidates.find(identity=>Boolean(controller.view(identity).request));
-      if(ready)return {controller,target:ready,notePath:file.path};
-      const loading=candidates.filter(identity=>controller.view(identity).status==='loading');
-      if(loading.length)void controller.refresh(loading,30_000).catch(()=>{});
-    }
-    return;
+    const target=threadId?controller.openQuestions(threadId)[0]:undefined;
+    return target&&{controller,target,notePath:file.path,closeOnFinish:Boolean(focused)};
   }
-  private openAsk(file:TFile,selection='',captured?:EditorChatContext,focusedQuestion?:{target:QuestionTarget;notePath?:string;closeOnFinish?:boolean}){
+  /** Opens the tab of the thread that asks. An unused composer changes to that thread. */
+  private questionTab(composer:NoteComposer,path:string,threadId:string,steering?:boolean):boolean {
+    const previous=this.previousNoteThread(path,threadId),usual=this.noteThread(path)?.threadId;
+    const unused=composer.tabs.length===1&&!composer.tab.chosen;
+    let tab=composer.tabs.find(tab=>unused||tab.target==='default'?!steering&&usual===threadId:tab.destination?.threadId===threadId);
+    if(!tab&&previous){
+      let project:Project;try{project=this.projectForNoteThread(previous);}catch{return false;}
+      const destination:ChatDestination={threadId,projectKey:projectKey(project),label:'T3 thread'};
+      tab=createTab({target:'existing',chosen:true,projectKey:destination.projectKey,destination,text:emptyText()});
+      if(unused&&!composer.tab.text.prompt)composer.tabs=[tab];
+      else{
+        if(unused&&usual)composer.tab.target='default';
+        for(const item of composer.tabs)item.chosen=true;
+        composer.tabs.push(tab);
+      }
+    }
+    if(!tab)return false;
+    composer.tab=tab;this.composers.save(path);return true;
+  }
+  private openAsk(file:TFile,selection='',captured?:EditorChatContext,focusedQuestion?:FocusedQuestion){
     const context=this.captureChatContext(file,selection,captured),base=this.noteComposerHost(file,selection,context);
     const send=async(text:string,key:string|undefined,options:ResolvedJobOptions|undefined,destination?:ChatDestination,newThread=false,several?:GroupedSend)=>{
       if(!text.trim())throw Error('Enter a message before sending.');
@@ -1733,7 +1743,7 @@ export default class SendToT3 extends Plugin {
     const startsInEditorStream=!this.agentEdits.get(file)?.edit.activity.running;
     const group:SendGroup={replies:{ids:[]},accepted:[],notes:new Map()};
     const host=this.withSendAvailability({...base,getInlineDefaults:()=>this.inlineDefaults(startsInEditorStream),
-      pendingQuestion:threadId=>this.activeNoteQuestion(file,focusedQuestion,selection,context,threadId),
+      pendingQuestion:threadId=>this.activeNoteQuestion(file,focusedQuestion,threadId),
       onQuestionChange:listener=>this.questions?this.questions.subscribe(listener):()=>{},
       renderInlineRequests:element=>{const entry=this.agentEdits.get(file);return entry?.target&&entry.edit.activity.running?this.renderRunRequests(element,entry.target,entry.edit.requestState(),false):undefined;},
       composerActivity:()=>this.agentEdits.get(file)?.edit.activity,
@@ -1750,8 +1760,10 @@ export default class SendToT3 extends Plugin {
     // The open panel saves its text before the next one reads the composer.
     this.composerPanel?.close();
     const composer=this.noteComposer(file.path);
-    // An open question, an Inline agent run and 1:1 mode have one thread. The tabs wait for the next composer.
-    this.composerPanel=new SendComposer(this.app,host,focusedQuestion||!startsInEditorStream||!host.canSendToSeveral!()?oneTab(composer):composer);this.composerPanel.open();
+    // An Inline agent run and 1:1 mode have one thread. The tabs wait for the next composer.
+    let tabs=startsInEditorStream&&host.canSendToSeveral!();
+    if(focusedQuestion)tabs=focusedQuestion.tab=tabs&&this.questionTab(composer,file.path,focusedQuestion.target.threadId,host.steering);
+    this.composerPanel=new SendComposer(this.app,host,tabs?composer:oneTab(composer));this.composerPanel.open();
   }
   /** The messages of several tabs, as one normal send after the other. Every send
    * uses the note text from before the first one, so no reply enters a later message. */
@@ -2318,6 +2330,7 @@ export default class SendToT3 extends Plugin {
           if(!chosen||!this.sameMachineProject(chosen,project))throw Error('This conversation belongs to another project. Choose New thread or Existing thread…');
           project=chosen;
           const {thread,active,destination}=await this.readDestination(note.path,project,threadId,signal);
+          if(destination.waiting)return destination;
           if(active&&responseId&&!responseOwnsActiveTurn(thread,hosted?.record.state))throw Error('The selected response is not bound to the current active turn. Wait for its checkpoint or explicitly choose a thread.');
           return {...destination,...(active&&responseId?{responseId,detail:`${destination.detail} · Keeps this response’s streaming choices.`}:{})} satisfies ChatDestination;
         }catch(error){return {label:'Thread unavailable',unavailable:true,detail:`${message(error)} No message was sent. Use New thread or Existing thread…`};}
@@ -2331,8 +2344,10 @@ export default class SendToT3 extends Plugin {
   private async readDestination(path:string,project:Project,threadId:string,signal?:AbortSignal){
     const connection=this.connection(project);await this.assertNoteMode(path,{...connection,projectId:project.id,threadId});
     const thread=await this.readChatThread(connection,project,threadId,signal),active=threadIsActive(thread),label=typeof thread.title==='string'?thread.title:'T3 thread';
-    if(thread.hasPendingApprovals||thread.hasPendingUserInput)throw Error('This conversation is waiting for approval or input. Resolve it in T3 before sending.');
-    const destination:ChatDestination={preparation:this.titlePreparation(connection,thread),threadId,projectKey:projectKey(project),label,status:active?'Running':'Idle',detail:`${label} · ${threadId.slice(0,8)}`};
+    if(thread.hasPendingApprovals)throw Error('This conversation is waiting for approval. Resolve it in T3 before sending.');
+    const waiting=Boolean(thread.hasPendingUserInput);
+    if(connection.environmentId&&(waiting||this.questions?.openQuestions(threadId).length))await abortableRead(this.questions!.load(connection.environmentId,threadId),signal);
+    const destination:ChatDestination={preparation:this.titlePreparation(connection,thread),threadId,projectKey:projectKey(project),label,status:active?'Running':'Idle',detail:`${label} · ${threadId.slice(0,8)}`,...(waiting?{unavailable:true,waiting,detail:'This conversation is waiting for an answer. Answer its question in the composer first.'}:{})};
     return {thread,active,destination};
   }
   private async openChatWithNote(note:{path:string},prompt:string,inline?:EditorChatContext){

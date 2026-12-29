@@ -1,5 +1,9 @@
 # Questions
 
+Questions are asked and answered only in a composer. A note never has the text of an
+open question: the header of its reply shows that the thread waits, with an **Answer**
+button that opens the composer at the question.
+
 ## Panels and controls
 
 Pending questions attach as a collapsible drawer docked directly above the
@@ -33,11 +37,31 @@ run is active.
   while the composer textarea is focused and the user typed within the last
   1500 ms. They attach as soon as the input blurs, a send completes, or typing
   is idle for 1500 ms. Explicit **Answer** clicks always attach immediately.
-- **Note-text auto-attach:** Opening the note composer auto-attaches a note-text
-  question only when the composer is not selection-anchored, its selected
-  destination thread matches the question's thread, and the question payload is
-  already loaded (triggering a background refresh otherwise without locking the
-  composer).
+  Enter also attaches one that waits, and the message stays in its tab.
+
+## Questions in the note composer
+
+The note composer shows the oldest open question of its thread. It gets them from the
+live response feed and from its own read of the thread, so the note needs no reply of
+that thread. T3 takes no other message for a thread that waits, so a composer that was
+opened for a selection shows the question too. The plus button stays, for a message to
+another thread.
+
+With tabs, each tab has the question of its own thread:
+
+- The tab strip stays in view. The question is inside the card of the open tab, and a tab
+  with an open question has a question mark, also when the tabs are folded.
+- Each question keeps its answer as a draft, and each tab keeps its message.
+- **Send** goes past the tabs that wait. Their text stays, and the composer opens again at
+  the first of them.
+- After an answer, the next question of the same thread follows, and then the next tab
+  with one. The thread is read again before its next message.
+- **Dismiss** is in the footer, because the close button of the composer is in the corner.
+
+**Answer** opens the tab of the thread that asks. Without such a tab, it adds one; a
+composer that was not used changes to that thread. The composer closes after the last
+open question when it was opened with **Answer**. In 1:1 mode, during an Inline agent
+run and for a thread that the note does not know, the composer has only that question.
 
 A question refresh uses `controlOnly=true` and reads no transcript. One read per
 environment and thread serves all targets, including targets added during the
@@ -53,15 +77,16 @@ not proof of resolution. Closing the composer leaves the question open;
 **Dismiss** resolves an async question without an answer. A blocking question
 cannot be dismissed.
 
-Dismissed questions are hidden in the note without a parse of the Markdown,
-unless the note has a question start marker. Ordinary typing only maps the
-hidden ranges.
+Versions up to 0.1.2 wrote the question into the note. Such a block is not shown. It is
+removed when its question ends, without a parse of the Markdown unless the note has a
+question start marker.
 
 ## Waiting responses
 
-The end of a turn does not retire a response while an async question is open. Its
-final text stays visible, and the header shows **Waiting for answer** without an
-animation. The note anchor and the local recovery copy stay, also when the note
+The header shows **Waiting for answer** without an animation when the run stops at a
+question, and when a turn has ended with an async question open. An async question
+during a run only adds the button. The end of a turn does not retire a response while
+an async question is open. Its final text stays visible. The note anchor and the local recovery copy stay, also when the note
 is closed or the app reloads. Only a verified final update without open questions
 can replace the anchor with completed Markdown. A question or answer that arrives
 at the write boundary rejects that save.

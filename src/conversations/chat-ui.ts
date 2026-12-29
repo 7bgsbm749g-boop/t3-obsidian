@@ -37,6 +37,8 @@ export interface ChatDestination {
   projectKey?:string;
   label:string;
   unavailable?:boolean;
+  /** Unavailable only until its question has an answer. */
+  waiting?:boolean;
   detail?:string;
   status?:string;
 }
@@ -202,11 +204,19 @@ export class SendComposer extends NoteTabPanel {
     if(option)return option;
     return super.initialFocusElement();
   }
-  private selectedThreadId():string|undefined {
-    const {target,destination,projectKey}=this.tab;
-    if(target==='new')return undefined;
-    if(destination)return destination.unavailable?undefined:destination.threadId;
-    return target==='default'?this.host.getDefaultThread(projectKey):undefined;
+  /** The open question of the thread of a tab. */
+  private question(tab:ComposerTab):PendingComposerQuestion|undefined {
+    const {target,destination,projectKey}=tab;
+    return this.host.pendingQuestion?.(target==='new'?undefined:destination?destination.unavailable&&!destination.waiting?undefined:destination.threadId:target==='default'?this.host.getDefaultThread(projectKey):undefined);
+  }
+  /** The question of the open tab has ended. The next open question follows, also from another tab. */
+  private answered(tab:ComposerTab,close?:boolean){
+    if(!this.question(tab)){
+      const next=this.tabs.find(item=>this.question(item));
+      if(next){this.show(next);return;}
+      if(close){this.closePreservingScroll();return;}
+    }
+    this.loadTab(tab);this.refreshAvailability?.();
   }
   private cancelCheck(tab=this.tab){tab.check?.controller.abort(cancelledRequest('Conversation check cancelled.'));tab.check=undefined;}
   private checkDestination(tab:ComposerTab){
@@ -216,7 +226,7 @@ export class SendComposer extends NoteTabPanel {
     const work=abortableRead(Promise.resolve().then(()=>{if(controller.signal.aborted)throw controller.signal.reason;return existing?this.host.getDestination!(existing,controller.signal):this.host.getDefaultDestination!(key,controller.signal);}),controller.signal)
       .catch((error):ChatDestination=>({label:'Thread unavailable',unavailable:true,detail:error instanceof Error?error.message:'Cannot check this conversation. Choose another thread.'}))
       // A thread that cannot be reached now stays the thread of its tab.
-      .then(result=>existing&&result.unavailable?{...existing,status:undefined,unavailable:true,detail:result.detail}:result);
+      .then(result=>existing&&result.unavailable&&!result.waiting?{...existing,status:undefined,unavailable:true,detail:result.detail}:result);
     tab.check={key,threadId:existing?.threadId,controller,work};return work;
   }
   private button(parent:HTMLElement,label:string,icon:string,run:()=>void,cls=''){
@@ -366,7 +376,7 @@ export class SendComposer extends NoteTabPanel {
     const list=strip.createDiv({cls:'t3-send-tab-list'}),button=(parent:HTMLElement,label:string,run:()=>void)=>{
       const el=parent.createEl('button',{cls:'clickable-icon t3-send-tab-button',attr:{type:'button','aria-label':label,title:label}});el.disabled=disabled;el.addEventListener('click',run);return el;
     };
-    const mark=(el:HTMLElement,tab:ComposerTab)=>{if(tab.failure)el.createSpan({cls:'t3-send-tab-failed'});else setComposerProviderIcon(el.createSpan({cls:'t3-send-provider'}),this.selectedModel(tab)?.driver);};
+    const mark=(el:HTMLElement,tab:ComposerTab)=>{if(this.question(tab))setIcon(el.createSpan({cls:'t3-send-tab-question'}),'message-circle-question');else if(tab.failure)el.createSpan({cls:'t3-send-tab-failed'});else setComposerProviderIcon(el.createSpan({cls:'t3-send-provider'}),this.selectedModel(tab)?.driver);};
     if(this.folded()){
       const all=button(list.createDiv({cls:'t3-send-tab is-open'}),`Show ${this.tabs.length} threads`,()=>this.collapse(false));all.setAttribute('aria-expanded','false');
       for(const tab of this.tabs.slice(0,4))mark(all,tab);
@@ -377,7 +387,7 @@ export class SendComposer extends NoteTabPanel {
         const open=tab===this.tab;if(this.collapsed&&!open)continue;
         const holder=list.createDiv({cls:'t3-send-tab',attr:{role:'presentation'}});holder.classList.toggle('is-open',open);
         const title=tab.target==='existing'&&tab.name!==undefined?tab.destination?.label:undefined;
-        const el=button(holder,[names[index],tab.failure??title].filter(Boolean).join(': '),()=>this.openTab(tab));
+        const el=button(holder,[names[index],this.question(tab)?'Question':tab.failure??title].filter(Boolean).join(': '),()=>this.openTab(tab));
         el.setAttribute('role','tab');el.setAttribute('aria-selected',String(open));el.tabIndex=open?0:-1;
         el.addEventListener('keydown',event=>{
           if(event.key==='Delete'&&!this.collapsed){event.preventDefault();this.removeTab(tab);return;}
@@ -392,7 +402,7 @@ export class SendComposer extends NoteTabPanel {
       }
       if(this.collapsed){
         const others=this.tabs.filter(tab=>tab!==this.tab),more=button(list.createDiv({cls:'t3-send-tab'}),`Show ${others.length} more`,()=>this.collapse(false));more.setAttribute('aria-expanded','false');
-        const failed=others.find(tab=>tab.failure);if(failed)mark(more,failed);
+        const marked=others.find(tab=>this.question(tab))??others.find(tab=>tab.failure);if(marked)mark(more,marked);
         more.createSpan({cls:'t3-send-tab-name',text:`+${others.length}`});
       }
     }
@@ -420,9 +430,10 @@ export class SendComposer extends NoteTabPanel {
     for(const item of this.tabs)if(item.failure===SAME_THREAD&&!this.repeatsThread(item))item.failure=undefined;
     this.titleEl.setText('Send composer');this.titleEl.hidden=true;this.modalEl.classList.add('t3-send-panel');this.modalEl.classList.remove('t3-has-question-drawer');this.contentEl.empty();
     this.titleEl.id||=`t3-send-title-${crypto.randomUUID()}`;this.modalEl.setAttribute('aria-labelledby',this.titleEl.id);this.modalEl.removeAttribute('aria-label');
-    const drawerSlot=this.contentEl.createDiv({cls:'t3-composer-drawer-slot'});
+    // With tabs, the question belongs to the open tab, so it is below them.
+    const tabbed=this.tabs.length>1,single=tabbed?undefined:this.contentEl.createDiv({cls:'t3-composer-drawer-slot'});
     const strip=this.contentEl.createDiv({cls:'t3-send-tabs'});let stripKey='';
-    const composer=this.contentEl.createDiv({cls:'t3-send-composer'});
+    const composer=this.contentEl.createDiv({cls:'t3-send-composer'}),drawerSlot=single??composer.createDiv({cls:'t3-composer-drawer-slot'});
     const closeComposer=this.button(composer,'Close composer','x',()=>{this.close();},'t3-send-close');
     closeComposer.hidden=true;
     const context=composer.createDiv({cls:'t3-send-context'});
@@ -483,22 +494,18 @@ export class SendComposer extends NoteTabPanel {
     this.questionPanel=new ComposerQuestionPanel({
       drawerSlot,
       footerSlot:questionFooter,
+      dismissInFooter:tabbed,
       input:this.field,
       app:this.app,
       isActive:()=>this.opened&&this.modalEl.isConnected,
       onStateChange:()=>{if(this.opened&&revision===this.revision)this.refreshAvailability?.();},
-      onFinished:()=>{
-        if(!this.opened||revision!==this.revision)return;
-        this.refreshAvailability?.();
-      },
     });
     const restriction=this.host.getThreadChoiceRestriction?.();
     this.refreshAvailability=()=>{
       const several=this.tabs.length>1;
-      // The drawer replaces the composer, so it would hide the other tabs.
-      const pending=several?undefined:this.host.pendingQuestion?.(this.selectedThreadId());
+      const pending=this.folded()?undefined:this.question(tab);
       if(pending){
-        const onFinished=pending.closeOnFinish?()=>{if(this.opened&&revision===this.revision)this.closePreservingScroll();}:undefined;
+        const onFinished=()=>{if(this.opened&&revision===this.revision)this.answered(tab,pending.closeOnFinish);};
         this.questionPanel?.setTarget(pending.controller,pending.target,{notePath:pending.notePath,autoRefresh:true,explicit:pending.explicit,onFinished});
       }else{
         this.questionPanel?.setTarget();
@@ -510,7 +517,7 @@ export class SendComposer extends NoteTabPanel {
       closeComposer.hidden=!answering&&!several;
       context.hidden=answering;
       options.hidden=answering;
-      actions.hidden=answering;
+      send.hidden=answering;
       this.suggestions?.setSuppressed(answering);
       if(answering)this.modelPicker?.close(false);
 
@@ -536,10 +543,10 @@ export class SendComposer extends NoteTabPanel {
       activity.hidden=!run||(answering&&!hasRequests);
       runStatus.setText(run?.status??'');const log=run?.lines.join('\n')??'';if(events.textContent!==log){events.setText(log);events.scrollTop=events.scrollHeight;}
       const names=this.tabNames(),summary=this.folded();
-      const key=JSON.stringify([several,this.tabs.indexOf(tab),this.locked,this.collapsed,disabled,this.tabs.map((item,index)=>[names[index],this.selectedModel(item)?.driver,item.failure,item.destination?.label])]);
+      const key=JSON.stringify([several,this.tabs.indexOf(tab),this.locked,this.collapsed,disabled,this.tabs.map((item,index)=>[names[index],this.selectedModel(item)?.driver,item.failure,item.destination?.label,Boolean(this.question(item))])]);
       if(several&&stripKey!==key){stripKey=key;this.drawTabs(strip,names,disabled);}
       projectLabel.setText(this.host.getProjectName(tab.projectKey));project.title=this.host.getTargetDescription(tab.projectKey);
-      project.hidden=model.hidden=thread.hidden=summary;
+      project.hidden=summary;model.hidden=thread.hidden=summary||answering;
       const selection=this.tabSelection();
       modelLabel.setText(selection?composerModelLabel(selection,tab.models):tab.modelError?'Model unavailable':'Loading model…');
       setComposerProviderIcon(providerIcon,this.selectedModel()?.driver);
@@ -551,8 +558,8 @@ export class SendComposer extends NoteTabPanel {
       threadLabel.setText(tab.target==='new'?'New thread':tab.destination?.label??'Previous thread');
       const status=tab.destination?.status;thread.dataset.state=tab.target==='new'?'new':tab.destination?.unavailable?'unavailable':status?.toLowerCase()??'idle';setIcon(threadIcon,status&&['Active','Running'].includes(status)?'loader-circle':'message-circle');
       thread.title=tab.target==='new'?'Send to a new thread':tab.destination?.unavailable?tab.destination.detail??'Thread unavailable':[threadLabel.textContent,status].filter(Boolean).join(' · ');thread.setAttribute('aria-description',status??'');
-      const ready=this.tabs.filter(item=>item.text.prompt.trim()).length;
-      send.disabled=disabled||this.loadingNote||!ready||!run?.running&&!several&&tab.target!=='new'&&Boolean(tab.destination?.unavailable);
+      const ready=this.tabs.filter(item=>item.text.prompt.trim()&&!(several&&this.question(item))).length;
+      send.disabled=disabled||this.loadingNote||!ready||!run?.running&&!several&&tab.target!=='new'&&Boolean(tab.destination?.unavailable&&!tab.destination.waiting);
       count.hidden=!several||!ready;count.setText(String(ready));
       const label=run?.running?'Steer run':several&&ready?`Send to ${ready} ${ready===1?'thread':'threads'}`:'Send message';send.setAttribute('aria-label',label);send.title=label;
       if(!answering){
@@ -578,11 +585,13 @@ export class SendComposer extends NoteTabPanel {
     this.capture();const {copiedModel,overrides}=this.tab;
     // The copied model is for a new thread. An existing one keeps its own until the user chooses another.
     if(copiedModel&&(!overrides.modelSelection||overrides.modelSelection===copiedModel))overrides.modelSelection=target==='new'?copiedModel:undefined;
-    Object.assign(this.tab,{target,destination,chosen:true,name:undefined,recheck:false,failure:undefined});this.cancelCheck();this.onOpen();
+    Object.assign(this.tab,{target,destination,chosen:true,name:undefined,recheck:target==='existing',failure:undefined});this.cancelCheck();this.onOpen();
   }
   /** Reads the thread and the models of a tab, also while another tab is open. */
   private loadTab(tab:ComposerTab){
     const read=tab.read={},current=()=>this.opened&&tab.read===read;
+    // Its question ended, so the state of the thread is another one.
+    if(tab.destination?.waiting&&!this.question(tab)){this.cancelCheck(tab);tab.failure=undefined;tab.recheck=tab.target==='existing';}
     tab.ready=Promise.resolve(tab.destination);
     if(tab.target==='default'&&this.host.getDefaultDestination||tab.recheck&&tab.destination?.threadId&&this.host.getDestination)tab.ready=this.checkDestination(tab).then(destination=>{
       if(current()){
@@ -655,14 +664,14 @@ export class SendComposer extends NoteTabPanel {
   /** The thread that a tab sends to, read again when it was running before the note text was inserted. */
   private async readDestination(tab:ComposerTab){
     const check=tab.target==='default'?'getDefaultDestination':tab.destination?.threadId?'getDestination':undefined;
-    const stale=Boolean(check&&this.host[check]&&(tab.destination?.unavailable&&tab.target==='existing'||tab.text.inlineNote&&(tab.destination?.responseId||running(tab.destination))));
+    const stale=Boolean(check&&this.host[check]&&(tab.destination?.waiting||tab.destination?.unavailable&&tab.target==='existing'||tab.text.inlineNote&&(tab.destination?.responseId||running(tab.destination))));
     await tab.modelReady;
     if(tab.modelError&&!tab.overrides.modelSelection)throw Error(tab.modelError);
     const restriction=this.host.getThreadChoiceRestriction?.();if(tab.target!=='default'&&restriction)throw new RequestDeliveryError(restriction);
     if(tab.target!=='default'&&tab.projectKey===undefined&&this.host.steering){tab.projectKey=this.host.getAlternativeProjectKey?.();if(tab.projectKey===undefined)throw Error('Choose a project before selecting another conversation.');}
     if(stale){this.cancelCheck(tab);tab.ready=this.checkDestination(tab);}
     const destination=tab.target==='new'?undefined:await tab.ready;
-    if(stale&&tab.target==='existing')tab.destination=destination;
+    if(stale&&destination)tab.destination=destination;
     return destination;
   }
   private async prepareTab(tab:ComposerTab):Promise<TabSend> {
@@ -681,8 +690,8 @@ export class SendComposer extends NoteTabPanel {
   }
   /** One message for each tab with a text. The tabs stay and continue their threads. */
   private async sendTabs(){
-    const {revision}=this,tabs=this.tabs.filter(tab=>tab.text.prompt.trim());
-    if(!tabs.length)return;
+    const {revision}=this,written=this.tabs.filter(tab=>tab.text.prompt.trim()),waiting=written.filter(tab=>this.question(tab)),tabs=written.filter(tab=>!waiting.includes(tab));
+    if(!tabs.length){if(waiting.length){this.collapsed=false;this.show(waiting[0]);}return;}
     this.choosing=true;for(const tab of tabs)tab.failure=undefined;
     this.refreshAvailability?.();
     const finishPreparing=this.host.beginPreparing?.(),results:SendResult<ComposerTab>[]=[],sends=new Map<TabSend,ComposerTab>();
@@ -700,10 +709,10 @@ export class SendComposer extends NoteTabPanel {
       // An unconfirmed message can be in its thread already, so its tab must not send it again.
       for(const {item} of refused)texts.delete(item);
       clearSent(this.composer,texts);this.settled();
-      const total=`${tabs.length} ${tabs.length===1?'thread':'threads'}`,failed=refused.length+unconfirmed.length;
-      new Notice([failed?`Sent to ${tabs.length-failed} of ${total}.`:`Sent to ${total}.`,...unconfirmed.map(({item,error})=>`${names[this.tabs.indexOf(item)]}: ${error}`)].join('\n'),failed?15000:undefined);
-      if(!refused.length)return;
-      if(!refused.some(result=>result.item===this.tab))this.tab=refused[0].item;
+      const total=`${written.length} ${written.length===1?'thread':'threads'}`,failed=refused.length+unconfirmed.length+waiting.length;
+      new Notice([failed?`Sent to ${written.length-failed} of ${total}.`:`Sent to ${total}.`,...unconfirmed.map(({item,error})=>`${names[this.tabs.indexOf(item)]}: ${error}`)].join('\n'),failed?15000:undefined);
+      const open=[...refused.map(result=>result.item),...waiting];if(!open.length)return;
+      if(!open.includes(this.tab))this.tab=open[0];
       this.field=undefined;this.collapsed=false;this.choosing=false;this.open();this.save();
     }catch(error){
       new Notice(`T3 Code: ${errorText(error)}`,10000);
@@ -713,6 +722,8 @@ export class SendComposer extends NoteTabPanel {
   private async choose(){
     if(this.choosing||this.loadingNote||this.host.busy||!this.opened)return;
     this.capture();const tab=this.tab,{target,text}=tab,steer=this.host.composerActivity?.()?.running;
+    // The question waited while the user typed. The text stays for after the answer.
+    if(!steer&&target!=='new'&&!this.folded()&&this.question(tab)){this.questionPanel?.notifySend();return;}
     if(!steer&&(this.tabs.length>1||this.grouped&&this.resolvedOptions().inline.enabled))return this.sendTabs();
     if(!text.prompt.trim())return;
     tab.failure=undefined;const revision=this.revision;

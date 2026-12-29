@@ -8,6 +8,8 @@ import type {QuestionController} from './question-controller';
 export interface ComposerQuestionHost {
   drawerSlot:HTMLElement;
   footerSlot:HTMLElement;
+  /** The host has its own close button at the end of the drawer header. */
+  dismissInFooter?:boolean;
   input:HTMLTextAreaElement;
   app?:App;
   onStateChange():void;
@@ -409,8 +411,9 @@ export class ComposerQuestionPanel {
       this.sync();
     });
 
-    const dismissBtn=headerRow.createEl('button',{cls:'t3-question-dismiss clickable-icon',attr:{type:'button','aria-label':'Dismiss question without answering',title:'Dismiss question without answering','data-pending-user-input-dismiss':'true'}});
-    setIcon(dismissBtn,'x');
+    const {dismissInFooter,footerSlot}=this.host;
+    const dismissBtn=(dismissInFooter?footerSlot:headerRow).createEl('button',{cls:dismissInFooter?'t3-question-back':'t3-question-dismiss clickable-icon',attr:{type:'button','aria-label':'Dismiss question without answering',title:'Dismiss question without answering','data-pending-user-input-dismiss':'true'}});
+    if(dismissInFooter)dismissBtn.textContent='Dismiss';else setIcon(dismissBtn,'x');
     dismissBtn.hidden=true;
     dismissBtn.addEventListener('click',event=>{
       event.preventDefault();event.stopPropagation();
