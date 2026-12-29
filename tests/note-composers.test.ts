@@ -133,5 +133,5 @@ test('a tab with other tabs is stored with the usual thread that it showed',()=>
 });
 test('a composer for one thread names the composer of its note',()=>{
   const composer=composerWith([existing('a',emptyText('First')),existing('b',emptyText('Second'))],false);
-  const view=oneTab(composer);assert.equal(view.source,composer);assert.equal(view.tab.text,composer.tab.text);assert.equal(oneTab(noteComposer()).source,undefined);
+  const view=oneTab(composer);assert.deepEqual([view.source!.composer===composer,view.source!.tab===composer.tab],[true,true]);assert.equal(view.tab.text,composer.tab.text);assert.equal(oneTab(noteComposer()).source,undefined);
 });

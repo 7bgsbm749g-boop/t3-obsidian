@@ -933,15 +933,23 @@ async function responseFixture(locked=false){
  return {...h,note,modal,press,settle,type:(text:string)=>{modal.field.value=text;modal.field.dispatchEvent(new h.window.Event('input'));},
   state:()=>list(note.tabs,(item:any)=>[item.text.prompt,item.target,item.destination?.threadId])};
 }
-test('a tab that is added while one response is asked about stays with the note',async()=>{
- const h=await responseFixture();assert.equal(h.modal.tabs.length,1);h.type('About the reply');await h.press('Add a thread');h.type('For another model');h.modal.close();
- assert.deepEqual(h.state(),[['About the reply','existing','A'],['Second','existing','B'],['About the reply','default','checked'],['For another model','new',undefined]]);
- assert.deepEqual(h.exports.storedComposer(h.note).tabs[2].thread.threadId,'checked');
- const shared=await responseFixture(true);shared.type('For all');await shared.press('Add a thread');assert.deepEqual(shared.state().map(([text]:any)=>text),['For all','For all','For all','For all']);assert.equal(new Set(shared.note.tabs.map((item:any)=>item.text)).size,1);
+test('the panel for one response has no plus and does not change the tabs of the note',async()=>{
+ const h=await responseFixture();assert.equal(h.modal.tabs.length,1);assert.equal(h.modal.contentEl.querySelector('[aria-label="Add a thread"]').hidden,true);
+ h.type('About the reply');await h.press('Add a thread');assert.equal(h.modal.tabs.length,1);h.modal.close();
+ assert.deepEqual(h.state(),[['About the reply','existing','A'],['Second','existing','B']]);
 });
-test('a response whose thread has a tab opens that tab with the added one',async()=>{
- const h=await responseFixture();h.note.tabs[1].destination.threadId='checked';h.type('About the reply');await h.press('Add a thread');
- assert.deepEqual(h.state(),[['About the reply','existing','A'],['Second','existing','checked'],['About the reply','new',undefined]]);
+test('a text from the panel for one response stays when the lock opens, also after a send',async()=>{
+ const h=await responseFixture(true),keep=()=>{for(const [index,item] of h.note.tabs.entries())item.kept=h.exports.emptyText(['One','Two'][index]);},unlock=async()=>{
+  const next:any=new h.exports.SendComposer(h.app,{...h.host,steering:false},h.note);next.open();await Promise.all(next.tabs.map((item:any)=>item.modelReady));next.toggleLock();next.close();return h.state().map(([text]:any)=>text);
+ };
+ keep();h.type('A new question');h.modal.close();assert.deepEqual(await unlock(),['A new question','A new question']);
+ const sent=await responseFixture(true);for(const [index,item] of sent.note.tabs.entries())item.kept=sent.exports.emptyText(['First','Two'][index]);
+ await sent.modal.choose();assert.deepEqual(sent.sent.map((item:any)=>item.text),['First']);assert.deepEqual(list(sent.note.tabs,(item:any)=>[item.text.prompt,item.kept]),[['',undefined],['',undefined]]);
+});
+test('a message that comes back for another thread does not enter the panel for one response',async()=>{
+ const h=await responseFixture(),{note}=h;h.type('');note.tabs[1].text=h.exports.emptyText('For B');note.tab=note.tabs[1];note.view.refresh();
+ assert.equal(h.modal.field.value,'');await h.modal.choose();assert.equal(h.sent.length,0);
+ h.type('For the reply');assert.deepEqual(h.state().map(([text]:any)=>text),['For the reply','For B']);
 });
 test('a panel for one thread shows the text of its note after an earlier send ends',async()=>{
  const h=await responseFixture();assert.equal(h.modal.field.value,'First');
