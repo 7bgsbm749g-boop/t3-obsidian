@@ -27,11 +27,11 @@ const normalized=(row:Record<string,unknown>)=>normalizeV2ShellThread(row as unk
 /** Rows of exact threads that a recent list can leave out. Unknown and archived
  * ids are absent. With `refused`, a thread that T3 does not answer for does not
  * end the read of the others. After a time limit, no more threads are asked for. */
-export async function readThreadRows(access:RowAccess,ids:readonly string[],signal?:AbortSignal,refused?:(id:string)=>void):Promise<Record<string,unknown>[]>{
+export async function readThreadRows(access:RowAccess,ids:readonly string[],signal?:AbortSignal,refused?:(id:string)=>void,exact=true):Promise<Record<string,unknown>[]>{
   if(!ids.length)return [];
   const wanted=new Set(ids),found=new Map<string,Record<string,unknown>>(),failed:string[]=[];let silent=false;
   const limited=<T>(run:(signal:AbortSignal)=>Promise<T>)=>withDeadline(EXACT_READ_MS,()=>new T3RequestTimeoutError(FAMILY,EXACT_READ_MS),run,signal);
-  if(wanted.size>EXACT_ROWS){
+  if(!exact||wanted.size>EXACT_ROWS){
     const shell=await access.api(FULL_THREAD_LIST,undefined,signal?{signal}:undefined);
     if(!isRecord(shell)||!Array.isArray(shell.threads))throw Error('T3 returned an invalid thread list.');
     return records(shell.threads).filter(row=>typeof row.id==='string'&&wanted.has(row.id)).map(normalized);

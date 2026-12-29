@@ -202,8 +202,9 @@ export function normalizeV2Snapshot(snapshot:unknown):unknown{
   for(const r of array(p.runtimeRequests))requests[r.id]=r;
   const subagents:Record<string,InlineSubagent>={};
   for(const item of array(p.subagents))subagents[item.id]=responseSubagent(item);
+  const rolledBackRuns=new Set(runs.filter(r=>r.status==='rolled_back').map(r=>r.id));
   const activities:InlineActivity[]=[],v2Controls:Record<string,WireTurnItem>={},worktreeHandoffs:Record<string,NonNullable<ReturnType<typeof worktreeHandoff>>>={};
-  let hasPendingApprovals=false,hasPendingUserInput=false,backgroundLiveness=false;
+  let hasPendingApprovals=false,hasPendingUserInput=false,backgroundLiveness=false,sidebarBackgroundWork=false;
   let failure:WireTurnItem['failure'];
   for(const item of items){
     const produced=itemActivities(item,requests);
@@ -221,18 +222,30 @@ export function normalizeV2Snapshot(snapshot:unknown):unknown{
       if(!subagents[id])subagents[id]=itemSubagent(item);
     }
     if(!backgroundLiveness&&(item.type==='subagent'||item.type==='background_task'||item.type==='background_command'||item.type==='monitor')&&!terminal(item.status))backgroundLiveness=true;
+    if(!sidebarBackgroundWork&&(
+      ((item.type==='command_execution'||item.type==='dynamic_tool'&&!(isRecord(item.input)&&item.input.persistent===true))&&!terminal(item.status)&&!(item.runId&&rolledBackRuns.has(item.runId)))
+      ||item.type==='secret_request'&&item.secretStatus==='pending'
+      ||item.type==='link_request'&&item.linkStatus==='pending'
+    ))sidebarBackgroundWork=true;
     if(item.type==='dynamic_tool'){
       const handoff=worktreeHandoff(item);
       if(handoff)worktreeHandoffs[handoff.id]=handoff;
     }
   }
   if(!backgroundLiveness)backgroundLiveness=Object.values(subagents).some(i=>i.completionWake==='always'&&(!terminal(i.status)||i.completionDelivery?.state==='pending'));
+  if(!sidebarBackgroundWork){
+    const activeId=p.thread.activeProviderThreadId;
+    const providerThreads=array(p.providerThreads).filter(t=>activeId==null||t.id===activeId);
+    const rollbackEnded=current?.status==='rolled_back'&&!providerThreads.some(t=>t.rollbackKeptBackgroundWork===true);
+    if(!rollbackEnded&&providerThreads.some(t=>array(t.pendingBackgroundTasks).length>0))sidebarBackgroundWork=true;
+    else if(array(p.pullRequests).some(pr=>pr.watch!==undefined&&pr.source!=='stack-dismissed'))sidebarBackgroundWork=true;
+  }
   return {snapshotSequence:snapshot.snapshotSequence,page:{hasMore:snapshot.hasMoreHistory===true},
     thread:{...p.thread,protocolVersion:2,messages,activities,
       turns,subagents,
       worktreeHandoffs,latestTurn,
       session:sessionFor(running??current,p.thread.runtimeMode,failure?.message),
-      hasPendingApprovals,hasPendingUserInput,backgroundLiveness,
+      hasPendingApprovals,hasPendingUserInput,backgroundLiveness,sidebarBackgroundWork,
       v2Requests:requests,v2Controls,
       legacyMessageIds:p.thread.historyOrigin==='v1_import'?p.messages.filter(m=>m.runId===null).map(m=>m.id):[]}};
 }

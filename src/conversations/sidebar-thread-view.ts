@@ -415,7 +415,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   private pending?:{text:string;commandId:string;messageId:string;threadId:string;options:SidebarSendOptions;note?:SidebarNote};
   private transcript?:ChatTranscript;private composer?:ChatComposer;private status?:HTMLElement;private title?:HTMLElement;private useReplyButton?:HTMLButtonElement;private branchButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;private sourceNote?:HTMLElement;
   private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;private unwatchQuestions?:()=>void;private unwatchWindow?:()=>void;private unwatchSelection?:()=>void;
-  private observations?:ChatObservations;private settledSeen:SettledSeen={};
+  private observations?:ChatObservations;private settledSeen:SettledSeen={};private parentSettledOverride?:string|null;
   private renderTimer?:TimerHandle;private renderClock?:ReturnType<typeof clockForDocument>;private pendingRender?:{target:SidebarTarget;epoch:number};private lastRenderAt=0;private lastActivities?:InlineThreadState['activities'];
   constructor(leaf:WorkspaceLeaf,readonly owner:SidebarThreads,private kind:SidebarKind){super(leaf);}
   getViewType(){return TYPES[this.kind];}getDisplayText(){return this.target?.title??(this.project?'New chat':LABELS[this.kind]);}getIcon(){return this.kind==='subagent'?'bot':this.kind==='side-chat'?'messages-square':'message-circle';}
@@ -568,10 +568,10 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     if(override===undefined)return;
     const settled=override==='settled',before=this.settledSeen[thread];if(before===settled)return;
     // Work that still runs or waits for an answer keeps the tab. The next snapshot looks again.
-    if(settled&&(this.ownBusy||sidebarRunning(this.state)||pendingQuestions(this.state.activities).length))return;
+    if(settled&&(!this.online||this.ownBusy||sidebarRunning(this.state)||pendingQuestions(this.state.activities).length))return;
     this.settledSeen={...this.settledSeen,[thread]:settled};this.app.workspace.requestSaveLayout();
     if(!becameSettled(before,settled)||!this.owner.host.closeSettled?.()||this.leaf.getViewState().pinned)return;
-    if(this.draft.trim()||this.draftAttachments.length||contextRecords(this.draftContext)||this.pending||this.sending)return;
+    if(this.draft.trim()||this.draftAttachments.length||contextRecords(this.draftContext)||this.pending||this.sending||this.composer?.hasUnsentInput)return;
     this.leaf.detach();
   }
   private unavailable(){
@@ -585,7 +585,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     if(item.kind==='snapshot'){
       const thread=item.snapshot.thread;if(thread.id!==target.threadId||thread.projectId!==target.projectId||thread.archivedAt||thread.deletedAt){this.unavailable();return;}
       const metadata=thread as typeof thread&{worktreePath?:string|null};
-      this.ownBusy=Boolean(thread.hasPendingApprovals||thread.hasPendingUserInput||thread.backgroundLiveness);
+      this.ownBusy=Boolean(thread.hasPendingApprovals||thread.hasPendingUserInput||thread.backgroundLiveness||thread.sidebarBackgroundWork);
       this.nested=nestedThread(thread);this.worktreePath=metadata.worktreePath;
       this.settings={...this.settings,...readComposerSettings(metadata)};
       this.root=metadata.worktreePath??this.owner.host.projects().find(project=>project.projectId===target.projectId&&project.environmentId===target.environmentId)?.workspaceRoot;
@@ -623,7 +623,10 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     }else{
       this.scheduleRender(target,epoch);
     }
-    if(item.kind==='snapshot')this.noteSettled('own',item.snapshot.thread.settledOverride);
+    if(item.kind==='snapshot'){
+      this.noteSettled('own',item.snapshot.thread.settledOverride);
+      if(!this.closed&&this.parentSettledOverride!==undefined)this.noteSettled('original',this.parentSettledOverride);
+    }
   }
   seedSnapshot(snapshot:ThreadSnapshot){
     if(this.closed||!this.target||this.online)return;
@@ -632,7 +635,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   /** Another try for a thread that was not available, for example because it was in the archive. */
   reconnect(){if(this.gone&&!this.closed)this.connect();}
   private connect(){
-    this.cancelPendingRender();this.lastRenderAt=0;this.lastActivities=undefined;this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.ownBusy=false;this.parentBusy=this.kind==='side-chat'&&!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;this.gone=false;
+    this.cancelPendingRender();this.lastRenderAt=0;this.lastActivities=undefined;this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.ownBusy=false;this.parentBusy=this.kind==='side-chat'&&!!this.target?.parent;this.parentSettledOverride=undefined;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;this.gone=false;
     if(!this.target){
       this.root=this.project?.workspaceRoot;
       this.setStatus(!this.project?'Choose a connected T3 project.':this.notePath?'Remove the @ reference to leave the note out of your message.':undefined);
@@ -668,7 +671,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
         state=applyThreadItem(state,item).state;this.parentBusy=sidebarRunning(state);
         if(state.title&&target.parent&&state.title!==target.parent.title){target.parent.title=state.title;this.nameOriginal(state.title);this.app.workspace.requestSaveLayout();}
         if(item.kind==='snapshot'||this.parentBusy!==prevBusy||target.parent?.title!==prevTitle)this.updateControls();
-        if(item.kind==='snapshot')this.noteSettled('original',item.snapshot.thread.settledOverride);
+        if(item.kind==='snapshot'){this.parentSettledOverride=item.snapshot.thread.settledOverride;this.noteSettled('original',this.parentSettledOverride);}
       },reconnecting:unavailable};
       this.parentMonitor=this.owner.host.watch(parent,parentCallbacks);
     }

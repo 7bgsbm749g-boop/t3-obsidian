@@ -611,7 +611,7 @@ export default class SendToT3 extends Plugin {
       projects:()=>this.sidebarProjects(),
       details:target=>this.detailsSource(target),
       closeSettled:()=>this.settings.closeSettledChats,
-      threadRows:async(environmentId,ids)=>readThreadRows(await this.inlineThreadAccess(environmentId),ids,undefined,()=>{/* The other threads still count. */}),
+      threadRows:async(environmentId,ids)=>{const access=await this.inlineThreadAccess(environmentId);return readThreadRows(access,ids,undefined,()=>{/* The other threads still count. */},access.api.capabilities?.shellThreadFamilies===true);},
       noteProject:path=>this.sidebarNoteProject(path),
       noteContext:async path=>({path,footer:this.messageFooter(path,true),file:await this.noteAttachment(path)}),
       warmThreads:()=>this.prepareImportAccess(),
