@@ -8,6 +8,7 @@ import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {installDomFactories,installElementHelpers} from './dom-factories';
 import {t3Api} from '../src/connection/t3-api';
+import {normalizeV2Snapshot} from '../src/connection/orchestration-v2';
 import {noteFileAttachment} from '../src/connection/note-attachment';
 const editorInfoField=StateField.define({create:()=>({file:{path:'Synthetic.md',extension:'md',vault:{getName:()=>'Synthetic vault'}}}),update:info=>info});
 const compiled=build({stdin:{contents:"export * from './src/conversations/sidebar-thread-view';export * from './src/connection/speech';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'browser',format:'cjs',write:false,external:['./thread-stream']});
@@ -404,6 +405,114 @@ test('closing a side chat that was never used deletes it, and nothing else does'
  assert.deepEqual(await run(f=>{f.view.leaf.parent={};}),[],'the tab stays: a layout change or a reload');assert.deepEqual(await run(f=>{f.owner.ending=true;}),[],'the plugin or the app ends');
  assert.deepEqual(await run(()=>{},{}),[],'it has messages');assert.deepEqual(await run(()=>{},{messages:[],turns:{run:{turnId:'run',state:'running'}}}),[],'it has a run');assert.deepEqual(await run(()=>{},undefined),['thread']);
  assert.deepEqual(await run(()=>{},null),[],'its content is not known');assert.deepEqual(await run(f=>{f.setFail(true);f.input('Text');return f.view.send();}),[],'a send is not confirmed');assert.deepEqual(await run(()=>{},{messages:[]},'thread'),[],'an ordinary thread');
+});
+async function settling(kind='thread',on=true){
+ const f=await fixture(kind);let closed=0;f.owner.host.closeSettled=()=>on;f.view.leaf.getViewState=()=>({pinned:f.view.leaf.pinned});f.view.leaf.detach=()=>{closed++;};
+ const snapshot=(extra:any={})=>f.snapshot({settledOverride:null,...extra});
+ return {...f,snapshot,closed:()=>closed,settle:()=>snapshot({settledOverride:'settled'}),watch:(id:string)=>[...f.watches].reverse().find(watch=>watch.id===id)};
+}
+test('the tab of a chat closes when its thread is settled, and only when the user wants it',async()=>{
+ const f=await settling();await f.snapshot();assert.equal(f.closed(),0);await f.settle();assert.equal(f.closed(),1);
+ const off=await settling('thread',false);await off.snapshot();await off.settle();assert.equal(off.closed(),0);
+});
+test('a thread that was already settled when it was opened stays open until it is settled again',async()=>{
+ const f=await settling();await f.settle();await f.settle();assert.equal(f.closed(),0);
+ await f.snapshot({settledOverride:'active'});assert.equal(f.closed(),0);await f.settle();assert.equal(f.closed(),1);
+});
+test('a chat settled while Obsidian was closed closes after the restart',async()=>{
+ const f=await settling();await f.snapshot();const saved=JSON.parse(JSON.stringify(f.view.getState()));
+ const next=await settling();await next.view.setState(saved,{});await next.settle();assert.equal(next.closed(),1);
+});
+test('a settled chat keeps its tab while it is pinned, has unsent text or still runs',async()=>{
+ const pinned=await settling();await pinned.snapshot();pinned.view.leaf.pinned=true;await pinned.settle();assert.equal(pinned.closed(),0);
+ const draft=await settling();await draft.snapshot();draft.input('Not sent');await draft.settle();assert.equal(draft.closed(),0);
+ draft.input('');await draft.settle();assert.equal(draft.closed(),0,'deleting the text does not close the tab under the cursor');
+ const context=await settling();await context.snapshot();context.view.draftContext={version:1,records:[{contextId:'selection'}]};await context.settle();assert.equal(context.closed(),0);
+ const failed=await settling();await failed.snapshot();failed.setFail(true);failed.input('Unconfirmed');await failed.view.send();await failed.settle();assert.equal(failed.closed(),0);
+ const running=await settling();await running.snapshot();
+ await running.snapshot({settledOverride:'settled',session:{status:'running',activeTurnId:'run'},latestTurn:{turnId:'run',state:'running'}});assert.equal(running.closed(),0);
+ await running.snapshot({settledOverride:'settled',session:{status:'ready',activeTurnId:null},latestTurn:{turnId:'run',state:'completed'}});assert.equal(running.closed(),1,'it closes when the work ends');
+ const approval=await settling();await approval.snapshot();
+ await approval.snapshot({settledOverride:'settled',hasPendingApprovals:true});assert.equal(approval.closed(),0,'pending approval keeps loaded tab open');
+ await approval.snapshot({settledOverride:'settled',hasPendingApprovals:false});assert.equal(approval.closed(),1,'it closes after approval clears');
+ const background=await settling();await background.snapshot();
+ await background.snapshot({settledOverride:'settled',backgroundLiveness:true});assert.equal(background.closed(),0,'background work keeps loaded tab open');
+ await background.snapshot({settledOverride:'settled',backgroundLiveness:false});assert.equal(background.closed(),1,'it closes after background work ends');
+ for(const state of ['starting','recording','transcribing','kept'] as const){
+  const voice=await settling();(voice.window as any).requestAnimationFrame=()=>1;(voice.window as any).cancelAnimationFrame=()=>{};await voice.snapshot();let stopped=0;
+  (voice.view.composer as any).voice={state,controller:new AbortController(),recorder:{level:()=>0,stop(){stopped++;}}};
+  await voice.settle();assert.equal(voice.closed(),0,`voice ${state} keeps tab open`);assert.equal(stopped,0,`voice ${state} is not stopped`);
+ }
+ const speech=await settling();await speech.snapshot();
+ (speech.view.composer as any).recognition={abort(){}};
+ await speech.settle();assert.equal(speech.closed(),0,'browser dictation keeps tab open');
+ const reading=await settling();await reading.snapshot();
+ (reading.view.composer as any).readers.add({abort(){}});
+ await reading.settle();assert.equal(reading.closed(),0,'in-flight image read keeps tab open');
+});
+test('loaded tabs stay open for v2 background commands, provider background tasks, and waiting secret or link cards',async()=>{
+ const v2=(projection:any):any=>normalizeV2Snapshot({snapshotSequence:1,projection:{thread:{id:'thread',projectId:'project',settledOverride:'settled',activeProviderThreadId:'pt-1',...projection.thread},messages:[],runs:[{id:'r1',status:'completed',ordinal:1}],turnItems:[],runtimeRequests:[],subagents:[],...projection}});
+ const runCase=async(label:string,busyProj:any,idleProj:any)=>{
+  const f=await settling();await f.snapshot();
+  const busySnap=v2(busyProj);
+  assert.equal(busySnap.thread.backgroundLiveness,false,`${label} does not widen note-settlement backgroundLiveness`);
+  assert.equal(busySnap.thread.sidebarBackgroundWork,true,`${label} marks sidebarBackgroundWork`);
+  await f.snapshot(busySnap.thread);assert.equal(f.closed(),0,`${label} keeps loaded tab open`);
+  await f.snapshot(v2(idleProj).thread);assert.equal(f.closed(),1,`${label} closes once clear`);
+ };
+ await runCase('background command',{turnItems:[{id:'cmd',type:'command_execution',status:'running',ordinal:1,runId:'r1'}]},{turnItems:[{id:'cmd',type:'command_execution',status:'completed',ordinal:1,runId:'r1'}]});
+ await runCase('provider pendingBackgroundTasks',{providerThreads:[{id:'pt-1',pendingBackgroundTasks:[{taskId:'bg1',kind:'command'}]}]},{providerThreads:[{id:'pt-1',pendingBackgroundTasks:[]}]});
+ await runCase('pending secret_request',{turnItems:[{id:'sec',type:'secret_request',status:'completed',ordinal:1,runId:'r1',secretStatus:'pending'}]},{turnItems:[{id:'sec',type:'secret_request',status:'completed',ordinal:1,runId:'r1',secretStatus:'submitted'}]});
+ await runCase('pending link_request',{turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending'}]},{turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'linked'}]});
+ const watched=await settling('side-chat');
+ const watchSnap=(pullRequests:any[])=>v2({thread:{id:'thread',projectId:'project',settledOverride:null,pullRequests}});
+ assert.equal(watchSnap([{watch:{until:'merged'}}]).thread.sidebarBackgroundWork,true,'watched PR on thread sets sidebarBackgroundWork');
+ await watched.snapshot(watchSnap([{watch:{until:'merged'}}]).thread);
+ const watchParent=(settledOverride:string|null=null)=>watched.watch('parent').callbacks.item({kind:'snapshot',snapshot:{thread:{id:'parent',projectId:'project',messages:[],activities:[],settledOverride}}});
+ watchParent();watchParent('settled');assert.equal(watched.closed(),0,'watched PR on side chat keeps tab open when original settles');
+ await watched.snapshot(watchSnap([]).thread);assert.equal(watched.closed(),1,'side chat closes once PR watch ends');
+ const rolledBack=v2({runs:[{id:'r1',status:'rolled_back',ordinal:1}],providerThreads:[{id:'pt-1',pendingBackgroundTasks:[{taskId:'bg1',kind:'command'}]}]});
+ assert.equal(rolledBack.thread.sidebarBackgroundWork,false,'rolled back run clears provider roster work unless kept');
+});
+test('a side chat closes with its original chat',async()=>{
+ const f=await settling('side-chat');await f.snapshot();
+ const original=(settledOverride:string|null=null)=>f.watch('parent').callbacks.item({kind:'snapshot',snapshot:{thread:{id:'parent',projectId:'project',messages:[],activities:[],settledOverride}}});
+ original();assert.equal(f.closed(),0);original('settled');assert.equal(f.closed(),1);
+ const busy=await settling('side-chat');await busy.snapshot({backgroundLiveness:true});
+ const parent=(settledOverride:string|null=null)=>busy.watch('parent').callbacks.item({kind:'snapshot',snapshot:{thread:{id:'parent',projectId:'project',messages:[],activities:[],settledOverride}}});
+ parent();parent('settled');assert.equal(busy.closed(),0,'side chat background work keeps its tab open when original settles');
+ await busy.snapshot({backgroundLiveness:false});assert.equal(busy.closed(),1,'side chat closes once its own background work ends');
+ const raced=await settling('side-chat');
+ await raced.view.setState({...raced.view.getState(),settledSeen:{own:false,original:false}},{});
+ raced.watch('parent').callbacks.item({kind:'snapshot',snapshot:{thread:{id:'parent',projectId:'project',messages:[],activities:[],settledOverride:'settled'}}});
+ assert.equal(raced.closed(),0,'side chat does not close before its own state is known');
+ await raced.snapshot({settledOverride:null,session:{status:'running',activeTurnId:'run'},latestTurn:{turnId:'run',state:'running'}});
+ assert.equal(raced.closed(),0,'busy side chat stays open once its own snapshot arrives');
+ await raced.snapshot({settledOverride:null,session:{status:'ready',activeTurnId:null},latestTurn:{turnId:'run',state:'completed'}});
+ assert.equal(raced.closed(),1,'side chat closes once its own run completes');
+ const unusedRace=await settling('side-chat');const discarded:string[]=[];
+ unusedRace.owner.transport.discardUnusedSideChat=async(target:any)=>{discarded.push(target.threadId);};
+ unusedRace.view.leaf.detach=()=>{unusedRace.view.leaf.parent=undefined;void unusedRace.view.onClose();};
+ await unusedRace.view.setState({...unusedRace.view.getState(),settledSeen:{own:false,original:false}},{});
+ unusedRace.watch('parent').callbacks.item({kind:'snapshot',snapshot:{thread:{id:'parent',projectId:'project',messages:[],activities:[],settledOverride:'settled'}}});
+ assert.deepEqual(discarded,[],'not discarded before own snapshot arrives');
+ await unusedRace.snapshot({settledOverride:null,messages:[]});
+ assert.deepEqual(discarded,['thread'],'unused side chat is discarded once its own snapshot proves it unused');
+ const archived=await settling('side-chat');await archived.snapshot();
+ const archParent=(settledOverride:string|null=null)=>archived.watch('parent').callbacks.item({kind:'snapshot',snapshot:{thread:{id:'parent',projectId:'project',messages:[],activities:[],settledOverride}}});
+ archParent();await archived.snapshot({archivedAt:'2026-12-29T00:00:00Z'});
+ archParent('settled');assert.equal(archived.closed(),1,'archived side chat still closes when its original chat settles');
+});
+test('tabs that Obsidian has not loaded are checked with one read per machine',async()=>{
+ const f=await fixture(),closed:string[]=[],reads:any[]=[];let on=true,during=()=>{};
+ const leaf=(threadId:string,state:any={},view:any={})=>({isDeferred:true,parent:{},getViewState:()=>({...view,state:{target:{kind:'thread',threadId,projectId:'project',environmentId:'env',title:threadId},settledSeen:{own:false},...state}}),detach(){closed.push(threadId);}});
+ const late:any=leaf('late'),leaves:any[]=[leaf('settled'),leaf('open'),leaf('draft',{draft:'Text'}),leaf('context',{context:{version:1,records:[{}]}}),leaf('unknown',{settledSeen:undefined}),leaf('pinned',{},{pinned:true}),leaf('busy'),late,{...leaf('loaded'),isDeferred:false}];
+ f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-thread'?leaves:[];
+ const rows=['settled','draft','context','unknown','pinned','busy','late'].map(id=>({id,settledOverride:'settled',...(id==='busy'?{status:'running'}:{})}));
+ const threads=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>on,threadRows:async(environmentId:string,ids:string[])=>{reads.push([environmentId,ids.length]);during();return [...rows,{id:'open',settledOverride:null}];}});
+ on=false;await threads.closeSettledInBackground();assert.deepEqual(reads,[]);on=true;
+ during=()=>{late.isDeferred=false;};await threads.closeSettledInBackground();assert.deepEqual(reads,[['env',4]],'only tabs that can close are read');assert.deepEqual(closed,['settled']);
+ leaves.splice(0,leaves.length,leaf('pinned',{},{pinned:true}));await threads.closeSettledInBackground();assert.equal(reads.length,1,'without such a tab T3 is not asked');
 });
 test('the end of the plugin and of the app is known before their views close',async()=>{
  const f=await fixture(),handlers:any={},ends:(()=>void)[]=[];f.app.workspace.on=(name:string,run:unknown)=>{handlers[name]=run;};

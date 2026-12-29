@@ -219,6 +219,8 @@ export class ChatComposer extends Component {
  }
  /** False while a send holds the text, and while a question uses the message box. */
  get canInsert(){return this.input.isConnected&&!this.busy&&!this.locked&&!this.questionPanel.isActive;}
+ /** Voice input or an image still being read has no draft text yet. */
+ get hasUnsentInput(){return !!this.voice||!!this.recognition||this.readers.size>0;}
  /** Keeps the references to a file that has another path now. */
  moveReference(from:string,to:string){
   for(const record of this.references.values())if(record.kind==='mention'&&record.path===from){record.path=to;record.label=to.slice(-200);}

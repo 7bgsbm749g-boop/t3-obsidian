@@ -65,6 +65,11 @@ test('many exact rows come from one full list',async()=>{
  const ids=Array.from({length:65},(_,index)=>'thread-'+index),h=fixture({[FULL_THREAD_LIST]:{threads:[...ids,'other'].map(id=>({id}))}});
  assert.deepEqual((await readThreadRows(h.access,ids)).map(row=>row.id),ids);assert.deepEqual(h.paths,[FULL_THREAD_LIST]);assert.deepEqual(h.asked,[]);
 });
+test('servers without shellThreadFamilies fall back to the full list without calling getThreadFamily',async()=>{
+ const row={id:'settled',activeRunId:null,status:'completed',settledOverride:'settled'},h=fixture({[FULL_THREAD_LIST]:{threads:[row,{id:'other'}]}});
+ const rows=await readThreadRows(h.access,['settled'],undefined,undefined,false);
+ assert.deepEqual(rows.map(r=>r.id),['settled']);assert.deepEqual(h.paths,[FULL_THREAD_LIST]);assert.deepEqual(h.asked,[]);assert.equal(h.leases(),0);
+});
 
 test('a list with one exact thread reads only what the recent list leaves out',async()=>{
  const projects=[{id:'project'}],h=fixture({[RECENT_THREAD_LIST]:{projects,threads:[{id:'recent'}],olderSettled:older}},{settled:[{id:'settled'},{id:'sibling'}],archived:[]});
