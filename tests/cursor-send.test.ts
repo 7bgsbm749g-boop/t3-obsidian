@@ -677,7 +677,7 @@ async function severalFixture(document:string,selected=''){
  h.plugin.settings.pending=[];if(selected)h.select(document.indexOf(selected),document.indexOf(selected)+selected.length);
  h.plugin.openAsk(h.file,selected,{editor:h.editor,view:h.view});
  const thread=(id:string,prompt='Compare')=>({prompt,text:prompt,projectKey:'project',options:jobOptions,destination:{threadId:id,projectKey:'project',label:'Thread '+id}}),fresh={prompt:'Compare',text:'Compare',projectKey:'other',options:jobOptions,titleSuffix:'Sol · other'};
- return {...h,sent,steering,failing,accepted,thread,fresh,stored,previous:()=>h.plugin.noteThread(h.file.path)?.threadId,send:(sends:any[])=>h.plugin.composerPanel.host.sendToSeveral(sends,sends.map(item=>item.prompt)),block:(index:number)=>h.value().indexOf(`t3-inline:start:${sent[index].request.id}`)};
+ return {...h,sent,steering,failing,accepted,thread,fresh,stored,previous:()=>h.plugin.noteThread(h.file.path)?.threadId,send:async(sends:any[])=>{const results:any[]=[];await h.plugin.composerPanel.host.sendToSeveral(sends,sends.map(item=>item.prompt),(result:any)=>results.push(result));return results;},block:(index:number)=>h.value().indexOf(`t3-inline:start:${sent[index].request.id}`)};
 }
 test('several threads get the same prompt and note; no earlier reply enters a later message',async()=>{
  const document='First paragraph.\n\nLater paragraph.',h=await severalFixture(document);
@@ -761,7 +761,7 @@ const prompts=(composer:any)=>Array.from(composer.tabs,(tab:any)=>tab.text.promp
 /** Closes the composer with these texts, one for each tab. */
 const closeWith=(composer:any,...texts:string[])=>{
  if(texts.length>1)composer.locked=false;
- composer.tabs=texts.map((prompt,index)=>({...composer.tabs[index]??composer.tab,text:{...composer.tab.text,prompt}}));composer.tab=composer.tabs[0];composer.field={value:texts[0]};composer.close();
+ composer.tabs=texts.map((prompt,index)=>({...composer.tabs[index]??composer.tab,text:{...composer.tab.text,prompt}}));composer.tab=composer.tabs[0];composer.field={value:texts[0]};composer.drawnTab=composer.tab;composer.close();
 };
 test('each note has its own composer, which follows the note and ends with it',async()=>{
  const h=await severalFixture('Note text.'),other={path:'Other.md',extension:'md'};
@@ -771,8 +771,16 @@ test('each note has its own composer, which follows the note and ends with it',a
  h.plugin.composers.move(h.file.path,'Folder/Renamed.md');assert.deepEqual(prompts(composerOf(h)),[''],'another note with the old name has none');assert.deepEqual(prompts(composerOf(h,{path:'Folder/Renamed.md',extension:'md'})),['First','Second']);
  h.plugin.composers.delete('Folder/Renamed.md');assert.equal(saved(h,'Folder/Renamed.md'),undefined);assert.deepEqual(prompts(composerOf(h,{path:'Folder/Renamed.md',extension:'md'})),['']);
 });
+test('a message that waits for T3 follows its note, and a new note with the old path does not get it',async()=>{
+ const h=await severalFixture('Note text.'),request=(notePath:string)=>({id:notePath,noteThread:{notePath}}),first=request('Untitled.md');let saves=0;
+ Object.assign(h.plugin,{waitingSends:{items:[first]},saveDeviceState:async()=>{saves++;}});h.plugin.settings.pending=[first,request('Other.md')];
+ h.plugin.moveMessages('Untitled.md','Idea.md');const later=request('Untitled.md');h.plugin.settings.pending.push(later);
+ assert.deepEqual(Array.from(h.plugin.settings.pending,(item:any)=>item.noteThread.notePath),['Idea.md','Other.md','Untitled.md']);assert.equal(saves,1);
+ // The same words from the renamed note are the same message, so T3 does not get it twice.
+ assert.deepEqual(['Idea.md','Untitled.md'].map(path=>h.plugin.sameDestination(first,path)),[true,false]);
+});
 test('a composer that opens again has the words without the inserted note',async()=>{
- const h=await severalFixture('Note text.'),first=composerOf(h),text=first.tab.text;Object.assign(text,{prompt:'Note text.\n\nWords',inlineNote:true,insertedNote:'Note text.'});first.field={value:text.prompt};
+ const h=await severalFixture('Note text.'),first=composerOf(h),text=first.tab.text;Object.assign(text,{prompt:'Note text.\n\nWords',inlineNote:true,insertedNote:'Note text.'});first.field={value:text.prompt};first.drawnTab=first.tab;
  const next=composerOf(h);first.close();assert.deepEqual(prompts(next),['Words']);assert.deepEqual(saved(h),['Words']);
 });
 test('the text of an earlier version goes to one composer',async()=>{
@@ -783,9 +791,22 @@ test('the text of an earlier version goes to one composer',async()=>{
 test('a composer for one thread has the text of the open tab and leaves the tabs',async()=>{
  const h=await severalFixture('Selected text.\n\nMore.','Selected text.');closeWith(composerOf(h),'First','Second');
  h.plugin.agentEdits.set(h.file,{edit:{activity:{running:true}}});assert.deepEqual(prompts(composerOf(h)),['First'],'an Inline agent edit is running');h.plugin.agentEdits.delete(h.file);
- h.plugin.settings.threadNoteMode='one-to-one';const composer=composerOf(h);assert.deepEqual(prompts(composer),['First']);composer.field={value:'First, edited'};composer.close();assert.deepEqual(saved(h),['First, edited','Second']);
+ h.plugin.settings.threadNoteMode='one-to-one';const composer=composerOf(h);assert.deepEqual(prompts(composer),['First']);composer.field={value:'First, edited'};composer.drawnTab=composer.tab;composer.close();assert.deepEqual(saved(h),['First, edited','Second']);
  composer.tab.ready=Promise.resolve(h.thread('a').destination);composer.tab.target='default';draw(composer).field=undefined;await composer.choose();assert.deepEqual(h.sent.map(item=>item.request.draft),['First, edited']);assert.deepEqual(saved(h),['','Second']);
  h.plugin.settings.threadNoteMode='many-to-many';assert.deepEqual(prompts(composerOf(h)),['','Second']);
+});
+test('a question about one response uses its thread, not the tabs or an earlier choice',async()=>{
+ const h=await severalFixture('Note text.'),open=(responseId?:string)=>composerOf(h,h.file,responseId?{responseId}:{}),targets=(composer:any)=>Array.from(composer.tabs,(tab:any)=>[tab.text.prompt,tab.target]);
+ const composer=open();for(const tab of composer.tabs)Object.assign(tab,{target:'existing',chosen:true,destination:h.thread('a').destination});closeWith(composer,'First','Second');
+ h.plugin.settings.threadNoteMode='many-to-many';assert.deepEqual(targets(open('response')).map(([prompt])=>prompt),['First']);assert.notEqual(targets(open('response'))[0][1],'existing');
+ assert.deepEqual(targets(open()),[['First','existing'],['Second','existing']],'the tabs wait for the next composer');
+});
+test('a question about one response has no plus, and the note keeps its own composer',async()=>{
+ const h=await severalFixture('Note text.'),plus=(responseId?:string)=>composerOf(h,h.file,responseId?{responseId}:{}).canAddTab();h.plugin.settings.threadNoteMode='many-to-many';
+ const check=(kind:string)=>assert.deepEqual([plus('response'),plus()],[false,true],kind);check('no choice');
+ const asked=composerOf(h,h.file,{responseId:'response'});Object.assign(asked.tab,{chosen:true,overrides:{interactionMode:'plan'}});closeWith(asked,'Not sent yet');assert.equal(composerOf(h).tab.overrides.interactionMode,'plan','the choice stays with its text');
+ Object.assign(composerOf(h).tab,{target:'existing',chosen:true,destination:h.thread('a').destination});check('one chosen thread');
+ closeWith(composerOf(h),'First','Second');check('tabs');assert.deepEqual(prompts(composerOf(h)),['First','Second']);
 });
 /** Sends from a real composer. The window of the fixture is not drawn. */
 const draw=(composer:any)=>Object.assign(composer,{opened:true,open(){this.opened=true;},close(){this.opened=false;}});

@@ -627,8 +627,8 @@ body.is-ios.is-phone .t3-send-panel :is(.t3-send-project, .t3-send-model, .t3-se
 .t3-send-tab-failed { flex-shrink: 0; width: 7px; height: 7px; margin: 0 3px; border-radius: 50%; background: var(--text-error); }
 .t3-send-tabs .t3-send-tab-remove { min-width: 20px; height: 20px; margin-inline: -6px 6px; padding: 3px; border-radius: 4px; }
 .t3-send-tabs .t3-send-tab-remove svg { width: 13px; height: 13px; }
-.t3-send-tab:not(.is-open) .t3-send-tab-remove { position: absolute; right: 5px; margin: 0; background: linear-gradient(var(--background-modifier-hover), var(--background-modifier-hover)) var(--background-secondary); box-shadow: none; opacity: 0; }
-.t3-send-tab:not(.is-open):hover .t3-send-tab-remove, .t3-send-tab .t3-send-tab-remove:focus-visible { opacity: 1; }
+.t3-send-tab:not(.is-open) .t3-send-tab-remove { position: absolute; right: 5px; margin: 0; background: linear-gradient(var(--background-modifier-hover), var(--background-modifier-hover)) var(--background-secondary); box-shadow: none; opacity: 0; pointer-events: none; }
+.t3-send-tab:not(.is-open):hover .t3-send-tab-remove, .t3-send-tab .t3-send-tab-remove:focus-visible { opacity: 1; pointer-events: auto; }
 body.is-mobile .t3-send-tab:not(.is-open) .t3-send-tab-remove { display: none; }
 .t3-send-tabs .t3-send-tab-tool { min-width: 26px; height: 24px; margin-bottom: 4px; padding: 5px; border-radius: 6px; background: var(--background-secondary); }
 .t3-send-tabs .t3-send-tab-tool svg { width: 14px; height: 14px; }
