@@ -126,7 +126,10 @@ and reply block. Stop, steering and recovery work for each reply.
   tabs have the same text again.
 - The next normal send continues the thread of the first tab that sent.
 - Where only one thread is possible, as in 1:1 mode, the composer has the text of the
-  open tab and no tabs. The tabs come back when several threads are possible again.
+  open tab, but no tabs and no plus. The tabs come back with the next composer that can
+  use several threads. **Ask T3 in this response** does the same for a note with tabs, so
+  the message goes only to that response. A text that changed there replaces the text in
+  all tabs that share it.
 
 ## Send feedback
 

@@ -1040,7 +1040,8 @@ body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-composer-launche
   flex-direction: column;
   flex: 0 1 auto;
   min-height: 0;
-  max-height: 100%;
+  /* The slot is shorter by the part that lies behind the composer. */
+  max-height: calc(100% + var(--t3-question-drawer-overlap));
   width: calc(100% - 44px);
   margin-inline: auto;
   margin-bottom: calc(-1 * var(--t3-question-drawer-overlap));
@@ -1056,7 +1057,7 @@ body.is-ios.is-phone.has-native-chrome:not(.has-native-bar) .t3-composer-launche
 }
 /* In a small pane only the question shrinks and scrolls; the answer field and the buttons stay in view. */
 .t3-send-panel.t3-has-tabs.t3-has-question-drawer .t3-send-composer { flex-shrink: 1; min-height: 0; }
-.t3-send-composer .t3-question-drawer { width: 100%; margin: 0; padding: 4px 4px 0; border: 0; border-block-end: 1px solid var(--background-modifier-border); border-radius: 0; background: transparent; box-shadow: none; }
+.t3-send-composer .t3-question-drawer { width: 100%; max-height: 100%; margin: 0; padding: 4px 4px 0; border: 0; border-block-end: 1px solid var(--background-modifier-border); border-radius: 0; background: transparent; box-shadow: none; }
 .t3-send-composer .t3-question-drawer-header { padding-inline-end: 36px; }
 .t3-question-drawer-header { display: flex; flex-shrink: 0; align-items: center; gap: 2px; min-width: 0; }
 .t3-question-drawer-toggle.clickable-icon {

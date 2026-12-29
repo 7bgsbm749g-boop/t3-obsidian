@@ -7,7 +7,7 @@ import {ComposerModelPicker} from './composer-model-picker';
 import {ComposerSuggestions} from './composer-suggestions';
 import {setComposerProviderIcon} from './composer-provider';
 import type {ModelSelection,WorkspaceMode} from './model-defaults';
-import {clearSent,continueThread,createTab,inlineNoteDispatchPrompt,inlineNoteState,joinEmpty,keptThread,noteComposer,type ComposerTab,type ComposerText,type Destination,type NoteComposer} from './note-composers';
+import {clearSent,continueThread,createTab,dropKept,inlineNoteDispatchPrompt,inlineNoteState,joinEmpty,keptThread,noteComposer,type ComposerTab,type ComposerText,type Destination,type NoteComposer} from './note-composers';
 import {failedSend,type SendResult,type TabSend} from './several-threads';
 import {NoteTabPanel} from '../notes/note-tab-panel';
 import {RequestDeliveryError} from '../app/bridge';
@@ -219,7 +219,7 @@ export class SendComposer extends NoteTabPanel {
   }
   private endChoice(){this.choosing=false;if(this.outdated)this.refresh();else this.refreshAvailability?.();}
   /** The composer of the note, also in a panel that shows only one thread of it. */
-  private get noteComposer(){return this.composer.source??this.composer;}
+  private get noteComposer(){return this.composer.source?.composer??this.composer;}
   /** A tab that steers a reply does that until the panel closes. */
   private keepThread(tab:ComposerTab){if(!tab.destination?.responseId&&keptThread(this.composer,tab))tab.target='existing';}
   private save(){this.host.saveComposer?.();}
@@ -298,7 +298,7 @@ export class SendComposer extends NoteTabPanel {
   private setPrompt(value:string){
     if(this.tab.text.prompt===value)return;
     this.tab.text.prompt=value;
-    for(const tab of this.textTabs())tab.kept=undefined;
+    dropKept(this.composer,this.tab.text);
     if(!value)joinEmpty(this.composer);
   }
   private captureContext(){
@@ -356,7 +356,8 @@ export class SendComposer extends NoteTabPanel {
       if(this.opened)this.refreshAvailability?.();
     }
   }
-  private canAddTab(){return typeof this.host.sendToSeveral==='function'&&this.host.canSendToSeveral?.()!==false;}
+  /** A panel that shows one thread of the note has no tabs. */
+  private canAddTab(){return !this.composer.source&&typeof this.host.sendToSeveral==='function'&&this.host.canSendToSeveral?.()!==false;}
   /** False while a send, a choice or a note read owns the composer. */
   private canChangeTabs(){return this.opened&&!this.choosing&&!this.loadingNote&&!this.host.busy;}
   /** Draws the composer for a tab. The old text box must not write into it. */
@@ -365,17 +366,10 @@ export class SendComposer extends NoteTabPanel {
     this.onOpen();this.save();
   }
   private openTab(tab:ComposerTab){if(this.canChangeTabs()){this.capture();this.show(tab);}}
-  /** A panel for one thread shows all tabs of the note from now on. Returns the tab of its thread there. */
-  private joinNote():ComposerTab {
-    const {source}=this.composer,{tab}=this;if(!source)return tab;
-    const known=tab.target==='new'||!tab.destination?.threadId?undefined:source.tabs.find(item=>item.target==='existing'&&item.destination?.threadId===tab.destination!.threadId);
-    const others=[...source.tabs];if(!known){source.tabs.push(tab);if(!source.locked)tab.text=structuredClone(tab.text);}
-    this.composer=source;this.prepareTabs(others);return known??tab;
-  }
   /** The new tab starts as a copy of the open one, with a new thread. */
   private addTab(){
     if(!this.canChangeTabs()||!this.canAddTab())return;
-    this.capture();const {text}=this.tab,from=this.joinNote();
+    this.capture();const from=this.tab,{text}=from;
     if(this.tabs.length===1)this.locked=true;
     // Each thread writes its own reply block. Inline agent has one place in the note.
     from.overrides.inline={...from.overrides.inline,enabled:true};

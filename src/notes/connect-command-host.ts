@@ -1,9 +1,11 @@
 import {isRecord,isUuid as uuid,toError} from '../shared/values';
+import {forEachBounded} from '../shared/bounded-work';
 import {contentHash} from '../responses/completion';
 
 export const COMMAND_DIRECTORY='.t3-obsidian/clients';
 export const COMMAND_MAX_BYTES=2_000_000;
 const REQUEST_LIFETIME=5*60*1000;
+const READY_READ_CONCURRENCY=32;
 export interface CommandFiles {
   read(path:string):Promise<string|undefined>;
   write(path:string,text:string):Promise<void>;
@@ -50,15 +52,34 @@ export class ConnectCommandHost {
     if(this.now()-this.readyAt>=10_000){await files.write(route.base+'/ready.json',JSON.stringify(this.ready()));this.readyAt=this.now();}
     if(this.stopped)return;
     const paths=await files.list(route.base+'/requests');
+    if(this.stopped)return;
     if(paths.length>512)throw Error('Too many pending Obsidian requests. Remove expired requests before continuing.');
     const requests=paths.filter(path=>/\/[0-9a-f-]{36}\.json$/i.test(path)).sort();
     const batch=[...requests.slice(this.cursor),...requests.slice(0,this.cursor)].slice(0,32);this.cursor=requests.length?(this.cursor+batch.length)%requests.length:0;
+    const candidates:{path:string;id:string}[]=[];
     for(const path of batch){
-      if(this.stopped)return;
       const name=path.slice(path.lastIndexOf('/')+1),id=name.slice(0,-5);
       if(!uuid(id)||name!==id+'.json'||path!==route.base+'/requests/'+name)continue;
-      const ready=await files.read(path+'.ready');if(!ready||!/[a-f0-9]{64}/.test(ready)||ready.startsWith('consumed:'))continue;
+      candidates.push({path,id});
+    }
+    if(!candidates.length)return;
+    const readyEntries=new Array<{path:string;id:string;ready:string}|undefined>(candidates.length);
+    let failed=false;
+    await forEachBounded(candidates.map((candidate,index)=>({...candidate,index})),READY_READ_CONCURRENCY,async({path,id,index})=>{
+      if(this.stopped||failed)return;
+      try{
+        const ready=await files.read(path+'.ready');
+        if(this.stopped||failed||!ready||!/[a-f0-9]{64}/.test(ready)||ready.startsWith('consumed:'))return;
+        readyEntries[index]={path,id,ready};
+      }catch(error){failed=true;throw error;}
+    });
+    if(this.stopped)return;
+    for(const entry of readyEntries){
+      if(!entry)continue;
+      if(this.stopped)return;
+      const {path,id,ready}=entry;
       const raw=await files.read(path);if(raw===undefined)continue;
+      if(this.stopped)return;
       if(new TextEncoder().encode(raw).length>COMMAND_MAX_BYTES)continue;
       let input:unknown;try{input=JSON.parse(raw) as unknown;}catch{continue;}
       // A partially uploaded request is never executable. The immutable ready
