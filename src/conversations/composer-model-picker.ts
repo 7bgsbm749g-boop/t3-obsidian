@@ -17,7 +17,7 @@ function composerOptionValue(model:ComposerModel,settings:ComposerSettings,optio
 const isSpeed=(option:ComposerOption)=>['serviceTier','fastMode','ultracode'].includes(option.id);
 export class ComposerModelPicker extends Component {
  readonly el:HTMLElement;
- private settings:ComposerSettings;private tab:string;private query='';private expanded=new Set<string>();private pending=false;private closed=false;
+ private settings:ComposerSettings;private tab:string;private query='';private expanded=new Set<string>();private pending=false;private closed=false;private modelsDirty=false;
  private list!:HTMLElement;private column!:HTMLElement;private footer!:HTMLElement;private rail!:HTMLElement;private search!:HTMLInputElement;private menu?:HTMLElement;private menuTrigger?:HTMLButtonElement;
  constructor(private anchor:HTMLButtonElement,private models:ComposerModel[],settings:ComposerSettings,private apply:(settings:ComposerSettings)=>Promise<void>,private dismissed:()=>void,private noteSend?:{defaultSelection?:ModelSelection}){
   super();this.settings=copy(settings);this.tab=models.some(model=>model.isFavorite)?'favorites':settings.modelSelection?.instanceId??models[0]?.selection.instanceId??'';
@@ -36,6 +36,19 @@ export class ComposerModelPicker extends Component {
   this.render();this.position();this.search.focus();
  }
  update(settings:ComposerSettings){if(this.pending||this.closed||JSON.stringify(settings)===JSON.stringify(this.settings))return;this.settings=copy(settings);this.render();}
+ updateModels(models:ComposerModel[]){
+  if(this.closed||!models.length||JSON.stringify(models)===JSON.stringify(this.models))return;
+  this.models=models;
+  if(this.tab!=='favorites'&&!this.models.some(model=>model.selection.instanceId===this.tab)){
+   this.tab=this.models.some(model=>model.isFavorite)?'favorites':this.settings.modelSelection?.instanceId??this.models[0]?.selection.instanceId??'';
+  }
+  if(this.pending||this.menu){this.modelsDirty=true;return;}
+  this.modelsDirty=false;
+  const focused=this.anchor.ownerDocument.activeElement;
+  const focusedLabel=focused&&focused!==this.search&&this.el.contains(focused)?focused.getAttribute('aria-label'):null;
+  this.render();this.position();
+  if(focusedLabel)Array.from(this.el.querySelectorAll<HTMLButtonElement>('button')).find(button=>button.getAttribute('aria-label')===focusedLabel&&!button.disabled)?.focus();
+ }
  close(focus=true){if(this.closed)return;this.closed=true;this.el.remove();this.unload();this.anchor.setAttribute('aria-expanded','false');if(focus&&this.anchor.isConnected)this.anchor.focus();this.dismissed();}
  private selected(){return composerModel(this.models,this.settings.modelSelection);}
  private position(){
@@ -95,7 +108,7 @@ export class ComposerModelPicker extends Component {
  private async commit(next:ComposerSettings,done=false){
   if(this.pending||this.closed)return;const active=this.menuTrigger?.getAttribute('aria-label')??this.anchor.ownerDocument.activeElement?.getAttribute('aria-label');this.pending=true;this.render();
   let saved=false;try{await this.apply(next);this.settings=copy({...next,modelSelection:next.modelSelection??this.noteSend?.defaultSelection});saved=true;}catch(error){new Notice(errorText(error));}
-  finally{this.pending=false;if(done&&saved)this.close(false);if(!this.closed){this.render();this.position();if(active)Array.from(this.el.querySelectorAll<HTMLButtonElement>('button')).find(button=>button.getAttribute('aria-label')===active&&!button.disabled)?.focus();}}
+  finally{this.pending=false;if(done&&saved)this.close(false);if(!this.closed){this.modelsDirty=false;this.render();this.position();if(active)Array.from(this.el.querySelectorAll<HTMLButtonElement>('button')).find(button=>button.getAttribute('aria-label')===active&&!button.disabled)?.focus();}}
  }
  private renderOptions(){
   this.column.empty();const model=this.selected(),options=model?.options.filter(option=>!isSpeed(option))??[],effort=options.find(isReasoning);
@@ -142,7 +155,18 @@ export class ComposerModelPicker extends Component {
   menu.setCssProps({'--t3-picker-menu-top':`${Math.max(8,Math.min(top,(owner?.innerHeight??root.bottom)-height-8))-root.top}px`,'--t3-picker-menu-left':`${Math.max(8,Math.min(left,(owner?.innerWidth??root.right)-width-8))-root.left}px`});
   (menu.querySelector<HTMLButtonElement>('[aria-checked="true"]')??menu.querySelector('button'))?.focus();
  }
- private closeMenu(){this.menu?.remove();this.menu=undefined;this.menuTrigger?.setAttribute('aria-expanded','false');this.menuTrigger?.focus();this.menuTrigger=undefined;}
+ private closeMenu(){
+  this.menu?.remove();this.menu=undefined;
+  const trigger=this.menuTrigger;this.menuTrigger=undefined;
+  trigger?.setAttribute('aria-expanded','false');
+  if(this.modelsDirty&&!this.pending&&!this.closed){
+   const label=trigger?.getAttribute('aria-label');
+   this.modelsDirty=false;this.render();this.position();
+   if(label)Array.from(this.el.querySelectorAll<HTMLButtonElement>('button')).find(button=>button.getAttribute('aria-label')===label&&!button.disabled)?.focus();
+   return;
+  }
+  trigger?.focus();
+ }
  private keydown(event:KeyboardEvent){
   if(event.isComposing)return;
   if(event.key==='Escape'){event.preventDefault();event.stopPropagation();if(this.menu)this.closeMenu();else this.close();return;}

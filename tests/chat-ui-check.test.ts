@@ -32,6 +32,7 @@ async function fixture({automatic=false,remembered=false,steering=false,busy=fal
  return {app,exports:module.exports,host,opening,modal,modals,menus,document,window,checks,sent,notices,previews,preparing,listeners,button,pick:()=>pick,setFail:(v:boolean)=>{fail=v;},setBusy:(v:boolean)=>{busy=v;for(const f of listeners)f();},type:(text:string)=>{modal.field.value=text;modal.field.dispatchEvent(new window.Event('input'));},enter:()=>{const event=new window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});modal.field.dispatchEvent(event);return event;}};
 }
 const continuation={label:'Previous title',threadId:'checked',projectKey:'project',detail:'Previous title · Idle'};
+const fileSearchTick=()=>new Promise(done=>setTimeout(done,175));
 test('one composer defaults to new thread, has real switches, and sends only a typed ask',async()=>{
  const h=await fixture();assert.equal(h.checks.length,0);assert.match(h.button('Choose thread').textContent!,/New thread/);assert.equal(h.modal.contentEl.querySelectorAll('textarea').length,1);
  assert.equal(h.button('Composer mode').getAttribute('aria-checked'),'true');assert.equal(h.button('Send message').disabled,true);await h.modal.choose();assert.equal(h.sent.length,0);h.type('Ask');await h.modal.choose();assert.equal(h.sent.length,1);assert.equal(h.sent[0].target,'new');assert.equal(h.sent[0].text,'Ask');assert.deepEqual(h.preparing,['show','clear']);
@@ -205,7 +206,7 @@ test('suggestion Enter chooses a real catalog skill without dispatch; submission
 test('file suggestions search the chosen project and ignore a result after close',async()=>{
  const h=await fixture();await h.modal.tab.modelReady;let resolve!: (files:string[])=>void;let key:string|undefined;
  h.host.searchFiles=(_query:string,projectKey:string)=>{key=projectKey;return new Promise<string[]>(done=>{resolve=done;});};
- h.type('@read');await new Promise(done=>setImmediate(done));assert.equal(key,'project');h.modal.close();resolve(['README.md']);await new Promise(done=>setImmediate(done));
+ h.type('@read');await fileSearchTick();assert.equal(key,'project');h.modal.close();resolve(['README.md']);await new Promise(done=>setImmediate(done));
  assert.equal(h.modal.contentEl.querySelector('.t3-send-suggestions'),null);assert.equal(h.sent.length,0);
 });
 test('a late model catalog from a previous project cannot relabel the current project',async()=>{
@@ -221,7 +222,7 @@ test('slash model opens the actual model picker and does not send the command',a
 });
 test('a selected file context is removed when its token is deleted',async()=>{
  const h=await fixture();await h.modal.tab.modelReady;h.host.searchFiles=async()=>['README.md'];
- h.type('@README');await new Promise(done=>setImmediate(done));h.enter();
+ h.type('@README');await fileSearchTick();h.enter();
  assert.equal(h.modal.tab.text.context.records[0].path,'README.md');h.type('@README.md-old');assert.equal(h.modal.tab.text.context,undefined);h.type('A different question');assert.equal(h.modal.tab.text.context,undefined);await h.modal.choose();assert.equal(h.sent[0].options.context,undefined);
 });
 test('menus use T3 fuzzy matching and /skill: filters the list to skills',async()=>{
@@ -236,7 +237,7 @@ test('an explicit model click retries a failed catalog read',async()=>{
 
 test('changing projects drops selected file and skill records before rebuilding suggestions',async()=>{
  const h=await fixture();await h.modal.tab.modelReady;h.host.searchFiles=async()=>['README.md'];
- const select=async(text:string)=>{h.type(text);await new Promise(done=>setImmediate(done));h.enter();};
+ const select=async(text:string)=>{h.type(text);await (text.includes('@')&&!text.includes('$')?fileSearchTick():new Promise(done=>setImmediate(done)));h.enter();};
  await select('@README');await select(h.modal.field.value+'$rev');assert.equal(h.modal.tab.text.context.records.length,2);
  const draft=h.modal.field.value;h.button('Change project').click();await h.modals.at(-1).onChooseItem({key:'other',label:'Other'});
  assert.equal(h.modal.field.value,draft);assert.equal(h.modal.tab.text.context,undefined);
@@ -247,15 +248,58 @@ test('Enter cannot submit while file suggestions load, and selects only after re
  const h=await fixture();await h.modal.tab.modelReady;let release!:(files:string[])=>void;
  h.host.searchFiles=()=>new Promise<string[]>(resolve=>{release=resolve;});const input=h.modal.field;
  h.type('@read');
- assert.equal(h.enter().defaultPrevented,true);await new Promise(done=>setImmediate(done));assert.equal(h.sent.length,0);
+ assert.equal(h.enter().defaultPrevented,true);await fileSearchTick();assert.equal(h.sent.length,0);
  release(['README.md']);await new Promise(done=>setImmediate(done));h.enter();assert.equal(input.value,'@README.md ');assert.equal(h.sent.length,0);assert.equal(h.modal.tab.text.context.records[0].path,'README.md');
  await h.modal.choose();assert.equal(h.sent.length,1);
 });
 
 for(const result of ['empty','error'])test(`Enter does not send from an open ${result} suggestion list`,async()=>{
  const h=await fixture();await h.modal.tab.modelReady;h.host.searchFiles=async()=>{if(result==='error')throw Error('Offline workspace');return [];};
- h.type('@missing');await new Promise(done=>setImmediate(done));const key=(key:string)=>{const event=new h.window.Event('keydown',{cancelable:true});Object.assign(event,{key});h.modal.field.dispatchEvent(event);};
+ h.type('@missing');await fileSearchTick();const key=(key:string)=>{const event=new h.window.Event('keydown',{cancelable:true});Object.assign(event,{key});h.modal.field.dispatchEvent(event);};
  key('Enter');await new Promise(done=>setImmediate(done));assert.equal(h.sent.length,0);key('Escape');key('Enter');await new Promise(done=>setImmediate(done));assert.equal(h.sent.length,1);
+});
+
+test('rapid @ typing coalesces searchFiles RPCs without calling model(), avoids Searching flash on refinement, and cancels on close',async()=>{
+ const h=await fixture();await h.modal.tab.modelReady;
+ let modelReads=0;
+ const origModel=h.modal.suggestions.host.model;
+ h.modal.suggestions.host.model=async()=>{modelReads++;return origModel();};
+ const queries:string[]=[];
+ h.host.searchFiles=async(query:string)=>{queries.push(query);return ['src/conversations/chat-composer.ts','src/conversations/chat-timeline.ts'];};
+
+ const target='@src/conversations/c';
+ for(let i=1;i<=target.length;i++){
+  h.type(target.slice(0,i));
+  await new Promise(done=>setTimeout(done,10));
+ }
+ assert.equal(queries.length,0,'rapid @ keystrokes must debounce before firing searchFiles');
+ await fileSearchTick();
+ assert.deepEqual(queries,['src/conversations/c'],'20 rapid @ keystrokes must coalesce into one final searchFiles RPC');
+ assert.equal(modelReads,0,'@ suggestions must not await host.model()');
+ const menu=h.modal.contentEl.querySelector('.t3-send-suggestions')!;
+ assert.match(menu.textContent!,/chat-composer\.ts/);
+
+ // Refining an active @ search keeps existing items visible instead of flashing "Searching...".
+ h.type('@src/conversations/ch');
+ assert.doesNotMatch(menu.textContent!,/Searching workspace files/,'refining @ results must not flash Searching...');
+ assert.match(menu.textContent!,/chat-composer\.ts/);
+
+ // Closing during the debounce window cancels the pending searchFiles call.
+ h.modal.close();
+ await fileSearchTick();
+ assert.deepEqual(queries,['src/conversations/c'],'closing during debounce must not fire searchFiles');
+
+ // Local $ / / suggestions never flash "Searching...".
+ const local=await fixture();await local.modal.tab.modelReady;
+ const localMenu=local.modal.contentEl.querySelector('.t3-send-suggestions')!;
+ local.type('$r');
+ assert.doesNotMatch(localMenu.textContent!,/Searching workspace skills/);
+ await new Promise(done=>setImmediate(done));
+ assert.match(localMenu.textContent!,/review/);
+ local.type('$re');
+ assert.doesNotMatch(localMenu.textContent!,/Searching workspace skills/);
+ assert.match(localMenu.textContent!,/review/);
+ local.modal.close();
 });
 
 test('new project waits for its machine choice and then loads and submits only that catalog',async()=>{
@@ -882,7 +926,7 @@ test('two tabs cannot send to the same thread',async()=>{
  await h.modal.choose();assert.deepEqual(list(h.several[0],(item:any)=>item.destination.threadId),['B','A']);
 });
 test('files, skills and commands go only to the tabs that have them',async()=>{
- const h=await tabsFixture();h.host.searchFiles=async()=>['README.md'];const select=async(text:string)=>{h.type(text);await new Promise(done=>setImmediate(done));const event=new h.window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});h.modal.field.dispatchEvent(event);};
+ const h=await tabsFixture();h.host.searchFiles=async()=>['README.md'];const select=async(text:string)=>{h.type(text);await (text.includes('@')&&!text.includes('$')?fileSearchTick():new Promise(done=>setImmediate(done)));const event=new h.window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});h.modal.field.dispatchEvent(event);};
  await h.add();await h.add();await h.use('other');h.open(1);h.modal.tab.overrides.modelSelection={instanceId:'codex',model:'sol'};h.open(0);
  await select('@README');await select(h.modal.field.value+'$rev');await h.modal.choose();
  assert.deepEqual(list(h.several[0],(item:any)=>item.options.context&&list(item.options.context.records,(record:any)=>record.kind)),[['mention','skill'],['mention'],undefined]);
@@ -927,7 +971,7 @@ test('a text that left its tab while a choice was open does not come back',async
  assert.deepEqual(h.texts(),['']);assert.equal(h.modal.field.value,'');h.modal.close();assert.deepEqual(h.texts(),['']);
 });
 test('a file reference stays with the project where it was chosen when the composer opens again',async()=>{
- const h=await tabsFixture();h.host.searchFiles=async()=>['README.md'];h.type('@README');await new Promise(done=>setImmediate(done));const enter=new h.window.Event('keydown',{cancelable:true});Object.assign(enter,{key:'Enter'});h.modal.field.dispatchEvent(enter);
+ const h=await tabsFixture();h.host.searchFiles=async()=>['README.md'];h.type('@README');await fileSearchTick();const enter=new h.window.Event('keydown',{cancelable:true});Object.assign(enter,{key:'Enter'});h.modal.field.dispatchEvent(enter);
  await h.add();await h.use('other');h.modal.close();
  const next=await tabsFixture([],{composer:h.composer});await next.modal.choose();
  assert.deepEqual(list(next.several[0],(item:any)=>[item.projectKey,Boolean(item.options.context)]),[['project',true],['other',false]]);
@@ -1018,7 +1062,7 @@ test('a tab that steers a reply does that while the panel is open, and keeps its
  assert.equal(both.several[0][0].destination.responseId,'reply');
 });
 test('a file reference stays in its project when only one tab is left',async()=>{
- const h=await tabsFixture();h.host.searchFiles=async()=>['README.md'];h.type('@README');await new Promise(done=>setImmediate(done));const event=new h.window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});h.modal.field.dispatchEvent(event);
+ const h=await tabsFixture();h.host.searchFiles=async()=>['README.md'];h.type('@README');await fileSearchTick();const event=new h.window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});h.modal.field.dispatchEvent(event);
  assert.equal(h.modal.resolvedOptions().context.records.length,1);
  await h.add();await h.use('other');h.button('Close Opus').click();assert.equal(h.modal.tabs.length,1);await h.modal.choose();assert.equal(h.sent[0].key,'other');assert.equal(h.sent[0].options.context,undefined);
 });
