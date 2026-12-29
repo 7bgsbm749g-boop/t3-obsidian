@@ -131,20 +131,43 @@ export class RunImportPicker extends FuzzySuggestModal<ImportRun>{
   onChooseItem(run:ImportRun){if(run===this.all){if(!this.loading&&this.allAvailable)this.options?.all(this.runs.filter(availableImportRun));}else if(availableImportRun(run))this.choose(run);}
   onClose(){this.closed=true;this.clear();this.observer?.disconnect();this.modalEl.ownerDocument.defaultView!.removeEventListener('keydown',this.keyboard,true);queueMicrotask(()=>this.exited?.());super.onClose();}
 }
-interface ImportThread extends ThreadChoice {project:Project;projectLabel:string}
+interface ImportThread extends ThreadChoice {project:Project;projectLabel:string;updatedAtMs?:number;projectSortKey?:string}
 function importDate(value:string){const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'Unknown date';}
 function recentImportThreads(groups:Array<{project:Project;label:string;threads:ThreadChoice[]}>):ImportThread[]{
-  return groups.flatMap(group=>group.threads.map(thread=>({...thread,project:group.project,projectLabel:group.label})))
-    .sort((a,b)=>(Date.parse(b.updatedAt)||0)-(Date.parse(a.updatedAt)||0)||projectKey(a.project).localeCompare(projectKey(b.project))||a.id.localeCompare(b.id));
+  const items:ImportThread[]=[];
+  for(let g=0;g<groups.length;g++){
+    const group=groups[g],sortKey=projectKey(group.project),rows=group.threads;
+    for(let i=0;i<rows.length;i++){
+      const thread=rows[i];
+      items.push({...thread,project:group.project,projectLabel:group.label,updatedAtMs:Date.parse(thread.updatedAt)||0,projectSortKey:sortKey});
+    }
+  }
+  items.sort((a,b)=>(b.updatedAtMs!-a.updatedAtMs!)||(a.projectSortKey!<b.projectSortKey!?-1:a.projectSortKey!>b.projectSortKey!?1:0)||(a.id<b.id?-1:a.id>b.id?1:0));
+  return items;
 }
 export class ImportThreadPicker extends FuzzySuggestModal<ImportThread>{
   private selected=false;private closed=false;private stops:Array<()=>void>=[];
   private reads=new AbortController();
   private items:ImportThread[]=[];private status?:HTMLElement;private observer?:MutationObserver;private restoreSelection?:{key:string;query:string};
+  private labels=new WeakMap<ImportThread,string>();
   constructor(app:App,private host:RunImportHost,private flow:AbortController,private choose:(item:ImportThread)=>Promise<void>,private prepare:(item:ImportThread|undefined)=>void){super(app);this.setPlaceholder('Search recent threads, projects or machines…');this.emptyStateText='Loading T3 threads…';}
   getItems(){return this.items;}
-  getItemText(item:ImportThread){return `${item.title} ${item.projectLabel} ${item.branch??''} ${item.status} ${item.id}`;}
-  getSuggestions(query:string){const matches=super.getSuggestions(query);this.prepare(query.trim()&&matches.length===1?matches[0].item:undefined);return matches;}
+  getItemText(item:ImportThread){
+    let text=this.labels.get(item);
+    if(text===undefined){text=`${item.title} ${item.projectLabel} ${item.branch??''} ${item.status} ${item.id}`;this.labels.set(item,text);}
+    return text;
+  }
+  getSuggestions(query:string){
+    if(!query){
+      this.prepare(undefined);
+      const limit=typeof this.limit==='number'&&this.limit>0?this.limit:100;
+      const count=Math.min(this.items.length,limit);
+      const matches:FuzzyMatch<ImportThread>[]=[];
+      for(let i=0;i<count;i++)matches.push({item:this.items[i],match:{score:0,matches:[]}});
+      return matches;
+    }
+    const matches=super.getSuggestions(query);this.prepare(query.trim()&&matches.length===1?matches[0].item:undefined);return matches;
+  }
   renderSuggestion(match:FuzzyMatch<ImportThread>,el:HTMLElement){
     const item=match.item;el.addClass('send-to-t3-import-thread');el.dataset.t3ImportThread=`${projectKey(item.project)}:${item.id}`;
     el.createDiv({cls:'send-to-t3-import-project',text:item.project.title});

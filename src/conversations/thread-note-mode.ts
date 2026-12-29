@@ -26,3 +26,18 @@ export function assertThreadNoteMode(entries:NoteThread[],notePath:string|undefi
   const thread=target.threadId&&pairs.find(entry=>identity(entry)===identity(target));
   if(thread&&thread.notePath!==path)throw Error(`1:1 mode links this thread to ${thread.notePath}. Open that note, choose an unlinked thread, or switch to Free mode.`);
 }
+
+/** O(N + M log M) 1:1 mode filter for thread pickers, matching assertThreadNoteMode. */
+export function filterAvailableModeThreads<T extends {id:string}>(entries:NoteThread[],notePath:string|undefined,target:Omit<ModeThread,'threadId'>,threads:readonly T[]):T[]{
+  if(!notePath||!threads.length)return [...threads];
+  const pairs=oneToOneNoteThreads(entries);
+  const note=pairs.find(entry=>entry.notePath===notePath);
+  const prefix=target.environmentId??target.connectionId??'';
+  if(note){
+    const linked=identity(note);
+    return threads.filter(thread=>!!thread.id&&identity({environmentId:prefix,projectId:target.projectId,threadId:thread.id})===linked);
+  }
+  const taken=new Set<string>();
+  for(let i=0;i<pairs.length;i++)taken.add(identity(pairs[i]));
+  return threads.filter(thread=>!thread.id||!taken.has(identity({environmentId:prefix,projectId:target.projectId,threadId:thread.id})));
+}
