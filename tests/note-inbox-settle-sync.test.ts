@@ -765,3 +765,73 @@ test('reopened note renamed while a stale device is offline stays regular until 
   assert.equal(stale.applies(),2);
   stale.sync.dispose();peer.sync.dispose();
 });
+
+test('sync() and observation callbacks call readNotes() once per pass without redundant syncTracked()',async()=>{
+  let now=10_000,readNotesCalls=0;
+  const bindings=[binding('b1','Note.md','t1','env1','proj1')];
+  const indicators=new Map<string,NoteIndicator>();
+  const data:NoteInboxData={};
+  const sync=new NoteInboxSettleSync({
+    access:async()=>({origin:'https://synthetic.invalid',api:async()=>({threads:[{id:'t1',projectId:'proj1',status:'completed',settledOverride:null}]})}),
+    readNotes:()=>{
+      readNotesCalls++;
+      return {notes:inboxNotes(bindings,[],indicators,data,'vault',()=>true,now),bindings,responses:[]};
+    },
+    apply:async()=>{},
+  },()=>now);
+
+  sync.beginRead('env1');
+  readNotesCalls=0;
+  sync.sync();
+  await drain();
+  assert.equal(readNotesCalls,1,'sync() must read notes once rather than 3x across syncTracked/reconcile/refreshEnvironments');
+
+  readNotesCalls=0;
+  for(let i=0;i<5;i++){now+=1000;sync.sync();}
+  await drain();
+  assert.equal(readNotesCalls,5,'each idle 1s tick calls readNotes() exactly once');
+
+  readNotesCalls=0;
+  await sync.observeRecentRows('env1',[{id:'t1',projectId:'proj1',status:'completed',settledOverride:null}],false);
+  assert.equal(readNotesCalls,1,'observeRecentRows() reads notes once');
+
+  readNotesCalls=0;
+  sync.observeShellEvent('env1',{kind:'thread.updated',thread:{id:'t1',projectId:'proj1',status:'idle',settledOverride:null}});
+  assert.equal(readNotesCalls,1,'observeShellEvent() reads notes once');
+
+  readNotesCalls=0;
+  sync.observeThread('env1',{id:'t1',projectId:'proj1',status:'completed',settledOverride:null},2);
+  assert.equal(readNotesCalls,1,'observeThread() reads notes once');
+
+  readNotesCalls=0;
+  sync.recordLocalMutation([{environmentId:'env1',projectId:'proj1',threadId:'t1'}],false);
+  assert.equal(readNotesCalls,1,'recordLocalMutation() reads notes once');
+
+  sync.dispose();
+});
+
+test('refresh() and sync() poll linked environments concurrently instead of sequentially',async()=>{
+  const envIds=['env-a','env-b','env-c','env-d'];
+  const bindings=envIds.map((env,i)=>binding(`b-${i}`,`Note-${i}.md`,`t-${i}`,env,`proj-${i}`));
+  const started:string[]=[];
+  const waiters:Array<()=>void>=[];
+  const h=harness({
+    bindings,
+    threads:new Map(envIds.map((env,i)=>[env,[{id:`t-${i}`,projectId:`proj-${i}`,status:'completed',settledOverride:'settled'}]])),
+  });
+  h.setReadShell(async env=>{
+    started.push(env);
+    await new Promise<void>(resolve=>{waiters.push(resolve);});
+    const idx=envIds.indexOf(env);
+    return {threads:[{id:`t-${idx}`,projectId:`proj-${idx}`,status:'completed',settledOverride:'settled'}]};
+  });
+
+  const work=h.sync.refresh(true);
+  await drain();
+  assert.deepEqual(started.sort(),[...envIds].sort(),'all 4 linked environments start reading concurrently');
+  assert.equal(waiters.length,4);
+  for(const release of waiters)release();
+  await work;
+  for(let i=0;i<envIds.length;i++)assert.equal(h.section(`Note-${i}.md`),'settled');
+  h.sync.dispose();
+});
