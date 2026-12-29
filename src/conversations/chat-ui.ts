@@ -1,13 +1,13 @@
 import type {ComposerActivity} from './inline-agent-edit';
 import type {ThreadSummary} from './thread-target';
-import {resolveJobOptions,type JobOverrides,type ResolvedJobOptions,type InlineDefaults} from './job-options';
+import {resolveJobOptions,type ResolvedJobOptions,type InlineDefaults} from './job-options';
 import {App, FuzzySuggestModal, Menu, Notice, setIcon, type MarkdownView} from 'obsidian';
 import {composerModel,composerModelLabel,type ComposerModel} from './composer-models';
 import {ComposerModelPicker} from './composer-model-picker';
 import {ComposerSuggestions} from './composer-suggestions';
 import {setComposerProviderIcon} from './composer-provider';
 import type {ModelSelection} from './model-defaults';
-import {clearSent,continueThread,createTab,emptyText,inlineNoteDispatchPrompt,inlineNoteState,noteComposer,type ComposerTab,type ComposerText,type Destination,type NoteComposer} from './note-composers';
+import {clearSent,continueThread,createTab,inlineNoteDispatchPrompt,inlineNoteState,noteComposer,type ComposerTab,type ComposerText,type Destination,type NoteComposer} from './note-composers';
 import {failedSend,type SendResult,type TabSend} from './several-threads';
 import {NoteTabPanel} from '../notes/note-tab-panel';
 import {RequestDeliveryError} from '../app/bridge';
@@ -654,8 +654,8 @@ export class SendComposer extends NoteTabPanel {
   private settled(){this.save();if(this.composer.view!==this)this.composer.view?.refresh();}
   /** The thread that a tab sends to, read again when it was running before the note text was inserted. */
   private async readDestination(tab:ComposerTab){
-    const check=tab.target==='default'?this.host.getDefaultDestination:tab.destination?.threadId?this.host.getDestination:undefined;
-    const stale=Boolean(check&&(tab.destination?.unavailable&&tab.target==='existing'||tab.text.inlineNote&&(tab.destination?.responseId||running(tab.destination))));
+    const check=tab.target==='default'?'getDefaultDestination':tab.destination?.threadId?'getDestination':undefined;
+    const stale=Boolean(check&&this.host[check]&&(tab.destination?.unavailable&&tab.target==='existing'||tab.text.inlineNote&&(tab.destination?.responseId||running(tab.destination))));
     await tab.modelReady;
     if(tab.modelError&&!tab.overrides.modelSelection)throw Error(tab.modelError);
     const restriction=this.host.getThreadChoiceRestriction?.();if(tab.target!=='default'&&restriction)throw new RequestDeliveryError(restriction);

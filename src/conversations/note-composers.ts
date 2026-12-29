@@ -75,9 +75,7 @@ export function clearSent(composer:NoteComposer,sent:Map<ComposerTab,string>):vo
   const cleared=new Map<ComposerText,ComposerText>();
   // The text can be new when another panel changed it during the send.
   const done=(tab:ComposerTab)=>sent.has(tab)&&sent.get(tab)===tab.text.prompt;
-  for(const [tab,text] of composer.tabs.filter(done).map(tab=>[tab,tab.text] as const)){
-    if(!cleared.has(text))cleared.set(text,composer.tabs.every(item=>item.text!==text||done(item))?text:emptyText());
-  }
+  for(const text of new Set(composer.tabs.filter(done).map(tab=>tab.text)))cleared.set(text,composer.tabs.every(item=>item.text!==text||done(item))?text:emptyText());
   for(const tab of composer.tabs){const next=done(tab)?cleared.get(tab.text):undefined;if(next){tab.text=next;tab.kept=undefined;}}
   for(const text of cleared.values())Object.assign(text,emptyText(),{context:undefined});
   // Without a text that waits, a closed lock joins all tabs again.
