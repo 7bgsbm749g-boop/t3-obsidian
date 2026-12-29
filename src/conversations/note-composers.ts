@@ -36,6 +36,8 @@ export interface NoteComposer {
   references:Map<unknown,{projectKey?:string;provider?:string}>;
   /** The panel that shows this composer. */
   view?:{refresh():void};
+  /** The composer of the note, when this one shows only one thread of it. */
+  source?:NoteComposer;
 }
 
 export const emptyText=(prompt=''):ComposerText=>({prompt,inlineNote:false,insertedNote:null});
@@ -47,7 +49,11 @@ export function noteComposer(text=''):NoteComposer {
  * `usual` also leaves out a thread that was chosen for one tab. */
 export function oneTab(composer:NoteComposer,usual=false):NoteComposer {
   if(composer.tabs.length===1&&!(usual&&composer.tab.chosen))return composer;
-  const tab=createTab({target:'default',text:composer.tab.text});return {tabs:[tab],tab,locked:true,references:composer.references};
+  const tab=createTab({target:'default',text:composer.tab.text});return {tabs:[tab],tab,locked:true,references:composer.references,source:composer};
+}
+/** With other tabs, a tab stays with the usual thread that it shows. The note can use another one last. */
+export function keptThread(composer:NoteComposer,{target,destination}:ComposerTab):ChatDestination|undefined {
+  return composer.tabs.length>1&&target==='default'&&destination?.threadId&&!destination.unavailable?{...destination,responseId:undefined}:undefined;
 }
 
 /** The user's words, without a note that was inserted above them. */
@@ -98,8 +104,8 @@ const sameModel=(left:ModelSelection|undefined,right:ModelSelection)=>left?.inst
 /** Nothing is stored for a note whose composer is as a new one. */
 export function storedComposer(composer:NoteComposer):StoredComposer|undefined {
   const tabs=composer.tabs.map((tab):StoredTab=>{
-    const {threadId,projectKey,label}=tab.target==='existing'?tab.destination??{label:''}:{label:''},{modelSelection,interactionMode}=tab.overrides;
-    return {text:inlineNoteState(tab.text).draft,...(tab.kept?{kept:inlineNoteState(tab.kept).draft}:{}),target:tab.target,...(tab.projectKey!==undefined?{projectKey:tab.projectKey}:{}),...(threadId?{thread:{threadId,projectKey,label}}:{}),
+    const thread=tab.target==='existing'?tab.destination:keptThread(composer,tab),{threadId,projectKey,label}=thread??{label:''},{modelSelection,interactionMode}=tab.overrides;
+    return {text:inlineNoteState(tab.text).draft,...(tab.kept?{kept:inlineNoteState(tab.kept).draft}:{}),target:thread?'existing':tab.target,...(tab.projectKey!==undefined?{projectKey:tab.projectKey}:{}),...(threadId?{thread:{threadId,projectKey,label}}:{}),
       ...(tab.name!==undefined?{name:tab.name}:{}),...(tab.chosen?{chosen:true}:{}),...(modelSelection?{modelSelection}:{}),...(interactionMode?{interactionMode}:{})};
   });
   if(tabs.length===1&&!tabs[0].text&&!tabs[0].chosen)return;
@@ -132,8 +138,6 @@ const STORE='send-to-t3-code-composer-v1:';
 /** One composer for each note, saved on this device. */
 export class NoteComposers {
   private live=new Map<string,NoteComposer>();
-  /** The later path of each note that moved, for messages that were sent before. */
-  private moved=new Map<string,string>();
   private removed=new Map<string,{path:string;composer:NoteComposer}>();
   constructor(private storage:{load(key:string):unknown;save(key:string,value:unknown):void}){}
   get(path:string):NoteComposer {
@@ -145,7 +149,6 @@ export class NoteComposers {
   move(before:string,after:string){
     // The event of a renamed folder comes first. Its notes still have their old path then and get their own event.
     if(before===after)return;
-    this.moved.delete(after);this.moved.set(before,after);
     const composer=this.live.get(before),stored=this.storage.load(STORE+before);
     if(composer){this.live.delete(before);this.live.set(after,composer);}
     if(stored){this.storage.save(STORE+after,stored);this.storage.save(STORE+before,null);}
@@ -154,31 +157,35 @@ export class NoteComposers {
     if(mark&&(this.live.has(path)||this.storage.load(STORE+path)))this.removed.set(markKey(mark),{path,composer:this.get(path)});
     this.live.delete(path);if(this.storage.load(STORE+path))this.storage.save(STORE+path,null);
   }
-  /** A note that was deleted a moment ago can come back at another path. */
-  created(path:string,mark:FileMark){
+  /** A note that was deleted a moment ago can come back at another path. Returns the path that it had. */
+  created(path:string,mark:FileMark):string|undefined {
     const key=markKey(mark),before=this.removed.get(key);if(!before||this.live.has(path)||this.storage.load(STORE+path))return;
-    this.removed.delete(key);this.live.set(path,before.composer);this.save(path);if(before.path!==path){this.moved.delete(path);this.moved.set(before.path,path);}
+    this.removed.delete(key);this.live.set(path,before.composer);this.save(path);return before.path;
   }
-  private latest(path:string){for(let next=this.moved.get(path);next!==undefined;next=this.moved.get(path))path=next;return path;}
   /** T3 has the message, but Obsidian ended before the text left its tab. */
   delivered(path:string,send:LateSend,thread:ChatDestination){
-    path=this.latest(path);
-    const composer=this.get(path),tabs=composer.tabs.filter(tab=>inlineNoteState(tab.text).draft===send.text&&(send.newThread?tab.target==='new'||!tab.chosen:tab.destination?.threadId===send.threadId||tab.target==='default'));
-    // Several tabs can start a thread with the same text, each with its own model.
-    const tab=tabs.find(tab=>send.modelSelection&&sameModel(tab.overrides.modelSelection??tab.defaultSelection,send.modelSelection))??tabs[0];
+    const composer=this.get(path),single=composer.tabs.length===1,tabs=composer.tabs.filter(tab=>inlineNoteState(tab.text).draft===send.text&&(send.newThread?tab.target==='new'||single&&!tab.chosen:tab.destination?.threadId===send.threadId||tab.target==='default'));
+    // Several tabs can start a thread with the same text, each with its own project and model.
+    const likeness=(tab:ComposerTab)=>{
+      const selection=tab.overrides.modelSelection??tab.defaultSelection,model=send.modelSelection&&sameModel(selection,send.modelSelection);
+      return (tab.projectKey===send.projectKey?4:0)+(model?2+Number(JSON.stringify(selection?.options)===JSON.stringify(send.modelSelection!.options)):0);
+    };
+    const [tab]=tabs.sort((left,right)=>likeness(right)-likeness(left));
     if(!tab)return;
     if(composer.tabs.length>1)continueThread(tab,thread,tab.name);else tab.chosen=false;
     clearSent(composer,new Map([[tab,send.text]]));this.changed(path,composer);
   }
   /** T3 does not have the message: its text goes back, but never over a newer one. */
   undelivered(path:string,send:LateSend){
-    path=this.latest(path);
     const composer=this.get(path),{threadId,projectKey}=send;
     let tab=composer.tabs.find(tab=>tab.target==='existing'&&tab.destination?.threadId===threadId)??(composer.tabs.length===1?composer.tab:undefined);
     if(!tab&&composer.tabs.some(tab=>inlineNoteState(tab.text).draft===send.text))return;
     // The tab of the message was closed, so its text gets a tab again.
-    if(!tab)composer.tabs.push(tab=createTab({target:'existing',chosen:true,projectKey,destination:{threadId,projectKey,label:'T3 thread'},recheck:true,text:emptyText(),overrides:{inline:{enabled:true}}}));
-    if(send.newThread&&tab.target==='existing')Object.assign(tab,{target:'new',destination:undefined,modelLoadKey:undefined,overrides:{...tab.overrides,modelSelection:send.modelSelection}});
+    if(!tab)composer.tabs.push(tab=createTab({target:'existing',text:emptyText(),overrides:{inline:{enabled:true}}}));
+    const own=tab.destination?.threadId===threadId;
+    // The text goes back with its thread and model. T3 did not make the thread of a refused first message.
+    if(!tab.text.prompt||own&&send.newThread)Object.assign(tab,{chosen:true,projectKey:own?tab.projectKey:projectKey,modelLoadKey:undefined,overrides:{...tab.overrides,modelSelection:send.modelSelection},
+      ...(send.newThread?{target:'new',destination:undefined}:{target:'existing',destination:own?tab.destination:{threadId,projectKey,label:'T3 thread'},recheck:true})});
     if(!tab.text.prompt){
       const text=composer.tabs.find(item=>item.text.prompt===send.text)?.text;tab.text=composer.locked&&text?text:emptyText(send.text);
     }
