@@ -207,6 +207,8 @@ export class SendComposer extends NoteTabPanel {
     if(this.choosing){this.outdated=true;return;}
     if(!this.opened)return;
     const {source}=this.composer;if(source)this.tab.text=source.tab.text;
+    // A returned message can have another thread. The next composer shows it with that one.
+    if(this.host.steering&&this.host.canSendToSeveral?.()===false&&this.field?.value===''&&this.tab.text.prompt){this.outdated=true;this.close();return;}
     this.show(this.tab);
   }
   private endChoice(){this.choosing=false;if(this.outdated)this.refresh();else this.refreshAvailability?.();}
@@ -336,8 +338,8 @@ export class SendComposer extends NoteTabPanel {
       if(this.opened)this.refreshAvailability?.();
     }
   }
-  /** A panel for one thread of a note with tabs has no tabs. */
-  private canAddTab(){const {source}=this.composer;return (!source||source.composer.tabs.length===1)&&typeof this.host.sendToSeveral==='function'&&this.host.canSendToSeveral?.()!==false;}
+  /** A panel that shows one thread of the note has no tabs. */
+  private canAddTab(){return !this.composer.source&&typeof this.host.sendToSeveral==='function'&&this.host.canSendToSeveral?.()!==false;}
   /** False while a send, a choice or a note read owns the composer. */
   private canChangeTabs(){return this.opened&&!this.choosing&&!this.loadingNote&&!this.host.busy;}
   /** Draws the composer for a tab. The old text box must not write into it. */
@@ -349,9 +351,7 @@ export class SendComposer extends NoteTabPanel {
   /** The new tab starts as a copy of the open one, with a new thread. */
   private addTab(){
     if(!this.canChangeTabs()||!this.canAddTab())return;
-    this.capture();const from=this.tab,{text}=from,{source}=this.composer;
-    // Without other tabs, the thread of this panel takes the place of the one that was chosen for the note.
-    if(source)this.composer=Object.assign(source.composer,{tabs:[from],tab:from});
+    this.capture();const from=this.tab,{text}=from;
     if(this.tabs.length===1)this.locked=true;
     // Each thread writes its own reply block. Inline agent has one place in the note.
     from.overrides.inline={...from.overrides.inline,enabled:true};

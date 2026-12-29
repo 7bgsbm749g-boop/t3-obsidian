@@ -801,6 +801,13 @@ test('a question about one response uses its thread, not the tabs or an earlier 
  h.plugin.settings.threadNoteMode='many-to-many';assert.deepEqual(targets(open('response')).map(([prompt])=>prompt),['First']);assert.notEqual(targets(open('response'))[0][1],'existing');
  assert.deepEqual(targets(open()),[['First','existing'],['Second','existing']],'the tabs wait for the next composer');
 });
+test('a question about one response has no plus, and the note keeps its own composer',async()=>{
+ const h=await severalFixture('Note text.'),plus=(responseId?:string)=>composerOf(h,h.file,responseId?{responseId}:{}).canAddTab();h.plugin.settings.threadNoteMode='many-to-many';
+ const check=(kind:string)=>assert.deepEqual([plus('response'),plus()],[false,true],kind);check('no choice');
+ const asked=composerOf(h,h.file,{responseId:'response'});Object.assign(asked.tab,{chosen:true,overrides:{interactionMode:'plan'}});closeWith(asked,'Not sent yet');assert.equal(composerOf(h).tab.overrides.interactionMode,'plan','the choice stays with its text');
+ Object.assign(composerOf(h).tab,{target:'existing',chosen:true,destination:h.thread('a').destination});check('one chosen thread');
+ closeWith(composerOf(h),'First','Second');check('tabs');assert.deepEqual(prompts(composerOf(h)),['First','Second']);
+});
 /** Sends from a real composer. The window of the fixture is not drawn. */
 const draw=(composer:any)=>Object.assign(composer,{opened:true,open(){this.opened=true;},close(){this.opened=false;}});
 const sendTabs=async(composer:any,...tabs:any[])=>{

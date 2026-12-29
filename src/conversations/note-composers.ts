@@ -101,8 +101,8 @@ export function clearSent(composer:NoteComposer,sent:Map<ComposerTab,string>):vo
   for(const tab of composer.tabs){const next=done(tab)?cleared.get(tab.text):undefined;if(next)tab.text=next;}
   for(const text of cleared.values()){
     Object.assign(text,emptyText(),{context:undefined});
-    // A panel for one thread did not send the other texts behind the lock.
-    if(source)for(const tab of source.composer.tabs){if(tab.kept&&inlineNoteState(tab.kept).draft===sent.get(composer.tab))tab.kept=undefined;}
+    // One thread did not send the other texts behind the lock.
+    if(composer.tabs.length===1)for(const tab of (source?.composer??composer).tabs){if(tab.kept&&inlineNoteState(tab.kept).draft===sent.get(composer.tab))tab.kept=undefined;}
     else dropKept(composer,text);
   }
   joinEmpty(composer);
@@ -120,7 +120,7 @@ export function storedComposer(composer:NoteComposer):StoredComposer|undefined {
     return {text:inlineNoteState(tab.text).draft,...(tab.kept?{kept:inlineNoteState(tab.kept).draft}:{}),target:thread?'existing':tab.target,...(tab.projectKey!==undefined?{projectKey:tab.projectKey}:{}),...(threadId?{thread:{threadId,projectKey,label}}:{}),
       ...(tab.name!==undefined?{name:tab.name}:{}),...(tab.chosen?{chosen:true}:{}),...(modelSelection?{modelSelection}:{}),...(interactionMode?{interactionMode}:{})};
   });
-  if(tabs.length===1&&!tabs[0].text&&!tabs[0].chosen)return;
+  if(tabs.length===1&&!(tabs[0].text||tabs[0].kept||tabs[0].chosen))return;
   return {tabs,open:composer.tabs.indexOf(composer.tab),locked:composer.locked};
 }
 function restoreTab(value:unknown):ComposerTab|undefined {
@@ -177,10 +177,10 @@ export class NoteComposers {
   /** T3 has the message, but Obsidian ended before the text left its tab. */
   delivered(path:string,send:LateSend,thread:ChatDestination){
     const composer=this.get(path),single=composer.tabs.length===1,tabs=composer.tabs.filter(tab=>inlineNoteState(tab.text).draft===send.text&&(send.newThread?tab.target==='new'||single&&!tab.chosen:tab.destination?.threadId===send.threadId||tab.target==='default'));
-    // Several tabs can start a thread with the same text, each with its own project and model.
+    // The tab of the thread comes first. Several tabs can start a thread with the same text, each with its own project and model.
     const likeness=(tab:ComposerTab)=>{
       const selection=tab.overrides.modelSelection??tab.defaultSelection,model=send.modelSelection&&sameModel(selection,send.modelSelection);
-      return (tab.projectKey===send.projectKey?4:0)+(model?2+Number(JSON.stringify(selection?.options)===JSON.stringify(send.modelSelection!.options)):0);
+      return (tab.destination?.threadId===send.threadId?8:0)+(tab.projectKey===send.projectKey?4:0)+(model?2+Number(JSON.stringify(selection?.options)===JSON.stringify(send.modelSelection!.options)):0);
     };
     const [tab]=tabs.sort((left,right)=>likeness(right)-likeness(left));
     if(!tab)return;

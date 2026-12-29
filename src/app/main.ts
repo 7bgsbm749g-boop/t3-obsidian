@@ -1801,7 +1801,7 @@ export default class SendToT3 extends Plugin {
       acceptedDestination:()=>{const run=this.agentEdits.get(file)?.target,previous=run&&this.previousNoteThread(file.path,run.threadId);return run&&previous?{threadId:run.threadId,projectKey:projectKey(this.projectForNoteThread(previous)),label:run.title}:undefined;},
       sendChat:(text,key,resolve,destination)=>send(text,key,resolve?.(),destination),
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
-      canSendToSeveral:()=>this.settings.threadNoteMode!=='one-to-one',
+      canSendToSeveral:()=>this.settings.threadNoteMode!=='one-to-one'&&!captured?.responseId,
       sendToSeveral:(sends,prompts,settle)=>
         host.runDefaultSend!(()=>this.sendToSeveral(file,context,group,sends,prompts,(item,several)=>send(item.prompt,item.projectKey,item.options,item.destination,!item.destination,several),settle)),
     });
@@ -1809,7 +1809,7 @@ export default class SendToT3 extends Plugin {
     this.composerPanel?.close();
     const composer=this.noteComposer(file.path);
     // An open question, one chosen response, an Inline agent run and 1:1 mode have one thread. The tabs wait for the next composer.
-    this.composerPanel=new SendComposer(this.app,host,focusedQuestion||!startsInEditorStream||!host.canSendToSeveral!()||captured?.responseId?oneTab(composer,Boolean(captured?.responseId)):composer);this.composerPanel.open();
+    this.composerPanel=new SendComposer(this.app,host,focusedQuestion||!startsInEditorStream||!host.canSendToSeveral!()?oneTab(composer,Boolean(captured?.responseId)):composer);this.composerPanel.open();
   }
   /** The messages of several tabs, as one normal send after the other. Every send
    * uses the note text from before the first one, so no reply enters a later message. */
