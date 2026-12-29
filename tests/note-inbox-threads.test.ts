@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {changeInboxThreads,inboxThreadTargets,noteThreadLinks} from '../src/notes/note-inbox-threads';
+import {changeInboxThreads,createNoteThreadIndex,inboxThreadTargets,noteThreadLinks} from '../src/notes/note-inbox-threads';
 import {t3Api} from '../src/connection/t3-api';
 import {settingsSocket} from './rpc-fixture';
 import type {InboxNote} from '../src/notes/note-inbox';
@@ -146,4 +146,44 @@ test('notes with more than 8 threads on one machine settle and reopen within the
  assert.equal(dispatched.filter(item=>item.type==='thread.settle').length,12);
  await changeInboxThreads(targets,false,async()=>({origin:'https://t3.example',api}),()=>{},()=>`unsettle-${++serial}`);
  assert.equal(dispatched.filter(item=>item.type==='thread.unsettle').length,12);
+});
+test('createNoteThreadIndex matches direct lookup across large sets and enforces conflicting projectId checks',()=>{
+ const bindings:ResponseRequest[]=Array.from({length:200},(_,i)=>({
+  id:`b-${i}`,threadEnvironmentId:`env-${i%4}`,projectId:`proj-${i%4}`,threadId:`thread-${Math.floor(i/2)}`,
+ } as ResponseRequest));
+ const responses=[{id:'resp-only',completion:{...target('env-9','thread-9'),runId:'run'}} as any];
+ const index=createNoteThreadIndex(bindings,responses);
+ const multiNote={path:'Multi.md',ids:['b-0','b-1','b-2','resp-only']} as InboxNote;
+ assert.deepEqual(noteThreadLinks(multiNote,bindings,responses,index),noteThreadLinks(multiNote,bindings,responses));
+ assert.deepEqual(inboxThreadTargets(multiNote,bindings,responses,index),inboxThreadTargets(multiNote,bindings,responses));
+ // Duplicate bindings for the same stream ID keep first-match semantics.
+ const dupBindings=[
+  {id:'dup',threadEnvironmentId:'one',projectId:'first-proj',threadId:'thread'} as ResponseRequest,
+  {id:'dup',threadEnvironmentId:'one',projectId:'second-proj',threadId:'thread'} as ResponseRequest,
+ ];
+ const dupIndex=createNoteThreadIndex(dupBindings,[]);
+ assert.deepEqual(noteThreadLinks({path:'Dup.md',ids:['dup']} as InboxNote,dupBindings,[],dupIndex),{
+  targets:[{environmentId:'one',projectId:'first-proj',threadId:'thread'}],
+  complete:true,
+ });
+ // Conflicting projectId for the same (environmentId, threadId) fails closed or throws.
+ const conflictBindings=[
+  {id:'c1',threadEnvironmentId:'one',projectId:'proj-a',threadId:'same'} as ResponseRequest,
+  {id:'c2',threadEnvironmentId:'one',projectId:'proj-b',threadId:'same'} as ResponseRequest,
+  {id:'other',threadEnvironmentId:'two',projectId:'proj-c',threadId:'other'} as ResponseRequest,
+ ];
+ const conflictIndex=createNoteThreadIndex(conflictBindings,[]);
+ assert.deepEqual(noteThreadLinks({path:'Conflict1.md',ids:['c1','c2']} as InboxNote,conflictBindings,[],conflictIndex),{
+  targets:[{environmentId:'one',projectId:'proj-a',threadId:'same'}],
+  complete:false,
+ });
+ assert.throws(()=>inboxThreadTargets({path:'Conflict1.md',ids:['c1','c2']} as InboxNote,conflictBindings,[],conflictIndex),/conflicting project/);
+ assert.deepEqual(noteThreadLinks({path:'Conflict2.md',ids:['c1','other','c2']} as InboxNote,conflictBindings,[],conflictIndex),{
+  targets:[
+   {environmentId:'one',projectId:'proj-a',threadId:'same'},
+   {environmentId:'two',projectId:'proj-c',threadId:'other'},
+  ],
+  complete:false,
+ });
+ assert.throws(()=>inboxThreadTargets({path:'Conflict2.md',ids:['c1','other','c2']} as InboxNote,conflictBindings,[],conflictIndex),/conflicting project/);
 });

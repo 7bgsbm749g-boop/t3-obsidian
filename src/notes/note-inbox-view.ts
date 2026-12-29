@@ -28,6 +28,36 @@ export interface InboxHost {
   attached?():void;
 }
 interface Row {path:string;note:InboxNote;node:HTMLElement;title:HTMLElement;content:HTMLElement}
+interface ShelfHeader {button:HTMLButtonElement;count:HTMLElement}
+interface RenderedNoteSnapshot {
+  path:string;
+  section:InboxSection;
+  activity:string;
+  ids:string[];
+  pinned:boolean;
+  until:number|undefined;
+  active:number;
+  input:number;
+}
+interface RenderSnapshot {
+  collapsedMask:number;
+  activePath:string|undefined;
+  notes:RenderedNoteSnapshot[];
+}
+const sameStringArray=(a:readonly string[],b:readonly string[])=>{
+  if(a===b)return true;
+  if(a.length!==b.length)return false;
+  for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;
+  return true;
+};
+const collapsedMaskFor=(collapsed:readonly InboxSection[])=>
+  (collapsed.includes('working')?1:0)|(collapsed.includes('snoozed')?2:0)|(collapsed.includes('settled')?4:0);
+const preventActionMouseDown=(event:Event)=>{event.preventDefault();};
+const blockActionDragStart=(event:Event)=>{event.preventDefault();event.stopPropagation();};
+const elementFromTarget=(raw:EventTarget|null):HTMLElement|null=>{
+  const node=raw as (HTMLElement&{parentElement?:HTMLElement|null})|null;
+  return typeof node?.closest==='function'?node:node?.parentElement??null;
+};
 type ObsidianDragManager={
   handleDrag?:(el:HTMLElement,fn:(event:DragEvent)=>unknown)=>void;
   dragFile?:(event:DragEvent,file:TFile)=>unknown;
@@ -38,8 +68,9 @@ type ObsidianDragManager={
 /** Native Obsidian sidebar view for T3 inbox notes and collapsible shelves. */
 export class NoteInboxView extends ItemView {
   private rows=new Map<string,Row>();
-  private headers=new Map<Shelf,HTMLButtonElement>();
+  private headers=new Map<Shelf,ShelfHeader>();
   private rowActions=new Map<HTMLElement,RowActions>();
+  private lastRender?:RenderSnapshot;
   private pressed?:HTMLElement;
   private disposePress?:()=>void;
   private selectedPaths=new Set<string>();
@@ -56,8 +87,9 @@ export class NoteInboxView extends ItemView {
   onOpen():Promise<void>{
     this.closed=false;
     this.setup();
-    this.owner.attach(this);
-    this.render(this.owner.host.notes());
+    const notes=this.owner.host.notes();
+    this.owner.attach(this,notes);
+    this.render(notes);
     this.owner.host.attached?.();
     return Promise.resolve();
   }
@@ -69,6 +101,7 @@ export class NoteInboxView extends ItemView {
     this.disposePress?.();
     this.disposePress=undefined;
     this.clearRowActions();
+    this.lastRender=undefined;
     this.rows.clear();
     this.headers.clear();
     this.selectedPaths.clear();
@@ -88,6 +121,14 @@ export class NoteInboxView extends ItemView {
     this.contentEl.setAttribute('aria-label','T3 inbox');
     this.list=this.contentEl.createDiv({cls:'nav-folder mod-root t3-note-inbox-list'});
     this.empty=this.contentEl.createDiv({cls:'t3-note-inbox-empty',text:'Notes with T3 streams appear here.'});
+    const rowFromEvent=(event:Event):Row|undefined=>{
+      const path=elementFromTarget(event.target)?.closest<HTMLElement>('.nav-file-title[data-path]')?.getAttribute('data-path');
+      return path?this.rows.get(path):undefined;
+    };
+    this.list.addEventListener('click',event=>{const row=rowFromEvent(event);if(row)this.onRowClick(event,row);});
+    this.list.addEventListener('auxclick',event=>{if(event.button!==1)return;const row=rowFromEvent(event);if(row){event.preventDefault();void this.openFile(row.path,event);}});
+    this.list.addEventListener('contextmenu',event=>{const row=rowFromEvent(event);if(row){event.preventDefault();this.openMenu(row.note,event);}});
+    this.list.addEventListener('keydown',event=>{const row=rowFromEvent(event);if(row)this.onRowKeydown(event,row);});
     this.drag=new NoteInboxDrag(this.containerEl,this.contentEl,{
       enabled:()=>!this.closed,
       notes:()=>this.owner.host.notes(),
@@ -133,6 +174,26 @@ export class NoteInboxView extends ItemView {
     const rect=button.getBoundingClientRect();
     menu.showAtPosition({x:rect.left,y:rect.bottom});
   }
+  private readonly onActionsAuxClick=(event:Event)=>{
+    this.clearPress();
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  private readonly onActionsClick=(event:MouseEvent&{pointerType?:string})=>{
+    const el=(event.currentTarget as HTMLElement|null)??elementFromTarget(event.target)?.closest<HTMLElement>('.t3-note-inbox-row-actions')??null;
+    const allowed=!!el&&event.pointerType!=='touch'&&(!(event.detail>0)||this.pressed===el);
+    this.clearPress();
+    if(!allowed)return;
+    event.stopPropagation();
+    const button=elementFromTarget(event.target)?.closest<HTMLButtonElement>('button');
+    if(!button||button.disabled)return;
+    const entry=el.parentElement?this.rowActions.get(el.parentElement):undefined;
+    if(!entry)return;
+    const action=button.getAttribute('data-t3-row-action');
+    if(action==='settle')this.owner.runChange([entry.note],{kind:'settled'});
+    else if(action==='snooze')this.snoozeMenu(entry.note,button);
+    else if(action==='restore')this.owner.runChange([entry.note],{kind:'regular'});
+  };
   private syncRowActions(visibleRows:Row[]){
     const seen=new Set<HTMLElement>();
     for(const row of visibleRows){
@@ -149,30 +210,33 @@ export class NoteInboxView extends ItemView {
         continue;
       }
       if(existing){existing.el.remove();this.rowActions.delete(elParent);}
-      for(const stale of Array.from(elParent.querySelectorAll('.t3-note-inbox-row-actions')))stale.remove();
+      if(elParent.children.length>1){
+        for(const stale of Array.from(elParent.querySelectorAll('.t3-note-inbox-row-actions')))stale.remove();
+      }
       const el=elParent.ownerDocument.win.createDiv({cls:'t3-note-inbox-row-actions'});
-      const allowClick=(event:MouseEvent&{pointerType?:string})=>event.pointerType!=='touch'&&(!(event.detail>0)||this.pressed===el);
-      el.addEventListener('mousedown',event=>{event.preventDefault();});
-      el.addEventListener('click',event=>{const allowed=allowClick(event);this.clearPress();if(allowed)event.stopPropagation();});
-      for(const name of ['auxclick','dragstart'] as const)el.addEventListener(name,event=>{if(name==='auxclick')this.clearPress();event.preventDefault();event.stopPropagation();});
+      el.addEventListener('mousedown',preventActionMouseDown);
+      el.addEventListener('click',this.onActionsClick);
+      el.addEventListener('auxclick',this.onActionsAuxClick);
+      el.addEventListener('dragstart',blockActionDragStart);
       const entry:RowActions={el,path:note.path,mode,busy,note,buttons:[]};
-      const addButton=(icon:string,label:string,disabled:boolean,action:(button:HTMLButtonElement)=>void)=>{
-        const button=el.createEl('button',{cls:'clickable-icon t3-note-inbox-row-action',attr:{type:'button','aria-label':label,draggable:'false'}});
+      const addButton=(icon:string,label:string,action:string,disabled:boolean)=>{
+        const button=el.createEl('button',{cls:'clickable-icon t3-note-inbox-row-action',attr:{type:'button','aria-label':label,'data-t3-row-action':action,draggable:'false'}});
         button.disabled=disabled;
         setIcon(button,icon);
-        button.addEventListener('click',event=>{if(allowClick(event)&&!button.disabled)action(button);});
         entry.buttons.push(button);
       };
       if(mode==='active'){
-        addButton('check','Settle note',busy,()=>this.owner.runChange([entry.note],{kind:'settled'}));
-        addButton('alarm-clock','Snooze note',busy,button=>this.snoozeMenu(entry.note,button));
-      }else addButton('undo-2',mode==='snoozed'?'Wake note':'Reopen note',false,()=>this.owner.runChange([entry.note],{kind:'regular'}));
+        addButton('check','Settle note','settle',busy);
+        addButton('alarm-clock','Snooze note','snooze',busy);
+      }else addButton('undo-2',mode==='snoozed'?'Wake note':'Reopen note','restore',false);
       elParent.appendChild(el);
       this.rowActions.set(elParent,entry);
     }
-    for(const [elParent,entry] of this.rowActions){
-      if(seen.has(elParent))continue;
-      entry.el.remove();this.rowActions.delete(elParent);
+    if(this.rowActions.size!==seen.size){
+      for(const [elParent,entry] of this.rowActions){
+        if(seen.has(elParent))continue;
+        entry.el.remove();this.rowActions.delete(elParent);
+      }
     }
   }
   private attribute(element:HTMLElement,name:string,value:string){
@@ -314,87 +378,132 @@ export class NoteInboxView extends ItemView {
     event.preventDefault();
     if(target)target.focus();
   }
+  private matchesLastRender(notes:InboxNote[],collapsedMask:number,activePath:string|undefined):boolean {
+    const previous=this.lastRender;
+    if(!previous||previous.collapsedMask!==collapsedMask||previous.activePath!==activePath||previous.notes.length!==notes.length)return false;
+    for(let i=0;i<notes.length;i++){
+      const note=notes[i],prev=previous.notes[i];
+      if(
+        note.path!==prev.path
+        ||note.section!==prev.section
+        ||note.activity!==prev.activity
+        ||note.pinned!==prev.pinned
+        ||note.until!==prev.until
+        ||(note.indicator?.active??0)!==prev.active
+        ||(note.indicator?.input??0)!==prev.input
+        ||!sameStringArray(note.ids,prev.ids)
+      )return false;
+    }
+    return true;
+  }
   render(notes:InboxNote[]){
     if(this.closed)return;
     this.setup();
+    const activePath=this.app.workspace.getActiveFile?.()?.path;
+    const state=this.owner.host.state();
+    const collapsedMask=collapsedMaskFor(state.collapsed);
+    if(this.matchesLastRender(notes,collapsedMask,activePath))return;
+    this.lastRender={
+      collapsedMask,
+      activePath,
+      notes:notes.map(note=>({
+        path:note.path,
+        section:note.section,
+        activity:note.activity,
+        ids:[...note.ids],
+        pinned:note.pinned,
+        until:note.until,
+        active:note.indicator?.active??0,
+        input:note.indicator?.input??0,
+      })),
+    };
     this.drag?.refresh();
     const hasNotes=notes.length>0;
     if(this.empty!.hidden!==hasNotes)this.empty!.hidden=hasNotes;
     if(this.list!.hidden!==!hasNotes)this.list!.hidden=!hasNotes;
-    const desired:HTMLElement[]=[],seenPaths=new Set<string>(),seenShelves=new Set<Shelf>();
-    const activePath=this.app.workspace.getActiveFile?.()?.path;
+    const desired:HTMLElement[]=[],visibleRows:Row[]=[],seenPaths=new Set<string>(),seenShelves=new Set<Shelf>();
+    let usedSpacer=false;
     if(hasNotes){
-      const state=this.owner.host.state();
-      const firstShelf=SHELVES.find(shelf=>notes.some(note=>note.section===shelf)||shelf==='settled');
+      const bySection:Record<InboxSection,InboxNote[]>={pinned:[],working:[],regular:[],snoozed:[],settled:[]};
+      for(const note of notes)bySection[note.section].push(note);
+      const firstShelf=SHELVES.find(shelf=>bySection[shelf].length>0||shelf==='settled');
       for(const section of INBOX_SECTIONS){
-        const members=notes.filter(note=>note.section===section),shelf=SHELVES.find(candidate=>candidate===section);
+        const members=bySection[section],shelf=SHELVES.find(candidate=>candidate===section);
+        const collapsed=shelf?state.collapsed.includes(shelf):false;
         if(shelf&&(members.length||shelf==='settled')){
           if(shelf===firstShelf){
             this.spacer??=this.list!.createDiv({cls:'t3-note-inbox-spacer',attr:{'aria-hidden':'true'}});
             desired.push(this.spacer);
+            usedSpacer=true;
           }
           seenShelves.add(shelf);
           let header=this.headers.get(shelf);
           if(!header){
-            header=this.list!.createEl('button',{cls:'clickable-icon t3-note-inbox-heading',attr:{type:'button','data-t3-inbox-shelf':shelf}});
-            header.createSpan({text:labels[shelf]});
-            header.createSpan({cls:'t3-note-inbox-rule',attr:{'aria-hidden':'true'}});
-            header.createSpan({cls:'t3-note-inbox-count'});
-            setIcon(header.createSpan({cls:'t3-note-inbox-chevron'}),'chevron-down');
-            header.addEventListener('click',event=>{
+            const button=this.list!.createEl('button',{cls:'clickable-icon t3-note-inbox-heading',attr:{type:'button','data-t3-inbox-shelf':shelf}});
+            button.createSpan({text:labels[shelf]});
+            button.createSpan({cls:'t3-note-inbox-rule',attr:{'aria-hidden':'true'}});
+            const count=button.createSpan({cls:'t3-note-inbox-count'});
+            setIcon(button.createSpan({cls:'t3-note-inbox-chevron'}),'chevron-down');
+            button.addEventListener('click',event=>{
               event.stopPropagation();
               const current=this.owner.host.state();
               this.owner.host.saveState({...current,collapsed:current.collapsed.includes(shelf)?current.collapsed.filter(item=>item!==shelf):[...current.collapsed,shelf]});
               this.owner.refresh();
             });
+            header={button,count};
             this.headers.set(shelf,header);
           }
-          this.attribute(header,'aria-expanded',String(!state.collapsed.includes(shelf)));
-          this.attribute(header,'aria-label',`${labels[shelf]}, ${members.length} notes`);
-          const count=header.querySelector<HTMLElement>('.t3-note-inbox-count')!;
-          if(count.textContent!==String(members.length))count.textContent=String(members.length);
-          desired.push(header);
+          this.attribute(header.button,'aria-expanded',String(!collapsed));
+          this.attribute(header.button,'aria-label',`${labels[shelf]}, ${members.length} notes`);
+          const countText=String(members.length);
+          if(header.count.textContent!==countText)header.count.textContent=countText;
+          desired.push(header.button);
         }
-        if(!shelf||!state.collapsed.includes(shelf)){
+        if(!shelf||!collapsed){
           for(const note of members){
             seenPaths.add(note.path);
             let row=this.rows.get(note.path);
+            const label=this.noteLabel(note.path);
+            const active=note.path===activePath;
+            const selected=this.selectedPaths.has(note.path);
             if(!row){
               const node=this.list!.createDiv({cls:'nav-file tree-item'});
               const title=node.createDiv({cls:'nav-file-title tree-item-self is-clickable',attr:{'data-path':note.path,role:'treeitem',tabindex:'-1',title:note.path}});
-              const content=title.createDiv({cls:'nav-file-title-content tree-item-inner'});
+              const content=title.createDiv({cls:'nav-file-title-content tree-item-inner',text:label});
               row={path:note.path,note,node,title,content};
               this.rows.set(note.path,row);
               this.wireDrag(title,row);
-              title.addEventListener('click',event=>this.onRowClick(event,row!));
-              title.addEventListener('auxclick',event=>{if(event.button===1){event.preventDefault();void this.openFile(row!.path,event);}});
-              title.addEventListener('contextmenu',event=>{event.preventDefault();this.openMenu(row!.note,event);});
-              title.addEventListener('keydown',event=>this.onRowKeydown(event,row!));
+              if(active)title.classList.add('is-active');
+              if(selected)title.classList.add('is-selected');
+            }else{
+              row.note=note;
+              if(row.content.textContent!==label)row.content.setText(label);
+              if(row.title.classList.contains('is-active')!==active)row.title.classList.toggle('is-active',active);
+              if(row.title.classList.contains('is-selected')!==selected)row.title.classList.toggle('is-selected',selected);
             }
-            row.note=note;
-            const label=this.noteLabel(note.path);
-            if(row.content.textContent!==label)row.content.setText(label);
-            const active=note.path===activePath;
-            if(row.title.classList.contains('is-active')!==active)row.title.classList.toggle('is-active',active);
-            const selected=this.selectedPaths.has(note.path);
-            if(row.title.classList.contains('is-selected')!==selected)row.title.classList.toggle('is-selected',selected);
             desired.push(row.node);
+            visibleRows.push(row);
           }
         }
       }
     }
-    for(const [path,row] of this.rows)if(!seenPaths.has(path)){row.node.remove();this.rows.delete(path);}
-    for(const path of [...this.selectedPaths])if(!seenPaths.has(path))this.selectedPaths.delete(path);
+    if(this.rows.size!==seenPaths.size){
+      for(const [path,row] of this.rows)if(!seenPaths.has(path)){row.node.remove();this.rows.delete(path);}
+    }
+    if(this.selectedPaths.size){
+      for(const path of [...this.selectedPaths])if(!seenPaths.has(path))this.selectedPaths.delete(path);
+    }
     if(this.anchorPath&&!seenPaths.has(this.anchorPath))this.anchorPath=undefined;
-    for(const [shelf,header] of this.headers)if(!seenShelves.has(shelf)){header.remove();this.headers.delete(shelf);}
-    if(this.spacer&&!desired.includes(this.spacer))this.spacer.remove();
+    if(this.headers.size!==seenShelves.size){
+      for(const [shelf,header] of this.headers)if(!seenShelves.has(shelf)){header.button.remove();this.headers.delete(shelf);}
+    }
+    if(this.spacer&&!usedSpacer)this.spacer.remove();
     let previous:HTMLElement|undefined;
     for(const element of desired){
       const expected:ChildNode|null=previous?previous.nextSibling:this.list!.firstChild;
       if(expected!==element)this.list!.insertBefore(element,expected);
       previous=element;
     }
-    const visibleRows=[...this.rows.values()].filter(row=>desired.includes(row.node));
     this.syncRowActions(visibleRows);
     const tabTarget=visibleRows.find(row=>row.path===activePath)??visibleRows[0];
     for(const row of visibleRows){
@@ -408,6 +517,7 @@ export class NoteInboxController {
   private views=new Set<NoteInboxView>();
   private stopped=false;
   private wake?:number;
+  private wakeAt?:number;
   constructor(readonly app:App,private plugin:Plugin,readonly host:InboxHost){}
   private findInboxLeaf(){
     const existing=this.app.workspace.getLeavesOfType(NOTE_INBOX_VIEW)[0];
@@ -440,13 +550,13 @@ export class NoteInboxController {
     }
     if(active)await this.app.workspace.revealLeaf(leaf);
   }
-  attach(view:NoteInboxView){
+  attach(view:NoteInboxView,notes=this.host.notes()){
     this.views.add(view);
-    this.scheduleWake(this.host.notes());
+    this.scheduleWake(notes);
   }
   detach(view:NoteInboxView){
     this.views.delete(view);
-    if(!this.views.size&&this.wake){window.clearTimeout(this.wake);this.wake=undefined;}
+    if(!this.views.size&&this.wake!==undefined){window.clearTimeout(this.wake);this.wake=undefined;this.wakeAt=undefined;}
   }
   refresh(){
     if(this.stopped||!this.views.size)return;
@@ -455,11 +565,21 @@ export class NoteInboxController {
     this.scheduleWake(notes);
   }
   private scheduleWake(notes:InboxNote[]){
-    if(this.wake)window.clearTimeout(this.wake);
-    this.wake=undefined;
-    if(this.stopped)return;
-    const now=Date.now(),next=Math.min(...notes.flatMap(note=>note.until&&note.until>now?[note.until]:[]));
-    if(Number.isFinite(next))this.wake=window.setTimeout(()=>this.refresh(),Math.min(2_147_483_647,Math.max(1,next-now+1)));
+    if(this.stopped){
+      if(this.wake!==undefined){window.clearTimeout(this.wake);this.wake=undefined;this.wakeAt=undefined;}
+      return;
+    }
+    const now=Date.now();
+    let next=Infinity;
+    for(const note of notes)if(note.until&&note.until>now&&note.until<next)next=note.until;
+    if(!Number.isFinite(next)){
+      if(this.wake!==undefined){window.clearTimeout(this.wake);this.wake=undefined;this.wakeAt=undefined;}
+      return;
+    }
+    if(this.wake!==undefined&&this.wakeAt===next)return;
+    if(this.wake!==undefined)window.clearTimeout(this.wake);
+    this.wakeAt=next;
+    this.wake=window.setTimeout(()=>{this.wake=undefined;this.wakeAt=undefined;this.refresh();},Math.min(2_147_483_647,Math.max(1,next-now+1)));
   }
   runChange(notes:InboxNote[],action:InboxAction){
     void (async()=>{for(const note of notes)await this.host.change(note,action);})().then(()=>this.refresh(),error=>{this.refresh();this.report(error);});
@@ -482,8 +602,9 @@ export class NoteInboxController {
   dispose(){
     if(this.stopped)return;
     this.stopped=true;
-    if(this.wake)window.clearTimeout(this.wake);
+    if(this.wake!==undefined)window.clearTimeout(this.wake);
     this.wake=undefined;
+    this.wakeAt=undefined;
     this.views.clear();
   }
 }

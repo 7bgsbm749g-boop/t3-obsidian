@@ -1,4 +1,5 @@
-import {installDomFactories} from './dom-factories';
+import {installDomFactories,installElementHelpers} from './dom-factories';
+import {parseHTML} from 'linkedom';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {decorateLinkedFolders,decorateNoteIndicators,installFolderIndicators} from '../src/projects/folder-indicator';
@@ -149,6 +150,94 @@ test('the indicator poll redraws only for changed state or active responses',()=
     controller.poll();controller.poll();assert.equal(tabs,5,'Active responses keep their titles decorated');
     notes=new Map([['Note.md',{active:0,input:0,complete:30,total:30}]]);controller.poll();controller.poll();assert.equal(tabs,6);
     links=[{folderPath:'App',projectTitle:'App'}];controller.poll();assert.equal(tabs,7,'A folder link change redraws');
+    controller.dispose();
+  }finally{globalThis.MutationObserver=previous;}
+});
+
+test('active poll updates tabs without rescanning explorer DOM and drains self-triggered MutationObserver records',async()=>{
+  const html=`<html><body><div class="nav-files-container"><div class="nav-folder mod-root">
+    <div class="nav-folder is-collapsed">
+      <div class="nav-folder-title" data-path="Projects/App &quot;1&quot;"><div class="nav-folder-title-content">App</div></div>
+      <div class="nav-folder-children">
+        <div class="nav-file"><div class="nav-file-title" data-path="Projects/App &quot;1&quot;/Note.md"><div class="nav-file-title-content">Note</div></div></div>
+      </div>
+    </div>
+    <div class="nav-folder">
+      <div class="nav-folder-title has-folder-note" data-path="Hidden"><div class="nav-folder-title-content">Hidden</div></div>
+    </div>
+    <div class="nav-file"><div class="nav-file-title" data-path="Idle.md"><div class="nav-file-title-content">Idle</div></div></div>
+  </div></div></body></html>`;
+  const {document,window}=parseHTML(html);
+  installDomFactories(document);
+  installElementHelpers(window);
+  const explorer=document.querySelector<HTMLElement>('.nav-files-container')!;
+  const origQSA=explorer.querySelectorAll.bind(explorer);
+  let explorerScans=0;
+  explorer.querySelectorAll=((selector:string)=>{explorerScans++;return origQSA(selector);}) as typeof explorer.querySelectorAll;
+  const origBodyQSA=document.body.querySelectorAll.bind(document.body);
+  let bodyScans=0;
+  document.body.querySelectorAll=((selector:string)=>{bodyScans++;return origBodyQSA(selector);}) as typeof document.body.querySelectorAll;
+
+  const previous=globalThis.MutationObserver;
+  globalThis.MutationObserver=window.MutationObserver as any;
+  let tabs=0;
+  let notes=new Map<string,any>([
+    ['Projects/App "1"/Note.md',{active:1,input:0,complete:0,total:1}],
+    ['Hidden/Hidden.md',{active:0,input:0,complete:1,total:1,unread:1}],
+  ]);
+  let links:any[]=[{id:'l1',folderPath:'Projects/App "1"',projectId:'p1',projectTitle:'App 1',workspaceRoot:'/a',connectionId:'c1',self:false}];
+  try{
+    const controller=installFolderIndicators(
+      ()=>[document.body],
+      ()=>links,
+      ()=>notes,
+      title=>title.getAttribute('data-path')==='Hidden'?'Hidden/Hidden.md':undefined,
+      ()=>{tabs++;},
+    );
+    for(let i=0;i<5;i++)await Promise.resolve();
+    assert.equal(tabs,1,'initial badge/indicator creation must not trigger a duplicate MutationObserver scan');
+    const folderTitle=document.querySelector<HTMLElement>('.nav-folder-title[data-path="Projects/App \\"1\\""]')!;
+    const fileTitle=document.querySelector<HTMLElement>('.nav-file-title[data-path="Projects/App \\"1\\"/Note.md"]')!;
+    const hiddenFolder=document.querySelector<HTMLElement>('.nav-folder-title[data-path="Hidden"]')!;
+    assert.ok(folderTitle.querySelector('.send-to-t3-linked-folder-badge'),'linked folder with quotes in path gets badge');
+    assert.ok(fileTitle.querySelector('.send-to-t3-note-indicator'),'active file gets indicator');
+    assert.equal(hiddenFolder.getAttribute('data-t3-completion-glow'),'note','folder-note adapter paints expanded folder');
+
+    const scansBeforeActivePoll=explorerScans,bodyBeforeActivePoll=bodyScans;
+    for(let i=0;i<5;i++){
+      assert.equal(controller.poll(),true);
+      for(let j=0;j<3;j++)await Promise.resolve();
+    }
+    assert.equal(tabs,6,'active poll refreshes tab bars each tick');
+    assert.equal(explorerScans,scansBeforeActivePoll,'active poll must perform zero explorer DOM scans');
+    assert.equal(bodyScans,bodyBeforeActivePoll,'active poll must not rescan document.body for containers');
+
+    // Transition active -> unread: removes indicator badge and paints collapsed ancestor branch glow with zero explorer scans and zero MO double-scan.
+    tabs=0;
+    notes=new Map([
+      ['Projects/App "1"/Note.md',{active:0,input:0,complete:1,total:1,unread:1}],
+      ['Hidden/Hidden.md',{active:0,input:0,complete:1,total:1,unread:0}],
+    ]);
+    assert.equal(controller.poll(),true);
+    for(let i=0;i<5;i++)await Promise.resolve();
+    assert.equal(tabs,1,'indicator transition drains self-generated badge removal without a duplicate MO refresh');
+    assert.equal(explorerScans,scansBeforeActivePoll,'indexed transition touches only affected elements without full-vault querySelectorAll');
+    assert.equal(fileTitle.querySelector('.send-to-t3-note-indicator'),null);
+    assert.equal(fileTitle.getAttribute('data-t3-completion-glow'),'note');
+    assert.equal(folderTitle.getAttribute('data-t3-completion-glow'),'branch','collapsed unread ancestor gets branch glow');
+    assert.equal(hiddenFolder.hasAttribute('data-t3-completion-glow'),false,'cleared folder-note glow is removed');
+
+    // Expanding the collapsed folder clears branch glow via MutationObserver without rebuilding index.
+    folderTitle.parentElement!.classList.remove('is-collapsed');
+    for(let i=0;i<5;i++)await Promise.resolve();
+    assert.equal(folderTitle.hasAttribute('data-t3-completion-glow'),false,'expanding folder clears branch glow');
+    assert.equal(explorerScans,scansBeforeActivePoll,'class-only mutation does not rebuild explorer index');
+
+    // Unlinking removes the folder badge cleanly.
+    links=[];
+    assert.equal(controller.poll(),true);
+    for(let i=0;i<5;i++)await Promise.resolve();
+    assert.equal(folderTitle.querySelector('.send-to-t3-linked-folder-badge'),null);
     controller.dispose();
   }finally{globalThis.MutationObserver=previous;}
 });
