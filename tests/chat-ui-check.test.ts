@@ -6,13 +6,15 @@ import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 const compiled=build({stdin:{contents:"export * from './src/conversations/chat-ui'; export * from './src/conversations/note-composers'; export {ProjectCreationCancelled} from './src/projects/project-create-ui'; export {RequestDeliveryError} from './src/app/bridge';",resolveDir:process.cwd(),sourcefile:'chat-ui-fixture.ts'},bundle:true,platform:'node',format:'cjs',write:false});
-interface FixtureOptions {automatic?:boolean;remembered?:boolean;steering?:boolean;busy?:boolean;restriction?:string;noteContent?:string|(()=>Promise<string>);drafts?:string[];composer?:unknown;gone?:Record<string,string>;contextLabel?:string;beforeResult?:(index:number)=>unknown}
+interface FixtureOptions {automatic?:boolean;remembered?:boolean;steering?:boolean;busy?:boolean;restriction?:string;noteContent?:string|(()=>Promise<string>);drafts?:string[];composer?:unknown;gone?:Record<string,string>;contextLabel?:string;/** The workspace default of each project; nothing for a folder without Git. */workspaces?:Record<string,string|undefined>;beforeResult?:(index:number)=>unknown}
 async function fixture({automatic=false,remembered=false,steering=false,busy=false,restriction='',noteContent,drafts,contextLabel}:FixtureOptions={}){
  const {document,window}=parseHTML('<html><body></body></html>'),modals:any[]=[],notices:string[]=[],sent:any[]=[],checks:any[]=[],previews:string[]=[],preparing:string[]=[];
  const proto=window.HTMLElement.prototype as any;
  proto.createEl=function(tag:string,o:any={}){const el=document.createElement(tag);el.textContent=o.text??'';el.className=o.cls??'';for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};proto.createSvg=function(tag:string,o:any={}){const el=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(o.attr??{}))el.setAttribute(k,String(v));this.appendChild(el);return el;};proto.createDiv=function(o:any){return this.createEl('div',o);};proto.createSpan=function(o:any){return this.createEl('span',o);};proto.empty=function(){this.replaceChildren();};proto.setText=function(t:string){this.textContent=t;};proto.setRangeText=function(text:string,start:number,end:number){this.value=this.value.slice(0,start)+text+this.value.slice(end);};
  // Obsidian keeps the text selection of the page in `selection` while a modal is open.
  class Modal{selection:unknown=null;titleEl=document.createElement('h2');contentEl=document.createElement('div');modalEl=document.createElement('div');constructor(public app:any){this.modalEl.className='modal';this.contentEl.className='modal-content';this.modalEl.append(this.titleEl,this.contentEl);}open(){modals.push(this);document.body.append(this.modalEl);(this as any).onOpen?.();}close(){this.modalEl.remove();(this as any).onClose?.();}onOpen(){}onClose(){}setPlaceholder(){}}
+ const menus:any[]=[];
+ class Menu{items:any[]=[];constructor(){menus.push(this);}addItem(build:(item:any)=>void){const item:any={};for(const name of ['Title','Icon','Checked'])item[`set${name}`]=(value:unknown)=>{item[name.toLowerCase()]=value;return item;};item.onClick=(run:()=>void)=>{item.run=run;return item;};build(item);this.items.push(item);return this;}showAtPosition(){}}
  class Component{
   private listeners:Array<()=>void>=[];
   load(){}
@@ -20,14 +22,14 @@ async function fixture({automatic=false,remembered=false,steering=false,busy=fal
   registerDomEvent(target:EventTarget,event:string,listener:EventListener){target.addEventListener(event,listener);this.listeners.push(()=>target.removeEventListener(event,listener));}
  }
  proto.setCssProps=function(props:Record<string,string>){for(const [name,value] of Object.entries(props))this.style.setProperty(name,value);};
- const module={exports:{} as any};runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Modal,FuzzySuggestModal:Modal,Component,Platform:{isMacOS:false},setIcon:(el:any,icon:string)=>{el.setAttribute('data-icon',icon);},Notice:class{constructor(t:string){notices.push(t);}}}:require(id),document,window,HTMLElement:window.HTMLElement,Event:window.Event,setTimeout,clearTimeout,performance,AbortController,DOMException,URL,URLSearchParams,Buffer,structuredClone,crypto:globalThis.crypto});
+ const module={exports:{} as any};runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Modal,FuzzySuggestModal:Modal,Menu,Component,Platform:{isMacOS:false},setIcon:(el:any,icon:string)=>{el.setAttribute('data-icon',icon);},Notice:class{constructor(t:string){notices.push(t);}}}:require(id),document,window,HTMLElement:window.HTMLElement,Event:window.Event,setTimeout,clearTimeout,performance,AbortController,DOMException,URL,URLSearchParams,Buffer,structuredClone,crypto:globalThis.crypto});
  const listeners=new Set<()=>void>();let pick:any,fail=false;
  const host:any={steering,...(contextLabel?{contextLabel}:{}),...(drafts?{saveComposer:()=>{drafts.push(module.exports.inlineNoteState(modals.at(-1).tab.text).draft);}}:{}),...(noteContent!==undefined?{getNoteContent:typeof noteContent==='function'?noteContent:async()=>noteContent}:{}),get busy(){return busy;},onBusyChange:(f:any)=>{listeners.add(f);return ()=>listeners.delete(f);},getThreadChoiceRestriction:()=>restriction||undefined,getNotePath:()=> 'Synthetic.md',getDefaultProjectKey:()=> 'project',getProjectName:(key:string)=>key??'Synthetic',getTargetDescription:()=> 'Synthetic',getProjectChoices:()=>[{key:'other',label:'Other'}],getDefaultThread:()=>remembered?'previous':undefined,getAlternativeProjectKey:()=> 'project',getDefaultDestination:(key:string,signal:AbortSignal)=>new Promise(resolve=>{checks.push({key,signal,resolve});}),beginPreparing:()=>{preparing.push('show');return ()=>preparing.push('clear');},beginSend:()=>{previews.push('show');return ()=>previews.push('clear');},getInlineDefaults:()=>({enabled:true}),composerActivity:()=>undefined,chooseExisting:async(_key:any,choose:any,back:any)=>{pick={choose,back};},getModels:async()=>({selection:{instanceId:'provider',model:'model'},models:[{selection:{instanceId:'provider',model:'model'},label:'Model',provider:'Provider',driver:'codex',options:[{id:'reasoning',label:'Reasoning',type:'select',options:[{id:'low',label:'Low',isDefault:true},{id:'high',label:'High'}]}],commands:[{name:'compact',description:'Compact context'}],skills:[{name:'review',path:'/skills/review/SKILL.md',description:'Review the changes'}]}]}),sendChat:async(text:string,key:string,resolve:any,destination:any)=>{sent.push({text,key,destination,options:resolve(),target:'existing'});if(fail)throw Error('Synthetic failure');},sendToNew:async(text:string,key:string,resolve:any)=>{sent.push({text,key,options:resolve(),target:'new'});if(fail)throw Error('Synthetic failure');}};
  window.SVGElement.prototype.createSvg=proto.createSvg;
  const app={workspace:{getLeavesOfType:()=>[],getActiveViewOfType:()=>undefined}};
  const opening=automatic?module.exports.openNoteSendFlow(app,host):Promise.resolve(new module.exports.SendComposer(app,host).open());await Promise.resolve();
  const modal=modals.at(-1);const button=(label:string)=>Array.from(modal.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>(el.getAttribute('aria-label')??document.getElementById(el.getAttribute('aria-labelledby')??'')?.textContent)===label)!;
- return {app,exports:module.exports,host,opening,modal,modals,document,window,checks,sent,notices,previews,preparing,listeners,button,pick:()=>pick,setFail:(v:boolean)=>{fail=v;},setBusy:(v:boolean)=>{busy=v;for(const f of listeners)f();},type:(text:string)=>{modal.field.value=text;modal.field.dispatchEvent(new window.Event('input'));},enter:()=>{const event=new window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});modal.field.dispatchEvent(event);return event;}};
+ return {app,exports:module.exports,host,opening,modal,modals,menus,document,window,checks,sent,notices,previews,preparing,listeners,button,pick:()=>pick,setFail:(v:boolean)=>{fail=v;},setBusy:(v:boolean)=>{busy=v;for(const f of listeners)f();},type:(text:string)=>{modal.field.value=text;modal.field.dispatchEvent(new window.Event('input'));},enter:()=>{const event=new window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});modal.field.dispatchEvent(event);return event;}};
 }
 const continuation={label:'Previous title',threadId:'checked',projectKey:'project',detail:'Previous title · Idle'};
 test('one composer defaults to new thread, has real switches, and sends only a typed ask',async()=>{
@@ -715,7 +717,7 @@ async function tabsFixture(results:Array<Record<number,{error:string;unconfirmed
   getDestination:async(destination:any)=>{const reason=gone.get(destination.threadId);if(reason)throw Error(reason);return {...destination,unavailable:undefined,detail:undefined,status:destination.status==='Active'?'Running':'Idle'};},
   getModels:async(key:string,destination?:any)=>{
    const model=(name:string)=>({selection:{instanceId:catalog[name].driver,model:catalog[name].model},label:catalog[name].label,driver:catalog[name].driver,options:[],commands:name==='other'?[{name:'compact'}]:[],skills:[{name:'review',path:`/${name}/review`}],plan:name==='project'});
-   return {models:[model('project'),model('other')],selection:model(destination?'other':key==='other'?'other':'project').selection};
+   return {models:[model('project'),model('other')],selection:model(destination?'other':key==='other'?'other':'project').selection,...(options.workspaces&&!destination?{workspace:Promise.resolve(options.workspaces[key])}:{})};
   }});
  const composer=options.composer??h.exports.noteComposer();h.host.saveComposer=()=>{stored.push(JSON.parse(JSON.stringify(h.exports.storedComposer(composer)??null)));};
  const modal:any=new h.exports.SendComposer(h.app,h.host,composer);modal.open();
@@ -973,4 +975,39 @@ test('Enter reads the models again after an incomplete answer, but not for a cho
  await load(false);h.modal.tab.modelLoadKey=undefined;h.modal.onOpen();await h.settle();assert.match(h.modal.tab.modelError,/selected model/);
  h.type('Ask');await load(true);const before=reads;h.modal.tab.overrides.modelSelection={instanceId:'codex',model:'sol'};await h.modal.readDestination(h.modal.tab);assert.equal(reads,before);
  h.modal.tab.overrides.modelSelection=undefined;await h.modal.choose();assert.equal(reads,before+1);assert.equal(h.sent.length,1);
+});
+async function workspaceFixture(workspaces:Record<string,string|undefined>={project:'local',other:undefined}){
+ const h=await tabsFixture([],{workspaces}),button=()=>h.button('Choose workspace');
+ return {...h,workspace:button,label:()=>button().hidden?undefined:button().textContent,
+  choose:(title:string)=>{button().getBoundingClientRect=()=>({left:0,bottom:0}) as DOMRect;button().click();const menu=h.menus.at(-1);menu.items.find((item:any)=>item.title===title).run();return list(menu.items,(item:any)=>[item.title,item.checked]);}};
+}
+test('the workspace button shows the default of T3 and changes it for one new thread',async()=>{
+ const h=await workspaceFixture();h.type('Ask');assert.equal(h.label(),'Current checkout');
+ assert.deepEqual(h.choose('New worktree'),[['Current checkout',true],['New worktree',false]]);assert.equal(h.label(),'New worktree');assert.equal(h.stored().tabs[0].workspace,'worktree');
+ await h.modal.choose();assert.equal(h.sent[0].target,'new');assert.equal(h.sent[0].options.workspace,'worktree');
+ const usual=await workspaceFixture({project:'worktree'});usual.type('Ask');assert.equal(usual.label(),'New worktree');await usual.modal.choose();
+ assert.equal('workspace' in usual.sent[0].options,false,'without a choice, T3 decides when the message arrives');
+});
+test('the workspace button is only for a new thread in a repository',async()=>{
+ const h=await workspaceFixture();h.type('Ask');h.choose('New worktree');
+ await h.existing('Harbour docs');assert.equal(h.label(),undefined);await h.modal.choose();assert.equal('workspace' in h.sent[0].options,false);
+ h.modal.open();await h.settle();h.modal.select('new');await h.settle();h.choose('New worktree');
+ await h.use('other');assert.equal(h.label(),undefined,'this project has no repository');assert.equal(h.modal.tab.overrides.workspace,undefined);
+ await h.use('project');assert.equal(h.label(),'Current checkout','a change of the project ends the choice');
+});
+test('a choice from before goes when the project has no repository any more',async()=>{
+ const workspaces:Record<string,string|undefined>={project:'local'},h=await workspaceFixture(workspaces);h.type('Ask');h.choose('New worktree');h.modal.close();
+ workspaces.project=undefined;h.modal.tab.modelLoadKey=undefined;h.modal.open();await h.settle();
+ assert.equal(h.label(),undefined);await h.modal.choose();assert.equal('workspace' in h.sent[0].options,false);
+});
+test('each tab has its own workspace, and plus copies the one of the open tab',async()=>{
+ const h=await workspaceFixture();h.type('Compare');h.choose('New worktree');await h.add();assert.equal(h.label(),'New worktree');
+ await h.add();h.choose('Current checkout');h.open(0);assert.equal(h.label(),'New worktree');h.button('Hide tabs').click();assert.equal(h.label(),undefined,'one text for all tabs has no buttons of one tab');
+ await h.modal.choose();assert.deepEqual(list(h.several[0],(item:any)=>item.options.workspace),['worktree','worktree','local']);
+ assert.equal(h.stored().tabs.some((tab:any)=>tab.workspace),false,'the threads have their workspace now');
+});
+test('the workspace button waits for a send, and a failed read leaves the choice to T3',async()=>{
+ const h=await workspaceFixture();h.setBusy(true);assert.equal(h.workspace().disabled,true);h.setBusy(false);assert.equal(h.workspace().disabled,false);
+ const lost=await tabsFixture(),{getModels}=lost.host;lost.host.getModels=async(...args:any[])=>{const workspace=Promise.reject(Error('Offline'));workspace.catch(()=>{});return {...await getModels(...args),workspace};};
+ lost.modal.tab.modelLoadKey=undefined;lost.modal.onOpen();await lost.settle();assert.equal(lost.button('Choose workspace').hidden,true);assert.equal(lost.modal.tab.modelError,undefined);
 });

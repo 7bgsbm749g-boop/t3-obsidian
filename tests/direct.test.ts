@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {pair, pairingInput,sendDirect,readDirect,commandId,jsonHttp} from '../src/connection/direct';
 import type {Request} from '../src/app/bridge';
+import {resolveJobOptions} from '../src/conversations/job-options';
 import {modelConfig,settingsSocket} from './rpc-fixture';
 import {expectRecord} from './wire-fixture';
 import {PLUGIN_PERMISSIONS,AGENT_SETUP_PERMISSIONS} from '../src/connection/environment-permissions';
@@ -229,6 +230,26 @@ test('named direct sends prepare worktrees before starting and replay the saved 
  config.settings.defaultThreadEnvMode='worktree';
  await sendDirect({...request,id:crypto.randomUUID(),directPlan:undefined},session,async()=>{},fetcher);
  assert.equal(shellReads,1,'An older server retains the project lookup');
+});
+test('a send creates the thread in the workspace of its composer, and a saved request keeps it',async(t)=>{
+ const original=globalThis.WebSocket;t.after(()=>{globalThis.WebSocket=original;});
+ const config:any=modelConfig(),launches:any[]=[],created:any[]=[];
+ globalThis.WebSocket=settingsSocket(()=>config,undefined,(tag,payload)=>{
+  if(tag==='projects.readFile')return {contents:'ref: refs/heads/main\n'};
+  if(tag==='orchestration.launchThread')launches.push(payload);else created.push(payload);
+  return {threadId:payload.threadId,sequence:1};
+ }) as any;
+ const fetcher:any=async(u:string)=>response(u.endsWith('/environment')?descriptor:{ticket:'test'});
+ const send=async(setting:string,workspace?:'local'|'worktree')=>{
+  config.settings.defaultThreadEnvMode=setting;launches.length=created.length=0;
+  const request:Request={id:crypto.randomUUID(),project:{id:'p',title:'P',workspaceRoot:'/repo'},connection,title:'Named note',prompt:'Content',...(workspace?{jobOptions:resolveJobOptions({enabled:true},{workspace})}:{})};
+  await sendDirect(request,session,async()=>{},fetcher);return request;
+ };
+ await send('local');assert.equal(launches.length,0);
+ const request=await send('local','worktree');assert.deepEqual(launches[0].workspaceStrategy,{type:'worktree',baseRef:'main',startFromOrigin:false});
+ await assert.rejects(sendDirect({...request,jobOptions:resolveJobOptions({enabled:true},{workspace:'local'})},session,async()=>{},fetcher),/no longer matches/);
+ await send('worktree','local');assert.equal(launches.length,0);assert.equal(created.length>0,true);
+ await send('worktree');assert.equal(launches[0].workspaceStrategy.type,'worktree','without a choice, the setting of T3 decides');
 });
 test('a new MCP-enabled pairing requests agent configuration access and refuses a restricted bootstrap grant',async()=>{
  const scopes=AGENT_SETUP_PERMISSIONS;let grant=scopes.join(' '),requested='';

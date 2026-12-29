@@ -3,6 +3,8 @@ import {acquireT3UnaryRpc,type T3Api,type T3RpcConnection,type SocketFactory} fr
 
 export interface ModelSelection {instanceId:string;model:string;options?:{id:string;value:unknown}[]}
 export type RuntimeMode='approval-required'|'auto-accept-edits'|'auto'|'full-access';
+/** Where T3 starts a new thread: in the project folder or in a worktree of its own. */
+export type WorkspaceMode='local'|'worktree';
 export type WorkspaceStrategy={type:'root'}|{type:'worktree';baseRef:string;startFromOrigin:boolean};
 export interface NewThreadDefaults {modelSelection:ModelSelection;runtimeMode:RuntimeMode;workspaceStrategy:WorkspaceStrategy}
 interface Provider {instanceId:string;enabled:boolean;availability?:string;status:string;models:{slug:string;isDefault?:boolean;isCustom?:boolean}[]}
@@ -36,18 +38,36 @@ export function resolveNewThreadModel(config:unknown,project:Project):ModelSelec
   return {instanceId:provider.instanceId,model};
 }
 
+function resolveWorkspaceMode(settings:Record<string,unknown>,project:Project):WorkspaceMode {
+  const overrides=isRecord(settings.projectSettingsOverrides)?settings.projectSettingsOverrides[project.id]:undefined;
+  const mode=(isRecord(overrides)?overrides.defaultThreadEnvMode:undefined)??(!settings.projectSettingsFolded?project.defaultThreadEnvMode:undefined)??settings.defaultThreadEnvMode??'local';
+  if(mode!=='local'&&mode!=='worktree')throw Error('T3 returned an invalid workspace default. Choose a workspace mode in T3 settings and retry.');
+  return mode;
+}
+
+/** The workspace that a new thread gets without a choice, or nothing where T3 has no choice:
+ * only a Git repository can have worktrees. */
+export async function readWorkspaceMode(api:T3Api,origin:string,config:unknown,project:Project,makeSocket?:SocketFactory):Promise<WorkspaceMode|undefined>{
+  // An older server keeps the project setting in the project, which this read does not have.
+  if(!project.workspaceRoot||!isRecord(config)||!isRecord(config.settings)||config.settings.projectSettingsFolded!==true)return;
+  const mode=resolveWorkspaceMode(config.settings,project),rpc=await acquireT3UnaryRpc(api,origin,makeSocket);
+  try{
+    const refs=await rpc.call('vcs.listRefs',{cwd:project.workspaceRoot,refKind:'local',limit:1});
+    if(!isRecord(refs)||typeof refs.isRepo!=='boolean')throw Error('T3 did not return the project repository status.');
+    return refs.isRepo?mode:undefined;
+  }finally{rpc.close();}
+}
+
 /** Use the same project/environment access setting as T3's new-thread UI.
  * Older configurations omit this key; T3's own default is Full Access. */
-export function resolveNewThreadDefaults(config:unknown,project:Project):NewThreadDefaults {
+export function resolveNewThreadDefaults(config:unknown,project:Project,workspace?:WorkspaceMode):NewThreadDefaults {
   const modelSelection=resolveNewThreadModel(config,project);
   if(!isRecord(config)||!isRecord(config.settings))throw Error('T3 did not return its model defaults.');
   const overrides=isRecord(config.settings.projectSettingsOverrides)?config.settings.projectSettingsOverrides[project.id]:undefined;
   const projectMode=isRecord(overrides)?overrides.defaultRuntimeMode:undefined;
   const runtimeMode=projectMode!==undefined?projectMode:config.settings.defaultRuntimeMode!==undefined?config.settings.defaultRuntimeMode:'full-access';
   if(typeof runtimeMode!=='string'||!['approval-required','auto-accept-edits','auto','full-access'].includes(runtimeMode))throw Error('T3 returned an invalid access default. Choose an access mode in T3 settings and retry.');
-  const storedMode=isRecord(overrides)?overrides.defaultThreadEnvMode:undefined;
-  const workspaceMode=storedMode??(!config.settings.projectSettingsFolded?project.defaultThreadEnvMode:undefined)??config.settings.defaultThreadEnvMode??'local';
-  if(workspaceMode!=='local'&&workspaceMode!=='worktree')throw Error('T3 returned an invalid workspace default. Choose a workspace mode in T3 settings and retry.');
+  const workspaceMode=workspace??resolveWorkspaceMode(config.settings,project);
   const fromOrigin=config.settings.newWorktreesStartFromOrigin??false;
   if(typeof fromOrigin!=='boolean')throw Error('T3 returned an invalid worktree origin default.');
   return {modelSelection,runtimeMode:runtimeMode as RuntimeMode,workspaceStrategy:workspaceMode==='worktree'?{type:'worktree',baseRef:'HEAD',startFromOrigin:fromOrigin}:{type:'root'}};
@@ -68,19 +88,19 @@ async function readRepositoryHead(rpc:T3RpcConnection,cwd:string):Promise<string
   }
 }
 
-export async function readNewThreadDefaults(api:T3Api,origin:string,project:Project,makeSocket?:SocketFactory,readLegacyProject?:()=>Promise<Project>,parallelHead=false):Promise<NewThreadDefaults>{
+export async function readNewThreadDefaults(api:T3Api,origin:string,project:Project,makeSocket?:SocketFactory,readLegacyProject?:()=>Promise<Project>,parallelHead=false,workspace?:WorkspaceMode):Promise<NewThreadDefaults>{
   const rpc=await acquireT3UnaryRpc(api,origin,makeSocket);
   try{
     const configRead=rpc.call('server.getConfig',{});
     // This read is optional until fresh defaults require a worktree. Start
     // both on the same connection to avoid a second round trip on that path.
-    const headRead=parallelHead&&project.workspaceRoot?readRepositoryHead(rpc,project.workspaceRoot):undefined;
+    const headRead=parallelHead&&workspace!=='local'&&project.workspaceRoot?readRepositoryHead(rpc,project.workspaceRoot):undefined;
     void headRead?.catch(()=>{});
     const config=await configRead;
     const migrated=isRecord(config)&&isRecord(config.settings)&&config.settings.projectSettingsFolded===true;
     // Current servers migrate aggregate defaults into projectSettingsOverrides.
     if(readLegacyProject&&!migrated)project=await readLegacyProject();
-    const defaults=resolveNewThreadDefaults(config,project);
+    const defaults=resolveNewThreadDefaults(config,project,workspace);
     if(defaults.workspaceStrategy.type==='worktree'&&project.workspaceRoot){
       const head=migrated&&readLegacyProject?await (headRead??readRepositoryHead(rpc,project.workspaceRoot)):undefined;
       if(head){defaults.workspaceStrategy.baseRef=head;return defaults;}
@@ -99,6 +119,7 @@ export async function readNewThreadDefaults(api:T3Api,origin:string,project:Proj
       const current=records(status.refs)[0];
       const refName=migrated?(current?.current===true?current.name:undefined):status.refName;
       // Non-repository folders and No project stay in their T3-managed folder.
+      if(!status.isRepo&&workspace)throw Error('This project folder is not a Git repository, so T3 cannot make a worktree. Choose Current checkout.');
       if(!status.isRepo)defaults.workspaceStrategy={type:'root'};
       else if(migrated&&!Array.isArray(status.refs))throw Error('T3 did not return project refs.');
       else if(typeof refName==='string'&&refName)defaults.workspaceStrategy.baseRef=refName;

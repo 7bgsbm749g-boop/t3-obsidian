@@ -652,7 +652,8 @@ body.is-mobile .t3-send-tab:not(.is-open) .t3-send-tab-remove { display: none; }
 .t3-send-source-icon { display: inline-flex; align-items: center; flex-shrink: 0; }
 .t3-send-source-toggle .t3-send-source { display: block; }
 .t3-send-source-toggle[data-inline-note="true"] { color: var(--text-normal); background: var(--background-modifier-hover); }
-.t3-send-project { margin-left: auto; max-width: 55%; }
+.t3-send-project { margin-left: auto; max-width: 55%; flex-shrink: 1; }
+.t3-send-workspace { flex-shrink: 0; }
 .t3-send-model { flex-shrink: 1; max-width: 220px; color: var(--text-normal); }
 .t3-send-provider, .t3-send-thread-icon { flex-shrink: 0; }
 .t3-send-options, .t3-send-actions { display: flex; align-items: center; gap: 2px; min-width: 0; }
@@ -660,7 +661,7 @@ body.is-mobile .t3-send-tab:not(.is-open) .t3-send-tab-remove { display: none; }
 .t3-send-thread { min-width: 0; max-width: min(230px, 50%); color: var(--text-normal); }
 .t3-send-thread[data-state="new"] { flex-shrink: 0; max-width: none; }
 .t3-send-thread[data-state="new"] > span:nth-child(2) { max-width: none; }
-.t3-send-thread > span, .t3-send-model > span, .t3-send-project > span { display: block; }
+.t3-send-thread > span, .t3-send-model > span, .t3-send-project > span, .t3-send-workspace > span { display: block; }
 .t3-send-thread[data-state="running"] .t3-send-thread-icon, .t3-send-thread[data-state="active"] .t3-send-thread-icon { color: var(--interactive-accent); }
 .t3-send-streaming > span { max-width: min(260px, calc(100vw - 48px)); color: var(--text-normal); pointer-events: none; }
 .t3-send-control[aria-checked="true"] { color: var(--text-normal); background: var(--background-modifier-hover); }
@@ -691,6 +692,11 @@ body.is-mobile .t3-send-tab:not(.is-open) .t3-send-tab-remove { display: none; }
   .t3-send-model { max-width: 160px; }
   .t3-send-thread { max-width: 50%; }
   .t3-send-thread > span:nth-child(2) { max-width: 90px; }
+}
+/* The icon names the workspace where its label does not fit next to the note and the project. */
+@container (max-width: 480px) {
+  .t3-send-context { gap: 4px; }
+  .t3-send-workspace > span:not(.t3-send-workspace-icon) { display: none; }
 }
 @container (max-width: 379px) {
   .t3-send-actions { gap: 2px; }
@@ -1181,6 +1187,7 @@ body .t3-send-close[hidden],
 body .t3-send-context[hidden],
 body .t3-send-tabs[hidden],
 body .t3-send-project[hidden],
+body .t3-send-workspace[hidden],
 body .t3-send-model[hidden],
 body .t3-send-thread[hidden],
 body .t3-send-add[hidden],

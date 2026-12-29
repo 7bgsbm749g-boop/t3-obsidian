@@ -6,7 +6,7 @@ import {composerModel,composerModelLabel,type ComposerModel} from './composer-mo
 import {ComposerModelPicker} from './composer-model-picker';
 import {ComposerSuggestions} from './composer-suggestions';
 import {setComposerProviderIcon} from './composer-provider';
-import type {ModelSelection} from './model-defaults';
+import type {ModelSelection,WorkspaceMode} from './model-defaults';
 import {clearSent,continueThread,createTab,inlineNoteDispatchPrompt,inlineNoteState,joinEmpty,keptThread,noteComposer,type ComposerTab,type ComposerText,type Destination,type NoteComposer} from './note-composers';
 import {failedSend,type SendResult,type TabSend} from './several-threads';
 import {NoteTabPanel} from '../notes/note-tab-panel';
@@ -56,7 +56,7 @@ export interface ChatHost {
   warmExisting?(projectKey?:string):void;
   chooseExisting?(projectKey:string|undefined,choose:(destination:ChatDestination)=>void,back:()=>void,signal?:AbortSignal):Promise<void>;
   searchFiles?(query:string,projectKey?:string,destination?:ChatDestination):Promise<string[]>;
-  getModels?(projectKey?:string,destination?:ChatDestination):Promise<{models:ComposerModel[];selection?:ModelSelection}>;
+  getModels?(projectKey?:string,destination?:ChatDestination):Promise<{models:ComposerModel[];selection?:ModelSelection;/** For a new thread. Nothing where the project has only its folder. */workspace?:Promise<WorkspaceMode|undefined>}>;
   getThreadChoiceRestriction?():string|undefined;
   steering?:boolean;
   getInlineDefaults?():InlineDefaults;
@@ -153,6 +153,12 @@ export function composeInlineNote(noteContent:string,userDraft:string):{inserted
 
 export {splitInlineNote,inlineNoteDispatchPrompt} from './note-composers';
 const dispatchPrompt=(text:ComposerText)=>text.inlineNote?inlineNoteDispatchPrompt(text.prompt):text.prompt;
+
+/** The names and icons that T3 has for them. */
+const WORKSPACES:Record<WorkspaceMode,{label:string;icon:string;detail:string}>={
+  local:{label:'Current checkout',icon:'folder',detail:'The thread works in the project folder'},
+  worktree:{label:'New worktree',icon:'folder-git-2',detail:'The thread works in its own copy of the repository'},
+};
 
 /** One draft and one submit action for notes, selections, questions and steering.
  * Each tab sends to its own thread; the buttons and the text are those of the open tab. */
@@ -253,6 +259,10 @@ export class SendComposer extends NoteTabPanel {
   }
   private returnCursor(){if(this.opened&&this.field)returnCursor(this.modalEl,this.field);}
   private tabSelection(tab=this.tab){return tab.overrides.modelSelection??tab.defaultSelection;}
+  /** Where the new thread of a tab works. Nothing when the tab has no choice. */
+  private workspaceMode(tab=this.tab):WorkspaceMode|undefined {
+    return tab.target==='new'?tab.overrides.workspace??(tab.workspace?.projectKey===tab.projectKey?tab.workspace?.mode:undefined):undefined;
+  }
   private selectedModel(tab=this.tab){return composerModel(tab.models,this.tabSelection(tab));}
   /** The tabs that have the text of the open tab. */
   private textTabs(){return this.tabs.filter(tab=>tab.text===this.tab.text);}
@@ -283,7 +293,7 @@ export class SendComposer extends NoteTabPanel {
     const {text}=tab,state=inlineNoteState(text);
     const command=!text.inlineNote?text.prompt.trimStart().match(/^\/(\S+)/)?.[1]?.toLowerCase():undefined;
     const inlineUserPrompt=text.inlineNote&&(state.intact||!text.insertedNote)?state.draft:undefined;
-    return resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},{...tab.overrides,context:this.outgoingContext(tab),...(text.inlineNote?{inlineNote:true,inlineUserPrompt}:{}),modelSelection:this.tabSelection(tab),...(command&&this.selectedModel(tab)?.commands.some(item=>item.name.replace(/^\//,'').toLowerCase()===command)?{providerCommand:command}:{})});
+    return resolveJobOptions(this.host.getInlineDefaults?.()??{enabled:false},{...tab.overrides,context:this.outgoingContext(tab),...(text.inlineNote?{inlineNote:true,inlineUserPrompt}:{}),modelSelection:this.tabSelection(tab),workspace:tab.target==='new'?tab.overrides.workspace:undefined,...(command&&this.selectedModel(tab)?.commands.some(item=>item.name.replace(/^\//,'').toLowerCase()===command)?{providerCommand:command}:{})});
   }
   private setPrompt(value:string){
     if(this.tab.text.prompt===value)return;
@@ -370,7 +380,7 @@ export class SendComposer extends NoteTabPanel {
     // Each thread writes its own reply block. Inline agent has one place in the note.
     from.overrides.inline={...from.overrides.inline,enabled:true};
     const copiedModel=structuredClone(this.tabSelection(from)),tab=createTab({
-      target:'new',chosen:true,copiedModel,projectKey:from.projectKey??(this.host.steering?this.host.getAlternativeProjectKey?.():undefined),
+      target:'new',chosen:true,copiedModel,projectKey:from.projectKey??(this.host.steering?this.host.getAlternativeProjectKey?.():undefined),workspace:from.workspace,
       overrides:{...structuredClone(from.overrides),modelSelection:copiedModel},text:this.locked?text:structuredClone(text),
     });
     this.tabs.push(tab);this.keepThread(from);this.collapsed=false;this.show(tab);
@@ -447,7 +457,7 @@ export class SendComposer extends NoteTabPanel {
       this.capture();this.suggestions?.dispose();this.suggestions=undefined;
       this.cancelCheck(tab);
       Object.assign(tab,{projectKey:selected,target:'new',chosen:true,name:undefined,destination:undefined,failure:undefined,models:[],defaultSelection:undefined,copiedModel:undefined,modelLoadKey:undefined});
-      tab.overrides.modelSelection=undefined;tab.overrides.interactionMode=undefined;
+      tab.overrides.modelSelection=undefined;tab.overrides.interactionMode=undefined;tab.overrides.workspace=undefined;
       if(this.textTabs().length===1)tab.text.context=undefined;
     }catch(error){if(!(error instanceof ProjectCreationCancelled))new Notice(errorText(error));}
     finally{this.choosing=false;if(this.opened)this.onOpen();}
@@ -479,6 +489,15 @@ export class SendComposer extends NoteTabPanel {
       this.capture();new ChatProjectModal(this.app,()=>this.host.getProjectChoices(),key=>this.changeProject(key),this.host.onProjectChange?.bind(this.host)).open();
     },'t3-send-project');
     const projectLabel=project.createSpan();setIcon(project.createSpan(),'chevron-down');
+    const workspace=this.button(context,'Choose workspace','folder',()=>{
+      const mode=this.workspaceMode(tab),menu=new Menu();
+      for(const [value,{label,icon}] of Object.entries(WORKSPACES) as [WorkspaceMode,typeof WORKSPACES.local][])menu.addItem(item=>item.setTitle(label).setIcon(icon).setChecked(mode===value).onClick(()=>{
+        if(!this.opened||this.choosing||this.host.busy)return;
+        Object.assign(tab,{chosen:true,overrides:{...tab.overrides,workspace:value}});this.capture();this.save();this.refreshAvailability?.();
+      }));
+      const rect=workspace.getBoundingClientRect();menu.showAtPosition({x:rect.left,y:rect.bottom});
+    },'t3-send-workspace');
+    workspace.empty();const workspaceIcon=workspace.createSpan({cls:'t3-send-workspace-icon'}),workspaceLabel=workspace.createSpan();setIcon(workspace.createSpan(),'chevron-down');
     const promptName=composer.createSpan({text:'Ask about this note or selection',attr:{id:`t3-send-prompt-${crypto.randomUUID()}`,hidden:''}});
     this.field=composer.createEl('textarea',{cls:'t3-send-input',attr:{'aria-labelledby':promptName.id,placeholder:'Ask anything. @ files, $ skills, / commands',rows:'2'}});this.field.value=tab.text.prompt;
     this.suggestions=new ComposerSuggestions(this.field,composer,{action:name=>{
@@ -575,13 +594,15 @@ export class SendComposer extends NoteTabPanel {
       const key=JSON.stringify([several,this.tabs.indexOf(tab),this.locked,this.collapsed,disabled,this.tabs.map((item,index)=>[names[index],this.selectedModel(item)?.driver,item.failure,item.destination?.label,Boolean(this.question(item))])]);
       if(several&&stripKey!==key){stripKey=key;this.drawTabs(strip,names,disabled);}
       projectLabel.setText(this.host.getProjectName(tab.projectKey));project.title=this.host.getTargetDescription(tab.projectKey);
+      const place=this.workspaceMode(),shown=place&&WORKSPACES[place];workspace.hidden=summary||!shown;
+      if(shown){setIcon(workspaceIcon,shown.icon);workspaceLabel.setText(shown.label);workspace.title=shown.detail;workspace.setAttribute('aria-description',shown.detail);}
       project.hidden=summary;model.hidden=thread.hidden=summary||answering;
       const selection=this.tabSelection();
       modelLabel.setText(selection?composerModelLabel(selection,tab.models):tab.modelError?'Model unavailable':'Loading model…');
       setComposerProviderIcon(providerIcon,this.selectedModel()?.driver);
       model.title=tab.modelError??[modelLabel.textContent,tab.overrides.interactionMode==='plan'?'Plan mode':undefined].filter(Boolean).join(' · ');model.setAttribute('aria-description',model.title);
       if(disabled)this.modelPicker?.close(false);
-      project.disabled=thread.disabled=disabled||Boolean(run?.running)||Boolean(this.host.getThreadChoiceRestriction?.());model.disabled=disabled||Boolean(run?.running)||!this.host.getModels;
+      project.disabled=workspace.disabled=thread.disabled=disabled||Boolean(run?.running)||Boolean(this.host.getThreadChoiceRestriction?.());model.disabled=disabled||Boolean(run?.running)||!this.host.getModels;
       add.hidden=!this.canAddTab();add.disabled=disabled||this.loadingNote||Boolean(run?.running);
       streaming.disabled=disabled||several||continuing||Boolean(run?.running);streaming.setAttribute('aria-checked',String(inline.enabled));streamingLabel.setText(run?.running||!inline.enabled?'Inline agent':'Editor stream');streaming.setAttribute('aria-description',continuing?'This running response keeps its streaming choices':streamingLabel.textContent??'');
       threadLabel.setText(tab.target==='new'?'New thread':tab.destination?.label??'Previous thread');
@@ -642,6 +663,12 @@ export class SendComposer extends NoteTabPanel {
       tab.modelTask=this.host.getModels(tab.projectKey,tab.target==='new'?undefined:destination).then(result=>{
         if(!this.opened||tab.modelLoadKey!==key)return;
         tab.models=result.models;tab.defaultSelection=result.selection;
+        // Without this answer the thread gets the default of T3, as in a composer without the button.
+        void result.workspace?.then(mode=>{
+          if(tab.modelLoadKey!==key)return;
+          tab.workspace={projectKey:tab.projectKey,mode};if(!mode)tab.overrides.workspace=undefined;
+          if(this.opened)this.refreshAvailability?.();
+        }).catch(()=>{});
         if(!tab.defaultSelection&&!tab.overrides.modelSelection){tab.modelError='T3 did not return the selected model.';tab.modelLoadKey=undefined;}
       }).catch(error=>{if(this.opened&&tab.modelLoadKey===key){tab.modelError=errorText(error);tab.modelLoadKey=undefined;}});
     }

@@ -80,7 +80,7 @@ import {composerFeedback} from '../conversations/composer-feedback';
 import {ComposerLauncherLayout} from '../conversations/composer-launcher';
 import {supportsPhoneNavigation,watchComposerNavigation} from '../conversations/composer-navigation';
 import {readComposerSettings,composerModels,searchWorkspaceFiles} from '../conversations/composer-models';
-import {resolveNewThreadModel} from '../conversations/model-defaults';
+import {readWorkspaceMode,resolveNewThreadModel} from '../conversations/model-defaults';
 import {resolveJobOptions,type InlineDefaults,type ResolvedJobOptions} from '../conversations/job-options';
 import {intermediateMode,installResponsePresentation,finalAnswerFormat,type FinalAnswerFormat,type IntermediateMode} from '../responses/response-presentation';
 import {installActivityShine} from '../ui/activity-shine';
@@ -2452,7 +2452,10 @@ export default class SendToT3 extends Plugin {
           const config=await rpc.call('server.getConfig',{});
           // A not-yet-created folder project inherits the environment default.
           const selection=destination?.threadId?readComposerSettings(await this.readChatThread(connection,project,destination.threadId)).modelSelection:resolveNewThreadModel(config,folderDraft?{id:''}:project);
-          return {models:composerModels(config,folderDraft?undefined:project.workspaceRoot).filter(model=>!model.disabled),selection};
+          // A thread that exists has its workspace, and No project has only its own folder.
+          const workspace=destination?.threadId||folderDraft||this.isNoProject(project)?undefined:readWorkspaceMode(access.api,access.origin,config,project);
+          void workspace?.catch(()=>{});
+          return {models:composerModels(config,folderDraft?undefined:project.workspaceRoot).filter(model=>!model.disabled),selection,...(workspace?{workspace}:{})};
         }finally{rpc.close();}
       },
       getThreadChoiceRestriction:()=>this.settings.threadNoteMode==='one-to-one'&&this.noteThread(note.path)?'1:1 mode keeps this note in its linked thread. Switch to Free mode to choose another.':undefined,
@@ -3179,7 +3182,7 @@ export default class SendToT3 extends Plugin {
       const threadId=options?.threadId??(!options?.newThread&&active&&project.id===active.projectId&&((project.connectionId??'')===active.connectionId||!!connection.environmentId&&connection.environmentId===active.environmentId)?active.threadId:undefined);
       await this.assertNoteMode(note?.path,{...connection,projectId:project.id,threadId});
       options?.onTargetResolved?.();
-      const preparing=prepareSend(connection,project,threadId,link.id!=='no-project');
+      const preparing=prepareSend(connection,project,threadId,link.id!=='no-project',options?.jobOptions?.workspace);
       if(note&&options?.sourceContext?.smartDocument!==undefined){
         const context=options.sourceContext;
         await this.recoverSmartReplies(note.path,context.smartDocument!);
@@ -3753,7 +3756,7 @@ export default class SendToT3 extends Plugin {
       const threadId=options?.threadId??remembered?.threadId;
       const connection=this.connection(project);
       await this.assertNoteMode(file.path,{...connection,projectId:project.id,threadId},options?.destinations);
-      const preparing=prepareSend(connection,project,threadId,options?.folderLink?.id!=='no-project');
+      const preparing=prepareSend(connection,project,threadId,options?.folderLink?.id!=='no-project',options?.jobOptions?.workspace);
       const jobOptions=options?.jobOptions??resolveJobOptions(this.inlineDefaults(options?.streamReply));
       const inlineView=jobOptions.inline.enabled?await this.editorForNoteSend(file):undefined;
       const content = inlineView?this.notePromptDocument(inlineView):await this.app.vault.read(file);
@@ -3998,7 +4001,7 @@ export default class SendToT3 extends Plugin {
     for(const request of moved)request.noteThread!.notePath=after;
     if(moved.length&&before!==after)void this.saveDeviceState();
   }
-  private lateSend(request:Request){return {text:request.draft!,projectKey:projectKey(request.project),threadId:request.threadId??commandId(request.id,'thread'),newThread:!request.threadId,modelSelection:request.jobOptions?.modelSelection};}
+  private lateSend(request:Request){return {text:request.draft!,projectKey:projectKey(request.project),threadId:request.threadId??commandId(request.id,'thread'),newThread:!request.threadId,modelSelection:request.jobOptions?.modelSelection,workspace:request.jobOptions?.workspace};}
   /** A message that ends without delivery gives its text back, but not over a newer one. */
   private async endWaiting(request:Request,error:unknown,stage:string,uncertain=false){
     await this.failRequest(request,error,stage,Date.now(),uncertain);
