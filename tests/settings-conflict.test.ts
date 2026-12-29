@@ -88,6 +88,16 @@ test('established vault startup and device-only saves do not rewrite synced sett
   assert.equal(h.saves(),1,'an actual shared setting change is persisted');
 });
 
+test('closing settled chats requires an explicit saved opt-in and follows Sync',async()=>{
+  for(const value of [undefined,false,'true',1,true]){
+    const h=await harness(value===undefined?{vaultId:'vault'}:{vaultId:'vault',closeSettledChats:value});
+    assert.equal(h.plugin.settings.closeSettledChats,value===true);assert.equal(h.saves(),0);
+    h.plugin.settings.closeSettledChats=value!==true;await h.plugin.save();
+    assert.equal(h.saves(),1,'the change alone is saved');assert.equal(h.current().closeSettledChats,value!==true);
+    h.setCurrent({...h.current(),closeSettledChats:value===true});await h.plugin.onExternalSettingsChange();
+    assert.equal(h.plugin.settings.closeSettledChats,value===true);
+  }
+});
 test('automatic thread settlement requires an explicit saved opt-in on startup and Sync refresh',async()=>{
   for(const value of [undefined,false,'true',1,true]){
     const initial=value===undefined?{vaultId:'vault'}:{vaultId:'vault',autoSettleThreads:value};

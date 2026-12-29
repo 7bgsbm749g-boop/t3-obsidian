@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {isRemoteThreadBusy} from '../src/connection/thread-busy';
 import {T3RpcError} from '../src/connection/t3-rpc';
 import {FULL_THREAD_LIST,RECENT_THREAD_LIST} from '../src/connection/thread-list';
 import {changeNoteInbox,inboxNotes,mergeNoteInbox,type NoteInboxData} from '../src/notes/note-inbox';
@@ -8,7 +9,6 @@ import {
   NoteInboxSettleSync,
   SETTLE_SYNC_INTERVAL_MS,
   UNLISTED_SETTLE_INTERVAL_MS,
-  isRemoteThreadBusy,
   reconcileNoteDecision,
 } from '../src/notes/note-inbox-settle-sync';
 import {CompletionGlow} from '../src/responses/completion-glow';

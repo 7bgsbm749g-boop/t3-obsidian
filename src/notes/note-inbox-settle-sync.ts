@@ -1,3 +1,4 @@
+import {isRemoteThreadBusy} from '../connection/thread-busy';
 import {RECENT_THREAD_LIST,omitsThreads,readThreadRows} from '../connection/thread-list';
 import {forEachBounded} from '../shared/bounded-work';
 import {isRecord,optionalString,records} from '../shared/values';
@@ -70,27 +71,6 @@ const sameStringArray=(a:readonly string[],b:readonly string[]):boolean=>{
   for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;
   return true;
 };
-
-export function isRemoteThreadBusy(thread:Record<string,unknown>):boolean {
-  const session=isRecord(thread.session)?thread.session:undefined;
-  const latestTurn=isRecord(thread.latestTurn)?thread.latestTurn:undefined;
-  const status=optionalString(thread.status);
-  const activityStatus=optionalString(thread.activityRunStatus);
-  const pendingRequest=isRecord(thread.pendingRuntimeRequest)?thread.pendingRuntimeRequest:undefined;
-  const pendingTasks=Array.isArray(thread.pendingBackgroundTasks)?thread.pendingBackgroundTasks:undefined;
-  return Boolean(
-    optionalString(thread.activeRunId)
-    ||optionalString(session?.activeTurnId)
-    ||latestTurn?.state==='running'
-    ||(status&&['preparing','starting','running','waiting'].includes(status))
-    ||(activityStatus&&['preparing','starting','running','waiting'].includes(activityStatus))
-    ||thread.hasPendingApprovals===true
-    ||thread.hasPendingUserInput===true
-    ||(pendingRequest&&(!pendingRequest.status||pendingRequest.status==='pending'))
-    ||thread.backgroundLiveness===true
-    ||(pendingTasks&&pendingTasks.length>0),
-  );
-}
 
 /** Decide whether T3's confirmed remote thread state should transition an Obsidian inbox note. */
 export function reconcileNoteDecision(

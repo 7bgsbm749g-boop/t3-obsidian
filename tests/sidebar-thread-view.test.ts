@@ -405,6 +405,49 @@ test('closing a side chat that was never used deletes it, and nothing else does'
  assert.deepEqual(await run(()=>{},{}),[],'it has messages');assert.deepEqual(await run(()=>{},{messages:[],turns:{run:{turnId:'run',state:'running'}}}),[],'it has a run');assert.deepEqual(await run(()=>{},undefined),['thread']);
  assert.deepEqual(await run(()=>{},null),[],'its content is not known');assert.deepEqual(await run(f=>{f.setFail(true);f.input('Text');return f.view.send();}),[],'a send is not confirmed');assert.deepEqual(await run(()=>{},{messages:[]},'thread'),[],'an ordinary thread');
 });
+async function settling(kind='thread',on=true){
+ const f=await fixture(kind);let closed=0;f.owner.host.closeSettled=()=>on;f.view.leaf.getViewState=()=>({pinned:f.view.leaf.pinned});f.view.leaf.detach=()=>{closed++;};
+ const snapshot=(extra:any={})=>f.snapshot({settledOverride:null,...extra});
+ return {...f,snapshot,closed:()=>closed,settle:()=>snapshot({settledOverride:'settled'}),watch:(id:string)=>[...f.watches].reverse().find(watch=>watch.id===id)};
+}
+test('the tab of a chat closes when its thread is settled, and only when the user wants it',async()=>{
+ const f=await settling();await f.snapshot();assert.equal(f.closed(),0);await f.settle();assert.equal(f.closed(),1);
+ const off=await settling('thread',false);await off.snapshot();await off.settle();assert.equal(off.closed(),0);
+});
+test('a thread that was already settled when it was opened stays open until it is settled again',async()=>{
+ const f=await settling();await f.settle();await f.settle();assert.equal(f.closed(),0);
+ await f.snapshot({settledOverride:'active'});assert.equal(f.closed(),0);await f.settle();assert.equal(f.closed(),1);
+});
+test('a chat settled while Obsidian was closed closes after the restart',async()=>{
+ const f=await settling();await f.snapshot();const saved=JSON.parse(JSON.stringify(f.view.getState()));
+ const next=await settling();await next.view.setState(saved,{});await next.settle();assert.equal(next.closed(),1);
+});
+test('a settled chat keeps its tab while it is pinned, has unsent text or still runs',async()=>{
+ const pinned=await settling();await pinned.snapshot();pinned.view.leaf.pinned=true;await pinned.settle();assert.equal(pinned.closed(),0);
+ const draft=await settling();await draft.snapshot();draft.input('Not sent');await draft.settle();assert.equal(draft.closed(),0);
+ draft.input('');await draft.settle();assert.equal(draft.closed(),0,'deleting the text does not close the tab under the cursor');
+ const context=await settling();await context.snapshot();context.view.draftContext={version:1,records:[{contextId:'selection'}]};await context.settle();assert.equal(context.closed(),0);
+ const failed=await settling();await failed.snapshot();failed.setFail(true);failed.input('Unconfirmed');await failed.view.send();await failed.settle();assert.equal(failed.closed(),0);
+ const running=await settling();await running.snapshot();
+ await running.snapshot({settledOverride:'settled',session:{status:'running',activeTurnId:'run'},latestTurn:{turnId:'run',state:'running'}});assert.equal(running.closed(),0);
+ await running.snapshot({settledOverride:'settled',session:{status:'ready',activeTurnId:null},latestTurn:{turnId:'run',state:'completed'}});assert.equal(running.closed(),1,'it closes when the work ends');
+});
+test('a side chat closes with its original chat',async()=>{
+ const f=await settling('side-chat');await f.snapshot();
+ const original=(settledOverride:string|null=null)=>f.watch('parent').callbacks.item({kind:'snapshot',snapshot:{thread:{id:'parent',projectId:'project',messages:[],activities:[],settledOverride}}});
+ original();assert.equal(f.closed(),0);original('settled');assert.equal(f.closed(),1);
+});
+test('tabs that Obsidian has not loaded are checked with one read per machine',async()=>{
+ const f=await fixture(),closed:string[]=[],reads:any[]=[];let on=true,during=()=>{};
+ const leaf=(threadId:string,state:any={},view:any={})=>({isDeferred:true,parent:{},getViewState:()=>({...view,state:{target:{kind:'thread',threadId,projectId:'project',environmentId:'env',title:threadId},settledSeen:{own:false},...state}}),detach(){closed.push(threadId);}});
+ const late:any=leaf('late'),leaves:any[]=[leaf('settled'),leaf('open'),leaf('draft',{draft:'Text'}),leaf('context',{context:{version:1,records:[{}]}}),leaf('unknown',{settledSeen:undefined}),leaf('pinned',{},{pinned:true}),leaf('busy'),late,{...leaf('loaded'),isDeferred:false}];
+ f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-thread'?leaves:[];
+ const rows=['settled','draft','context','unknown','pinned','busy','late'].map(id=>({id,settledOverride:'settled',...(id==='busy'?{status:'running'}:{})}));
+ const threads=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>on,threadRows:async(environmentId:string,ids:string[])=>{reads.push([environmentId,ids.length]);during();return [...rows,{id:'open',settledOverride:null}];}});
+ on=false;await threads.closeSettledInBackground();assert.deepEqual(reads,[]);on=true;
+ during=()=>{late.isDeferred=false;};await threads.closeSettledInBackground();assert.deepEqual(reads,[['env',4]],'only tabs that can close are read');assert.deepEqual(closed,['settled']);
+ leaves.splice(0,leaves.length,leaf('pinned',{},{pinned:true}));await threads.closeSettledInBackground();assert.equal(reads.length,1,'without such a tab T3 is not asked');
+});
 test('the end of the plugin and of the app is known before their views close',async()=>{
  const f=await fixture(),handlers:any={},ends:(()=>void)[]=[];f.app.workspace.on=(name:string,run:unknown)=>{handlers[name]=run;};
  const install=()=>{const threads=new f.exports.SidebarThreads(f.app,{register:(run:()=>void)=>{ends.push(run);},registerView(){ends.push(()=>{});},addCommand(){},registerEvent(){},registerEditorExtension(){}},f.owner.host);threads.install();return threads;};

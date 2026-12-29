@@ -20,6 +20,7 @@ import {pendingQuestions} from '../interaction/questions';
 import type {QuestionController} from '../interaction/question-controller';
 import {clockForDocument,scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
 import {isNoteFileAttachment} from '../connection/note-attachment';
+import {isRemoteThreadBusy} from '../connection/thread-busy';
 
 const TYPES:Record<SidebarKind,string>={thread:'t3-thread','side-chat':'t3-side-chat',subagent:'t3-subagent'};
 const LABELS:Record<SidebarKind,string>={thread:'T3 thread','side-chat':'Side chat',subagent:'Subagent'};
@@ -36,7 +37,23 @@ function draftImages(value:unknown):OutgoingAttachment[]{
   }
   return attachments;
 }
+/** What the tab last saw of its thread, and for a side chat of the original thread. */
+type SettledSeen={own?:boolean;original?:boolean};
+const settledSeen=(value:unknown):SettledSeen=>isRecord(value)?{...(typeof value.own==='boolean'?{own:value.own}:{}),...(typeof value.original==='boolean'?{original:value.original}:{})}:{};
+const contextRecords=(context:unknown)=>isRecord(context)&&Array.isArray(context.records)?context.records.length:0;
+/** The saved state of an unloaded tab that a settled thread may close. */
+function closableTab(leaf:WorkspaceLeaf){
+  const view=leaf.isDeferred&&leaf.parent?leaf.getViewState():undefined,state=view?.state,target=sidebarTarget(state?.target),seen=settledSeen(state?.settledSeen);
+  if(!state||!target||view?.pinned||seen.own!==false&&seen.original!==false)return;
+  if(typeof state.draft==='string'&&state.draft.trim()||state.pending||Array.isArray(state.attachments)&&state.attachments.length||contextRecords(state.context))return;
+  return {target,seen};
+}
+/** Only a change counts. A thread that was already settled when its tab was opened stays open. */
+const becameSettled=(before:boolean|undefined,settled:boolean)=>settled&&before===false;
 export interface SidebarHost {
+  /** The user wants the tab of a chat to close when its thread is settled. */
+  closeSettled?():boolean;
+  threadRows?(environmentId:string,ids:string[]):Promise<Record<string,unknown>[]>;
   watch(target:SidebarTarget,callbacks:ThreadStreamCallbacks):{stop():void};
   access(environmentId:string):Promise<ThreadAccess>;
   projects():SidebarProject[];
@@ -148,6 +165,26 @@ export class SidebarThreads {
   private async noteMoved(leaf:WorkspaceLeaf,from:string,to:string){
     if(leaf.isDeferred){if(!movedPath(leaf.getViewState().state?.notePath,from,to))return;await leaf.loadIfDeferred();}
     if(leaf.view instanceof SidebarThreadView)leaf.view.noteMoved(from,to);
+  }
+  /** Obsidian does not load a tab in the background after a start, so it does not follow its thread. */
+  async closeSettledInBackground(){
+    if(!this.host.closeSettled?.()||!this.host.threadRows||!this.host.ready())return;
+    const machines=new Map<string,{leaf:WorkspaceLeaf;target:SidebarTarget}[]>();
+    for(const leaf of (Object.keys(TYPES) as SidebarKind[]).flatMap(kind=>this.app.workspace.getLeavesOfType(TYPES[kind]))){
+      const target=closableTab(leaf)?.target;
+      if(target)machines.set(target.environmentId,[...machines.get(target.environmentId)??[],{leaf,target}]);
+    }
+    await Promise.all([...machines].map(async([environmentId,tabs])=>{
+      const ids=[...new Set(tabs.flatMap(({target})=>target.kind==='side-chat'&&target.parent?[target.threadId,target.parent.threadId]:[target.threadId]))];
+      const rows=new Map((await this.host.threadRows!(environmentId,ids)).map(row=>[row.id,row]));
+      for(const {leaf,target} of tabs){
+        // The tab can be loaded, changed or closed while T3 answers.
+        const seen=closableTab(leaf)?.seen,own=rows.get(target.threadId);
+        if(!seen||!this.host.closeSettled?.()||own&&isRemoteThreadBusy(own))continue;
+        const original=target.kind==='side-chat'&&target.parent?rows.get(target.parent.threadId):undefined;
+        if(becameSettled(seen.own,own?.settledOverride==='settled')||becameSettled(seen.original,original?.settledOverride==='settled'))leaf.detach();
+      }
+    }));
   }
   refreshSelectionBars(){for(const place of [...this.selectionBars])place();}
   report(error:unknown){new Notice(errorText(error),10000);}
@@ -373,15 +410,16 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   private pending?:{text:string;commandId:string;messageId:string;threadId:string;options:SidebarSendOptions;note?:SidebarNote};
   private transcript?:ChatTranscript;private composer?:ChatComposer;private status?:HTMLElement;private title?:HTMLElement;private useReplyButton?:HTMLButtonElement;private branchButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;private sourceNote?:HTMLElement;
   private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;private unwatchQuestions?:()=>void;private unwatchWindow?:()=>void;private unwatchSelection?:()=>void;
-  private observations?:ChatObservations;
+  private observations?:ChatObservations;private settledSeen:SettledSeen={};
   private renderTimer?:TimerHandle;private renderClock?:ReturnType<typeof clockForDocument>;private pendingRender?:{target:SidebarTarget;epoch:number};private lastRenderAt=0;private lastActivities?:InlineThreadState['activities'];
   constructor(leaf:WorkspaceLeaf,readonly owner:SidebarThreads,private kind:SidebarKind){super(leaf);}
   getViewType(){return TYPES[this.kind];}getDisplayText(){return this.target?.title??(this.project?'New chat':LABELS[this.kind]);}getIcon(){return this.kind==='subagent'?'bot':this.kind==='side-chat'?'messages-square':'message-circle';}
   private observationSource(){return JSON.stringify([this.target?.environmentId,this.target?.projectId,this.target?.threadId]);}
-  getState(){return {target:this.target,project:this.project,notePath:this.notePath,draft:this.draft,pending:this.pending,settings:this.settings,context:this.composer?.options().context??this.draftContext,attachments:this.composer?.options().attachments??this.draftAttachments,observations:this.target?readChatObservations({source:this.observationSource(),inputTurns:this.state.inputTurns,inputBoundaries:this.state.inputBoundaries},this.observationSource()):undefined};}
+  getState(){return {target:this.target,settledSeen:this.settledSeen,project:this.project,notePath:this.notePath,draft:this.draft,pending:this.pending,settings:this.settings,context:this.composer?.options().context??this.draftContext,attachments:this.composer?.options().attachments??this.draftAttachments,observations:this.target?readChatObservations({source:this.observationSource(),inputTurns:this.state.inputTurns,inputBoundaries:this.state.inputBoundaries},this.observationSource()):undefined};}
   async setState(state:Record<string,unknown>,result:import('obsidian').ViewStateResult){
     this.target=sidebarTarget(state.target);if(this.target?.kind!==this.kind)this.target=undefined;
     this.observations=readChatObservations(state.observations,this.observationSource());
+    this.settledSeen=settledSeen(state.settledSeen);
     const project=state.project;this.project=isRecord(project)?this.owner.host.projects().find(choice=>choice.projectId===project.projectId&&choice.environmentId===project.environmentId):undefined;
     const notePath=state.notePath;
     this.notePath=this.kind==='thread'&&typeof notePath==='string'&&notePath.length<=2048&&notePath.toLowerCase().endsWith('.md')&&!hasControlCharacters(notePath,true)&&notePath.split('/').every(part=>part&&part!=='.'&&part!=='..')?notePath:undefined;
@@ -519,6 +557,18 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     this.breadcrumb.setAttribute('aria-label',label);this.breadcrumb.title=label;
   }
   private setStatus(text?:string){if(this.status){this.status.hidden=!text;this.status.setText(text??'');}}
+  /** Closes the tab when T3 settles the thread, but never over text that was not sent. */
+  private noteSettled(thread:'own'|'original',override:string|null|undefined){
+    // A snapshot without the field says nothing about the thread.
+    if(override===undefined)return;
+    const settled=override==='settled',before=this.settledSeen[thread];if(before===settled)return;
+    // Work that still runs or waits for an answer keeps the tab. The next snapshot looks again.
+    if(settled&&(sidebarRunning(this.state)||pendingQuestions(this.state.activities).length))return;
+    this.settledSeen={...this.settledSeen,[thread]:settled};this.app.workspace.requestSaveLayout();
+    if(!becameSettled(before,settled)||!this.owner.host.closeSettled?.()||this.leaf.getViewState().pinned)return;
+    if(this.draft.trim()||this.draftAttachments.length||contextRecords(this.draftContext)||this.pending||this.sending)return;
+    this.leaf.detach();
+  }
   private unavailable(){
     this.cancelPendingRender();this.online=false;this.gone=true;this.monitor?.stop();
     this.setStatus(this.kind==='side-chat'?'This side chat is no longer available. Start a new chat or open the original chat.':'This thread is no longer available.');this.updateControls();
@@ -567,6 +617,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     }else{
       this.scheduleRender(target,epoch);
     }
+    if(item.kind==='snapshot')this.noteSettled('own',item.snapshot.thread.settledOverride);
   }
   seedSnapshot(snapshot:ThreadSnapshot){
     if(this.closed||!this.target||this.online)return;
@@ -611,6 +662,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
         state=applyThreadItem(state,item).state;this.parentBusy=sidebarRunning(state);
         if(state.title&&target.parent&&state.title!==target.parent.title){target.parent.title=state.title;this.nameOriginal(state.title);this.app.workspace.requestSaveLayout();}
         if(item.kind==='snapshot'||this.parentBusy!==prevBusy||target.parent?.title!==prevTitle)this.updateControls();
+        if(item.kind==='snapshot')this.noteSettled('original',item.snapshot.thread.settledOverride);
       },reconnecting:unavailable};
       this.parentMonitor=this.owner.host.watch(parent,parentCallbacks);
     }

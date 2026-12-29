@@ -106,7 +106,7 @@ import {DiagnosticArchive} from './diagnostic-archive';
 import {streamMemory} from './stream-memory-diagnostics';
 import {refreshAccount,discoverMachines,connectMachine,type CloudAccount,type CloudMachine} from '../connection/cloud';
 import {beginEmailLogin,verifyEmailLogin,nativeRelayAccount,revokeNativeAccount,SignInRateLimitError,type NativeAccount,type EmailLogin} from '../connection/native-account';
-import {RECENT_THREAD_LIST} from '../connection/thread-list';
+import {RECENT_THREAD_LIST,readThreadRows} from '../connection/thread-list';
 import {pair,readDirect,commandId,environmentApi,endpoint,cachedThreadCatalog,type PairedConnection,type PairedSession} from '../connection/direct';
 import {RouteAuthorizationCache,verifyOrchestrationRead} from '../connection/route-authorization';
 import {environmentAccess} from '../connection/environment-access';
@@ -174,7 +174,7 @@ type ChatRoute={/** What the user typed in the composer. */words?:string;several
 type FocusedQuestion={target:QuestionTarget;notePath:string;tab?:boolean};
 type PaletteActionContext={file:TFile;editor?:EditorChatContext};
 interface InlineStreamingSettings {keepIntermediate:boolean;intermediateMode?:IntermediateMode;finalAnswerFormat?:FinalAnswerFormat}
-interface Settings {noteInbox?:NoteInboxData;threadNoteMode:ThreadNoteMode;projectCreationLocations:ProjectCreationLocation[];noteContexts?:NoteContextRecord[];smartSend?:SmartSendData;responseBindings?:ResponseBindingData;codebase?:CodebaseState;threadTitleGeneration:ThreadTitleGeneration; paired:PairedConnection[];directProjects:Project[]; pending: Request[]; vaultHost?:VaultHost; inlineStreaming:InlineStreamingSettings; settlementJobs:ThreadSettlementJob[];autoSettleThreads:boolean;smartSendEnabled:boolean;hideObsidianThreads?:boolean; folderLinks:FolderLink[];folderLinkChanges:FolderLinkChange[];noteThreads:NoteThread[];vaultId:string;vaultLocations:VaultLocation[] }
+interface Settings {noteInbox?:NoteInboxData;threadNoteMode:ThreadNoteMode;projectCreationLocations:ProjectCreationLocation[];noteContexts?:NoteContextRecord[];smartSend?:SmartSendData;responseBindings?:ResponseBindingData;codebase?:CodebaseState;threadTitleGeneration:ThreadTitleGeneration; paired:PairedConnection[];directProjects:Project[]; pending: Request[]; vaultHost?:VaultHost; inlineStreaming:InlineStreamingSettings; settlementJobs:ThreadSettlementJob[];autoSettleThreads:boolean;closeSettledChats:boolean;smartSendEnabled:boolean;hideObsidianThreads?:boolean; folderLinks:FolderLink[];folderLinkChanges:FolderLinkChange[];noteThreads:NoteThread[];vaultId:string;vaultLocations:VaultLocation[] }
 type SharedSettings=Omit<Settings,'pending'|'settlementJobs'|'directProjects'>;
 type StoredSettings=Omit<Partial<Settings>,'inlineStreaming'>&{inlineStreaming?:Partial<InlineStreamingSettings>};
 interface DeviceSettings {connectionMethod?:ConnectionMethod;routeOrder?:string[];noProjectMachine?:string;noProjectIds?:Record<string,string>;deviceId?:string;pairedSessions?:Record<string,PairedSession>;cloudAccount?:CloudAccount|null;nativeAccount?:NativeAccount|null;signInEmail?:string;signInExpired?:boolean;signInRetryAt?:number;vaultRegistrations?:Record<string,VaultRegistration>}
@@ -182,7 +182,7 @@ function storedSettings(value:unknown):StoredSettings|null{return isRecord(value
 function readSharedSettings(data:StoredSettings|null,newVaultId:string):SharedSettings {
   return {noteInbox:mergeNoteInbox(data?.noteInbox),threadNoteMode:threadNoteMode(data?.threadNoteMode),projectCreationLocations:loadProjectCreationLocations(data?.projectCreationLocations),noteContexts:mergeNoteContexts(data?.noteContexts),codebase:data?.codebase,threadTitleGeneration:threadTitleGeneration(data?.threadTitleGeneration),paired:data?.paired??[],vaultHost:loadVaultHost(data?.vaultHost),
     inlineStreaming:{keepIntermediate:data?.inlineStreaming?.keepIntermediate===true,...(data?.inlineStreaming?.intermediateMode?{intermediateMode:intermediateMode(data.inlineStreaming.intermediateMode,data.inlineStreaming.keepIntermediate)}:{}),...(data?.inlineStreaming?.finalAnswerFormat?{finalAnswerFormat:finalAnswerFormat(data.inlineStreaming.finalAnswerFormat)}:{})},
-    autoSettleThreads:data?.autoSettleThreads===true,smartSendEnabled:data?.smartSendEnabled===true,hideObsidianThreads:threadHiding(data?.hideObsidianThreads),folderLinks:loadFolderLinks(data),folderLinkChanges:loadFolderLinkChanges(data?.folderLinkChanges),noteThreads:loadNoteThreads(data?.noteThreads),vaultId:vaultIdentity(data)??newVaultId,vaultLocations:loadVaultLocations(data)};
+    autoSettleThreads:data?.autoSettleThreads===true,closeSettledChats:data?.closeSettledChats===true,smartSendEnabled:data?.smartSendEnabled===true,hideObsidianThreads:threadHiding(data?.hideObsidianThreads),folderLinks:loadFolderLinks(data),folderLinkChanges:loadFolderLinkChanges(data?.folderLinkChanges),noteThreads:loadNoteThreads(data?.noteThreads),vaultId:vaultIdentity(data)??newVaultId,vaultLocations:loadVaultLocations(data)};
 }
 interface VisibilityFailure { environmentId:string; message:string }
 interface OptimisticInboxAction {note:InboxNote;action:InboxAction;wake:boolean;now:number}
@@ -610,6 +610,8 @@ export default class SendToT3 extends Plugin {
       ready:()=>!this.stopped&&!this.chatReadinessError(),
       projects:()=>this.sidebarProjects(),
       details:target=>this.detailsSource(target),
+      closeSettled:()=>this.settings.closeSettledChats,
+      threadRows:async(environmentId,ids)=>readThreadRows(await this.inlineThreadAccess(environmentId),ids,undefined,()=>{/* The other threads still count. */}),
       noteProject:path=>this.sidebarNoteProject(path),
       noteContext:async path=>({path,footer:this.messageFooter(path,true),file:await this.noteAttachment(path)}),
       warmThreads:()=>this.prepareImportAccess(),
@@ -657,6 +659,8 @@ export default class SendToT3 extends Plugin {
       renderRequests:(element,target,state,options)=>this.renderRunRequests(element,target,state,options?.includeQuestions!==false),
     } satisfies SidebarHost);
     this.sidebarThreads.install();
+    const closeSettled=()=>{if(!this.stopped)void this.sidebarThreads?.closeSettledInBackground().catch(()=>{/* The next round asks again. */});};
+    this.app.workspace.onLayoutReady(closeSettled);this.registerInterval(window.setInterval(closeSettled,60_000));
     this.addCommand({id:'choose-model',name:'Choose model',checkCallback:checking=>{
       if(this.stopped)return false;
       const target=this.composerPanel?.canChooseModel?this.composerPanel:this.sidebarThreads?.canChooseModel?this.sidebarThreads:undefined;
@@ -1477,7 +1481,7 @@ export default class SendToT3 extends Plugin {
     // A send can capture its destination while identity publication is waiting.
     // Keep confirmed local links available alongside the incoming links.
     this.settings.noteThreads=mergeNoteThreads(remoteThreads,this.settings.noteThreads);
-    this.settings.autoSettleThreads=adopted.autoSettleThreads;
+    this.settings.autoSettleThreads=adopted.autoSettleThreads;this.settings.closeSettledChats=adopted.closeSettledChats;
     this.syncSettlementEvents();
     this.settings.hideObsidianThreads=adopted.hideObsidianThreads;void this.syncThreadVisibility();
     if(!this.settings.autoSettleThreads&&this.settings.settlementJobs.length){this.settings.settlementJobs=[];await this.saveDeviceState();}
@@ -3846,7 +3850,7 @@ export default class SendToT3 extends Plugin {
   }
   private sameSharedSettings(baseline:SharedSettings,folderLinkChanges:FolderLinkChange[]):boolean {
     const s=this.settings;
-    if(s.smartSendEnabled!==baseline.smartSendEnabled||s.autoSettleThreads!==baseline.autoSettleThreads||s.hideObsidianThreads!==baseline.hideObsidianThreads||s.threadTitleGeneration!==baseline.threadTitleGeneration||s.threadNoteMode!==baseline.threadNoteMode||s.vaultId!==baseline.vaultId)return false;
+    if(s.smartSendEnabled!==baseline.smartSendEnabled||s.autoSettleThreads!==baseline.autoSettleThreads||s.closeSettledChats!==baseline.closeSettledChats||s.hideObsidianThreads!==baseline.hideObsidianThreads||s.threadTitleGeneration!==baseline.threadTitleGeneration||s.threadNoteMode!==baseline.threadNoteMode||s.vaultId!==baseline.vaultId)return false;
     if(!this.sameJsonValue(s.inlineStreaming,baseline.inlineStreaming)||!this.sameJsonValue(s.paired,baseline.paired)||!this.sameJsonValue(s.vaultHost,baseline.vaultHost)||!this.sameJsonValue(s.folderLinks,baseline.folderLinks)||!this.sameJsonValue(folderLinkChanges,baseline.folderLinkChanges)||!this.sameJsonValue(s.noteThreads,baseline.noteThreads)||!this.sameJsonValue(s.noteInbox,baseline.noteInbox)||!this.sameJsonValue(s.noteContexts,baseline.noteContexts)||!this.sameJsonValue(s.vaultLocations,baseline.vaultLocations)||!this.sameJsonValue(s.codebase,baseline.codebase)||!this.sameJsonValue(s.projectCreationLocations,baseline.projectCreationLocations))return false;
     if(!this.sameJsonValue(s.responseBindings,baseline.responseBindings))return false;
     return this.sameJsonValue(s.smartSend,baseline.smartSend);
@@ -3965,7 +3969,7 @@ export default class SendToT3 extends Plugin {
       this.lastDiskObject=savedBaseline;
       const cloneValue=<T>(value:T):T=>typeof value==='object'&&value!==null?jsonClone(value):value;
       const adopt=<K extends keyof SharedSettings>(key:K)=>{if(this.sameJsonValue(this.settings[key],intended[key])){const target:SharedSettings=this.settings;target[key]=cloneValue(snapshot[key]);}};
-      for(const key of ['folderLinks','noteThreads','smartSendEnabled','inlineStreaming','vaultHost','threadTitleGeneration','autoSettleThreads','hideObsidianThreads','paired','vaultLocations','codebase','projectCreationLocations'] as const)adopt(key);
+      for(const key of ['folderLinks','noteThreads','smartSendEnabled','inlineStreaming','vaultHost','threadTitleGeneration','autoSettleThreads','closeSettledChats','hideObsidianThreads','paired','vaultLocations','codebase','projectCreationLocations'] as const)adopt(key);
       this.refreshFolderIndicators();
       if(!this.settings.autoSettleThreads&&this.settings.settlementJobs.length){this.settings.settlementJobs=[];await this.saveDeviceState();}
       this.codebase?.adopt(this.settings.codebase);
@@ -4664,6 +4668,7 @@ export class T3Settings extends PluginSettingTab {
         setting.addToggle(t=>t.setValue(this.plugin.settings.hideObsidianThreads===true).onChange(async enabled=>{await this.plugin.setThreadHiding(enabled);}));
       }},
       {name:'Settle completed threads',desc:'Off by default. Move threads to Settled after a successful turn and saved reply. Sending again wakes the thread. Checks follow thread events and saved replies while Obsidian is open.',render:setting=>{setting.addToggle(t=>t.setValue(this.plugin.settings.autoSettleThreads).onChange(async enabled=>{this.plugin.settings.autoSettleThreads=enabled;if(!enabled)this.plugin.settings.settlementJobs=[];await this.plugin.save();}));}},
+      {name:'Close settled chats',desc:'Off by default. Close the sidebar tab of a chat when its thread is settled in T3. Pinned tabs and unsent messages stay open.',render:setting=>{setting.addToggle(t=>t.setValue(this.plugin.settings.closeSettledChats).onChange(async enabled=>{this.plugin.settings.closeSettledChats=enabled;await this.plugin.save();}));}},
       {name:'Thread and note mode',desc:'Free is the default and allows many-to-many links. 1:1 keeps one thread per note and one note per thread. The most recent links select existing 1:1 pairs. Saved replies and link history are kept when you switch.',render:setting=>{setting.addDropdown(d=>d.addOptions({free:'Free · Many-to-many','one-to-one':'1:1 · One thread per note'}).setValue(this.plugin.settings.threadNoteMode).onChange(async value=>{this.plugin.settings.threadNoteMode=threadNoteMode(value);await this.plugin.save();}));}},
     ];
   }
