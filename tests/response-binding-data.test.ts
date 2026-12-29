@@ -57,3 +57,66 @@ test('terminal receipts contain metadata only and cannot replace a newer routing
   const different=updateResponseBindingData(initial,{...a,localMessageId:randomUUID()},'A',2);
   assert.equal(completeResponseBinding(different,a,'turn','a'.repeat(64),'B'),different);
 });
+test('validated replicas are deeply frozen while untrusted clones still strip forbidden fields and reject invalid flags',()=>{
+  const a=request();
+  const done=completeResponseBinding(updateResponseBindingData({},a,'A',1),a,'turn-1','a'.repeat(64),'A');
+  const loaded=loadResponseBindingData(done);
+  assert.equal(Object.isFrozen(loaded),true);
+  assert.equal(Object.isFrozen(loaded[a.id]),true);
+  assert.equal(Object.isFrozen(loaded[a.id].request),true);
+  assert.equal(Object.isFrozen(loaded[a.id].request.host),true);
+  assert.equal(Object.isFrozen(loaded[a.id].completion),true);
+  assert.throws(()=>{loaded[a.id].clock=999;},TypeError);
+  assert.throws(()=>{loaded[a.id].request.notePath='Hijacked.md';},TypeError);
+
+  // Untrusted clones merged alongside a frozen replica still undergo full validation and compaction.
+  const untrusted=structuredClone(loaded) as any;
+  const newerClock=loaded[a.id].clock+1;
+  untrusted[a.id].clock=newerClock;
+  untrusted[a.id].request.body='PRIVATE FINAL';
+  untrusted[a.id].request.credential='SECRET';
+  untrusted[a.id].completion.token='LEAK';
+  const badVersion=structuredClone(loaded[a.id]) as any;
+  const badId=randomUUID();badVersion.request.id=badId;badVersion.request.version=3;
+  const badContainer=structuredClone(loaded[a.id]) as any;
+  const badId2=randomUUID();badContainer.request.id=badId2;badContainer.request.responseContainer=false;
+  const badProj=structuredClone(loaded[a.id]) as any;
+  const badId3=randomUUID();badProj.request.id=badId3;badProj.request.nativeProjection=false;
+  untrusted[badId]=badVersion;untrusted[badId2]=badContainer;untrusted[badId3]=badProj;
+
+  const merged=mergeResponseBindingData(loaded,untrusted);
+  assert.deepEqual(Object.keys(merged),[a.id]);
+  assert.equal(merged[a.id].clock,newerClock);
+  assert.doesNotMatch(JSON.stringify(merged),/PRIVATE FINAL|SECRET|credential|token|LEAK/);
+});
+test('frozen internal replicas preserve CRDT commutativity, associativity, idempotency, and tie-breaking',()=>{
+  const a=request(),b=request(),c=request();
+  const baseA=loadResponseBindingData(updateResponseBindingData({},a,'actor-1',10));
+  const tieLeft=loadResponseBindingData(updateResponseBindingData({}, {...a,threadTitle:'Alpha'},'actor-1',10));
+  const tieRight=loadResponseBindingData(updateResponseBindingData({}, {...a,threadTitle:'Zeta'},'actor-1',10));
+  // Equal clock & equal actor: canonical(request) breaks ties deterministically in both orders.
+  const ab=mergeResponseBindingData(tieLeft,tieRight),ba=mergeResponseBindingData(tieRight,tieLeft);
+  assert.deepEqual(ab,ba);
+  assert.equal(ab[a.id].request.threadTitle,'Zeta');
+  // Idempotency returns identical replica reference when already sorted and unchanged.
+  assert.equal(mergeResponseBindingData(ab,ab),ab);
+  assert.equal(mergeResponseBindingData(ab,tieLeft),ab);
+
+  // Equal clock, actor, request with differing valid completion receipts: deterministic tie-break.
+  const comp1=completeResponseBinding(baseA,a,'turn-a','1'.repeat(64),'actor-1');
+  const comp2=completeResponseBinding(baseA,a,'turn-z','9'.repeat(64),'actor-1');
+  // Force same clock on both completions via unfrozen clone so completion tie-breaker runs.
+  const c1=structuredClone(comp1),c2=structuredClone(comp2);
+  c1[a.id].clock=20;c2[a.id].clock=20;
+  const m12=mergeResponseBindingData(loadResponseBindingData(c1),loadResponseBindingData(c2));
+  const m21=mergeResponseBindingData(loadResponseBindingData(c2),loadResponseBindingData(c1));
+  assert.deepEqual(m12,m21);
+  assert.equal(m12[a.id].completion?.turnId,'turn-z');
+
+  // Associativity across 3 replicas with overlapping and distinct bindings.
+  const r1=mergeResponseBindingData(baseA,updateResponseBindingData({},b,'B',5));
+  const r2=mergeResponseBindingData(updateResponseBindingData({},b,'B',6),updateResponseBindingData({},c,'C',7));
+  const r3=mergeResponseBindingData(tieRight,updateResponseBindingData({},c,'C',4));
+  assert.deepEqual(mergeResponseBindingData(mergeResponseBindingData(r1,r2),r3),mergeResponseBindingData(r1,mergeResponseBindingData(r2,r3)));
+  assert.deepEqual(mergeResponseBindingData(r1,r2,r3),mergeResponseBindingData(r3,r2,r1));
+});

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {loadSmartSend,prepareSmartSend,confirmSmartSend,rememberResponse,mergeSmartSend} from '../src/notes/smart-send';
+import {loadSmartSend,prepareSmartSend,confirmSmartSend,rememberResponse,mergeSmartSend,type Span} from '../src/notes/smart-send';
+import {markdownText,mergeSpans,subtractSpans} from '../src/notes/smart-markdown';
 
 const path='Formatting.md',destination='machine/project/thread',original='Check playlist order.\nCheck repeated tracks.\nCheck failed reads.';
 const formats={
@@ -72,4 +73,53 @@ test('a changed custom callout title remains new text',async()=>{
   const before='> [!note] Old title\n> Same body.',after='> [!warning]- New title\n> Same body.';
   const next=await prepareSmartSend(await sent(before),path,destination,after);
   assert.match(next.text,/New/);assert.doesNotMatch(next.text,/Same body/);
+});
+
+test('two-pointer subtractSpans matches naive interval subtraction across edge cases',()=>{
+  const naive=(wanted:Span[],covered:Span[]):Span[]=>{
+    const cov=mergeSpans(covered),out:Span[]=[];
+    for(const [from,to] of wanted){
+      let cursor=from;
+      for(const [left,right] of cov){
+        if(right<=cursor||left>=to)continue;
+        if(left>cursor)out.push([cursor,left]);
+        cursor=Math.max(cursor,right);
+      }
+      if(cursor<to)out.push([cursor,to]);
+    }
+    return out;
+  };
+  const cases:Array<[string,Span[],Span[]]>=[
+    ['empty wanted',[],[[0,10]]],
+    ['empty covered',[[0,10],[15,20]],[]],
+    ['empty degenerate spans',[[0,0],[5,10],[10,10]],[[3,3],[7,7]]],
+    ['exact cover',[[0,10]],[[0,10]]],
+    ['adjacent covered spans',[[0,20]],[[0,5],[5,12],[12,20]]],
+    ['partial adjacent cuts',[[0,20]],[[2,5],[5,8],[14,18]]],
+    ['boundary touching non-overlapping',[[5,10],[15,20]],[[0,5],[10,15],[20,25]]],
+    ['overlapping covered spans',[[0,30]],[[5,15],[10,20],[18,22]]],
+    ['unsorted covered spans',[[0,30]],[[20,25],[3,8],[10,15]]],
+    ['overlapping wanted spans',[[0,12],[6,18],[15,25]],[[4,9],[14,20]]],
+    ['unsorted wanted spans',[[20,30],[0,10],[10,20]],[[5,12],[18,24]]],
+    ['large disjoint lists',Array.from({length:600},(_,i):Span=>[i*20,i*20+15]),Array.from({length:600},(_,i):Span=>[i*20+3,i*20+11])],
+  ];
+  for(const [label,wanted,covered] of cases)assert.deepEqual(subtractSpans(wanted,covered),naive(wanted,covered),label);
+});
+
+test('two-pointer render preserves nested callout, task-list, plain-text, and multi-span formatting',()=>{
+  const plain='First plain line.\nSecond plain line.\nThird plain line.';
+  const plainView=markdownText(plain);
+  assert.equal(plainView.text,plain);
+  assert.equal(plainView.marks.length,0);
+  assert.equal(plainView.render([[0,17],[plain.indexOf('Third'),plain.length]]),'First plain line.\nThird plain line.');
+
+  const rich='> [!tip]-\n> > ~~**First**~~ and _second_\n> > - [x] Done task\n> > - [ ] Open task\n\nPlain middle.\n\n**Final** line.';
+  const view=markdownText(rich);
+  const firstAt=view.text.indexOf('First'),openBox=view.text.indexOf('[ ] Open task')+1,finalAt=view.text.indexOf('Final');
+  const rendered=view.render([[firstAt,firstAt+5],[openBox,openBox+1],[finalAt,finalAt+10]]);
+  assert.match(rendered,/\[!tip\]-/);
+  assert.match(rendered,/~~\*\*First\*\*~~/);
+  assert.match(rendered,/\[ \]/);
+  assert.match(rendered,/\*\*Final\*\* line/);
+  assert.doesNotMatch(rendered,/Done task|Plain middle/);
 });
