@@ -1813,7 +1813,7 @@ export default class SendToT3 extends Plugin {
       let project:Project;try{project=this.projectForNoteThread(previous);}catch{return false;}
       const destination:ChatDestination={threadId,projectKey:projectKey(project),label:'T3 thread'};
       tab=createTab({target:'existing',chosen:true,projectKey:destination.projectKey,destination,text:emptyText()});
-      if(unused&&!composer.tab.text.prompt)composer.tabs=[tab];
+      if(unused&&!composer.tab.text.prompt&&!composer.tab.kept)composer.tabs=[tab];
       else{
         if(unused&&usual)composer.tab.target='default';
         composer.tabs.push(tab);joinEmpty(composer);
@@ -2563,7 +2563,7 @@ export default class SendToT3 extends Plugin {
     const waiting=Boolean(thread.hasPendingUserInput);
     if(connection.environmentId&&(waiting||this.questions?.openQuestions(threadId).length))await abortableRead(this.questions!.load(connection.environmentId,threadId),signal);
     if(thread.hasPendingApprovals)throw Error('This conversation is waiting for approval. Resolve it in T3 before sending.');
-    const destination:ChatDestination={preparation:this.titlePreparation(connection,thread),threadId,projectKey:projectKey(project),label,status:active?'Running':'Idle',detail:`${label} · ${threadId.slice(0,8)}`,...(waiting?{unavailable:true,waiting,detail:'This conversation is waiting for an answer. Answer its question first, here or in T3.'}:{})};
+    const destination:ChatDestination={preparation:this.titlePreparation(connection,thread),threadId,projectKey:projectKey(project),label,status:active?'Running':'Idle',detail:`${label} · ${threadId.slice(0,8)}`,...(waiting?{unavailable:true,waiting,detail:'This conversation is waiting for an answer. Answer its question first, in the composer or in T3.'}:{})};
     return {thread,active,destination};
   }
   private async openChatWithNote(note:{path:string},prompt:string,inline?:EditorChatContext){
