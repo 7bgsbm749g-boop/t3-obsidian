@@ -2903,7 +2903,7 @@ export default class SendToT3 extends Plugin {
     return !!draft&&(draft===(inline?options.jobOptions!.inlineUserPrompt??prompt:prompt)||!inline&&prompt.endsWith(`\n\n**USER ASKS:**\n${draft}`));
   }
   async sendChat(prompt:string,note?:{path:string},options?:ChatRoute&{requestId?:string;barePrompt?:boolean;inlineAgent?:boolean;onAccepted?:(request:Request,threadId:string)=>void;sourceContext?:EditorChatContext;onTargetResolved?:()=>void;onPrepared?:(request:Request)=>void|Promise<void>}):Promise<void> {
-    if(!this.busy){
+    if(!this.busy&&this.waitingSends.items.length){
       const draft=this.sendsDraft(prompt,options)?this.localDraft():'',sent=await this.sendWaitingFirst();
       if(draft&&sent.some(request=>request.draft===draft&&this.sameDestination(request,note?.path,options)))return;
     }
