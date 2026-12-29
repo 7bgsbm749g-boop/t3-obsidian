@@ -17,6 +17,7 @@ async function fixture(){
   class Base{}
   const module=await loadPlugin({Plugin:Base,PluginSettingTab:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,Notice:Base,Platform:{isMobile:true}});
   const plugin=new module.exports.default(),commands:any[]=[],failures:any[]=[];
+  plugin.app={workspace:{containerEl:{ownerDocument:{hidden:false}}}};
   plugin.settings={};plugin.vaultConnection=()=>({workspaceRoot:'/synthetic-vault'});plugin.localInlineEnvironment=async()=>source.environmentId;
   plugin.executeAgentCommand=async(input:any)=>{commands.push(JSON.parse(JSON.stringify(input)));return {id:input.id,ok:true};};
   plugin.assertRequestMode=async()=>{};plugin.captureNoteContext=async()=>{};plugin.failRequest=async(_request:any,error:Error,stage:string)=>{failures.push({error:error.message,stage});};

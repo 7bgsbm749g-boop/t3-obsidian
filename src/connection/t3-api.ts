@@ -5,13 +5,14 @@ import {toError,isRecord,isUuid} from '../shared/values';
 import {HYDRATE_CONCURRENCY,T3UnaryRpcPool,type T3UnaryRpcOwner,connectT3Rpc,type T3Api,type T3RpcConnection,type SocketFactory} from './t3-rpc';
 import {normalizeV2Snapshot,restoreCompactSnapshot,terminal,v2Command} from './orchestration-v2';
 import {htmlRenderFromToolItem} from '../responses/html-results';
+import {trackWait} from './open-waits';
 import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
 import {uploadNoteFiles} from './note-attachment';
 import {FULL_THREAD_LIST,readThreadRows} from './thread-list';
 
 export const SEND_ACKNOWLEDGEMENT_MS=120_000;
 export interface SendTransmission {onMessageSent:()=>void;onThreadCreateSent:()=>void}
-export interface T3RequestOptions {beforeThreadCreate?:()=>void|Promise<void>;beforeSendTransmission?:()=>void;sendPreparationSignal?:AbortSignal;sendTransmission?:SendTransmission;signal?:AbortSignal;compactImport?:boolean;deferHistoricalDetails?:{messageIds:string[];turnIds:string[]};continueHistory?:()=>boolean;onImportSnapshot?:(snapshot:import('./wire-types').ThreadSnapshot)=>void}
+export interface T3RequestOptions {beforeThreadCreate?:()=>void|Promise<void>;/** Runs just before a command leaves, and must end first. */beforeCommand?:()=>Promise<void>;beforeSendTransmission?:()=>void;sendPreparationSignal?:AbortSignal;sendTransmission?:SendTransmission;signal?:AbortSignal;compactImport?:boolean;deferHistoricalDetails?:{messageIds:string[];turnIds:string[]};continueHistory?:()=>boolean;onImportSnapshot?:(snapshot:import('./wire-types').ThreadSnapshot)=>void}
 export type AbortableT3Api=(path:string,payload?:unknown,options?:T3RequestOptions)=>Promise<unknown>;
 
 export function cancelledRequest(message='Request cancelled.'):Error{return new DOMException(message,'AbortError');}
@@ -58,7 +59,7 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
     const cancelRequest=()=>controller.abort(signal?.reason);
     const cancelPreparation=()=>controller.abort(authority?.reason);
     const expired=()=>Error('The T3 pairing session expired before sending.');
-    let expiry:TimerHandle|undefined,acknowledgement:TimerHandle|undefined;
+    let expiry:TimerHandle|undefined,acknowledgement:TimerHandle|undefined,wait:ReturnType<typeof trackWait>|undefined;
     const expire=()=>{
       const remaining=validUntil-Date.now();
       if(remaining<=0)controller.abort(expired());
@@ -85,13 +86,14 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
           return rpc.call(tag,payload,()=>{
             finishPreparation();
             acknowledgement=scheduleTimeout(()=>controller.abort(Error('Timed out waiting for the T3 acknowledgement.')),SEND_ACKNOWLEDGEMENT_MS);
+            wait=trackWait(reason=>controller.abort(reason));
             onSent?.();
           });
         }),controller.signal);
       }finally{rpc.close();}
     }finally{
       finishPreparation();
-      cancelTimeout(acknowledgement);
+      cancelTimeout(acknowledgement);wait?.done();
       signal?.removeEventListener('abort',cancelRequest);
       isolated.dispose();
     }
@@ -221,6 +223,7 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
         // Reservation follows uploads but precedes the creation RPC: failed uploads
         // leave no orphan, while an uncertain creation retains its retry record.
         await options?.beforeThreadCreate?.();
+        await options?.beforeCommand?.();
         return submit('orchestration.launchThread',{...payload,initialMessage},options?.sendTransmission?.onMessageSent);
       });
     }
@@ -231,6 +234,7 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
         if(command.type==='message.dispatch'){if(typeof command.threadId!=='string')throw Error('Invalid saved T3 thread identity.');command={...command,...await persistAttachments(rpc,command.threadId,outgoingMessage(command))};}
         if(command.type==='thread.create')await options?.beforeThreadCreate?.();
         const sent=command.type==='message.dispatch'?options?.sendTransmission?.onMessageSent:command.type==='thread.create'?options?.sendTransmission?.onThreadCreateSent:undefined;
+        await options?.beforeCommand?.();
         return submit('orchestration.dispatchCommand',command,sent);
       });
     }

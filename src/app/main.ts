@@ -40,6 +40,8 @@ import {randomId} from '../shared/uuid';
 import {scheduleTimeout as setTimeout,cancelTimeout as clearTimeout} from '../shared/clock';
 import {SendPreviews} from '../responses/send-preview';
 import {BackgroundHold} from '../connection/background-hold';
+import {ReturnRetry,awaitsDelivery,possiblySent} from '../connection/return-retry';
+import {WaitingSends} from '../connection/waiting-sends';
 import {savedToDisplay} from '../responses/native-response-projection';
 import {clearSmartSendPreparation,smartRecovery,hasSmartRecovery,rememberSmartRecovery,rememberRecoveredResponses,snapshotSmartSend,loadSmartSend,mergeSmartSend,smartDestination,prepareSmartSend,explicitSelectionText,rememberResponse,rememberNoteEdits,confirmSmartSend,moveSmartNotes,sourceProjection,smartNote,unpackText,type SmartSendData,type SmartCapture,type Span} from '../notes/smart-send';
 import {noteIdentityRanges,withoutNoteIdentity} from '../notes/note-identity';
@@ -248,6 +250,8 @@ export default class SendToT3 extends Plugin {
   private defaultSending=false;
   private sendPreviews=new SendPreviews();
   private backgroundHold=new BackgroundHold(()=>Platform.isIosApp);
+  private returnRetry=new ReturnRetry(()=>Platform.isMobile,()=>workspaceDocument(this.app).hidden);
+  private waitingSends=new WaitingSends<Request>(request=>this.deliverWaiting(request),()=>workspaceDocument(this.app).hidden);
   private sendGesture=new SendGesture();
   private busyListeners=new Set<()=>void>();
   get busy(){return this.sending;}
@@ -538,6 +542,8 @@ export default class SendToT3 extends Plugin {
     await this.diagnostics.load();configureDiagnostics(this.diagnostics);streamMemory.reset();
     for(const failure of sendFailureLog(this.app.loadLocalStorage(this.failureKey()),pluginManifest.version,this.deviceId).failures)this.diagnosticArchive.record({at:failure.at,sequence:1,sessionId:`legacy-send-failure-${contentHash(JSON.stringify(failure))}`,deviceId:this.deviceId,event:'response.send.failure',level:'error',fields:failure as unknown as Record<string,unknown>});
     this.addCommand({id:'export-diagnostics',name:'View diagnostic log files',callback:()=>void this.exportDiagnostics().catch(error=>new Notice(message(error)))});
+    this.registerDomEvent(document,'visibilitychange',()=>{this.returnRetry.visibilityChanged();this.waitingSends.opened();});
+    this.registerDomEvent(window,'online',()=>this.waitingSends.opened());
     this.registerDomEvent(document,'visibilitychange',()=>logEvent('connection.client-state',{cause:'visibilitychange',visibility:document.visibilityState}));
     for(const event of ['online','offline'] as const)this.registerDomEvent(window,event,()=>logEvent('connection.client-state',{cause:event}));
     this.register(watchWorkspaceDocuments(this.app,root=>this.sendGesture.watch(root.defaultView!)));
@@ -729,7 +735,14 @@ export default class SendToT3 extends Plugin {
       },1500));
     });
     this.sharedBaseline=JSON.stringify(this.sharedSnapshot());
-    for(const request of [...this.settings.pending])await this.failRequest(request,Error('The previous send ended without a local confirmation.'),'startup-recovery',Date.now(),!request.cleanupOnly&&(Boolean(request.directPlan)||retiredConnection(request.connection)));
+    const waiting:Request[]=[];
+    for(const request of [...this.settings.pending]){
+      if(Platform.isMobile&&!retiredConnection(request.connection)){
+        request.starts=(request.starts??0)+1;
+        if(awaitsDelivery(request)){waiting.push(request);continue;}
+      }
+      await this.endWaiting(request,Error('The previous send ended without a local confirmation.'),'startup-recovery',!request.cleanupOnly&&(possiblySent(request)||retiredConnection(request.connection)));
+    }
     this.settings.settlementJobs=this.settings.settlementJobs.filter(job=>job&&typeof job.requestId==='string'&&typeof job.messageId==='string'&&typeof job.threadId==='string'&&typeof job.projectId==='string'&&job.connection&&!retiredConnection(job.connection));
     this.threadVisibility=new ThreadVisibility({load:()=>this.app.loadLocalStorage(`t3-thread-tags:${this.deviceId}:${this.settings.vaultId}`) as unknown,save:jobs=>this.app.saveLocalStorage(`t3-thread-tags:${this.deviceId}:${this.settings.vaultId}`,jobs)});
     await this.initializeProjectCatalog();
@@ -842,6 +855,7 @@ export default class SendToT3 extends Plugin {
     });
     this.registerEvent(this.app.workspace.on('file-open',()=>{this.prepareConnectionRenewal();this.inlineChat?.flushAvailable();}));
     this.registerEvent(this.app.workspace.on('layout-change',()=>this.inlineChat?.flushAvailable()));
+    this.app.workspace.onLayoutReady(()=>{for(const request of waiting)this.waitingSends.add(request);this.waitingSends.opened();});
     this.app.workspace.onLayoutReady(()=>{if(!this.stopped)this.startPluginUpdates();});
     const changed=(file:TAbstractFile)=>{this.deviceInline?.changed(file.path);};
     this.registerEvent(this.app.vault.on('create',changed));this.registerEvent(this.app.vault.on('modify',changed));
@@ -1676,7 +1690,7 @@ export default class SendToT3 extends Plugin {
       const command=options?.providerCommand;
       if(command&&(!several||command==='feedback')){
         await (newThread?base.sendToNew(text,key,()=>options):base.sendChat(text,key,()=>options,destination));
-        if(!several&&command==='feedback')this.clearSentDraft(text,options);return;
+        if(!several&&command==='feedback')this.clearSentDraft(text,{jobOptions:options});return;
       }
       if(options?.inline.enabled!==false){
         const selected=command?'':context?.canonicalAnchor?.text??selection;
@@ -1745,9 +1759,8 @@ export default class SendToT3 extends Plugin {
     }catch(error){this.recordSendFailure(undefined,error,'several-threads-cleanup',startedAt);}
     return failures;
   }
-  private clearSentDraft(prompt:string,options?:ResolvedJobOptions){
-    const submitted=options?.inlineNote?(options.inlineUserPrompt??prompt):prompt;
-    this.clearDraft(text=>text===submitted||!options?.inlineNote&&prompt.endsWith(`\n\n**USER ASKS:**\n${text}`));
+  private clearSentDraft(prompt:string,options?:ChatRoute&{sourceContext?:EditorChatContext}){
+    const sent=this.sentDraft(prompt,options);if(sent)this.clearDraft(text=>text===sent);
   }
   /** Removes only the texts that were sent. The others, also of another composer, stay. */
   private clearDraft(sent:(text:string)=>boolean){
@@ -2394,7 +2407,7 @@ export default class SendToT3 extends Plugin {
     let project=await this.recoveryProject(projectId,environmentId);
     for(const chosen of [options.expectedProjectKey,options.projectOverrideKey])if(chosen&&chosen!==projectKey(project)){const selected=await this.projectForKey(chosen);if(!selected||!this.sameMachineProject(selected,project))throw Error('Steering must use the running thread’s project.');project=selected;}
     const connection=this.connection(project);
-    const current=await this.readChatThread(connection,project,threadId);
+    const current=await this.returnRetry.run(()=>this.readChatThread(connection,project,threadId));
     if(!threadIsActive(current)||!responseOwnsActiveTurn(current,hosted.record.state))throw Error('This response no longer owns the active turn. Reopen the chooser or explicitly choose a thread. No message was sent.');
     if(responsePath!==note.path)hosted={...hosted,record:await this.deviceInline!.relocateResponse(hosted.record,note.path)};
     const jobOptions=resolveJobOptions({enabled:true,finalAnswerFormat:hosted.record.request.finalAnswerFormat},{modelSelection:options.jobOptions?.modelSelection,interactionMode:options.jobOptions?.interactionMode,context:options.jobOptions?.context});
@@ -2827,7 +2840,7 @@ export default class SendToT3 extends Plugin {
     const identity=this.noProjectIdentity(paired);
     let project=this.noProjectProjects.get(paired.id);
     if(!project){
-      const found=await this.readNoProjectProject(directConnection(paired));
+      const found=await this.returnRetry.run(()=>this.readNoProjectProject(directConnection(paired)));
       const current=this.settings.paired.find(item=>item.id===paired.id);
       if(this.stopped||!current||this.noProjectIdentity(current)!==identity)throw Error('The selected T3 connection changed. Choose a machine again.');
       project={...found,connectionId:paired.id,connectionName:paired.name};
@@ -2934,10 +2947,23 @@ export default class SendToT3 extends Plugin {
   }
   private async requestTitle(connection:Connection,project:Project,threadId:string|undefined,notePath:string|undefined,preparation?:SendPreparation,suffix?:string){
     if(!threadId)return noteThreadTitle(notePath,this.settings.threadTitleGeneration,suffix);
-    const thread=this.preparedThread(connection,project,threadId,preparation)??await this.readChatThread(connection,project,threadId);
+    const thread=this.preparedThread(connection,project,threadId,preparation)??await this.returnRetry.run(()=>this.readChatThread(connection,project,threadId));
     return typeof thread.title==='string'&&thread.title.trim()?thread.title.slice(0,160):'T3 thread';
   }
+  /** The text of the stored draft that is part of this message, or nothing. */
+  private sentDraft(prompt:string,options?:ChatRoute&{sourceContext?:EditorChatContext}):string{
+    const draft=this.localDraft(),source=options?.sourceContext,inline=options?.jobOptions?.inlineNote;
+    if(source?.smartQuestion&&typeof draft==='string')return draft;
+    const submitted=inline?options.jobOptions!.inlineUserPrompt??prompt:source?.initialQuestion??prompt;
+    return [draft].flat().find(text=>text&&(text===submitted||!inline&&prompt.endsWith(`\n\n**USER ASKS:**\n${text}`)))??'';
+  }
   async sendChat(prompt:string,note?:{path:string},options?:ChatRoute&{requestId?:string;barePrompt?:boolean;inlineAgent?:boolean;onAccepted?:(request:Request,threadId:string)=>void;sourceContext?:EditorChatContext;onTargetResolved?:()=>void;onPrepared?:(request:Request)=>void|Promise<void>}):Promise<void> {
+    if(!this.busy&&this.waitingSends.items.length){
+      const draft=this.sentDraft(prompt,options),sent=await this.sendWaitingFirst();
+      // The same text of another tab is a message of its own.
+      const other=(request:Request)=>!options?.several?.group.accepted.includes(acceptedRequestThread(request)!);
+      if(draft&&sent.some(request=>[request.draft].flat().includes(draft)&&other(request)&&this.sameDestination(request,note?.path,options)))return;
+    }
     if(this.busy)throw Error('Another send is in progress. Wait for it to finish.');
     if(!prompt.trim())throw Error('Enter a message before sending.');
     if(options?.jobOptions?.providerCommand)options={...options,barePrompt:true,sourceContext:undefined};
@@ -2980,11 +3006,13 @@ export default class SendToT3 extends Plugin {
       const host=this.vaultConnection(),vaultLink=host&&(host.connectionId===project.connectionId||host.environmentId===connection.environmentId)?host:undefined;
       const vaultRoot=vaultLink?.workspaceRoot??this.settings.vaultLocations.find(location=>location.environmentId===connection.environmentId)?.workspaceRoot;
       if(note&&vaultRoot&&!options?.onPrepared){
-        const remote=await connectVaultRemote(connection,session);
-        try{
-          if(!await remote.matches(vaultRoot,`${this.app.vault.configDir}/plugins/${this.manifest.id}/data.json`,this.settings.vaultId))throw Error('The chosen vault folder no longer matches this vault. Use Change location in settings to reconnect it.');
-          await waitForVaultNote(remote,vaultRoot,note.path,()=>!this.stopped,()=>new Notice('Waiting for this note to reach the selected machine through Obsidian Sync…',10000));
-        }finally{remote.close();}
+        await this.returnRetry.run(async()=>{
+          const remote=await connectVaultRemote(connection,session);
+          try{
+            if(!await remote.matches(vaultRoot,`${this.app.vault.configDir}/plugins/${this.manifest.id}/data.json`,this.settings.vaultId))throw Error('The chosen vault folder no longer matches this vault. Use Change location in settings to reconnect it.');
+            await waitForVaultNote(remote,vaultRoot,note.path,()=>!this.stopped,()=>new Notice('Waiting for this note to reach the selected machine through Obsidian Sync…',10000));
+          }finally{remote.close();}
+        });
       }
       if(this.stopped)throw Error('The plugin was disabled before sending.');
       const title=await this.requestTitle(connection,project,threadId,note?.path,options?.preparation,options?.several?.titleSuffix);
@@ -2993,8 +3021,9 @@ export default class SendToT3 extends Plugin {
       const noteFile=note&&attachesNote({providerCommand:!!options?.jobOptions?.providerCommand,steer:!!options?.responseId,selection:scopedSend(context,prompt),inlineAgent:!!options?.inlineAgent,inlineNote:!!options?.jobOptions?.inlineNote})?options?.several?options.several.noteFile:await this.noteAttachment(note.path,context?.view):undefined;
       if(note){early=this.takeEarlyUpload(note.path);use={environmentId:connection.environmentId,file:noteFile};}
       const attachments=[...(images?.attachments??[]),...(noteFile?[noteFile]:[])];
-      request={...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(options?.inlineAgent&&note?{inlineAgentPath:note.path}:{}),...(smartCapture?{smartSend:smartCapture}:{}),...(options?.jobOptions?{jobOptions:options.jobOptions}:{}),id:options?.requestId??randomId(),project:{...project},title,prompt:text,connection,...(attachments.length?{attachments}:{}),...(images?.attachments.length?{context:images.context}:{}),...(threadId?{threadId}:{}),...(note?{noteThread:this.noteThreadIntent(note.path,project,connection)}:{}),...this.folderLinkIntent(link)};
+      request={...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(options?.inlineAgent&&note?{inlineAgentPath:note.path}:{}),...(smartCapture?{smartSend:smartCapture}:{}),...(options?.jobOptions?{jobOptions:options.jobOptions}:{}),id:options?.requestId??randomId(),requestedAt:Date.now(),project:{...project},title,prompt:text,connection,...(attachments.length?{attachments}:{}),...(images?.attachments.length?{context:images.context}:{}),...(threadId?{threadId}:{}),...(note?{noteThread:this.noteThreadIntent(note.path,project,connection)}:{}),...this.folderLinkIntent(link)};
       if(options?.jobOptions?.context?.records?.length)request.context={version:1,records:[...(request.context?.records??[]),...structuredClone(options.jobOptions.context.records)]};
+      const own=this.sentDraft(prompt,options);if(own)request.draft=options?.several?[own]:own;
       if(note&&!options?.barePrompt){
         // Text that goes to several threads stays in the note: moving it into one reply would take it from the next send.
         const source=options?.sourceContext;
@@ -3009,8 +3038,7 @@ export default class SendToT3 extends Plugin {
       // The draft of several sends stays until the last one.
       if(options?.several){if(accepted)options.several.group.accepted.push(accepted);}
       else try{
-        if(options?.sourceContext?.smartQuestion&&typeof this.localDraft()==='string')this.app.saveLocalStorage(this.chatDraftKey,'');
-        this.clearSentDraft(options?.sourceContext?.initialQuestion??prompt,options?.jobOptions);
+        this.clearSentDraft(prompt,options);
       }catch(error){this.recordSendFailure(request,error,'draft-cleanup',startedAt);}
     }catch(e){if(request)await this.failRequest(request,e,'preparation',startedAt);else if(!(e instanceof ProjectCreationCancelled))this.recordSendFailure(undefined,e,'preparation',startedAt);if(e instanceof ProjectCreationCancelled||e instanceof RequestDeliveryError)throw e;throw new RequestDeliveryError(`${message(e)} No message was sent or queued.`,Boolean(request));}
     finally{clearSmartSendPreparation(this.smartData());this.busy=false;if(early&&note)this.discardUnusedUpload(early,Promise.resolve(use));}
@@ -3428,6 +3456,7 @@ export default class SendToT3 extends Plugin {
     if(old)try{await revokeNativeAccount(old,nativeAccountFetch);}catch{new Notice('Signed out on this device. T3 could not be reached to revoke the account session; you can revoke it in your T3 account.');}
   }
   async removeConnection(id:string){
+    for(const request of this.waitingSends.items)if(request.connection.connectionId===id){this.waitingSends.delete(request);await this.endWaiting(request,Error('The connection of a waiting message was removed.'),'waiting-delivery',possiblySent(request));}
     if(this.settings.pending.some(r=>!r.cleanupOnly&&r.connection.connectionId===id)||this.settings.settlementJobs.some(j=>j.connection.connectionId===id))throw Error('This connection has an unconfirmed request or completion check. Resolve or stop it before removing the connection.');
     this.invalidateSendPairing(id);this.disposeUnaryOwner(id);this.projectDiscovery?.invalidate();for(const [key,c] of this.accountCandidates)if(c.id===id)this.accountCandidates.delete(key);
     this.noProjectProjects.delete(id);this.noProjectIdentities.delete(id);
@@ -3514,6 +3543,7 @@ export default class SendToT3 extends Plugin {
     const work=this.saving;void work.then(()=>{this.syncSettlementEvents();void this.syncThreadVisibility();}).catch(()=>{});void work.finally(()=>{if(this.saving===work)this.queuedSharedSnapshot=undefined;}).catch(()=>{});return work;
   }
   async send(file:TFile, project:Project, options?:{preparation?:SendPreparation;id?:string;threadId?:string;newThread?:boolean;projectOverrideKey?:string;folderPicker?:boolean;folderLink?:FolderLink;streamReply?:boolean;jobOptions?:ResolvedJobOptions;destinations?:string[];destinationSection?:string;insertion?:CursorInsertion|null;onPrepared?:(request:Request)=>Promise<void>}) {
+    if(!this.busy)await this.sendWaitingFirst();
     if (this.busy) throw Error('Obsidian is sending another request. Retry shortly.');
     const finishPreview=this.previewSend(file.path,undefined,options?.destinationSection?null:options?.insertion,options?.jobOptions?.inline.enabled??this.inlineDefaults(options?.streamReply).enabled);
     this.busy = true;
@@ -3540,7 +3570,7 @@ export default class SendToT3 extends Plugin {
       const noteFile=noteFileAttachment(file.path,content);
       early=this.takeEarlyUpload(file.path);use={environmentId:connection.environmentId,file:noteFile};
       const link=options?.folderLink??folderLinkForPath(this.settings.folderLinks,file.path)??{id:'manual',folderPath:'/',connectionId:project.connectionId??'',projectId:project.id,projectTitle:project.title,workspaceRoot:project.workspaceRoot,self:true};
-      request = {...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(smart.capture?{smartSend:smart.capture}:{}),jobOptions,id:options?.id??randomId(),project:{...project},title:await this.requestTitle(connection,project,threadId,file.path,options?.preparation),prompt:images.markdown+this.messageFooter(file.path),attachments:[...images.attachments,...(noteFile?[noteFile]:[])],context:images.context,...(threadId?{threadId}:{}),connection,noteThread:this.noteThreadIntent(file.path,project,connection),...this.folderLinkIntent(link)};
+      request = {...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(smart.capture?{smartSend:smart.capture}:{}),jobOptions,id:options?.id??randomId(),requestedAt:Date.now(),project:{...project},title:await this.requestTitle(connection,project,threadId,file.path,options?.preparation),prompt:images.markdown+this.messageFooter(file.path),attachments:[...images.attachments,...(noteFile?[noteFile]:[])],context:images.context,...(threadId?{threadId}:{}),connection,noteThread:this.noteThreadIntent(file.path,project,connection),...this.folderLinkIntent(link)};
       if(request.prompt.length>120_000) throw new Error('The note and image context exceed T3’s 120,000-character limit. Split the note before sending.');
       const steeringSource={document:content,ranges:smart.ranges};
       if(inlineView)await this.prepareStreamBindings(request,options?.destinations?.length?options.destinations:[file.path],undefined,options?.destinationSection,file.path,smart.text,options?.insertion,steeringSource);
@@ -3570,7 +3600,7 @@ export default class SendToT3 extends Plugin {
       return [{id,notePath:path,threadId:binding?.threadId??job?.threadId??'',projectId:binding?.projectId??job?.projectId??'',environmentId:binding?.threadEnvironmentId??job?.threadEnvironmentId??job?.connection?.environmentId??'',state:hosted?.record.state??(job?{...job,status:job.phase}:undefined),hosted,job,binding}];
     });
     if(!candidates.length)return false;
-    const thread=await this.readChatThread(request.connection,request.project,request.threadId);
+    const {threadId}=request,thread=await this.returnRetry.run(()=>this.readChatThread(request.connection,request.project,threadId));
     const target=noteSteeringTarget(thread,{notePath:path,threadId:request.threadId,projectId:request.project.id,environmentId:environment},candidates,preferredId);
     if(request.jobOptions?.inlineNote&&(target||thread.session?.status==='running'))throw Error(this.settings.threadNoteMode==='one-to-one'?'Steering a running thread cannot send inline note contents. Wait for the run to finish or send only your message.':'Steering a running thread cannot send inline note contents. Choose New thread or wait for the run to finish.');
     if(!target)return false;
@@ -3739,12 +3769,92 @@ export default class SendToT3 extends Plugin {
     const result=await this.executeAgentCommand({version:1,id:commandId(request.id,'reserve-thread-response'),kind:'reserve-thread-response',source:{threadId:request.threadId??commandId(request.id,'thread'),projectId:request.project.id,environmentId:request.connection.environmentId??await this.localInlineEnvironment()},messageId:commandId(request.id,'message'),responses:[...responses].map(([path,bindingId])=>({path,bindingId}))});
     if(!result.ok)throw Error('error' in result&&typeof result.error==='string'?result.error:'The vault connection machine could not reserve the reply stream.');
   }
-  async dispatch(request:Request,quiet=false,freshIdentity=false,preparing?:ReturnType<typeof prepareSend>) {
+  /** One attempt for a message that waits for its machine. False: another attempt follows. */
+  private async deliverWaiting(request:Request):Promise<boolean>{
+    const startedAt=Date.now(),sent=possiblySent(request);
+    if(!awaitsDelivery(request)){await this.endWaiting(request,Error('The message waited too long for its machine.'),'waiting-delivery',sent);return true;}
+    if(!sent&&this.busy)return false;
+    try{
+      if(sent)await this.confirmSent(request);
+      else{
+        this.busy=true;
+        // The next plan reads the current thread. Nothing of the saved one left the device.
+        try{delete request.directPlan;await this.save();await this.dispatch(request,true,false,undefined,true);}finally{this.busy=false;}
+      }
+    }catch(error){
+      logFailure('response.send.waiting',error,{requestId:request.id,threadId:request.threadId});
+      if(acceptedRequestThread(request)){await this.failRequest(request,error,'local-confirmation',startedAt);return true;}
+      if(!(error instanceof RequestDeliveryError)&&!this.refused(error,sent))return false;
+      await this.endWaiting(request,error,'waiting-delivery');
+      new Notice(`T3 Code: T3 refused a message that waited for a connection. ${message(error)}`,10000);
+      return true;
+    }
+    if(!acceptedRequestThread(request))return false;
+    if(request.draft)this.clearDraft(text=>[request.draft].flat().includes(text));
+    return true;
+  }
+  /** A message that ends without delivery gives its text back to an empty composer, or
+   * to the list with the texts of other tabs. */
+  private async endWaiting(request:Request,error:unknown,stage:string,uncertain=false){
+    await this.failRequest(request,error,stage,Date.now(),uncertain);
+    if(!request.draft||acceptedRequestThread(request))return;
+    const draft=this.localDraft();
+    if(!draft.length)this.app.saveLocalStorage(this.chatDraftKey,request.draft);
+    else if(Array.isArray(draft))this.app.saveLocalStorage(this.chatDraftKey,[...new Set([draft,request.draft].flat())]);
+  }
+  /** Messages keep their order. Returns the waiting messages that T3 now has. */
+  private async sendWaitingFirst():Promise<Request[]>{
+    const waiting=this.waitingSends.items;if(!waiting.length)return [];
+    await this.waitingSends.flush();return waiting.filter(request=>acceptedRequestThread(request));
+  }
+  /** The composer can still show the text of a waiting message. The same text for another
+   * thread is a new message. */
+  private sameDestination(request:Request,notePath:string|undefined,options?:ChatRoute):boolean{
+    return request.noteThread?.notePath===notePath&&(!options?.projectOverrideKey||options.projectOverrideKey===projectKey(request.project))
+      &&(options?.threadId?options.threadId===acceptedRequestThread(request):!options?.newThread||!request.threadId);
+  }
+  /** Repeats the saved commands of a message without an answer. T3 stores a command once
+   * and answers a repeated one with its first result. */
+  private async confirmSent(request:Request){
+    const bindings=request.inlineBindings??(request.inlineHost?[request.inlineHost]:[]);
+    try{
+      const {threadId}=await this.returnRetry.run(()=>sendRequest(request,undefined,{onMessageSent(){},onThreadCreateSent(){}},this.connectionSetupOwner.signal));
+      this.confirmDelivery(request,bindings);await this.finishSend(request,threadId);
+    }finally{if(request.hideObsidianThread)void this.syncThreadVisibility(true);}
+  }
+  /** T3 answered, and the same request will get the same answer. T3 looks for a stored command
+   * first, so a refusal of a repeated command also proves that T3 does not have the message.
+   * `RpcError` is a command that T3 did not finish. An HTTP error comes before the command. */
+  private refused(error:unknown,sent:boolean):boolean{
+    if(error instanceof T3RpcError)return !['EnvironmentAuthorizationError','RpcError'].includes(error.kind);
+    return !sent&&error instanceof T3HttpError&&error.status>=400&&error.status<500&&![401,403,408,429].includes(error.status);
+  }
+  private confirmDelivery(request:Request,bindings:ResponseRequest[]){
+    for(const binding of bindings)this.deviceInline?.attempted(binding.id);
+    // Keep the acknowledged exact start even when the renderer/event feed
+    // missed it. This is orchestration delivery, not a guessed provider turn.
+    const delivery=request.directPlan?.delivery;
+    if(this.deviceInline){
+      const accepted=(id:string)=>{if(delivery)this.deviceInline!.delivered(id,delivery);else this.deviceInline!.accepted(id,commandId(request.id,'message'));};
+      for(const binding of bindings)if([2,3,4].includes(binding.version))accepted(binding.id);
+      if(request.inlineSteering)for(const target of request.inlineSteering.targets??[request.inlineSteering])if(target.host)accepted(target.jobId);
+      if(request.inlineFollow?.host)accepted(request.inlineFollow.jobId);
+    }
+  }
+  private async finishSend(request:Request,threadId:string){
+    this.persistAgentCommand(request,threadId);
+    const before={settlementJobs:this.settings.settlementJobs,pending:this.settings.pending,noteThreads:this.settings.noteThreads,folderLinks:this.settings.folderLinks};
+    this.rememberStarted(request,threadId);
+    this.settings.pending=this.settings.pending.filter(r=>r.id!==request.id);
+    try{await this.save();}catch(e){this.settings.pending=before.pending;this.settings.settlementJobs=before.settlementJobs;this.settings.noteThreads=before.noteThreads;this.refreshDetails?.();this.settings.folderLinks=before.folderLinks;throw e;}
+  }
+  /** `waiting` keeps a message that got no answer, for the next attempt. */
+  async dispatch(request:Request,quiet=false,freshIdentity=false,preparing?:ReturnType<typeof prepareSend>,waiting=false) {
     const startedAt=Date.now();let stage='response-registration';
     if(request.cleanupOnly)throw new RequestDeliveryError('This send ended. Its local reply cleanup is pending.',true);
     const endHold=this.backgroundHold.begin();
     const hadSavedPlan=Boolean(request.directPlan);
-    let messageSent=false,creationSent=false;
+    let messageSent=false,creationSent=false,repeated=false;
     const bindings=request.inlineBindings??(request.inlineHost?[request.inlineHost]:[]);
     try{
     await this.assertRequestMode(request);
@@ -3774,33 +3884,33 @@ export default class SendToT3 extends Plugin {
     }else if(request.inlineHost)throw Error('This legacy reply was cancelled. Create a new local reply.');
     // The watcher must acknowledge these exact identities before T3 can expose
     // the new message. Synced settings can arrive after the canonical run.
-    stage='stream-reservation';await this.reserveResponseStreams(request);
+    stage='stream-reservation';await this.returnRetry.run(()=>this.reserveResponseStreams(request));
     stage='dispatch';
-    const result=await sendRequest(request,preparing,{
+    const result=await this.returnRetry.run(()=>sendRequest(request,preparing,{
       onMessageSent:()=>{messageSent=true;if(!request.threadId&&request.directPlan?.launch)creationSent=true;},
       onThreadCreateSent:()=>{creationSent=true;},
-    },this.connectionSetupOwner.signal);
-    for(const binding of bindings)this.deviceInline?.attempted(binding.id);
-    stage='delivery-evidence';
-    // Keep the acknowledged exact start even when the renderer/event feed
-    // missed it. This is orchestration delivery, not a guessed provider turn.
-    const delivery=request.directPlan?.delivery;
-    if(this.deviceInline){
-      const accepted=(id:string)=>{if(delivery)this.deviceInline!.delivered(id,delivery);else this.deviceInline!.accepted(id,commandId(request.id,'message'));};
-      for(const binding of bindings)if([2,3,4].includes(binding.version))accepted(binding.id);
-      if(request.inlineSteering)for(const target of request.inlineSteering.targets??[request.inlineSteering])if(target.host)accepted(target.jobId);
-      if(request.inlineFollow?.host)accepted(request.inlineFollow.jobId);
-    }
-    stage='local-confirmation';this.persistAgentCommand(request,result.threadId);
-    const before={settlementJobs:this.settings.settlementJobs,pending:this.settings.pending,noteThreads:this.settings.noteThreads,folderLinks:this.settings.folderLinks};
-    this.rememberStarted(request,result.threadId);
-    this.settings.pending=this.settings.pending.filter(r=>r.id!==request.id);
-    try{await this.save();}catch(e){this.settings.pending=before.pending;this.settings.settlementJobs=before.settlementJobs;this.settings.noteThreads=before.noteThreads;this.refreshDetails?.();this.settings.folderLinks=before.folderLinks;throw e;}
+    },this.connectionSetupOwner.signal),async error=>{
+      logFailure('response.send.waiting',error,{requestId:request.id,threadId:request.threadId});
+      // T3 stores a command once, so the same plan can run again without an answer.
+      if(messageSent||creationSent){repeated=true;return true;}
+      // No part of this plan has left the device. The next attempt reads the
+      // current thread, and a restart can still tell that nothing was sent.
+      if(!hadSavedPlan&&request.directPlan){delete request.directPlan;await this.save();}
+      return true;
+    });
+    stage='delivery-evidence';this.confirmDelivery(request,bindings);
+    stage='local-confirmation';await this.finishSend(request,result.threadId);
     if(!quiet)new Notice('Sent successfully.');return result.threadId;
     }catch(error){
       // A refusal of this attempt cannot rule out delivery by an earlier plan.
       const refused=error instanceof T3RpcError&&(error.kind==='EnvironmentAuthorizationError'||error.launchRefused);
-      const uncertain=hadSavedPlan||messageSent&&!refused;
+      const uncertain=hadSavedPlan||(repeated?!this.refused(error,true):messageSent&&!refused);
+      if((uncertain||creationSent&&!refused)&&Platform.isMobile&&awaitsDelivery(request)&&!this.refused(error,true)){
+        // The user needs no decision: the same commands run again until T3 answers.
+        for(const binding of bindings)this.deviceInline?.attempted(binding.id);
+        this.waitingSends.add(request);return request.directPlan!.turn.threadId;
+      }
+      if(waiting&&!this.refused(error,messageSent))throw error;
       if(uncertain)for(const binding of bindings)this.deviceInline?.attempted(binding.id);
       const creationUnconfirmed=creationSent&&!(refused&&request.directPlan?.phase==='prepared');
       if(request.hideObsidianThread&&!hadSavedPlan&&!creationUnconfirmed)try{this.threadVisibility?.discard(commandId(request.id,'thread-tag'));}catch(cleanupError){this.recordSendFailure(request,cleanupError,'tag-cleanup',startedAt);}
@@ -3810,7 +3920,7 @@ export default class SendToT3 extends Plugin {
       throw new RequestDeliveryError(`${message(error)} ${uncertain?'T3 did not confirm delivery. Check the thread before sending again.':'No message was sent or queued.'}`,true,uncertain);
     }finally{endHold();if(request.hideObsidianThread)void this.syncThreadVisibility(true);}
   }
-  onunload(){this.backgroundHold.dispose();for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.inboxSettleSync?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.inboxOptimistic.clear();this.inboxDispatchedSettle.clear();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
+  onunload(){this.backgroundHold.dispose();this.returnRetry.dispose();this.waitingSends.dispose();for(const edit of this.activeAgentEdits)edit.dispose();this.activeAgentEdits.clear();this.connectionSetupOwner.abort();this.disposeUnaryOwners();if(this.smartPrepareTimer!==undefined)window.clearTimeout(this.smartPrepareTimer);for(const entry of this.smartRecovering.values())entry.controller.abort();this.smartRecovering.clear();this.smartRecoveryEmpty.clear();this.sendPreviews.dispose();closeNoteTabPanel(this.app);this.dismissedCleanup.clear();this.stopContentHash?.();this.codebase?.dispose();this.completionGlow?.dispose();this.inboxSettleSync?.dispose();this.stopped=true;this.settlementEvents?.dispose();this.threadVisibility?.dispose();this.projectDiscovery?.dispose();this.projectListeners.clear();this.projectCreateModal?.close();this.questions?.dispose();this.approvals?.dispose();for(const entry of this.commandHosts.values()){void entry.host.dispose();entry.rpc.close();}this.commandHosts.clear();this.routeStatus.clear();for(const controller of this.importPreparation)controller.abort();this.importPreparation.clear();this.deviceInline?.dispose();this.conversationSources.dispose();this.inlineChat?.dispose();nativeResponses(this.app).dispose();this.vaultSetupModal?.close();this.paletteChat?.dispose();this.inboxOptimistic.clear();this.inboxDispatchedSettle.clear();this.noteInboxView?.dispose();this.folderIndicators?.dispose();this.threadDisplays?.stop();this.cancelCloudLogin();this.cloudChanged=undefined;streamMemory.sample('dispose');streamMemory.reset();configureDiagnostics();void Promise.allSettled([this.saving,this.diagnostics?.close()]).then(()=>closeSharedStateDatabase());void this.diagnosticArchive?.close().catch(()=>{});this.diagnostics=undefined;}
   async setThreadHiding(enabled:boolean){
     this.settings.hideObsidianThreads=enabled;
     this.settingsTab?.refreshThreadVisibilityStatus();
