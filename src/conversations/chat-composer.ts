@@ -29,7 +29,8 @@ const spoken=(draft:string,text:string)=>(JOINED_AFTER.test(draft)||JOINED_BEFOR
 export class ChatComposer extends Component {
  readonly input:HTMLTextAreaElement;private submit:HTMLButtonElement;private modelButton:HTMLButtonElement;private mic:HTMLButtonElement;private discard:HTMLButtonElement;private attach:HTMLButtonElement;private chips:HTMLElement;private suggestions:HTMLElement;private fileInput:HTMLInputElement;
  private drawerSlot:HTMLElement;private questionFooter:HTMLElement;private questionPanel:ComposerQuestionPanel;
- private picker?:ComposerModelPicker;private opening=false;private catalog:ComposerModel[]=[];private settings:ComposerSettings={};private running=false;private busy=false;private available=false;private recognition?:Speech;private voice?:VoiceInput;private orb?:VoiceOrb;private timer?:TimerHandle;private dead=false;private readers=new Set<FileReader>();private locked=false;private search=0;private references=new Map<string,Record<string,unknown>>();private candidates:string[]=[];private selection=0;private token?:RegExpMatchArray;
+ private picker?:ComposerModelPicker;private opening=false;private modelRequest=0;private catalog:ComposerModel[]=[];private settings:ComposerSettings={};private running=false;private busy=false;private available=false;private recognition?:Speech;private voice?:VoiceInput;private orb?:VoiceOrb;private timer?:TimerHandle;private dead=false;private readers=new Set<FileReader>();private locked=false;private search=0;private references=new Map<string,Record<string,unknown>>();private candidates:string[]=[];private selection=0;private token?:RegExpMatchArray;
+ private submitIcon?:string;private submitLabel?:string;private micIcon?:string;private modelButtonKey?:string;
  attachments:OutgoingAttachment[]=[];
  private resizer?:ResizeObserver;
  constructor(readonly el:HTMLElement,private host:ComposerHost,draft:string){
@@ -91,13 +92,28 @@ export class ChatComposer extends Component {
  private returnCursor(){if(!this.dead)returnCursor(this.el,this.input);}
  private failure(error:unknown){if(this.dead)return;new Notice(errorText(error),8000);}
  update(available:boolean,running:boolean,busy:boolean,settings:ComposerSettings,locked:boolean){this.locked=locked;this.available=available;this.running=running;this.busy=busy;this.settings={...settings};if(locked||busy)this.hideSuggestions();if(locked||busy||!available)this.closePicker();else this.picker?.update(this.settings);this.controls();}
- async refreshModels(refresh=false){this.catalog=await this.host.models(refresh);if(!this.dead)this.controls();}
+ async refreshModels(refresh=false){
+  const request=++this.modelRequest;
+  const models=await this.host.models(refresh);
+  if(this.dead||request!==this.modelRequest)return;
+  this.catalog=models;this.picker?.updateModels(models);this.controls();
+ }
  private closePicker(){this.picker?.close();this.picker=undefined;}
+ private openPicker(){
+  if(this.dead||this.locked||this.busy||!this.available||this.questionPanel.isActive||this.picker)return;
+  if(!this.catalog.length)throw Error('No models are available on this machine. Check T3 provider settings.');
+  this.picker=new ComposerModelPicker(this.modelButton,this.catalog,this.settings,async value=>{await this.host.configure(value);if(this.dead)return;this.settings=value;this.controls();},()=>{this.picker=undefined;this.returnCursor();});this.picker.open();
+ }
  private async openSettings(){
-  if(this.picker){this.closePicker();return;}if(this.opening||this.questionPanel.isActive)return;this.opening=true;
-  try{await this.refreshModels(true);if(this.dead||this.locked||this.busy||!this.available||this.questionPanel.isActive)return;if(!this.catalog.length)throw Error('No models are available on this machine. Check T3 provider settings.');
-   this.picker=new ComposerModelPicker(this.modelButton,this.catalog,this.settings,async value=>{await this.host.configure(value);if(this.dead)return;this.settings=value;this.controls();},()=>{this.picker=undefined;this.returnCursor();});this.picker.open();
-  }catch(error){this.failure(error);}finally{this.opening=false;}
+  if(this.picker){this.closePicker();return;}if(this.opening||this.dead||this.locked||this.busy||!this.available||this.questionPanel.isActive)return;
+  if(this.catalog.length){
+   this.openPicker();
+   void this.refreshModels(true).catch(()=>{/* Keep the usable cached catalog if background refresh fails. */});
+   return;
+  }
+  this.opening=true;
+  try{await this.refreshModels(true);this.openPicker();}
+  catch(error){this.failure(error);}finally{this.opening=false;}
  }
  private speechConstructor(){const owner=this.el.ownerDocument.defaultView as unknown as {SpeechRecognition?:new()=>Speech;webkitSpeechRecognition?:new()=>Speech};return owner?.SpeechRecognition??owner?.webkitSpeechRecognition;}
  private canSpeak(){return !!this.host.transcriber||!!this.speechConstructor();}
@@ -173,19 +189,32 @@ export class ChatComposer extends Component {
   if(answering){this.questionPanel.syncStop();return;}
   this.input.disabled=false;
   this.input.readOnly=this.busy||this.locked;
-  this.submit.disabled=this.busy||!this.available||!this.running&&!this.hasInput();this.attach.disabled=this.busy||this.locked||!this.available;this.modelButton.disabled=this.busy||this.locked||!this.available;
-  setIcon(this.submit,this.running&&!this.hasInput()?'square':'arrow-up');this.submit.setAttribute('aria-label',this.running&&!this.hasInput()?'Stop response':this.running?'Steer response':'Send message');this.submit.title=this.submit.getAttribute('aria-label')!;
-  this.modelButton.empty();
+  const hasInput=this.hasInput();
+  this.submit.disabled=this.busy||!this.available||!this.running&&!hasInput;this.attach.disabled=this.busy||this.locked||!this.available;this.modelButton.disabled=this.busy||this.locked||!this.available;
+  const nextSubmitIcon=this.running&&!hasInput?'square':'arrow-up';
+  if(this.submitIcon!==nextSubmitIcon){this.submitIcon=nextSubmitIcon;setIcon(this.submit,nextSubmitIcon);}
+  const nextSubmitLabel=this.running&&!hasInput?'Stop response':this.running?'Steer response':'Send message';
+  if(this.submitLabel!==nextSubmitLabel){this.submitLabel=nextSubmitLabel;this.submit.setAttribute('aria-label',nextSubmitLabel);this.submit.title=nextSubmitLabel;}
   const selection=this.settings.modelSelection,provider=this.catalog.find(model=>model.selection.instanceId===selection?.instanceId);
-  renderProviderIcon(this.modelButton,provider?.driver,provider?.provider??selection?.instanceId??'');
-  this.modelButton.createSpan({text:composerModelLabel(selection,this.catalog)});
+  const providerLabel=provider?.provider??selection?.instanceId??'',modelLabel=composerModelLabel(selection,this.catalog);
+  const modelKey=`${provider?.driver??''}\0${providerLabel}\0${modelLabel}`;
+  if(this.modelButtonKey!==modelKey){
+   this.modelButtonKey=modelKey;
+   this.modelButton.empty();
+   renderProviderIcon(this.modelButton,provider?.driver,providerLabel);
+   this.modelButton.createSpan({text:modelLabel});
+  }
  }
  private drawMic(){
   const voice=this.voice,recording=voice?.state==='recording',kept=voice?.state==='kept';this.discard.hidden=!voice;
   // A disabled button would lose the focus of the keyboard while the microphone starts.
-  this.mic.disabled=!voice&&(this.busy||this.locked||!this.available||!this.canSpeak());this.mic.setAttribute('aria-disabled',String(voice?.state==='starting'));this.mic.title=recording?'Stop recording':kept?'Transcribe the recording':voice?.state==='transcribing'?'Transcribing… Click to stop':this.canSpeak()?'Voice input':'Voice input is not available on this device';this.mic.setAttribute('aria-label',this.mic.title);
-  if(voice?.recorder&&!kept){this.orb??=new VoiceOrb(this.mic,()=>voice.recorder!.level());this.orb.busy=voice.state==='transcribing';return;}
-  this.orb?.stop();this.orb=undefined;setIcon(this.mic,kept?'rotate-cw':this.recognition?'mic-off':'mic');
+  this.mic.disabled=!voice&&(this.busy||this.locked||!this.available||!this.canSpeak());this.mic.setAttribute('aria-disabled',String(voice?.state==='starting'));
+  const micTitle=recording?'Stop recording':kept?'Transcribe the recording':voice?.state==='transcribing'?'Transcribing… Click to stop':this.canSpeak()?'Voice input':'Voice input is not available on this device';
+  if(this.mic.title!==micTitle){this.mic.title=micTitle;this.mic.setAttribute('aria-label',micTitle);}
+  if(voice?.recorder&&!kept){this.micIcon=undefined;this.orb??=new VoiceOrb(this.mic,()=>voice.recorder!.level());this.orb.busy=voice.state==='transcribing';return;}
+  this.orb?.stop();this.orb=undefined;
+  const nextMicIcon=kept?'rotate-cw':this.recognition?'mic-off':'mic';
+  if(this.micIcon!==nextMicIcon){this.micIcon=nextMicIcon;setIcon(this.mic,nextMicIcon);}
  }
  /** False while a send holds the text, and while a question uses the message box. */
  get canInsert(){return this.input.isConnected&&!this.busy&&!this.locked&&!this.questionPanel.isActive;}
@@ -226,7 +255,7 @@ export class ChatComposer extends Component {
   const token=this.input.value.slice(0,this.input.selectionStart??this.input.value.length).match(/(?:^|\s)([@$/])([^\s]*)$/);this.token=token??undefined;if(!token){this.hideSuggestions();return;}
   const clock=clockForDocument(this.el.ownerDocument);clock.clearTimeout(this.timer);const search=++this.search;
   this.timer=clock.setTimeout(()=>{void (async()=>{
-   if(!this.catalog.length)await this.refreshModels();let values:string[];const query=token[2].toLowerCase(),model=composerModel(this.catalog,this.settings.modelSelection);
+   if(token[1]!=='@'&&!this.catalog.length)await this.refreshModels();let values:string[];const query=token[2].toLowerCase(),model=composerModel(this.catalog,this.settings.modelSelection);
    if(token[1]==='@')values=await this.host.files(query);else if(token[1]==='$')values=model?.skills.map(skill=>skill.name)??[];else values=[...(model?.commands.map(command=>command.name)??[]),...(model?.skills.map(skill=>skill.name)??[])];
    if(search!==this.search)return;this.candidates=[...new Set(values.filter(value=>value.toLowerCase().includes(query)))].slice(0,8);this.selection=0;this.drawSuggestions();
   })().catch(error=>{this.hideSuggestions();this.failure(error);});},180);

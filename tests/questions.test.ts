@@ -1,8 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {pendingQuestions,questionAnswers,questionTargets,questionToken,parseQuestionToken,renderQuestion,removeQuestions,questionSections,type QuestionTarget} from '../src/interaction/questions';
+import {pendingQuestions,questionAnswers,questionTargets,questionToken,parseQuestionToken,removeQuestions,questionSections,type QuestionTarget} from '../src/interaction/questions';
+import {questionBlock} from './question-block';
 import {QuestionController,type QuestionRecord} from '../src/interaction/question-controller';
-import {applyThreadItem,renderInlineTurn,initialRegion,finalizeRegion} from '../src/conversations/inline-thread';
+import {activeInlineIds,applyThreadItem,renderInlineTurn,initialRegion,finalizeRegion} from '../src/conversations/inline-thread';
 import {markdownCodeCacheStatus} from '../src/responses/reply-html';
 const target:QuestionTarget={environmentId:'original-machine',threadId:'original-thread',requestId:'native:123'};
 const questions=[{id:' exact id ',header:'Choice',question:'Which option?',multiSelect:false,options:[{label:' Label ',description:'Description',value:' exact value '},{label:'Second',description:''}]}];
@@ -27,18 +28,28 @@ test('single, multiple, and text answers preserve provider keys and values and r
   const prototypeRequest={...request,questions:[{...questions[0],id:'__proto__'}]};const answers=questionAnswers(prototypeRequest,Object.fromEntries([['__proto__',{text:'safe'}]]));assert.equal(Object.hasOwn(answers,'__proto__'),true);
 });
 
-test('synced targets round trip punctuation and final responses retain async questions without response tracking tags',()=>{
+test('synced targets round trip punctuation, and a finished reply names its open question without the question text',()=>{
   const unusual={...target,requestId:'id with () ! * emoji 🦉'};assert.deepEqual(parseQuestionToken(questionToken(unusual)),unusual);
   assert.equal(parseQuestionToken('%bad'),undefined);assert.equal(parseQuestionToken(encodeURIComponent('{}')),undefined);
-  const request=pendingQuestions([opened(unusual.requestId,'message')])[0],section=renderQuestion(request,unusual);
+  const request=pendingQuestions([opened(unusual.requestId,'message')])[0],section=questionBlock(request,unusual);
   assert.deepEqual(questionTargets(section),[unusual]);assert.match(section,/Description/);
   const state={messages:[{id:'final',role:'assistant',turnId:'turn',text:'Done.',streaming:false}],activities:[opened(target.requestId,'message')],latestTurn:{turnId:'turn',state:'completed'}};
   const final=renderInlineTurn(state,'turn',target.threadId,'complete','remove',target.environmentId);
-  assert.match(final,/Question pending/);assert.match(final,/^Done\./);assert.deepEqual(questionTargets(final),[target]);
+  assert.match(final,/^Done\./);assert.deepEqual(questionTargets(final),[target]);assert.doesNotMatch(final,/Description|<!-- t3-question/);
   const id='0bf96232-2e70-434a-ae55-5a987387b4b7',initial=initialRegion(id),change=finalizeRegion(initial.text,id,initial.bodyHash,final)!;
   const document=initial.text.slice(0,change.from)+change.text+initial.text.slice(change.to);
-  assert.doesNotMatch(document,/t3-inline:/);assert.doesNotMatch(removeQuestions(document,()=>true),/t3-question:|Question pending/);
+  assert.doesNotMatch(document,/t3-inline:/);assert.equal(removeQuestions('Before\n'+section+'\nAfter',()=>true),'Before\n\nAfter');
   assert.equal(removeQuestions(`<!-- t3-inline:start:${id} -->\n${section}\n<!-- t3-inline:end:${id} -->`,()=>true),`<!-- t3-inline:start:${id} -->\n${section}\n<!-- t3-inline:end:${id} -->`);
+});
+
+test('a reply shows that its run waits for an answer, without the question',()=>{
+  const state=(responseMode?:'message')=>({messages:[{id:'text',role:'assistant',turnId:'turn',text:'Progress.',streaming:false}],activities:[opened(target.requestId,responseMode)],latestTurn:{turnId:'turn',state:'running'},session:{status:'running',activeTurnId:'turn'}});
+  const render=(value:any)=>renderInlineTurn(value,'turn',target.threadId,'running','collapse',target.environmentId,undefined,undefined,'Title',{startedAt:'2026-10-01T00:00:00Z'});
+  const blocked=render(state()),header=blocked.split('\n')[0];
+  assert.match(header,/^> \[!t3-progress\]\+ \*\*Title · Waiting for answer\*\*.*class="send-to-t3-answer"/);assert.deepEqual(questionTargets(blocked),[target]);assert.doesNotMatch(blocked,/inline-spinner|Description|<!-- t3-question/);
+  assert.match(render(state('message')).split('\n')[0],/Title · Working for\*\*.*inline-spinner.*class="send-to-t3-answer"/,'the run continues during this question');
+  const id='0bf96232-2e70-434a-ae55-5a987387b4b7',note=(body:string)=>`<!-- t3-inline:start:${id} -->\n${body}\n<!-- t3-inline:end:${id} -->`;
+  assert.deepEqual(activeInlineIds(note(blocked)),[id]);assert.deepEqual(activeInlineIds(note(blocked.replace(/(data-t3-start="\d+")/,'$1 data-t3-end="1"'))),[],'the run has ended');
 });
 
 function harness(){
@@ -122,7 +133,7 @@ test('another-client dismissal is hidden while answered questions retain their t
 });
 
 test('dismissed section cleanup preserves answers, other questions, code examples and live writer hashes',()=>{
-  const section=renderQuestion(pendingQuestions([opened(target.requestId,'message')])[0],target),other={...target,requestId:'other'},otherSection=renderQuestion(pendingQuestions([opened('other','message')])[0],other);
+  const section=questionBlock(pendingQuestions([opened(target.requestId,'message')])[0],target),other={...target,requestId:'other'},otherSection=questionBlock(pendingQuestions([opened('other','message')])[0],other);
   const example='```md\n'+section+'\n```',document='Before\n\n'+section+'\n\n'+otherSection+'\n\nAfter';
   const dismissed=(value:QuestionTarget)=>value.requestId===target.requestId;
   assert.equal(removeQuestions(document,dismissed),'Before\n\n\n\n'+otherSection+'\n\nAfter');
@@ -192,6 +203,14 @@ test('an in-flight background history read cannot delay a loaded answer', {timeo
   release(snapshot);await background;assert.equal(controller.view(target).accepted,true);controller.dispose();
 });
 
+test('a thread gives its open questions, oldest first, also those that no reply has named',async()=>{
+  const at=(requestId:string,createdAt:string)=>({...opened(requestId,'message'),createdAt}),activities:any[]=[at('second','2026-10-01T00:00:02Z'),at('first','2026-10-01T00:00:01Z')];
+  const c=new QuestionController(async()=>({origin:'https://test',api:async()=>({thread:{id:target.threadId,projectId:'project',messages:[],activities}})}) as any,{load:()=>[],save:()=>{}},()=>'command');
+  const open=()=>c.openQuestions(target.threadId).map(question=>question.requestId);
+  assert.deepEqual(open(),[]);await c.load(target.environmentId,target.threadId);assert.deepEqual(open(),['first','second']);assert.deepEqual(c.openQuestions('another thread'),[]);
+  activities.push(resolved('first'));await c.load(target.environmentId,target.threadId);assert.deepEqual(open(),['second'],'an answer from another client');
+  c.observe(target.environmentId,target.threadId,[resolved('second')] as any);assert.deepEqual(open(),[]);c.dispose();
+});
 test('concurrent refreshes share one snapshot, including a target added during the read',async()=>{
   let reads=0,release!:(value:any)=>void,entered!:()=>void;const started=new Promise<void>(resolve=>{entered=resolve;});
   const controller=new QuestionController(async()=>({origin:'test',api:async()=>{reads++;return new Promise(resolve=>{release=resolve;entered();});}}),{load:()=>[],save:()=>{}},()=> 'command');

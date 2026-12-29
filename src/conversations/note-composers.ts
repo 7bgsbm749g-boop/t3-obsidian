@@ -53,7 +53,7 @@ export function oneTab(composer:NoteComposer,usual=false):NoteComposer {
 }
 /** With other tabs, a tab stays with the usual thread that it shows. The note can use another one last. */
 export function keptThread(composer:NoteComposer,{target,destination}:ComposerTab):ChatDestination|undefined {
-  return composer.tabs.length>1&&target==='default'&&destination?.threadId&&!destination.unavailable?{...destination,responseId:undefined}:undefined;
+  return composer.tabs.length>1&&target==='default'&&destination?.threadId&&(!destination.unavailable||destination.waiting)?{...destination,responseId:undefined}:undefined;
 }
 
 /** The user's words, without a note that was inserted above them. */

@@ -5,7 +5,8 @@ import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
 import {EditorState} from '@codemirror/state';
-import {questionUrl,renderQuestion,pendingQuestions} from '../src/interaction/questions';
+import {questionUrl,pendingQuestions} from '../src/interaction/questions';
+import {questionBlock} from './question-block';
 import {projectResponses,responseAnchor} from '../src/responses/native-response-projection';
 
 class Element {
@@ -36,7 +37,7 @@ async function harness(){
 }
 
 test('Dismiss hides the whole question in native projection and source mode before remote reads finish',async()=>{
-  const h=await harness(),section=renderQuestion(pendingQuestions(h.activities)[0],target),id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const h=await harness(),section=questionBlock(pendingQuestions(h.activities)[0],target),id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   const projection=projectResponses('Before\n'+responseAnchor(id)+'\nAfter',[{id,body:'> Retained answer\n\n'+section}]);
   const extension=h.module.exports.questionEditorExtension(h.controller,()=>{}),field=extension[2];
   let state=EditorState.create({doc:projection.display,extensions:[field]}),reads=0;
@@ -63,7 +64,7 @@ test('Live Preview replaces only question links with answer controls and leaves 
 
 test('ordinary typing maps dismissed ranges and status updates do not send editor transactions',async()=>{
   const h=await harness();
-  const section=renderQuestion(pendingQuestions(h.activities)[0],target),extension=h.module.exports.questionEditorExtension(h.controller,()=>{}),field=extension[2];
+  const section=questionBlock(pendingQuestions(h.activities)[0],target),extension=h.module.exports.questionEditorExtension(h.controller,()=>{}),field=extension[2];
   let state=EditorState.create({doc:'Synthetic prose '.repeat(30000)+'\n'+section,extensions:[field]}),updates=0;
   const subscription=extension[3].create({dispatch:(spec:any)=>{updates++;state=state.update(spec).state;}});
   h.controller.record(target).dismissed=true;
@@ -75,7 +76,7 @@ test('ordinary typing maps dismissed ranges and status updates do not send edito
 });
 
 test('confirmed answers hide the complete generated question while an acknowledgement keeps it visible',async()=>{
-  const h=await harness(),section=renderQuestion(pendingQuestions(h.activities)[0],target),extension=h.module.exports.questionEditorExtension(h.controller,()=>{}),field=extension[2];
+  const h=await harness(),section=questionBlock(pendingQuestions(h.activities)[0],target),extension=h.module.exports.questionEditorExtension(h.controller,()=>{}),field=extension[2];
   let state=EditorState.create({doc:'Before\n\n'+section+'\n\nAfter',extensions:[field]});const subscription=extension[3].create({dispatch:(spec:any)=>{state=state.update(spec).state;}});
   for(const question of h.controller.view(target).request.questions)h.controller.draft(target,question.id,{text:'Yes'});await h.controller.submit(target);assert.equal(state.field<any>(field).size,0);
   h.activities.push({id:'answered',kind:'user-input.resolved',payload:{requestId:'request',answers:{text:'Yes'}}});await h.controller.refresh([target]);

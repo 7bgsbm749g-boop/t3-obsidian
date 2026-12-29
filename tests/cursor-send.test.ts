@@ -795,6 +795,46 @@ test('a composer for one thread has the text of the open tab and leaves the tabs
  composer.tab.ready=Promise.resolve(h.thread('a').destination);composer.tab.target='default';draw(composer).field=undefined;await composer.choose();assert.deepEqual(h.sent.map(item=>item.request.draft),['First, edited']);assert.deepEqual(saved(h),['','Second']);
  h.plugin.settings.threadNoteMode='many-to-many';assert.deepEqual(prompts(composerOf(h)),['','Second']);
 });
+test('Answer opens the composer at the tab of the thread that asks',async()=>{
+ const h=await severalFixture('Note text.'),ids=(composer:any)=>Array.from(composer.tabs,(tab:any)=>tab.target==='existing'?tab.destination.threadId:tab.target);
+ const known=(threadId:string,selectedAt:string)=>({notePath:h.file.path,noteId:'note',projectId:'project',workspaceRoot:'/project',connectionId:'',environmentId:'environment',threadId,selectedAt});
+ Object.assign(h.plugin.settings,{directProjects:[{id:'project',title:'Project',workspaceRoot:'/project'}],paired:[],threadNoteMode:'many-to-many',noteThreads:[known('b','2026-10-01T00:00:00Z'),known('a','2026-10-02T00:00:00Z')]});h.plugin.orderedPaired=()=>[];
+ const open=new Set(['a','b']),questions={openQuestions:(threadId:string)=>open.has(threadId)?[{environmentId:'environment',threadId,requestId:'later'}]:[],isHidden:({threadId}:any)=>!open.has(threadId),isDismissed:()=>false,subscribe:()=>()=>{}};h.plugin.questions=questions;
+ h.plugin.destinationContext=()=>({getNotePath:()=>h.file.path,getDefaultThread:()=>h.previous(),getDefaultProjectKey:()=>'project',getProjectName:()=>'Project'});
+ const answer=(threadId:string)=>{h.plugin.openAsk(h.file,'',undefined,{target:{environmentId:'environment',threadId,requestId:'request'},notePath:h.file.path});return h.plugin.composerPanel;};
+ h.plugin.composerPanel.close();let composer=answer('a');assert.deepEqual(ids(composer),['default'],'the usual thread of the note');composer.close();
+ composer=answer('b');assert.deepEqual(ids(composer),['b']);assert.equal(composer.host.pendingQuestion('b').target.requestId,'request');assert.equal(composer.host.pendingQuestion('b').explicit,true);assert.equal(composer.host.pendingQuestion('a').target.requestId,'later');composer.close();
+ composer=answer('a');assert.deepEqual(ids(composer),['b','a'],'a chosen thread stays');assert.equal(composer.tab,composer.tabs[1]);composer.close();
+ composer=answer('b');assert.deepEqual(ids(composer),['b','a']);assert.equal(composer.tab,composer.tabs[0]);open.delete('b');assert.equal(composer.host.pendingQuestion('b'),undefined);assert.equal(composer.host.pendingQuestion('a').closeOnFinish,true);composer.close();
+ h.plugin.composers.delete(h.file.path);composer=composerOf(h);composer.tab.text.prompt='Unsent';composer.close();composer=answer('b');assert.deepEqual(ids(composer),['default','b'],'an unsent text keeps its thread');assert.deepEqual(prompts(composer),['Unsent','']);composer.close();
+ composer=answer('unknown');assert.deepEqual(ids(composer),['default'],'without the thread the question has a composer of its own');assert.deepEqual(Array.from((h.stored['send-to-t3-code-composer-v1:'+h.file.path] as any).tabs,(tab:any)=>tab.thread?.threadId),[undefined,'b']);
+});
+test('a thread that waits for an answer can be chosen but gets no message',async()=>{
+ const h=await severalFixture('Note text.'),project={id:'project',title:'Project',workspaceRoot:'/project'},loads:any[]=[],read=(thread:any)=>{h.plugin.readChatThread=async()=>({title:'Existing',...thread});return h.plugin.readDestination(h.file.path,project,'a');};
+ let known=0;h.plugin.questions={openQuestions:()=>Array(known),load:async(...args:any[])=>{loads.push(args);}};
+ const waiting=(await read({hasPendingUserInput:true})).destination;assert.deepEqual([waiting.threadId,waiting.unavailable,waiting.waiting],['a',true,true]);assert.match(waiting.detail,/waiting for an answer/);assert.deepEqual(loads,[['environment','a']]);
+ const idle=(await read({})).destination;assert.deepEqual([idle.unavailable,idle.waiting,loads.length],[undefined,undefined,1]);
+ known=1;await read({});assert.equal(loads.length,2,'another client can have answered');await assert.rejects(read({hasPendingUserInput:true,hasPendingApprovals:true}),/waiting for approval/);assert.equal(loads.length,3,'its question can be answered');
+});
+test('Answer finds the tab by the thread that it will have, and an added tab shares the empty text',async()=>{
+ const h=await severalFixture('Note text.'),known=(threadId:string)=>({notePath:h.file.path,noteId:'note',projectId:'project',workspaceRoot:'/project',connectionId:'',environmentId:'environment',threadId,selectedAt:'2026-10-01T00:00:00Z'});
+ Object.assign(h.plugin.settings,{directProjects:[{id:'project',title:'Project',workspaceRoot:'/project'}],paired:[],threadNoteMode:'many-to-many',noteThreads:['a','b','c'].map(known)});h.plugin.orderedPaired=()=>[];
+ h.plugin.questions={openQuestions:()=>[],isHidden:()=>false,isDismissed:()=>false,subscribe:()=>()=>{}};
+ let usual='a',steering=false;h.plugin.destinationContext=()=>({steering,getNotePath:()=>h.file.path,getDefaultThread:()=>usual,getDefaultProjectKey:()=>'project',getProjectName:()=>'Project'});
+ const answer=(threadId:string)=>{h.plugin.openAsk(h.file,'',undefined,{target:{environmentId:'environment',threadId,requestId:'request'},notePath:h.file.path});return h.plugin.composerPanel;},shown=(composer:any)=>[Array.from(composer.tabs,(tab:any)=>tab.destination?.threadId??tab.target),composer.tabs.indexOf(composer.tab)];
+ /** The first tab steered a reply of thread a, and nothing was sent. */
+ const steered=()=>{h.plugin.composerPanel.close();h.plugin.composers.delete(h.file.path);const composer=composerOf(h);closeWith(composer,'','');const [first,second]=composer.tabs;composer.locked=true;second.text=first.text;
+  Object.assign(first,{target:'default',destination:{...h.thread('a').destination,responseId:'response'}});Object.assign(second,{target:'existing',chosen:true,destination:h.thread('c').destination});};
+ steered();steering=true;let composer=answer('a');assert.deepEqual(shown(composer),[['a','c'],0],'the reply still runs');
+ steered();steering=false;usual='b';composer=answer('b');assert.deepEqual(shown(composer),[['a','c','b'],2],'another thread is the usual one now');
+ assert.equal(new Set(Array.from(composer.tabs,(tab:any)=>tab.text)).size,1,'the lock is closed');composer.close();
+ steered();composer=composerOf(h);composer.tab.text.prompt='Next';composer.close();composer=answer('b');assert.deepEqual(prompts(composer),['Next','Next',''],'an unsent text does not go to the added tab');composer.close();
+ h.plugin.composers.delete(h.file.path);composer=composerOf(h);composer.tab.kept={...composer.tab.text,prompt:'Set aside'};composer.close();composer=answer('c');assert.deepEqual(Array.from(composer.tabs,(tab:any)=>tab.kept?.prompt),['Set aside',undefined],'a text behind the lock stays');composer.close();
+});
+test('the default thread of a composer for one response is the thread of that response',async()=>{
+ const h=await severalFixture('Note text.');Object.assign(h.plugin,{defaultNoProjectMachine:()=>undefined,noteThread:()=>({projectId:'project',environmentId:'environment',threadId:'usual'}),steeringDestination:(id:string)=>id==='response'?{record:{request:{threadId:'answering'}}}:undefined});
+ delete h.plugin.destinationContext;const host=(responseId?:string)=>h.plugin.destinationContext({path:h.file.path},responseId?{editor:h.editor,view:h.view,responseId}:undefined);assert.deepEqual([host().getDefaultThread(),host('response').getDefaultThread(),host('ended').getDefaultThread()],['usual','answering',undefined]);
+});
 test('a question about one response uses its thread, not the tabs or an earlier choice',async()=>{
  const h=await severalFixture('Note text.'),open=(responseId?:string)=>composerOf(h,h.file,responseId?{responseId}:{}),targets=(composer:any)=>Array.from(composer.tabs,(tab:any)=>[tab.text.prompt,tab.target]);
  const composer=open();for(const tab of composer.tabs)Object.assign(tab,{target:'existing',chosen:true,destination:h.thread('a').destination});closeWith(composer,'First','Second');

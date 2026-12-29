@@ -60,6 +60,6 @@ export function responseOwnsActiveTurn(value:unknown,response:{turnId?:string;tu
 export function existingThreadTurn<M>(value:unknown,target:{threadId:string;projectId:string},commandId:string,message:M):TurnStartCommand<M>{
   const thread=threadSummary(value);
   if(thread.id!==target.threadId||thread.projectId!==target.projectId||thread.archivedAt||thread.deletedAt)throw Error('The selected thread is no longer available in the linked project. Choose a thread again.');
-  if(thread.hasPendingApprovals||thread.hasPendingUserInput)throw Error('This thread is waiting for approval or input. Resolve it in T3 before sending the note.');
+  if(thread.hasPendingApprovals||thread.hasPendingUserInput)throw Error('This thread is waiting for approval or input. Resolve an approval in T3, or answer its question in the composer, before sending the note.');
   return {type:'thread.turn.start',commandId,threadId:thread.id,message,runtimeMode:thread.session?.runtimeMode??thread.runtimeMode??'approval-required',interactionMode:thread.interactionMode??'default',createdAt:new Date().toISOString()};
 }

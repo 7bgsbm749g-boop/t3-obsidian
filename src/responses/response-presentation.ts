@@ -243,7 +243,10 @@ export function installResponsePresentation(root:Document,icon?:(element:HTMLEle
   const resize=typeof ResizeObserver==='undefined'?undefined:new ResizeObserver(schedule);
   const remember=(event:Event)=>{
     if(restoring)return;
-    const target=event.target instanceof Element?event.target.closest('.callout-title'):null;
+    const source=event.target instanceof Element?event.target:null;
+    // A button in the title has its own action.
+    if(source?.closest('button'))return;
+    const target=source?.closest('.callout-title');
     const fold=target?.closest('.callout[data-callout="t3-thought"]')??target?.closest(PROGRESS_FOLD);if(!fold||target!==title(fold))return;
     const id=key(fold);if(!id)return;
     const container=owner(fold);let saved=choices.get(container);if(!saved){saved=new Map();choices.set(container,saved);}

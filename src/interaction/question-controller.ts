@@ -50,6 +50,12 @@ export class QuestionController {
   isHidden(target:QuestionTarget){return this.isDismissed(target)||this.view(target).status==='resolved';}
   hasHiddenQuestions(){return [...this.records.values()].some(record=>this.isHidden(record.target));}
   hasDismissals(){return [...this.records.values()].some(record=>this.isDismissed(record.target));}
+  /** The questions of a thread that wait for an answer, oldest first. */
+  openQuestions(threadId:string):QuestionTarget[] {
+    return [...this.records.values()].flatMap(({target})=>{
+      const request=target.threadId===threadId&&!this.isHidden(target)?this.view(target).request:undefined;return request?[{target,at:request.createdAt}]:[];
+    }).sort((a,b)=>a.at.localeCompare(b.at)).map(item=>item.target);
+  }
   pendingDismissals(){return [...this.records.values()].filter(record=>this.isDismissed(record.target)&&!record.resolved).map(record=>record.target);}
   /** Dismiss is an explicit durable intent, safe to finish without another click. */
   retryDismissals(){for(const target of this.pendingDismissals())if((this.dismissalRetries.get(questionKey(target))??0)<=Date.now())void this.submit(target,true).catch(()=>{});}
@@ -76,38 +82,50 @@ export class QuestionController {
   async refresh(targets:QuestionTarget[],maxAge=0){
     await Promise.all([...targetsByThread(targets)].map(async([key,group])=>{
       if(maxAge>0&&Date.now()-(this.checkedAt.get(key)??0)<maxAge&&group.every(target=>this.view(target).fresh))return;
-      const old=this.reads.get(key);
-      if(old){for(const target of group)old.targets.set(questionKey(target),target);await old.work;return;}
-      const batch={targets:new Map(group.map(target=>[questionKey(target),target])),work:Promise.resolve()};
-      batch.work=Promise.resolve().then(()=>this.read(batch.targets));this.reads.set(key,batch);
-      try{await batch.work;}finally{if(this.reads.get(key)===batch)this.reads.delete(key);}
+      await this.load(group[0].environmentId,group[0].threadId,group);
     }));
   }
-  private async read(targetMap:Map<string,QuestionTarget>){
+  /** Reads the questions of a thread, also those that no reply and no form has named. */
+  async load(environmentId:string,threadId:string,targets:QuestionTarget[]=[]){
+    const key=JSON.stringify([environmentId,threadId]),old=this.reads.get(key);
+    if(old){for(const target of targets)old.targets.set(questionKey(target),target);await old.work;return;}
+    const batch={targets:new Map(targets.map(target=>[questionKey(target),target])),work:Promise.resolve()};
+    batch.work=Promise.resolve().then(()=>this.read(environmentId,threadId,batch.targets));this.reads.set(key,batch);
+    try{await batch.work;}finally{if(this.reads.get(key)===batch)this.reads.delete(key);}
+  }
+  private async read(environmentId:string,threadId:string,targetMap:Map<string,QuestionTarget>){
     const controller=new AbortController();
     this.readControllers.add(controller);
     try{
-      if(this.stopped)return;const first=targetMap.values().next().value!;
-      const access=await abortableRead(this.access(first.environmentId),controller.signal);
-      const snapshot=readControlsSnapshot(await abortableRead(access.api(`/api/orchestration/threads/${encodeURIComponent(first.threadId)}?controlOnly=true`,undefined,{signal:controller.signal}),controller.signal));
-      if(snapshot.thread.id!==first.threadId)throw Error('T3 returned an invalid question snapshot.');
       if(this.stopped)return;
-      const sequenceKey=JSON.stringify([first.environmentId,first.threadId]);
+      const access=await abortableRead(this.access(environmentId),controller.signal);
+      const snapshot=readControlsSnapshot(await abortableRead(access.api(`/api/orchestration/threads/${encodeURIComponent(threadId)}?controlOnly=true`,undefined,{signal:controller.signal}),controller.signal));
+      if(snapshot.thread.id!==threadId)throw Error('T3 returned an invalid question snapshot.');
+      if(this.stopped)return;
+      const sequenceKey=JSON.stringify([environmentId,threadId]);
       if(typeof snapshot.snapshotSequence==='number'&&Number.isSafeInteger(snapshot.snapshotSequence)){
         if(snapshot.snapshotSequence<(this.sequences.get(sequenceKey)??-1))return;
         this.sequences.set(sequenceKey,snapshot.snapshotSequence);
       }
-      this.apply([...targetMap.values()],snapshot.thread.activities,snapshot.thread.v2Requests);
+      const {activities,v2Requests}=snapshot.thread;
+      for(const target of this.named(environmentId,threadId,activities,Object.keys(v2Requests??{})))targetMap.set(questionKey(target),target);
+      this.apply([...targetMap.values()],activities,v2Requests);
       this.checkedAt.set(sequenceKey,Date.now());
     }catch(error){if(!this.stopped)for(const target of targetMap.values()){const old=this.view(target);if(old.status==='resolved')continue;this.views.set(questionKey(target),{...old,status:'error',fresh:false,detail:error instanceof Error?error.message:'Cannot refresh T3 questions.'});}}
     finally{this.readControllers.delete(controller);this.notify();}
+  }
+  /** The questions of these activities and requests. One that is open here can have ended in another client. */
+  private named(environmentId:string,threadId:string,activities:InlineActivity[],requestIds:string[]=[]):QuestionTarget[] {
+    const ids=new Set([...activities.map(activity=>activity.payload?.requestId),...requestIds]);
+    const known=[...this.records.values()].filter(record=>!record.resolved).map(record=>record.target);
+    return [...new Map([...this.watchedTargets(),...known,...pendingQuestions(activities).map(({requestId})=>({environmentId,threadId,requestId}))]
+      .filter(target=>target.environmentId===environmentId&&target.threadId===threadId&&ids.has(target.requestId)).map(target=>[questionKey(target),target])).values()];
   }
   /** Consume the existing direct response feed; never open a second tool stream. */
   observe(environmentId:string,threadId:string,activities:InlineActivity[],sequence?:number){
     if(this.stopped)return;const key=JSON.stringify([environmentId,threadId]);
     if(Number.isSafeInteger(sequence)){if(sequence!<(this.sequences.get(key)??-1))return;this.sequences.set(key,sequence!);}
-    const observed=new Set(activities.map(activity=>activity.payload?.requestId));
-    const targets=[...new Map([...this.watchedTargets(),...pendingQuestions(activities).map(request=>({environmentId,threadId,requestId:request.requestId}))].filter(target=>target.environmentId===environmentId&&target.threadId===threadId&&observed.has(target.requestId)).map(target=>[questionKey(target),target])).values()];
+    const targets=this.named(environmentId,threadId,activities);
     if(!targets.length)return;
     try{this.apply(targets,activities);this.checkedAt.set(key,Date.now());}catch{/* The next refresh reads these questions again. */}this.notify();
   }
