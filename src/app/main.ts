@@ -684,7 +684,12 @@ export default class SendToT3 extends Plugin {
       localEditSaved:async request=>{await this.markEditSaved(request);},
       localCompleted:(id,path)=>{this.settlementEvents?.wake(id);nativeResponses(this.app).localCompleted(id,path);void deviceState(`local-final:${this.deviceId}:${this.settings.vaultId}:${id}`,null).catch(()=>{});this.inlineChat?.flushAvailable();},
       localConnection:(id,issue)=>nativeResponses(this.app).connection(id,issue),
-      localFinalBody:async update=>{for(const reference of replyReferences(update.body))try{await this.codebase?.reply(reference,update.request,await this.inlineThreadAccess(update.request.threadEnvironmentId));}catch{/* An unavailable reference keeps its original link. */}return update.body;},
+      localFinalBody:async update=>{
+        const references=replyReferences(update.body);
+        if(references.length&&this.codebase)try{await this.codebase.replyAll(references,update.request,()=>this.inlineThreadAccess(update.request.threadEnvironmentId));}catch{/* An unavailable reference keeps its original link. */}
+        else this.codebase?.observeSource(update.request);
+        return update.body;
+      },
       completionFailed:error=>new Notice(`T3 Code: ${message(error)}`,10000),
       loadStops:()=>{const value:unknown=this.app.loadLocalStorage(`t3-stopped-responses:${this.settings.vaultId}`);return Array.isArray(value)?value.filter((id:unknown):id is string=>typeof id==='string'):[];},
       saveStops:ids=>this.app.saveLocalStorage(`t3-stopped-responses:${this.settings.vaultId}`,ids),
