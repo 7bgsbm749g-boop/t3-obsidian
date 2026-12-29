@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {parseHTML} from 'linkedom';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
@@ -32,6 +33,17 @@ function fixture(threads:unknown[],repository:unknown=status,preview?:unknown){
   };
   return {access,calls,leases:()=>leases};
 }
+
+test('phone notes reserve the full header in both card position and scroll height',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  const card=css.match(/^\.t3-thread-details\s*\{([^}]*)\}/m)![1];
+  const phone=css.match(/^body\.is-phone \.workspace-leaf-content\[data-type="markdown"\] > \.t3-thread-details\s*\{([^}]*)\}/m)?.[1]??'';
+  assert.match(phone,/--t3-details-header-bottom:\s*calc\(\s*var\(--view-header-top-offset,[^;]*\+\s*var\(--view-header-height,/);
+  assert.match(phone,/var\(--safe-area-inset-top, env\(safe-area-inset-top, 0px\)\)/);
+  assert.match(card,/--t3-details-header-bottom:\s*var\(--header-height, 40px\)/);
+  assert.match(card,/top:\s*calc\(var\(--t3-details-header-bottom\) \+ 12px\)/);
+  assert.match(card,/max-height:\s*calc\(100% - var\(--t3-details-header-bottom\) - var\(--t3-composer-bottom-inset,/);
+});
 
 test('the linked machine and thread determine the checkout before any git read',async()=>{
   for(const row of [undefined,{...root,archivedAt:'today'},{...root,deletedAt:'today'},{...root,projectId:'another'},{...root,id:'other'}]){

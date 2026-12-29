@@ -1164,12 +1164,13 @@ body .t3-composer-events[hidden] { display: none; }
 /* Thread details share the note or sidebar's bounds and scroll independently. */
 .t3-sidebar-chat { position: relative; }
 .t3-thread-details {
+  --t3-details-header-bottom: var(--header-height, 40px);
   position: absolute;
   z-index: 10;
-  top: calc(var(--header-height, 40px) + 12px);
+  top: calc(var(--t3-details-header-bottom) + 12px);
   right: 12px;
   width: min(17.5rem, 100% - 24px);
-  max-height: calc(100% - var(--header-height, 40px) - var(--t3-composer-bottom-inset, 0px) - 76px);
+  max-height: calc(100% - var(--t3-details-header-bottom) - var(--t3-composer-bottom-inset, 0px) - 76px);
   overflow: auto;
   overscroll-behavior: contain;
   border: 1px solid var(--background-modifier-border);
@@ -1178,6 +1179,13 @@ body .t3-composer-events[hidden] { display: none; }
   box-shadow: var(--shadow-s);
   color: var(--text-normal);
   outline: none;
+}
+/* Note cards share the phone header's origin. Sidebar cards start inside the chat. */
+body.is-phone .workspace-leaf-content[data-type="markdown"] > .t3-thread-details {
+  --t3-details-header-bottom: calc(
+    var(--view-header-top-offset, var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) +
+    var(--view-header-height, var(--header-height, 40px))
+  );
 }
 .t3-detail-section { padding: 8px 8px 10px; }
 .t3-detail-section + .t3-detail-section { border-top: 1px solid var(--background-modifier-border); }
