@@ -121,27 +121,54 @@ test('legacy server background close allows one quick retry then throttles befor
   await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
   assert.equal(uncapped,1,'legacy server switches to uncapped on the first round');
   assert.equal(accessCalls,2);assert.equal(shellCalls,1);
-  // Second consecutive FULL_THREAD_LIST failure arms the 5-minute throttle.
+  // Second consecutive FULL_THREAD_LIST failure arms the ~5-minute throttle.
+  const beforeFail2=Date.now();
   await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
+  const afterFail2=Date.now();
   assert.equal(accessCalls,3);assert.equal(shellCalls,2);
+  const failSlot=p.legacyCloseSettledAt.get('legacy-env');
+  assert.ok(failSlot&&failSlot.until>=beforeFail2+290_000&&failSlot.until<=afterFail2+300_000,'second failure arms ~295s throttle window');
   // Throttled call short-circuits before inlineThreadAccess.
   assert.equal(await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),undefined,'repeated failures obey 5-minute throttle');
   assert.equal(accessCalls,3,'throttled check skips inlineThreadAccess');assert.equal(shellCalls,2);
-  // Once the 5-minute window expires, a successful read resets retry state and throttles again.
+  // Once the 5-minute window expires, a successful read resets retry state and throttles for ~295s again.
   p.legacyCloseSettledAt.set('legacy-env',{until:0,retried:true});
   failShell=false;
+  const beforeOk=Date.now();
   const rows=await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;});
+  const afterOk=Date.now();
   assert.equal(rows?.length,1);assert.equal(accessCalls,4);assert.equal(shellCalls,3);
+  const okSlot=p.legacyCloseSettledAt.get('legacy-env');
+  assert.ok(okSlot&&okSlot.until>=beforeOk+290_000&&okSlot.until<=afterOk+300_000,'successful read arms ~295s throttle window');
   assert.equal(await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),undefined,'successful read throttles subsequent legacy checks');
   assert.equal(accessCalls,4,'post-success throttle skips inlineThreadAccess');assert.equal(shellCalls,3);
-  // onLayoutReady sets startupCloseSettledPending while connecting even when another machine is ready, then refreshMachines re-runs with recheck=true.
+  // Verify success truly cleared retried: expire only until without touching retried, fail once, and confirm the next call still retries.
+  okSlot.until=0;failShell=true;
+  await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
+  assert.equal(shellCalls,4);
+  await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
+  assert.equal(shellCalls,5,'successful read cleared retried so a later transient failure gets one quick retry again');
+  // Modern servers (shellThreadFamilies:true) are never throttled and clear any prior legacy entry.
+  let modernAccess=0;
+  p.legacyCloseSettledAt.set('modern-env',{until:0,retried:true});
+  p.inlineThreadAccess=async(env:string)=>{
+    assert.equal(env,'modern-env');modernAccess++;
+    return {origin:'https://modern',api:Object.assign(async()=>{throw Error('unexpected');},{capabilities:{shellThreadFamilies:true}})};
+  };
+  assert.equal((await host.threadRows('modern-env',[]))?.length,0);
+  assert.equal(p.legacyCloseSettledAt.has('modern-env'),false,'modern server clears legacy throttle entry');
+  assert.equal((await host.threadRows('modern-env',[]))?.length,0);
+  assert.equal(modernAccess,2,'modern server runs consecutive reads without 5-minute throttling');
+  // onLayoutReady sets startupCloseSettledPending for both connecting=true and chatReadinessError(), then refreshMachines re-runs with recheck=true.
   const bgArgs:boolean[]=[];
   p.sidebarThreads.closeSettledInBackground=async(recheck=false)=>{bgArgs.push(recheck);};
-  p.chatReadinessError=()=>undefined;
-  p.connecting=true;
-  p.startupCloseSettledPending=false;
   const startupReady=h.layoutReady.find((cb:()=>void)=>String(cb).includes('startupCloseSettledPending'));
   assert.ok(startupReady,'onload registers the closeSettled onLayoutReady callback');
+  p.connecting=false;p.chatReadinessError=()=>'Not connected';p.startupCloseSettledPending=false;
+  startupReady();
+  assert.equal(p.startupCloseSettledPending,true,'onLayoutReady marks deferred startup check when chatReadinessError() is non-empty');
+  assert.deepEqual(bgArgs,[],'onLayoutReady skips immediate check when not ready');
+  p.chatReadinessError=()=>undefined;p.connecting=true;p.startupCloseSettledPending=false;
   startupReady();
   assert.equal(p.startupCloseSettledPending,true,'onLayoutReady marks deferred startup check while connecting');
   assert.deepEqual(bgArgs,[false],'onLayoutReady still runs immediate check for already-ready machines');

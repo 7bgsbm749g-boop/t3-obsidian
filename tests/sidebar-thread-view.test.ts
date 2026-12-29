@@ -578,31 +578,44 @@ test('pre-update busy tabs record an open baseline, held-queue side chats stay o
  step=1;await threads.closeSettledInBackground();assert.deepEqual([...closed],['watched'],'watched tab closes when settled; held-queue side chat stays open when original settles');
  step=2;await threads.closeSettledInBackground();assert.deepEqual([...closed],['watched','side'],'held-queue side chat closes once handoffBlocked clears');
 
- // Absent (archived) pre-update tab backs off; side chat absent-backoff only when original is absent too;
- // target-key mismatch and loaded-leaf reset are each verified independently; throwing read rotates; uncapped closes all 70; recheck=true vs interval re-run.
- const archived=mk('archived'),retargeted=mk('retargeted-a'),reloaded=mk('same-target');
- const sideAbsentLiveOrig:any={isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'side-chat',threadId:'side-gone',projectId:'project',environmentId:'env',title:'Gone',parent:{threadId:'live-orig',projectId:'project',environmentId:'env',title:'Live'}}}}),detach(){sideAbsentLiveOrig.parent=undefined;closed.push('side-gone');}};
- const sideSettledAbsentOrig:any={isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'side-chat',threadId:'side-settled',projectId:'project',environmentId:'env',title:'Settled',parent:{threadId:'gone-orig',projectId:'project',environmentId:'env',title:'Gone'}}}}),detach(){sideSettledAbsentOrig.parent=undefined;closed.push('side-settled');}};
+ // Absent (archived) pre-update tab backs off; side chat absent-backoff only when original is absent and own is settled or absent;
+ // target-key mismatch and loaded-leaf reset (for both baseline and absent backoff) are verified independently; throwing reads rotate; uncapped closes all 70; recheck=true vs interval re-run.
+ const archived=mk('archived'),backedOffRetarget=mk('backed-off-a'),retargeted=mk('retargeted-a'),reloaded=mk('same-target');
+ const mkSide=(threadId:string,parentId:string)=>{const entry:any={isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'side-chat',threadId,projectId:'project',environmentId:'env',title:threadId,parent:{threadId:parentId,projectId:'project',environmentId:'env',title:parentId}}}}),detach(){entry.parent=undefined;closed.push(threadId);}};return entry;};
+ const sideAbsentLiveOrig=mkSide('side-gone','live-orig');
+ const sideSettledAbsentOrig=mkSide('side-settled','gone-orig');
+ const sideOpenAbsentOrig=mkSide('side-open','gone-orig-2');
+ const sideBothAbsent=mkSide('side-both-gone','gone-orig-3');
  const many=Array.from({length:70},(_,i)=>mk(`m-${i}`,{settledSeen:{own:false}}));
- let batch:any[]=[archived,retargeted,reloaded],sideBatch:any[]=[sideAbsentLiveOrig,sideSettledAbsentOrig];
+ let batch:any[]=[archived,backedOffRetarget,retargeted,reloaded],sideBatch:any[]=[sideAbsentLiveOrig,sideSettledAbsentOrig,sideOpenAbsentOrig,sideBothAbsent];
  let failNext=false,uncapped=false,settleMany=false,retargetSettled=false;const asked:string[][]=[];
+ const absentIds=new Set(['archived','backed-off-a','side-gone','gone-orig','gone-orig-2','side-both-gone','gone-orig-3']);
  f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-thread'?batch:type==='t3-side-chat'?sideBatch:[];
  const t2=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>true,threadRows:async(_e:string,ids:string[],_r:any,allIds?:readonly string[],onUncapped?:()=>void)=>{
   const used=uncapped?(onUncapped?.(),[...(allIds??ids)]):[...ids];
   asked.push(used);
   if(failNext){failNext=false;throw Error('connection closed');}
-  return used.filter(id=>id!=='archived'&&id!=='side-gone'&&id!=='gone-orig').map(id=>({
+  return used.filter(id=>!absentIds.has(id)).map(id=>({
    id,
    settledOverride:(id==='side-settled'||(settleMany&&id.startsWith('m-'))||(retargetSettled&&id==='retargeted-b'))?'settled':null,
   }));
  }});
  await t2.closeSettledInBackground();
- assert.deepEqual(asked[0],['archived','retargeted-a','same-target','side-gone','live-orig','side-settled','gone-orig']);
- // Round 2: archived and side-settled/gone-orig back off, while side-gone with live-orig stays polled!
+ assert.deepEqual(asked[0],['archived','backed-off-a','retargeted-a','same-target','side-gone','live-orig','side-settled','gone-orig','side-open','gone-orig-2','side-both-gone','gone-orig-3']);
+ // Round 2: archived, backed-off-a, side-settled/gone-orig, and side-both-gone/gone-orig-3 back off; side-gone/live-orig and side-open/gone-orig-2 stay polled!
  await t2.closeSettledInBackground();
- assert.deepEqual(asked[1],['retargeted-a','same-target','side-gone','live-orig'],'absent thread and settled side chat with absent original back off; absent side chat with live original stays polled');
+ assert.deepEqual(asked[1],['retargeted-a','same-target','side-gone','live-orig','side-open','gone-orig-2'],'only absent threads, settled+absent-orig side chats, and both-absent side chats back off');
+ // Absent-backoff key check without a loaded pass: retargeting backedOffRetarget to backed-off-b polls it immediately.
+ sideBatch=[];batch=[backedOffRetarget];
+ backedOffRetarget.getViewState=()=>({state:{target:{kind:'thread',threadId:'backed-off-b',projectId:'project',environmentId:'env',title:'b'}}});
+ asked.splice(0);await t2.closeSettledInBackground();
+ assert.deepEqual(asked,[['backed-off-b']],'absent-backoff key mismatch polls new target immediately without a loaded pass');
+ // Loaded-leaf reset clears absent backoff for the SAME target id.
+ batch=[archived];archived.isDeferred=false;await t2.closeSettledInBackground();
+ archived.isDeferred=true;asked.splice(0);await t2.closeSettledInBackground();
+ assert.deepEqual(asked,[['archived']],'loading a leaf clears its absent backoff for the same target');
  // Target-key match tested WITHOUT a loaded pass in between: retargeted-a had own:false in memory; retargeting directly to retargeted-b (settled) must NOT close it.
- sideBatch=[];batch=[retargeted];retargetSettled=true;
+ batch=[retargeted];retargetSettled=true;
  retargeted.getViewState=()=>({state:{target:{kind:'thread',threadId:'retargeted-b',projectId:'project',environmentId:'env',title:'b'}}});
  const closedBeforeRetarget=closed.length;
  await t2.closeSettledInBackground();
@@ -617,6 +630,16 @@ test('pre-update busy tabs record an open baseline, held-queue side chats stay o
  uncapped=true;settleMany=true;const closedBeforeMany=closed.length;
  await t2.closeSettledInBackground();assert.equal(asked[2].length,70,'uncapped legacy server reads all eligible tabs in one FULL_THREAD_LIST');
  assert.equal(closed.length-closedBeforeMany,70,'uncapped legacy server closes all 70 settled tabs including tabs 65-70');
+ // Failed uncapped read marks ALL 70 tabs as checked (not only the first 64), so a subsequent capped read does not jump tabs 65-70 ahead of 0-63.
+ const manyFail=Array.from({length:70},(_,i)=>mk(`u-${i}`,{settledSeen:{own:false}}));
+ batch=manyFail;let failUncapped=true;const uncappedAsked:string[][]=[];
+ const tUncappedFail=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>true,threadRows:async(_e:string,ids:string[],_r:any,allIds?:readonly string[],onUncapped?:()=>void)=>{
+  if(failUncapped){onUncapped?.();failUncapped=false;uncappedAsked.push([...(allIds??ids)]);throw Error('legacy drop');}
+  uncappedAsked.push([...ids]);return ids.map(id=>({id,settledOverride:null}));
+ }});
+ await tUncappedFail.closeSettledInBackground();assert.equal(uncappedAsked[0].length,70);
+ await tUncappedFail.closeSettledInBackground();assert.equal(uncappedAsked[1].length,64);
+ assert.equal(uncappedAsked[1].includes('u-64'),false,'failed uncapped read marks tabs 65-70 as checked too');
  // Concurrent calls: interval call (recheck=false) is skipped while in flight; connection-finished call (recheck=true) triggers one re-run.
  let release!:()=>void,inFlightCalls=0;
  const single=mk('in-flight',{settledSeen:{own:false}});batch=[single];
