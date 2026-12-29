@@ -771,6 +771,10 @@ test('each note has its own composer, which follows the note and ends with it',a
  h.plugin.composers.move(h.file.path,'Folder/Renamed.md');assert.deepEqual(prompts(composerOf(h)),[''],'another note with the old name has none');assert.deepEqual(prompts(composerOf(h,{path:'Folder/Renamed.md',extension:'md'})),['First','Second']);
  h.plugin.composers.delete('Folder/Renamed.md');assert.equal(saved(h,'Folder/Renamed.md'),undefined);assert.deepEqual(prompts(composerOf(h,{path:'Folder/Renamed.md',extension:'md'})),['']);
 });
+test('a composer that opens again has the words without the inserted note',async()=>{
+ const h=await severalFixture('Note text.'),first=composerOf(h),text=first.tab.text;Object.assign(text,{prompt:'Note text.\n\nWords',inlineNote:true,insertedNote:'Note text.'});first.field={value:text.prompt};
+ const next=composerOf(h);first.close();assert.deepEqual(prompts(next),['Words']);assert.deepEqual(saved(h),['Words']);
+});
 test('the text of an earlier version goes to one composer',async()=>{
  const h=await severalFixture('Note text.'),old='send-to-t3-code-chat-draft-v1',other={path:'Other.md',extension:'md'};
  h.stored[old]=['One','Two'];assert.deepEqual(prompts(composerOf(h,other)),['One\n\nTwo']);assert.equal(h.stored[old],null);assert.deepEqual(saved(h,'Other.md'),['One\n\nTwo']);
