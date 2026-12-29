@@ -31,7 +31,7 @@ export interface WireThread {
   runtimeMode?:string;lastError?:string;historyOrigin?:string;protocolVersion?:2;activeProviderThreadId?:string|null;
   activeRunId?:string|null;activityRunStatus?:string;latestRunId?:string|null;
   latestRunRequestedAt?:string;latestRunCompletedAt?:string;pendingRuntimeRequest?:WireRuntimeRequest;
-  pendingBackgroundTasks?:unknown[];session?:NormalizedThread['session'];latestTurn?:InlineTurn;hasPendingApprovals?:boolean;hasPendingUserInput?:boolean;backgroundLiveness?:boolean;sidebarBackgroundWork?:boolean;settledOverride?:string;lastVisitedAt?:string;updatedAt?:string;worktreePath?:string|null;branch?:string|null;
+  pendingBackgroundTasks?:unknown[];session?:NormalizedThread['session'];latestTurn?:InlineTurn;hasPendingApprovals?:boolean;hasPendingUserInput?:boolean;backgroundLiveness?:boolean;sidebarBackgroundWork?:boolean;settledOverride?:string;lastVisitedAt?:string;updatedAt?:string;worktreePath?:string|null;branch?:string|null;pullRequests?:WirePullRequestLink[];
 }
 interface WireVisibleItem {sourceThreadId:string;visibility?:string;item:WireTurnItem}
 interface WireProviderThread {id?:string;pendingBackgroundTasks?:unknown[];rollbackKeptBackgroundWork?:boolean}
@@ -39,7 +39,7 @@ interface WirePullRequestLink {source?:string;watch?:unknown}
 interface WireProjection {
   thread:WireThread;messages:WireMessage[];runs:WireRun[];turnItems?:WireTurnItem[];
   visibleTurnItems?:WireVisibleItem[];runtimeRequests?:WireRuntimeRequest[];subagents?:InlineSubagent[];
-  providerThreads?:WireProviderThread[];pullRequests?:WirePullRequestLink[];
+  providerThreads?:WireProviderThread[];
 }
 export interface WireSnapshot {
   projection:WireProjection;snapshotSequence:number;hasMoreHistory?:boolean;historyCursor?:string|null;turnItemsOmitLocalVisible?:boolean;

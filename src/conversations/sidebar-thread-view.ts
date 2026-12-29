@@ -568,7 +568,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     if(override===undefined)return;
     const settled=override==='settled',before=this.settledSeen[thread];if(before===settled)return;
     // Work that still runs or waits for an answer keeps the tab. The next snapshot looks again.
-    if(settled&&(!this.online||this.ownBusy||sidebarRunning(this.state)||pendingQuestions(this.state.activities).length))return;
+    if(settled&&!this.gone&&(!this.online||this.ownBusy||sidebarRunning(this.state)||pendingQuestions(this.state.activities).length))return;
     this.settledSeen={...this.settledSeen,[thread]:settled};this.app.workspace.requestSaveLayout();
     if(!becameSettled(before,settled)||!this.owner.host.closeSettled?.()||this.leaf.getViewState().pinned)return;
     if(this.draft.trim()||this.draftAttachments.length||contextRecords(this.draftContext)||this.pending||this.sending||this.composer?.hasUnsentInput)return;

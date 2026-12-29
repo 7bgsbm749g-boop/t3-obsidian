@@ -464,6 +464,13 @@ test('loaded tabs stay open for v2 background commands, provider background task
  await runCase('provider pendingBackgroundTasks',{providerThreads:[{id:'pt-1',pendingBackgroundTasks:[{taskId:'bg1',kind:'command'}]}]},{providerThreads:[{id:'pt-1',pendingBackgroundTasks:[]}]});
  await runCase('pending secret_request',{turnItems:[{id:'sec',type:'secret_request',status:'completed',ordinal:1,runId:'r1',secretStatus:'pending'}]},{turnItems:[{id:'sec',type:'secret_request',status:'completed',ordinal:1,runId:'r1',secretStatus:'submitted'}]});
  await runCase('pending link_request',{turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending'}]},{turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'linked'}]});
+ const watched=await settling('side-chat');
+ const watchSnap=(pullRequests:any[])=>v2({thread:{id:'thread',projectId:'project',settledOverride:null,pullRequests}});
+ assert.equal(watchSnap([{watch:{until:'merged'}}]).thread.sidebarBackgroundWork,true,'watched PR on thread sets sidebarBackgroundWork');
+ await watched.snapshot(watchSnap([{watch:{until:'merged'}}]).thread);
+ const watchParent=(settledOverride:string|null=null)=>watched.watch('parent').callbacks.item({kind:'snapshot',snapshot:{thread:{id:'parent',projectId:'project',messages:[],activities:[],settledOverride}}});
+ watchParent();watchParent('settled');assert.equal(watched.closed(),0,'watched PR on side chat keeps tab open when original settles');
+ await watched.snapshot(watchSnap([]).thread);assert.equal(watched.closed(),1,'side chat closes once PR watch ends');
  const rolledBack=v2({runs:[{id:'r1',status:'rolled_back',ordinal:1}],providerThreads:[{id:'pt-1',pendingBackgroundTasks:[{taskId:'bg1',kind:'command'}]}]});
  assert.equal(rolledBack.thread.sidebarBackgroundWork,false,'rolled back run clears provider roster work unless kept');
 });
@@ -491,6 +498,10 @@ test('a side chat closes with its original chat',async()=>{
  assert.deepEqual(discarded,[],'not discarded before own snapshot arrives');
  await unusedRace.snapshot({settledOverride:null,messages:[]});
  assert.deepEqual(discarded,['thread'],'unused side chat is discarded once its own snapshot proves it unused');
+ const archived=await settling('side-chat');await archived.snapshot();
+ const archParent=(settledOverride:string|null=null)=>archived.watch('parent').callbacks.item({kind:'snapshot',snapshot:{thread:{id:'parent',projectId:'project',messages:[],activities:[],settledOverride}}});
+ archParent();await archived.snapshot({archivedAt:'2026-12-29T00:00:00Z'});
+ archParent('settled');assert.equal(archived.closed(),1,'archived side chat still closes when its original chat settles');
 });
 test('tabs that Obsidian has not loaded are checked with one read per machine',async()=>{
  const f=await fixture(),closed:string[]=[],reads:any[]=[];let on=true,during=()=>{};

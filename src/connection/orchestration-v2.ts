@@ -238,7 +238,7 @@ export function normalizeV2Snapshot(snapshot:unknown):unknown{
     const providerThreads=array(p.providerThreads).filter(t=>activeId==null||t.id===activeId);
     const rollbackEnded=current?.status==='rolled_back'&&!providerThreads.some(t=>t.rollbackKeptBackgroundWork===true);
     if(!rollbackEnded&&providerThreads.some(t=>array(t.pendingBackgroundTasks).length>0))sidebarBackgroundWork=true;
-    else if(array(p.pullRequests).some(pr=>pr.watch!==undefined&&pr.source!=='stack-dismissed'))sidebarBackgroundWork=true;
+    else if(array(p.thread.pullRequests).some(pr=>pr.watch!==undefined&&pr.source!=='stack-dismissed'))sidebarBackgroundWork=true;
   }
   return {snapshotSequence:snapshot.snapshotSequence,page:{hasMore:snapshot.hasMoreHistory===true},
     thread:{...p.thread,protocolVersion:2,messages,activities,
