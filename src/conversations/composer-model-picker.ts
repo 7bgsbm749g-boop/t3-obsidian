@@ -74,15 +74,15 @@ export class ComposerModelPicker extends Component {
   const mode=next.runtimeMode??'full-access';
   if(!this.noteSend&&!model.runtimeModes.includes(mode)){
    new Notice(`${model.label} does not support ${permissions[mode]}. Choose permissions explicitly to switch models.`);
-   if(model.runtimeModes.length){trigger.setAttribute('aria-haspopup','menu');this.showMenu(trigger,model.runtimeModes.map(value=>({label:permissions[value],selected:false,pick:()=>{void this.commit({...next,runtimeMode:value});}})),'right');}
+   if(model.runtimeModes.length){trigger.setAttribute('aria-haspopup','menu');this.showMenu(trigger,model.runtimeModes.map(value=>({label:permissions[value],selected:false,pick:()=>{void this.commit({...next,runtimeMode:value},true);}})),'right');}
    return;
   }
-  await this.commit(next);
+  await this.commit(next,true);
  }
- private async changeOption(model:ComposerModel,option:ComposerOption,value?:string|boolean){
+ private async changeOption(model:ComposerModel,option:ComposerOption,value?:string|boolean,done=false){
   const next=copy(this.settings),options=(next.modelSelection?.options??[]).filter(saved=>saved.id!==option.id);
   if(value!==undefined)options.push({id:option.id,value});
-  next.modelSelection={...model.selection,options};await this.commit(next);
+  next.modelSelection={...model.selection,options};await this.commit(next,done);
  }
  private overridden(option:ComposerOption){return this.settings.modelSelection?.options?.some(saved=>saved.id===option.id)??false;}
  private optionReset(button:HTMLButtonElement,model:ComposerModel,option:ComposerOption){
@@ -91,10 +91,11 @@ export class ComposerModelPicker extends Component {
   button.addEventListener('contextmenu',event=>{event.preventDefault();event.stopPropagation();open();});
   button.addEventListener('keydown',event=>{if(!event.isComposing&&(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10')){event.preventDefault();event.stopPropagation();open();}});
  }
- private async commit(next:ComposerSettings){
+ /** Applies a change. `done` closes the picker after a model or effort choice is saved; a failed save keeps it open. */
+ private async commit(next:ComposerSettings,done=false){
   if(this.pending||this.closed)return;const active=this.menuTrigger?.getAttribute('aria-label')??this.anchor.ownerDocument.activeElement?.getAttribute('aria-label');this.pending=true;this.render();
-  try{await this.apply(next);this.settings=copy({...next,modelSelection:next.modelSelection??this.noteSend?.defaultSelection});}catch(error){new Notice(errorText(error));}
-  finally{this.pending=false;if(!this.closed){this.render();this.position();if(active)Array.from(this.el.querySelectorAll<HTMLButtonElement>('button')).find(button=>button.getAttribute('aria-label')===active&&!button.disabled)?.focus();}}
+  let saved=false;try{await this.apply(next);this.settings=copy({...next,modelSelection:next.modelSelection??this.noteSend?.defaultSelection});saved=true;}catch(error){new Notice(errorText(error));}
+  finally{this.pending=false;if(done&&saved)this.close(false);if(!this.closed){this.render();this.position();if(active)Array.from(this.el.querySelectorAll<HTMLButtonElement>('button')).find(button=>button.getAttribute('aria-label')===active&&!button.disabled)?.focus();}}
  }
  private renderOptions(){
   this.column.empty();const model=this.selected(),options=model?.options.filter(option=>!isSpeed(option))??[],effort=options.find(isReasoning);
@@ -104,7 +105,7 @@ export class ComposerModelPicker extends Component {
   if(effort){
    const group=content.createDiv({attr:{role:'radiogroup','aria-label':effort.label}}),value=composerOptionValue(model,this.settings,effort);
    const choices=effort.type==='boolean'?[{id:true,label:'On'},{id:false,label:'Off'}]:effort.options;
-   for(const choice of choices){const button=this.button(group,choice.label,()=>{void this.changeOption(model,effort,choice.id);});this.optionReset(button,model,effort);button.setAttribute('role','radio');button.setAttribute('aria-checked',String(choice.id===value));button.disabled=this.pending||model.disabled===true;button.createSpan({text:choice.label});if(choice.id===value)this.icon(button,'check');else if('isDefault' in choice&&choice.isDefault)button.createSpan({cls:'t3-model-picker-default',text:'Default'});}
+   for(const choice of choices){const button=this.button(group,choice.label,()=>{void this.changeOption(model,effort,choice.id,true);});this.optionReset(button,model,effort);button.setAttribute('role','radio');button.setAttribute('aria-checked',String(choice.id===value));button.disabled=this.pending||model.disabled===true;button.createSpan({text:choice.label});if(choice.id===value)this.icon(button,'check');else if('isDefault' in choice&&choice.isDefault)button.createSpan({cls:'t3-model-picker-default',text:'Default'});}
   }
   const others=options.filter(option=>option!==effort);if(effort&&others.length)content.createDiv({cls:'t3-model-picker-divider'});
   for(const option of others){const value=composerOptionValue(model,this.settings,option),button=this.button(content,option.label,()=>{

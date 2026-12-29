@@ -113,12 +113,27 @@ test('model picker loads the selected machine catalog and applies a model withou
  assert.ok(picker.querySelector('[aria-label="Search models"]'));
  const high=picker.querySelector<HTMLButtonElement>('[aria-label="High"]')!;
  high.click();await Promise.resolve();
+ assert.equal(picker.isConnected,false);assert.equal(anchor.getAttribute('aria-expanded'),'false');
  assert.equal(h.modal.field.value,'Keep this question');assert.equal(h.sent.length,0);
  assert.match(anchor.textContent!,/High/);
  await h.modal.choose();
  assert.equal(h.sent[0].options.modelSelection.instanceId,'provider');
  assert.equal(h.sent[0].options.modelSelection.options[0].value,'high');
- assert.equal(picker.isConnected,false);
+});
+test('choosing a model closes the picker; reset and a failed save keep it open',async()=>{
+ const h=await fixture();const anchor=h.button('Choose model');
+ await h.modal.chooseModel(anchor);
+ let picker=h.document.querySelector('[aria-label="Model for this send"]')!;
+ picker.querySelector<HTMLButtonElement>('.t3-model-picker-model')!.click();await Promise.resolve();
+ assert.equal(picker.isConnected,false);assert.equal(h.modal.tab.overrides.modelSelection.model,'model');
+ await h.modal.chooseModel(anchor);
+ picker=h.document.querySelector('[aria-label="Model for this send"]')!;
+ picker.querySelector<HTMLButtonElement>('[aria-label="Use destination default"]')!.click();await Promise.resolve();
+ assert.equal(picker.isConnected,true);assert.equal(h.modal.tab.overrides.modelSelection,undefined);
+ Object.defineProperty(h.modal.tab.overrides,'modelSelection',{configurable:true,get:()=>undefined,set:()=>{throw Error('Save failed');}});
+ picker.querySelector<HTMLButtonElement>('[aria-label="High"]')!.click();await Promise.resolve();
+ assert.equal(picker.isConnected,true);assert.match(h.notices.join(),/Save failed/);
+ h.modal.close();
 });
 test('reset uses the destination model and changing thread closes its picker',async()=>{
  const h=await fixture();h.modal.tab.overrides.modelSelection={instanceId:'other',model:'changed'};
@@ -139,8 +154,9 @@ test('a model override can be cleared when the destination model is unknown',asy
  await h.modal.chooseModel(h.button('Choose model'));
  const picker=h.document.querySelector('[aria-label="Model for this send"]')!;
  picker.querySelector<HTMLButtonElement>('.t3-model-picker-model')!.click();await Promise.resolve();
- assert.equal(h.modal.tab.overrides.modelSelection.model,'model');
- picker.querySelector<HTMLButtonElement>('[aria-label="Use destination default"]')!.click();await Promise.resolve();
+ assert.equal(h.modal.tab.overrides.modelSelection.model,'model');assert.equal(picker.isConnected,false);
+ await h.modal.chooseModel(h.button('Choose model'));
+ h.document.querySelector('[aria-label="Model for this send"]')!.querySelector<HTMLButtonElement>('[aria-label="Use destination default"]')!.click();await Promise.resolve();
  assert.equal(h.modal.tab.overrides.modelSelection,undefined);
  assert.equal(h.sent.length,0);h.modal.close();
 });
