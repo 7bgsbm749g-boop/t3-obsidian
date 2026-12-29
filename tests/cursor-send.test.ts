@@ -829,6 +829,7 @@ test('Answer finds the tab by the thread that it will have, and an added tab sha
  steered();steering=false;usual='b';composer=answer('b');assert.deepEqual(shown(composer),[['a','c','b'],2],'another thread is the usual one now');
  assert.equal(new Set(Array.from(composer.tabs,(tab:any)=>tab.text)).size,1,'the lock is closed');composer.close();
  steered();composer=composerOf(h);composer.tab.text.prompt='Next';composer.close();composer=answer('b');assert.deepEqual(prompts(composer),['Next','Next',''],'an unsent text does not go to the added tab');composer.close();
+ h.plugin.composers.delete(h.file.path);composer=composerOf(h);composer.tab.kept={...composer.tab.text,prompt:'Set aside'};composer.close();composer=answer('c');assert.deepEqual(Array.from(composer.tabs,(tab:any)=>tab.kept?.prompt),['Set aside',undefined],'a text behind the lock stays');composer.close();
 });
 test('the default thread of a composer for one response is the thread of that response',async()=>{
  const h=await severalFixture('Note text.');Object.assign(h.plugin,{defaultNoProjectMachine:()=>undefined,noteThread:()=>({projectId:'project',environmentId:'environment',threadId:'usual'}),steeringDestination:(id:string)=>id==='response'?{record:{request:{threadId:'answering'}}}:undefined});
