@@ -26,7 +26,7 @@ const TYPES:Record<SidebarKind,string>={thread:'t3-thread','side-chat':'t3-side-
 const LABELS:Record<SidebarKind,string>={thread:'T3 thread','side-chat':'Side chat',subagent:'Subagent'};
 const STREAM_RENDER_INTERVAL_MS=56;
 const MAX_BACKGROUND_IDS=64;
-const isSidebarRemoteBusy=(row:Record<string,unknown>)=>isRemoteThreadBusy(row)||row.status==='queued'||row.activityRunStatus==='queued'||(isRecord(row.latestTurn)&&row.latestTurn.state==='queued');
+const isSidebarRemoteBusy=(row:Record<string,unknown>)=>isRemoteThreadBusy(row)||row.handoffBlocked===true||row.status==='queued'||row.activityRunStatus==='queued'||(isRecord(row.latestTurn)&&row.latestTurn.state==='queued');
 function draftImages(value:unknown):OutgoingAttachment[]{
   if(!Array.isArray(value)||value.length>4)return [];
   let total=0,encoded=0;const attachments:OutgoingAttachment[]=[];
@@ -205,16 +205,19 @@ export class SidebarThreads {
           const seen=closableTab(leaf,this.backgroundSeen.get(leaf))?.seen;
           if(!seen||!this.host.closeSettled?.()||failed.has(target.threadId))continue;
           const own=rows.get(target.threadId);
-          if(own&&isSidebarRemoteBusy(own))continue;
+          const busy=Boolean(own&&isSidebarRemoteBusy(own));
           const original=target.kind==='side-chat'&&target.parent&&!failed.has(target.parent.threadId)?rows.get(target.parent.threadId):undefined;
           const ownSettled=own&&own.settledOverride!==undefined?own.settledOverride==='settled':undefined;
           const origSettled=original&&original.settledOverride!==undefined?original.settledOverride==='settled':undefined;
-          if(ownSettled!==undefined||origSettled!==undefined){
+          const nextOwn=busy?(ownSettled===false?false:seen.own):ownSettled??seen.own;
+          const nextOrig=busy?(origSettled===false?false:seen.original):origSettled??seen.original;
+          if(nextOwn!==seen.own||nextOrig!==seen.original){
             this.backgroundSeen.set(leaf,{
-              ...(ownSettled!==undefined?{own:ownSettled}:seen.own!==undefined?{own:seen.own}:{}),
-              ...(origSettled!==undefined?{original:origSettled}:seen.original!==undefined?{original:seen.original}:{}),
+              ...(nextOwn!==undefined?{own:nextOwn}:{}),
+              ...(nextOrig!==undefined?{original:nextOrig}:{}),
             });
           }
+          if(busy)continue;
           if(becameSettled(seen.own,ownSettled===true)||becameSettled(seen.original,origSettled===true))leaf.detach();
         }
       }));

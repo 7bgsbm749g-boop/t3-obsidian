@@ -552,6 +552,23 @@ test('unloaded side chats stay open when their own row fails, cap background rea
  await threads.closeSettledInBackground();assert.equal(asked[1].length,64,'second round caps at 64 ids');
  for(let i=64;i<70;i++)assert.ok(asked[1].includes(`t-${i}`),`second round checks remaining tab t-${i} first`);
 });
+test('pre-update busy tabs record an open baseline and held queues stay open when unloaded',async()=>{
+ const f=await fixture(),closed:string[]=[];
+ const mk=(threadId:string,state:any={})=>{const entry:any={isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'thread',threadId,projectId:'project',environmentId:'env',title:threadId},...state}}),detach(){entry.parent=undefined;closed.push(threadId);}};return entry;};
+ const watched=mk('watched'),held=mk('held',{settledSeen:{own:false}});
+ const busySide:any={isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'side-chat',threadId:'side',projectId:'project',environmentId:'env',title:'Side',parent:{threadId:'orig',projectId:'project',environmentId:'env',title:'Orig'}}}}),detach(){busySide.parent=undefined;closed.push('side');}};
+ f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-thread'?[watched,held]:type==='t3-side-chat'?[busySide]:[];
+ let step=0;
+ const threads=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>true,threadRows:async()=>step===0
+  ?[{id:'watched',settledOverride:null,pendingBackgroundTasks:[{taskId:'pr'}]},{id:'held',status:'interrupted',handoffBlocked:true,settledOverride:'settled'},{id:'side',settledOverride:null,status:'running'},{id:'orig',settledOverride:null}]
+  :step===1
+   ?[{id:'watched',settledOverride:'settled',pendingBackgroundTasks:[]},{id:'held',status:'interrupted',handoffBlocked:true,settledOverride:'settled'},{id:'side',settledOverride:null,status:'running'},{id:'orig',settledOverride:'settled'}]
+   :[{id:'held',status:'interrupted',handoffBlocked:false,settledOverride:'settled'},{id:'side',settledOverride:null,status:'completed'},{id:'orig',settledOverride:'settled'}]
+ });
+ await threads.closeSettledInBackground();assert.deepEqual(closed,[],'round 0 records open baselines for busy pre-update tabs and keeps held queue open');
+ step=1;await threads.closeSettledInBackground();assert.deepEqual(closed,['watched'],'watched tab closes when settled; busy side chat and held queue stay open');
+ step=2;await threads.closeSettledInBackground();assert.deepEqual(closed,['watched','held','side'],'held queue and side chat close once no longer blocked or busy');
+});
 test('the end of the plugin and of the app is known before their views close',async()=>{
  const f=await fixture(),handlers:any={},ends:(()=>void)[]=[];f.app.workspace.on=(name:string,run:unknown)=>{handlers[name]=run;};
  const install=()=>{const threads=new f.exports.SidebarThreads(f.app,{register:(run:()=>void)=>{ends.push(run);},registerView(){ends.push(()=>{});},addCommand(){},registerEvent(){},registerEditorExtension(){}},f.owner.host);threads.install();return threads;};
