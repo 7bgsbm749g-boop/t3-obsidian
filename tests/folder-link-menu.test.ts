@@ -16,7 +16,7 @@ async function folderMenuHarness(initial?:any,customFetch?:(url:string,options:a
   const project={id:'project',title:'Writing',workspaceRoot:'/writing',connectionId:'c',connectionName:'Laptop'};
   const shared:any[]=initial?[initial]:[],modals:any[]=[],notices:string[]=[];
   let threadsReply:any[]|undefined,projectsReply:any[]|undefined;
-  let fileMenu:(...args:any[])=>void=()=>{},editorMenu:(...args:any[])=>void=()=>{},failSave=false,networkRequests=0;
+  let fileMenu:(...args:any[])=>void=()=>{},failSave=false,networkRequests=0;
   class Element {
     text='';cls='';tag='';settings:any[]=[];children:Element[]=[];disabled=false;onclick?:()=>any;oninput?:()=>any;value='';
     attrs:Record<string,string>={};
@@ -75,7 +75,7 @@ async function folderMenuHarness(initial?:any,customFetch?:(url:string,options:a
   class Plugin {
     manifest={id:'t-three-code'};
     app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},
-      workspace:{getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[],onLayoutReady:()=>{},on:(name:string,callback:(...args:any[])=>void)=>{if(name==='file-menu')fileMenu=callback;if(name==='editor-menu')editorMenu=callback;}},
+      workspace:{getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[],onLayoutReady:()=>{},on:(name:string,callback:(...args:any[])=>void)=>{if(name==='file-menu')fileMenu=callback;}},
       vault:{getName:()=> 'Notes',read:async()=> '# Synthetic note',getAbstractFileByPath:(path:string)=>folders.get(path),getFileByPath:(path:string)=>({path})},
     };
     async loadData(){return {...(shared.at(-1)??{}),paired:[{id:'c',name:'Laptop',url:'https://folder.example',environmentId:'env'}],directProjects:[project]};}
@@ -115,7 +115,7 @@ async function folderMenuHarness(initial?:any,customFetch?:(url:string,options:a
   };
   const setting=(modal:Modal,name:string)=>{const item=descendants(modal.contentEl).flatMap(el=>el.settings).find(item=>item.name===name);assert.ok(item);return item as Setting;};
   const button=(modal:Modal,text:string)=>{const item=descendants(modal.contentEl).flatMap(el=>[el,...el.settings.flatMap((setting:Setting)=>setting.controls)]).find(control=>control.text===text);assert.ok(item);return item as Control;};
-  return {rawDestinationContext:destinationContext,plugin,commands,open,setting,button,shared,notices,project,modals,addFolder,setProjects:(value:any[])=>{projectsReply=value;},setThreads:(value:any[])=>{threadsReply=value;},folderMenu:(root=false)=>{const menu=new Menu();const selected=new Folder();if(root){selected.path='/';selected.name='Notes';}fileMenu(menu,selected,'file-explorer-context-menu');return menu;},fileMenu:(path:string,mobile:boolean)=>{api.Platform.isMobile=mobile;const menu=new Menu();const file=new File(path);fileMenu(menu,file,'file-explorer-context-menu');return {menu,file};},editorMenu:(editor:any,view:any)=>{const menu=new Menu();editorMenu(menu,editor,view);return menu;},networkRequests:()=>networkRequests,setFailSave:(value:boolean)=>{failSave=value;}};
+  return {rawDestinationContext:destinationContext,plugin,commands,open,setting,button,shared,notices,project,modals,addFolder,setProjects:(value:any[])=>{projectsReply=value;},setThreads:(value:any[])=>{threadsReply=value;},folderMenu:(root=false)=>{const menu=new Menu();const selected=new Folder();if(root){selected.path='/';selected.name='Notes';}fileMenu(menu,selected,'file-explorer-context-menu');return menu;},fileMenu:(path:string,mobile:boolean)=>{api.Platform.isMobile=mobile;const menu=new Menu();const file=new File(path);fileMenu(menu,file,'file-explorer-context-menu');return {menu,file};},networkRequests:()=>networkRequests,setFailSave:(value:boolean)=>{failSave=value;}};
 }
 
 test('agent folder commands use verified metadata, UI persistence, and the subsequent note send route',async()=>{
@@ -175,7 +175,7 @@ test('folder menu opens an inactive link dialog; cancel is inert and Link alone 
   }finally{h.plugin.onunload();}
 });
 
-for(const mobile of [false,true])test(`choosing a destination in a linked folder offers new and existing threads on ${mobile?'mobile':'desktop'}`,async()=>{
+for(const mobile of [false,true])test(`note menu in a linked folder offers new and existing threads on ${mobile?'mobile':'desktop'}`,async()=>{
   const h=await folderMenuHarness();
   try{
     const nested={...h.project,id:'nested',title:'Nested'};
@@ -183,8 +183,9 @@ for(const mobile of [false,true])test(`choosing a destination in a linked folder
     h.plugin.settings.folderLinks=[{id:'parent',folderPath:'Notes',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.project.workspaceRoot,connectionId:'c',self:false},
       {id:'inner',folderPath:'Notes/Inner',projectId:nested.id,projectTitle:nested.title,workspaceRoot:nested.workspaceRoot,connectionId:'c',self:false}];
     const sent:any[]=[];h.plugin.send=async(file:any,project:any,options:any)=>{sent.push({file,project,options});};
-    const {file}=h.fileMenu('Notes/Inner/note.md',mobile),choose=()=>h.plugin.openPaletteAction('','',true,{file});
-    await choose();
+    const {menu,file}=h.fileMenu('Notes/Inner/note.md',mobile);
+    const item=menu.items.find(item=>item.title==='Send to agent');assert.ok(item);
+    await item.callback({ctrlKey:true});
     const choices=h.modals.at(-1);assert.ok(choices);
     assert.equal(choices.constructor.name,'NoteSendDestination');
     assert.equal(choices.titleEl.text,'Send to T3');
@@ -195,7 +196,7 @@ for(const mobile of [false,true])test(`choosing a destination in a linked folder
     h.setThreads([{id:'thread',projectId:'nested',title:'Existing',updatedAt:'2026-09-19',session:{status:'running',activeTurnId:'turn'},latestTurn:{state:'running'}},
       {id:'foreign',projectId:h.project.id,title:'Remembered project',updatedAt:'2026-09-20'},
       {id:'archived',projectId:'nested',title:'Archived',archivedAt:'2026-09-19'}]);
-    await choose();const composer=h.modals.at(-1);await composer.pickExisting();
+    await h.plugin.openNoteSend(file,true);const composer=h.modals.at(-1);await composer.pickExisting();
     const picker=h.modals.at(-1);assert.equal(picker.getItems().length,1);
     assert.equal(picker.getItems()[0].id,'foreign');
     assert.match(picker.getItemText(picker.getItems()[0]),/Remembered project · Idle/);
@@ -209,38 +210,18 @@ for(const mobile of [false,true])test(`choosing a destination in a linked folder
 });
 
 test('unlinked and root notes open the project-name destination dialog on desktop',async()=>{
-  const h=await folderMenuHarness(),choose=(path:string)=>h.plugin.openPaletteAction('','',true,{file:h.fileMenu(path,false).file});
+  const h=await folderMenuHarness(),send=(path:string)=>h.fileMenu(path,false).menu.items.find(item=>item.title==='Send to agent')!;
   try{
-    await choose('Unlinked/note.md');
+    await send('Unlinked/note.md').callback({ctrlKey:true});
     let modal=h.modals.at(-1);
     assert.equal(modal.host.getProjectName(),'No project');
     // The guessed machine is fixed for this composer, so its No project row names that machine.
     assert.equal(modal.host.getProjectChoices().slice(0,2).map((item:any)=>item.key).join(','),'folder:new,thread:no-project:c');
     modal.close();
     h.plugin.settings.folderLinks=[{id:'root',folderPath:'/',projectId:h.project.id,projectTitle:h.project.title,workspaceRoot:h.project.workspaceRoot,connectionId:'c',self:false}];
-    await choose('note.md');
+    await send('note.md').callback({ctrlKey:true});
     modal=h.modals.at(-1);assert.equal(modal.host.getProjectName(),'No project');
-  }finally{h.plugin.onunload();}
-});
-
-for(const mobile of [false,true])test(`note and selection menus on ${mobile?'mobile':'desktop'} open the composer and offer no direct send`,async()=>{
-  const h=await folderMenuHarness(),asked:any[]=[];h.plugin.openAsk=(...args:any[])=>{asked.push(args);};
-  try{
-    const {menu,file}=h.fileMenu('Notes/note.md',mobile),text='First instruction.';let selected='';
-    const editor={getValue:()=>text,getSelection:()=>selected,getCursor:(which?:string)=>which==='from'?0:selected.length,posToOffset:(offset:number)=>offset,offsetToPos:(offset:number)=>offset};
-    const view={file,editor,getMode:()=>'source',getViewData:()=>text};
-    const check=async(items:ReturnType<typeof h.editorMenu>['items'],selection:string|undefined)=>{
-      assert.equal(items.filter(item=>/send/i.test(item.title)).map(item=>item.title).join(),'');
-      const ask=items.filter(item=>item.title==='Ask agent…');assert.equal(ask.length,1);
-      const count=asked.length;await ask[0].callback();
-      assert.equal(asked.length,count+1);assert.equal(asked.at(-1)[0],file);assert.equal(asked.at(-1)[1],selection);
-    };
-    await check(menu.items,undefined);
-    await check(h.editorMenu(editor,view).items,'');
-    selected='First';await check(h.editorMenu(editor,view).items,'First');
-    assert.ok(asked.at(-1)[2].anchor,'The composer receives the captured selection');
-    h.plugin.busy=true;
-    for(const items of [h.fileMenu('Notes/note.md',mobile).menu.items,h.editorMenu(editor,view).items])assert.equal(items.find(item=>item.title==='Ask agent…')!.disabled,true);
+    h.plugin.busy=true;assert.equal(send('note.md').disabled,true);
   }finally{h.plugin.onunload();}
 });
 

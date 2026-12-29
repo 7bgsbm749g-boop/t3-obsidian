@@ -195,7 +195,7 @@ for(const question of ['', 'Explain'])test(`palette ${question?'questions withou
   for(const cursor of [0,3,document.indexOf('Later')-1]){
     h.cursor(cursor);
     const source=h.plugin.capturePaletteSource(),sent:any[]=[];
-    h.plugin.openNoteSend=(_file:any,insertion:any)=>{sent.push(insertion);};
+    h.plugin.openNoteSend=(_file:any,_choose:any,insertion:any)=>{sent.push(insertion);};
     h.plugin.openChatWithNote=(_note:any,_prompt:any,context:any)=>{sent.push(context.insertion);};
     await h.plugin.openPaletteAction(question,'',false,source.context);
     assert.equal(sent.length,1);assert.equal(sent[0],undefined);
