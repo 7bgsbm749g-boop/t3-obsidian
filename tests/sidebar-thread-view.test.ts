@@ -464,6 +464,12 @@ test('loaded tabs stay open for v2 background commands, provider background task
  await runCase('provider pendingBackgroundTasks',{providerThreads:[{id:'pt-1',pendingBackgroundTasks:[{taskId:'bg1',kind:'command'}]}]},{providerThreads:[{id:'pt-1',pendingBackgroundTasks:[]}]});
  await runCase('pending secret_request',{turnItems:[{id:'sec',type:'secret_request',status:'completed',ordinal:1,runId:'r1',secretStatus:'pending'}]},{turnItems:[{id:'sec',type:'secret_request',status:'completed',ordinal:1,runId:'r1',secretStatus:'submitted'}]});
  await runCase('pending link_request',{turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending'}]},{turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'linked'}]});
+ const staleLinkByUser=v2({messages:[{id:'u2',role:'user',text:'Continue',createdBy:'user',createdAt:'2026-12-29T10:05:00Z',runId:'r2',streaming:false}],turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending',startedAt:'2026-12-29T10:00:00Z'}]});
+ assert.equal(staleLinkByUser.thread.sidebarBackgroundWork,false,'user message after link_request moves past unanswered link card');
+ const staleLinkByRun=v2({runs:[{id:'r1',status:'completed',ordinal:1,requestedAt:'2026-12-29T09:59:00Z'},{id:'r2',status:'completed',ordinal:2,requestedAt:'2026-12-29T10:05:00Z'}],turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending',startedAt:'2026-12-29T10:00:00Z'}]});
+ assert.equal(staleLinkByRun.thread.sidebarBackgroundWork,false,'later completed run moves past unanswered link card');
+ const freshLink=v2({runs:[{id:'r1',status:'completed',ordinal:1,requestedAt:'2026-12-29T09:59:00Z'}],turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending',startedAt:'2026-12-29T10:00:00Z'}]});
+ assert.equal(freshLink.thread.sidebarBackgroundWork,true,'link_request created during the latest run still waits on user');
  const watched=await settling('side-chat');
  const watchSnap=(pullRequests:any[])=>v2({thread:{id:'thread',projectId:'project',settledOverride:null,pullRequests}});
  assert.equal(watchSnap([{watch:{until:'merged'}}]).thread.sidebarBackgroundWork,true,'watched PR on thread sets sidebarBackgroundWork');
@@ -505,14 +511,46 @@ test('a side chat closes with its original chat',async()=>{
 });
 test('tabs that Obsidian has not loaded are checked with one read per machine',async()=>{
  const f=await fixture(),closed:string[]=[],reads:any[]=[];let on=true,during=()=>{};
- const leaf=(threadId:string,state:any={},view:any={})=>({isDeferred:true,parent:{},getViewState:()=>({...view,state:{target:{kind:'thread',threadId,projectId:'project',environmentId:'env',title:threadId},settledSeen:{own:false},...state}}),detach(){closed.push(threadId);}});
- const late:any=leaf('late'),leaves:any[]=[leaf('settled'),leaf('open'),leaf('draft',{draft:'Text'}),leaf('context',{context:{version:1,records:[{}]}}),leaf('unknown',{settledSeen:undefined}),leaf('pinned',{},{pinned:true}),leaf('busy'),late,{...leaf('loaded'),isDeferred:false}];
+ const leaf=(threadId:string,state:any={},view:any={})=>{const entry:any={isDeferred:true,parent:{},getViewState:()=>({...view,state:{target:{kind:'thread',threadId,projectId:'project',environmentId:'env',title:threadId},settledSeen:{own:false},...state}}),detach(){entry.parent=undefined;closed.push(threadId);}};return entry;};
+ const unknownSettled=leaf('unknown-settled',{settledSeen:undefined}),unknownOpen=leaf('unknown-open',{settledSeen:undefined});
+ const late:any=leaf('late'),leaves:any[]=[leaf('settled'),leaf('open'),leaf('draft',{draft:'Text'}),leaf('context',{context:{version:1,records:[{}]}}),unknownSettled,unknownOpen,leaf('pinned',{},{pinned:true}),leaf('busy'),leaf('queued'),late,{...leaf('loaded'),isDeferred:false}];
  f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-thread'?leaves:[];
- const rows=['settled','draft','context','unknown','pinned','busy','late'].map(id=>({id,settledOverride:'settled',...(id==='busy'?{status:'running'}:{})}));
- const threads=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>on,threadRows:async(environmentId:string,ids:string[])=>{reads.push([environmentId,ids.length]);during();return [...rows,{id:'open',settledOverride:null}];}});
+ let unknownOpenState:string|null=null;
+ const rows=()=>[...['settled','draft','context','unknown-settled','pinned','busy','queued','late'].map(id=>({id,settledOverride:'settled' as string|null,...(id==='busy'?{status:'running'}:id==='queued'?{status:'queued'}:{})})),{id:'open',settledOverride:null},{id:'unknown-open',settledOverride:unknownOpenState}];
+ const threads=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>on,threadRows:async(environmentId:string,ids:string[])=>{reads.push([environmentId,ids.length]);during();return rows();}});
  on=false;await threads.closeSettledInBackground();assert.deepEqual(reads,[]);on=true;
- during=()=>{late.isDeferred=false;};await threads.closeSettledInBackground();assert.deepEqual(reads,[['env',4]],'only tabs that can close are read');assert.deepEqual(closed,['settled']);
- leaves.splice(0,leaves.length,leaf('pinned',{},{pinned:true}));await threads.closeSettledInBackground();assert.equal(reads.length,1,'without such a tab T3 is not asked');
+ during=()=>{late.isDeferred=false;};await threads.closeSettledInBackground();
+ assert.deepEqual(reads,[['env',7]],'only eligible tabs (including pre-update unknown baselines) are read');
+ assert.deepEqual(closed,['settled'],'already-settled unknown tab, queued tab, busy tab, and late-loaded tab stay open');
+ // On the second round, unknown-settled is now skipped, while unknown-open closes once settled.
+ during=()=>{};unknownOpenState='settled';
+ await threads.closeSettledInBackground();
+ assert.deepEqual(reads[1],['env',4],'unknown-settled baseline is remembered and skipped on later rounds');
+ assert.deepEqual(closed,['settled','unknown-open'],'pre-update tab seen open closes when later settled');
+ leaves.splice(0,leaves.length,leaf('pinned',{},{pinned:true}));await threads.closeSettledInBackground();assert.equal(reads.length,2,'without eligible tabs T3 is not asked');
+});
+test('unloaded side chats stay open when their own row fails, cap background reads at 64 ids, and respect throttled reads',async()=>{
+ const f=await fixture(),closed:string[]=[],asked:string[][]=[];
+ const sideLeaf=(threadId:string,parentId:string)=>({isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'side-chat',threadId,projectId:'project',environmentId:'env',title:threadId,parent:{threadId:parentId,projectId:'project',environmentId:'env',title:'Parent'}},settledSeen:{own:false,original:false}}}),detach(){closed.push(threadId);}});
+ const sideLeaves=[sideLeaf('side-refused','parent-1'),sideLeaf('side-archived','parent-1')];
+ f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-side-chat'?sideLeaves:[];
+ let throttled=true;
+ const threads=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>true,threadRows:async(_env:string,ids:string[],refused?:(id:string)=>void)=>{
+  asked.push(ids);
+  if(throttled)return undefined;
+  refused?.('side-refused');
+  return [{id:'parent-1',settledOverride:'settled'}];
+ }});
+ await threads.closeSettledInBackground();assert.deepEqual(closed,[],'throttled read closes nothing');
+ throttled=false;await threads.closeSettledInBackground();
+ assert.deepEqual(closed,['side-archived'],'refused side chat stays open while absent archived side chat closes');
+ // Cap at 64 ids per machine per round, rotating oldest-checked first.
+ const many=Array.from({length:70},(_,i)=>({isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'thread',threadId:`t-${i}`,projectId:'project',environmentId:'env',title:`t-${i}`},settledSeen:{own:false}}}),detach(){}}));
+ f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-thread'?many:[];
+ asked.length=0;
+ await threads.closeSettledInBackground();assert.equal(asked[0].length,64,'first round caps at 64 ids');
+ await threads.closeSettledInBackground();assert.equal(asked[1].length,64,'second round caps at 64 ids');
+ for(let i=64;i<70;i++)assert.ok(asked[1].includes(`t-${i}`),`second round checks remaining tab t-${i} first`);
 });
 test('the end of the plugin and of the app is known before their views close',async()=>{
  const f=await fixture(),handlers:any={},ends:(()=>void)[]=[];f.app.workspace.on=(name:string,run:unknown)=>{handlers[name]=run;};

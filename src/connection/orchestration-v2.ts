@@ -203,6 +203,10 @@ export function normalizeV2Snapshot(snapshot:unknown):unknown{
   const subagents:Record<string,InlineSubagent>={};
   for(const item of array(p.subagents))subagents[item.id]=responseSubagent(item);
   const rolledBackRuns=new Set(runs.filter(r=>r.status==='rolled_back').map(r=>r.id));
+  const timestamp=(value:string|undefined)=>{const ms=value?Date.parse(value):NaN;return Number.isFinite(ms)?ms:undefined;};
+  let movedPastLinkAt:number|undefined;
+  for(const m of p.messages)if(m.role==='user'&&m.createdBy!=='agent'){const at=timestamp(m.createdAt);if(at!==undefined&&(movedPastLinkAt===undefined||at>movedPastLinkAt))movedPastLinkAt=at;}
+  for(const r of runs)if(r.status==='completed'){const at=timestamp(r.requestedAt);if(at!==undefined&&(movedPastLinkAt===undefined||at>movedPastLinkAt))movedPastLinkAt=at;}
   const activities:InlineActivity[]=[],v2Controls:Record<string,WireTurnItem>={},worktreeHandoffs:Record<string,NonNullable<ReturnType<typeof worktreeHandoff>>>={};
   let hasPendingApprovals=false,hasPendingUserInput=false,backgroundLiveness=false,sidebarBackgroundWork=false;
   let failure:WireTurnItem['failure'];
@@ -225,7 +229,7 @@ export function normalizeV2Snapshot(snapshot:unknown):unknown{
     if(!sidebarBackgroundWork&&(
       ((item.type==='command_execution'||item.type==='dynamic_tool'&&!(isRecord(item.input)&&item.input.persistent===true))&&!terminal(item.status)&&!(item.runId&&rolledBackRuns.has(item.runId)))
       ||item.type==='secret_request'&&item.secretStatus==='pending'
-      ||item.type==='link_request'&&item.linkStatus==='pending'
+      ||(item.type==='link_request'&&item.linkStatus==='pending'&&(()=>{const at=timestamp(item.startedAt??item.updatedAt);return movedPastLinkAt===undefined||at===undefined||movedPastLinkAt<=at;})())
     ))sidebarBackgroundWork=true;
     if(item.type==='dynamic_tool'){
       const handoff=worktreeHandoff(item);

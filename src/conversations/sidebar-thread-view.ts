@@ -25,6 +25,8 @@ import {isRemoteThreadBusy} from '../connection/thread-busy';
 const TYPES:Record<SidebarKind,string>={thread:'t3-thread','side-chat':'t3-side-chat',subagent:'t3-subagent'};
 const LABELS:Record<SidebarKind,string>={thread:'T3 thread','side-chat':'Side chat',subagent:'Subagent'};
 const STREAM_RENDER_INTERVAL_MS=56;
+const MAX_BACKGROUND_IDS=64;
+const isSidebarRemoteBusy=(row:Record<string,unknown>)=>isRemoteThreadBusy(row)||row.status==='queued'||row.activityRunStatus==='queued'||(isRecord(row.latestTurn)&&row.latestTurn.state==='queued');
 function draftImages(value:unknown):OutgoingAttachment[]{
   if(!Array.isArray(value)||value.length>4)return [];
   let total=0,encoded=0;const attachments:OutgoingAttachment[]=[];
@@ -42,9 +44,11 @@ type SettledSeen={own?:boolean;original?:boolean};
 const settledSeen=(value:unknown):SettledSeen=>isRecord(value)?{...(typeof value.own==='boolean'?{own:value.own}:{}),...(typeof value.original==='boolean'?{original:value.original}:{})}:{};
 const contextRecords=(context:unknown)=>isRecord(context)&&Array.isArray(context.records)?context.records.length:0;
 /** The saved state of an unloaded tab that a settled thread may close. */
-function closableTab(leaf:WorkspaceLeaf){
-  const view=leaf.isDeferred&&leaf.parent?leaf.getViewState():undefined,state=view?.state,target=sidebarTarget(state?.target),seen=settledSeen(state?.settledSeen);
-  if(!state||!target||view?.pinned||seen.own!==false&&seen.original!==false)return;
+function closableTab(leaf:WorkspaceLeaf,remembered?:SettledSeen){
+  const view=leaf.isDeferred&&leaf.parent?leaf.getViewState():undefined,state=view?.state,target=sidebarTarget(state?.target);
+  const saved=settledSeen(state?.settledSeen),seen:SettledSeen={own:remembered?.own??saved.own,original:remembered?.original??saved.original};
+  if(!state||!target||view?.pinned)return;
+  if(seen.own===true&&(target.kind!=='side-chat'||seen.original===true))return;
   if(typeof state.draft==='string'&&state.draft.trim()||state.pending||Array.isArray(state.attachments)&&state.attachments.length||contextRecords(state.context))return;
   return {target,seen};
 }
@@ -53,7 +57,7 @@ const becameSettled=(before:boolean|undefined,settled:boolean)=>settled&&before=
 export interface SidebarHost {
   /** The user wants the tab of a chat to close when its thread is settled. */
   closeSettled?():boolean;
-  threadRows?(environmentId:string,ids:string[]):Promise<Record<string,unknown>[]>;
+  threadRows?(environmentId:string,ids:string[],refused?:(id:string)=>void):Promise<Record<string,unknown>[]|undefined>;
   watch(target:SidebarTarget,callbacks:ThreadStreamCallbacks):{stop():void};
   access(environmentId:string):Promise<ThreadAccess>;
   projects():SidebarProject[];
@@ -140,6 +144,9 @@ export class SidebarThreads {
   readonly transport:SidebarThreadTransport;
   private forking=new Set<string>();
   private closingSettled=false;
+  private backgroundSeen=new WeakMap<WorkspaceLeaf,SettledSeen>();
+  private backgroundCheckedAt=new WeakMap<WorkspaceLeaf,number>();
+  private backgroundTick=0;
   /** The plugin or the app closes the views now, not the user. */
   ending=false;
   readonly selectionBars:SelectionBars=new Set();
@@ -172,21 +179,43 @@ export class SidebarThreads {
     if(this.closingSettled||!this.host.closeSettled?.()||!this.host.threadRows||!this.host.ready())return;
     const machines=new Map<string,{leaf:WorkspaceLeaf;target:SidebarTarget}[]>();
     for(const leaf of (Object.keys(TYPES) as SidebarKind[]).flatMap(kind=>this.app.workspace.getLeavesOfType(TYPES[kind]))){
-      const target=closableTab(leaf)?.target;
+      const target=closableTab(leaf,this.backgroundSeen.get(leaf))?.target;
       if(target)machines.set(target.environmentId,[...machines.get(target.environmentId)??[],{leaf,target}]);
     }
     if(!machines.size)return;
     this.closingSettled=true;
     try{
-      await Promise.allSettled([...machines].map(async([environmentId,tabs])=>{
-        const ids=[...new Set(tabs.flatMap(({target})=>target.kind==='side-chat'&&target.parent?[target.threadId,target.parent.threadId]:[target.threadId]))];
-        const rows=new Map((await this.host.threadRows!(environmentId,ids)).map(row=>[row.id,row]));
+      await Promise.allSettled([...machines].map(async([environmentId,allTabs])=>{
+        allTabs.sort((a,b)=>(this.backgroundCheckedAt.get(a.leaf)??0)-(this.backgroundCheckedAt.get(b.leaf)??0));
+        const ids=new Set<string>(),tabs:typeof allTabs=[];
+        for(const entry of allTabs){
+          const need=entry.target.kind==='side-chat'&&entry.target.parent?[entry.target.threadId,entry.target.parent.threadId]:[entry.target.threadId];
+          const added=need.filter(id=>!ids.has(id)).length;
+          if(tabs.length&&ids.size+added>MAX_BACKGROUND_IDS)break;
+          for(const id of need)ids.add(id);
+          tabs.push(entry);
+        }
+        const failed=new Set<string>();
+        const list=await this.host.threadRows!(environmentId,[...ids],id=>failed.add(id));
+        if(!list)return;
+        const tick=++this.backgroundTick,rows=new Map(list.map(row=>[row.id,row]));
         for(const {leaf,target} of tabs){
+          this.backgroundCheckedAt.set(leaf,tick);
           // The tab can be loaded, changed or closed while T3 answers.
-          const seen=closableTab(leaf)?.seen,own=rows.get(target.threadId);
-          if(!seen||!this.host.closeSettled?.()||own&&isRemoteThreadBusy(own))continue;
-          const original=target.kind==='side-chat'&&target.parent?rows.get(target.parent.threadId):undefined;
-          if(becameSettled(seen.own,own?.settledOverride==='settled')||becameSettled(seen.original,original?.settledOverride==='settled'))leaf.detach();
+          const seen=closableTab(leaf,this.backgroundSeen.get(leaf))?.seen;
+          if(!seen||!this.host.closeSettled?.()||failed.has(target.threadId))continue;
+          const own=rows.get(target.threadId);
+          if(own&&isSidebarRemoteBusy(own))continue;
+          const original=target.kind==='side-chat'&&target.parent&&!failed.has(target.parent.threadId)?rows.get(target.parent.threadId):undefined;
+          const ownSettled=own&&own.settledOverride!==undefined?own.settledOverride==='settled':undefined;
+          const origSettled=original&&original.settledOverride!==undefined?original.settledOverride==='settled':undefined;
+          if(ownSettled!==undefined||origSettled!==undefined){
+            this.backgroundSeen.set(leaf,{
+              ...(ownSettled!==undefined?{own:ownSettled}:seen.own!==undefined?{own:seen.own}:{}),
+              ...(origSettled!==undefined?{original:origSettled}:seen.original!==undefined?{original:seen.original}:{}),
+            });
+          }
+          if(becameSettled(seen.own,ownSettled===true)||becameSettled(seen.original,origSettled===true))leaf.detach();
         }
       }));
     }finally{this.closingSettled=false;}
