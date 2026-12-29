@@ -390,7 +390,7 @@ export class ComposerQuestionPanel {
 
     const root=this.host.drawerSlot.createDiv({cls:'t3-question-drawer',attr:{'data-composer-banner-surface':'attached'}});
     const headerRow=root.createDiv({cls:'t3-question-drawer-header'});
-    const toggleBtn=headerRow.createEl('button',{cls:'t3-question-drawer-toggle',attr:{type:'button','aria-expanded':'true','data-pending-user-input-toggle':'expanded'}});
+    const toggleBtn=headerRow.createEl('button',{cls:'clickable-icon t3-question-drawer-toggle',attr:{type:'button','aria-expanded':'true','data-pending-user-input-toggle':'expanded'}});
     const headerContent=toggleBtn.createSpan({cls:'t3-question-drawer-header-content'});
     const headerLabel=headerContent.createSpan({cls:'t3-question-drawer-title'});
     const collapsedSep=headerContent.createSpan({cls:'t3-question-drawer-sep',text:'·',attr:{'aria-hidden':'true'}});
@@ -412,7 +412,7 @@ export class ComposerQuestionPanel {
     });
 
     const {dismissInFooter,footerSlot}=this.host;
-    const dismissBtn=(dismissInFooter?footerSlot:headerRow).createEl('button',{cls:dismissInFooter?'t3-question-back':'t3-question-dismiss clickable-icon',attr:{type:'button','aria-label':'Dismiss question without answering',title:'Dismiss question without answering','data-pending-user-input-dismiss':'true'}});
+    const dismissBtn=(dismissInFooter?footerSlot:headerRow).createEl('button',{cls:dismissInFooter?'clickable-icon t3-question-back':'clickable-icon t3-question-dismiss',attr:{type:'button','aria-label':'Dismiss question without answering',title:'Dismiss question without answering','data-pending-user-input-dismiss':'true'}});
     if(dismissInFooter)dismissBtn.textContent='Dismiss';else setIcon(dismissBtn,'x');
     dismissBtn.hidden=true;
     dismissBtn.addEventListener('click',event=>{
@@ -428,13 +428,16 @@ export class ComposerQuestionPanel {
     const promptEl=bodyEl.createDiv({cls:'t3-question-drawer-prompt',attr:{id:promptId}});
     const optionsEl=bodyEl.createDiv({cls:'t3-question-options',attr:{role:'group','aria-labelledby':promptId}});
 
-    const backBtn=this.host.footerSlot.createEl('button',{cls:'t3-question-back',text:'Back',attr:{type:'button','aria-label':'Previous question'}});
+    const backBtn=this.host.footerSlot.createEl('button',{cls:'clickable-icon t3-question-back is-icon',attr:{type:'button','aria-label':'Previous question'}});
+    setIcon(backBtn,'chevron-left');
     backBtn.hidden=true;
     backBtn.addEventListener('click',()=>{
       if(this.questionIndex>0)this.navigate(this.questionIndex-1);
+      // The first question hides this button. The focus stays in the composer for its keys.
+      if(backBtn.hidden&&!submitBtn.disabled)submitBtn.focus({preventScroll:true});
     });
 
-    const submitBtn=this.host.footerSlot.createEl('button',{cls:'t3-question-submit',text:'Submit',attr:{type:'button'}});
+    const submitBtn=this.host.footerSlot.createEl('button',{cls:'clickable-icon t3-question-submit',text:'Submit',attr:{type:'button'}});
     submitBtn.addEventListener('click',()=>{this.advanceOrSubmit();});
 
     let stopBtn:HTMLButtonElement|undefined;
@@ -652,7 +655,7 @@ export class ComposerQuestionPanel {
     const prefix=this.shortcutPrefix();
     for(const [index,option] of question.options.entries()){
       const value=option.value??option.label;
-      const button=this.dom.optionsEl.createEl('button',{cls:'t3-question-option',attr:{type:'button','aria-pressed':'false'}});
+      const button=this.dom.optionsEl.createEl('button',{cls:'clickable-icon t3-question-option',attr:{type:'button','aria-pressed':'false'}});
       const indicatorSlot=button.createSpan({cls:'t3-question-option-indicator',attr:{'aria-hidden':'true'}});
       const indicator=indicatorSlot.createSpan({cls:question.multiSelect?'t3-question-checkbox':'t3-question-radio'});
       if(question.multiSelect){

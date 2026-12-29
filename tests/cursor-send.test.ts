@@ -799,7 +799,7 @@ test('Answer opens the composer at the tab of the thread that asks',async()=>{
  composer=answer('a');assert.deepEqual(ids(composer),['b','a'],'a chosen thread stays');assert.equal(composer.tab,composer.tabs[1]);composer.close();
  composer=answer('b');assert.deepEqual(ids(composer),['b','a']);assert.equal(composer.tab,composer.tabs[0]);open.delete('b');assert.equal(composer.host.pendingQuestion('b'),undefined);assert.equal(composer.host.pendingQuestion('a').closeOnFinish,true);composer.close();
  h.plugin.composers.delete(h.file.path);composer=composerOf(h);composer.tab.text.prompt='Unsent';composer.close();composer=answer('b');assert.deepEqual(ids(composer),['default','b'],'an unsent text keeps its thread');assert.deepEqual(prompts(composer),['Unsent','']);composer.close();
- composer=answer('unknown');assert.deepEqual(ids(composer),['default'],'without the thread the question has a composer of its own');assert.deepEqual(Array.from(h.stored['send-to-t3-code-composer-v1:'+h.file.path].tabs,(tab:any)=>tab.thread?.threadId),[undefined,'b']);
+ composer=answer('unknown');assert.deepEqual(ids(composer),['default'],'without the thread the question has a composer of its own');assert.deepEqual(Array.from((h.stored['send-to-t3-code-composer-v1:'+h.file.path] as any).tabs,(tab:any)=>tab.thread?.threadId),[undefined,'b']);
 });
 test('a thread that waits for an answer can be chosen but gets no message',async()=>{
  const h=await severalFixture('Note text.'),project={id:'project',title:'Project',workspaceRoot:'/project'},loads:any[]=[],read=(thread:any)=>{h.plugin.readChatThread=async()=>({title:'Existing',...thread});return h.plugin.readDestination(h.file.path,project,'a');};

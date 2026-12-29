@@ -92,7 +92,7 @@ test('late Stop access and acknowledgement remain valid after a long delay',asyn
 });
 
 test('stopping removes open questions and their buttons, but not code examples',()=>{
-  const target={environmentId:'env',threadId:'thread',requestId:'q'},question=questionBlock({requestId:'q',turnId:'turn',createdAt:'',questions:[{id:'choice',header:'Choice',question:'Which approach?',options:[],multiSelect:false}]},target);
+  const target={environmentId:'env',threadId:'thread',requestId:'q'},question=questionBlock({questions:[{id:'choice',header:'Choice',question:'Which approach?',options:[],multiSelect:false}]},target);
   const stopped=stoppedResponseBody('**T3 · Working**\n\n'+question+'\n\n```text\n'+question+'\n```');
   assert.equal(stopped,'```text\n'+question+'\n```');
   const live='> [!t3-progress]+ **T3 · Waiting for answer** <span class="send-to-t3-run-timer" data-t3-start="1000" aria-label="Elapsed run time">1s</span> '+renderAnswerButton(target)+' <span class="send-to-t3-fold-key" data-t3-fold="key:active"></span>\n>\n> Progress';

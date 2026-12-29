@@ -408,8 +408,9 @@ test('keyboard shortcuts (1-9 outside textarea, Alt+1 inside textarea, Enter to 
   assert.equal(submitBtn.disabled,false);
 
   // Back returns to question 0 preserving selection; Next moves forward again.
-  backBtn.click();
+  env.focus(backBtn);backBtn.click();
   assert.equal(panel.currentQuestionIndex,0);
+  assert.ok(backBtn.hidden&&env.document.activeElement===submitBtn,'the hidden button gives the focus to Next');
   assert.equal(drawerSlot.querySelectorAll('.t3-question-option')[0].getAttribute('aria-pressed'),'true');
   submitBtn.click();
   assert.equal(panel.currentQuestionIndex,1);

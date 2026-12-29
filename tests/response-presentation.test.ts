@@ -9,6 +9,7 @@ import {elapsedRun,installResponsePresentation,intermediateMode,runTimer,complet
 import {stoppedResponseBody} from '../src/responses/response-stop';
 import {followInlineQuestions,questionConversationInputs} from '../src/interaction/inline-questions';
 import type {InlineSteering} from '../src/conversations/inline-steering';
+import {reconcileResponseDOM} from '../src/responses/response-dom';
 import {presentToolGroups} from '../src/responses/response-tool-presentation';
 
 const timing={startedAt:'2026-10-02T10:00:00Z',finishedAt:'2026-10-02T10:03:17Z'};
@@ -459,6 +460,28 @@ test('active callout replacement preserves rendered t3-image and internal-embed 
     assert.equal(content.textContent!.includes('Loading image…'),false);
     assert.equal(content.textContent!.includes('Next tool call'),true);
   }finally{dispose();globalThis.MutationObserver=savedObserver;}
+});
+
+test('the Answer button in an active header gets its click and leaves the fold as it is',()=>{
+  const {document}=parseHTML('<!doctype html><html><body><div class="workspace-leaf-content"><div class="cm-content"><div class="cm-embed-block"><div class="callout" data-callout="t3-progress"><div class="callout-title">Waiting for answer <span class="send-to-t3-answer"><button>Answer</button></span><span class="send-to-t3-fold-key" data-t3-fold="run:0:active"></span></div><div class="callout-content"></div></div></div></div></div></body></html>');
+  const root=document as unknown as Document&{win:any};root.win={createDiv:()=>root.createElement('div')};
+  const savedObserver=globalThis.MutationObserver,savedElement=globalThis.Element;
+  (globalThis as any).MutationObserver=class {observe(){}disconnect(){}};(globalThis as any).Element=(document.defaultView as any).Element;
+  let dispose=()=>{};
+  try{
+    dispose=installResponsePresentation(root);
+    const fold=root.querySelector('.callout')!,button=root.querySelector('button')!;let answers=0;button.addEventListener('click',()=>{answers++;});
+    button.click();assert.equal(answers,1);assert.equal(fold.classList.contains('is-collapsed'),false);
+    root.querySelector<HTMLElement>('.callout-title')!.click();assert.equal(fold.classList.contains('is-collapsed'),true);
+  }finally{dispose();globalThis.MutationObserver=savedObserver;globalThis.Element=savedElement;}
+});
+
+test('a second question in an active header brings its own Answer button',()=>{
+  const {document}=parseHTML('<!doctype html><html><body></body></html>');
+  const header=(token:string)=>{const title=document.createElement('div');title.innerHTML=`Waiting for answer <span class="send-to-t3-answer" data-t3-question="${token}"><button>Answer</button></span>`;return title as unknown as HTMLElement;};
+  const current=header('first'),incoming=header('second'),button=incoming.querySelector('button');
+  reconcileResponseDOM(current,incoming);
+  assert.equal(current.querySelectorAll('button').length,1);assert.equal(current.querySelector('button'),button);assert.equal(current.querySelector('span')!.getAttribute('data-t3-question'),'second');
 });
 
 test('history placeholders stay outside retained tool caching and tool open choices across multiple stream boxes',async()=>{
