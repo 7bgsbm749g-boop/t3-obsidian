@@ -7,11 +7,12 @@ export function threadTitleGeneration(value:unknown):ThreadTitleGeneration {
   return value==='always'?'always':'untitled-only';
 }
 
-/** Internal naming choice; sendDirect seeds automatic titles from the prompt. */
-export function noteThreadTitle(notePath:string|undefined,mode:ThreadTitleGeneration):string {
+/** Internal naming choice; sendDirect seeds automatic titles from the prompt.
+ * The suffix tells several threads of one note apart. */
+export function noteThreadTitle(notePath:string|undefined,mode:ThreadTitleGeneration,suffix=''):string {
   const basename=notePath?.split('/').at(-1)?.replace(/\.md$/i,'').trim();
   return mode==='always'||!basename||/^untitled(?: \d+)?$/i.test(basename)
-    ? AUTO_THREAD_TITLE : basename.slice(0,160);
+    ? AUTO_THREAD_TITLE : [basename.slice(0,suffix?110:160),suffix.slice(0,47)].filter(Boolean).join(' · ');
 }
 
 /** Match T3 clients' readable initial title while server generation runs. */

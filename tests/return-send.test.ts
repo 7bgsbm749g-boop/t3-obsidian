@@ -212,3 +212,27 @@ test('a start removes a message that is too old without a notice, and does not r
   assert.deepEqual(await h.saved(),[]);assert.deepEqual(h.state.commands,[]);assert.deepEqual(h.state.notices,[]);
   assert.equal(h.values.get(draft),'Newer text');
 });
+
+const draftKey='send-to-t3-code-chat-draft-v1';
+const sharedText=()=>({group:{replies:{ids:[]},accepted:[] as string[],notes:new Map()}});
+test('several new threads with the same text each get their message when the first one waits',async()=>{
+  const h=await phone(),{plugin}=await h.start(),several=sharedText(),options={several,newThread:true,projectOverrideKey:'c:p'};
+  h.values.set(draftKey,['Compare']);h.state.network='no-acknowledgement';await plugin.sendChat('Compare',undefined,options);
+  h.state.network='up';await plugin.sendChat('Compare',undefined,options);
+  assert.equal(h.messages().length,2);assert.equal(new Set(several.group.accepted).size,2);
+  assert.deepEqual(await h.saved(),[]);
+});
+
+test('a waiting message of several tabs is not sent twice by the next composer',async()=>{
+  const h=await phone(),{plugin}=await h.start(),options={newThread:true,projectOverrideKey:'c:p'};
+  h.values.set(draftKey,['Compare','Other']);h.state.network='no-acknowledgement';await plugin.sendChat('Compare',undefined,{...options,several:sharedText()});
+  h.state.network='up';await plugin.sendChat('Compare',undefined,{...options,several:sharedText()});
+  assert.equal(h.messages().length,1);assert.deepEqual([...h.values.get(draftKey) as string[]],['Other']);
+});
+
+test('the texts of several waiting messages all go back to the composer when T3 refuses them',async()=>{
+  const h=await phone(),first=await h.start();h.values.set(draftKey,'');
+  first.plugin.settings.pending.push(h.request({draft:['First']}),h.request({draft:['Second']}));await first.plugin.save();h.state.network='refused';
+  const second=await h.start();second.layoutReady();await until(async()=>!(await h.saved()).length);await new Promise(done=>setTimeout(done,20));
+  assert.deepEqual([...h.values.get(draftKey) as string[]],['First','Second']);assert.deepEqual(h.messages(),[]);
+});
