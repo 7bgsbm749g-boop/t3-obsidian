@@ -346,8 +346,8 @@ export class SendComposer extends NoteTabPanel {
       if(this.opened)this.refreshAvailability?.();
     }
   }
-  /** A panel that shows one thread of the note has no tabs. */
-  private canAddTab(){return !this.composer.source&&typeof this.host.sendToSeveral==='function'&&this.host.canSendToSeveral?.()!==false;}
+  /** A panel for one thread of a note with tabs has no tabs. */
+  private canAddTab(){const {source}=this.composer;return (!source||source.composer.tabs.length===1)&&typeof this.host.sendToSeveral==='function'&&this.host.canSendToSeveral?.()!==false;}
   /** False while a send, a choice or a note read owns the composer. */
   private canChangeTabs(){return this.opened&&!this.choosing&&!this.loadingNote&&!this.host.busy;}
   /** Draws the composer for a tab. The old text box must not write into it. */
@@ -359,7 +359,9 @@ export class SendComposer extends NoteTabPanel {
   /** The new tab starts as a copy of the open one, with a new thread. */
   private addTab(){
     if(!this.canChangeTabs()||!this.canAddTab())return;
-    this.capture();const from=this.tab,{text}=from;
+    this.capture();const from=this.tab,{text}=from,{source}=this.composer;
+    // Without other tabs, the thread of this panel takes the place of the one that was chosen for the note.
+    if(source)this.composer=Object.assign(source.composer,{tabs:[from],tab:from});
     if(this.tabs.length===1)this.locked=true;
     // Each thread writes its own reply block. Inline agent has one place in the note.
     from.overrides.inline={...from.overrides.inline,enabled:true};
