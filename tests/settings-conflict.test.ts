@@ -56,7 +56,7 @@ test('a direct note send keeps its previous thread while a stale Sync settings r
   const pause=pauseIdentityPublication(p),refresh=p.onExternalSettingsChange();
   try{
     await pause.ready;
-    await p.openNoteSend({path:h.notePath},null);
+    await p.openNoteSend({path:h.notePath},false,null);
     assert.deepEqual(h.sends,[{threadId:h.threadId,projectKey:'connection:project',newThread:false,overrideKey:'connection:project'}]);
     assert.equal(p.noteThread('Synthetic/Other.md')?.threadId,other.threadId,'new remote links are available during the refresh');
   }finally{pause.release();await refresh;}
@@ -73,7 +73,7 @@ test('a send confirmed during a Sync settings refresh stays remembered after ref
     p.rememberStarted({...h.request,id:randomUUID()},'newly-selected-thread');
   }finally{pause.release();await refresh;}
   assert.equal(p.noteThread(h.notePath)?.threadId,'newly-selected-thread');
-  await p.openNoteSend({path:h.notePath},null);
+  await p.openNoteSend({path:h.notePath},false,null);
   assert.equal(h.sends[0]?.threadId,'newly-selected-thread');assert.equal(h.sends[0]?.newThread,false);
   const restarted=await harness(h.current(),h.deviceId);
   assert.equal(restarted.plugin.noteThread(h.notePath)?.threadId,'newly-selected-thread');
