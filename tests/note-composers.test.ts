@@ -9,7 +9,7 @@ function store(values:Record<string,unknown>={}){
 }
 const thread=(id:string)=>({threadId:id,projectKey:'p',label:'Thread '+id});
 const existing=(id:string,text:ComposerText)=>createTab({target:'existing',destination:thread(id),projectKey:'p',chosen:true,text});
-const composerWith=(tabs:NoteComposer['tabs'],locked=true):NoteComposer=>({tabs,tab:tabs[0],locked});
+const composerWith=(tabs:NoteComposer['tabs'],locked=true):NoteComposer=>({tabs,tab:tabs[0],locked,references:new Map()});
 
 test('a composer comes back with its tabs, open tab, lock and shared texts',()=>{
   const shared=emptyText('Same'),composer=composerWith([existing('a',shared),createTab({target:'new',projectKey:'q',chosen:true,name:'Sol',text:shared,overrides:{interactionMode:'plan',modelSelection:{instanceId:'codex',model:'sol'}}}),createTab({target:'new',chosen:true,text:emptyText('Refused')})]);
@@ -40,16 +40,49 @@ test('a tab that started a thread shows the model of that thread before the mode
   const tab=createTab({target:'new',text:emptyText(),defaultSelection:{instanceId:'codex',model:'astra'},overrides:{inline:{enabled:true},interactionMode:'plan',modelSelection:{instanceId:'claudeAgent',model:'haiku'}}});
   continueThread(tab,thread('a'),'Haiku');assert.deepEqual([tab.name,tab.defaultSelection,tab.overrides],['Haiku',{instanceId:'claudeAgent',model:'haiku'},{inline:{enabled:true}}]);
 });
+test('with a closed lock, the tabs without a text get the next one together',()=>{
+  const shared=emptyText('Compare'),composer=composerWith([existing('a',shared),existing('b',shared),existing('c',shared)]),[a,b,c]=composer.tabs;
+  // The results of one send come one after the other.
+  clearSent(composer,new Map([[a,'Compare']]));clearSent(composer,new Map([[c,'Compare']]));
+  assert.equal(a.text,c.text);assert.deepEqual([a.text.prompt,b.text.prompt],['','Compare']);
+  Object.assign(a.text,{prompt:'Note.\n\nNext',inlineNote:true,insertedNote:'Note.'});clearSent(composer,new Map([[a,'Next'],[c,'Next']]));assert.deepEqual(composer.tabs.map(tab=>tab.text.prompt),['','Compare',''],'the words of the user decide');
+});
 test('a composer for one thread shares the text of the open tab',()=>{
   const composer=composerWith([existing('a',emptyText('First')),existing('b',emptyText('Second'))],false);composer.tab=composer.tabs[1];
   const one=oneTab(composer);assert.deepEqual(one.tabs.map(tab=>[tab.text.prompt,tab.target]),[['Second','default']]);one.tab.text.prompt='Edited';
-  assert.deepEqual(composer.tabs.map(tab=>tab.text.prompt),['First','Edited']);const single=noteComposer('Only');assert.equal(oneTab(single),single);
+  assert.deepEqual(composer.tabs.map(tab=>tab.text.prompt),['First','Edited']);const single=noteComposer('Only');assert.equal(oneTab(single),single);assert.equal(oneTab(single,true),single);
+  single.tab.chosen=true;const usual=oneTab(single,true);assert.deepEqual([usual.tab.target,usual.tab.text===single.tab.text,usual.references===single.references],['default',true,true]);
 });
 test('a composer follows its note and ends with it',()=>{
   const h=store();h.composers.get('A.md').tab.text.prompt='Text';h.composers.save('A.md');h.values[KEY+'B.md']={tabs:[{text:'Not opened yet',target:'default'}],open:0,locked:true};
   h.composers.move('A.md','Folder/A.md');h.composers.move('B.md','Folder/B.md');h.composers.move('A.md','Folder/A.md');
   assert.deepEqual(Object.keys(h.values).sort(),[KEY+'Folder/A.md',KEY+'Folder/B.md']);assert.deepEqual(h.texts('Folder/A.md'),['Text']);assert.deepEqual(h.texts('Folder/B.md'),['Not opened yet']);assert.deepEqual(h.texts('A.md'),['']);
   h.composers.delete('Folder/A.md');assert.deepEqual(Object.keys(h.values),[KEY+'Folder/B.md']);assert.deepEqual(h.texts('Folder/A.md'),['']);
+});
+test('a renamed folder takes the composers of its notes along',()=>{
+  const h=store({[KEY+'Old/A.md']:{tabs:[{text:'Not opened',target:'default'}],open:0,locked:true}});h.composers.get('Old/B.md').tab.text.prompt='Opened';h.composers.save('Old/B.md');
+  // A note whose path did not change yet.
+  for(const name of ['A.md','B.md'])h.composers.move('Old/'+name,'Old/'+name);
+  for(const name of ['A.md','B.md'])h.composers.move('Old/'+name,'New/'+name);
+  assert.deepEqual(Object.keys(h.values).sort(),[KEY+'New/A.md',KEY+'New/B.md']);assert.deepEqual([h.texts('New/A.md'),h.texts('New/B.md')],[['Not opened'],['Opened']]);
+});
+test('a note that Obsidian Sync deletes and writes again at another path keeps its composer',()=>{
+  const h=store(),mark={mtime:1000.4,size:20};h.composers.get('A.md').tab.text.prompt='Text';h.composers.save('A.md');
+  h.composers.delete('A.md',mark);assert.deepEqual(h.values,{});h.composers.created('Other.md',{mtime:1001,size:21});assert.deepEqual(h.texts('Other.md'),['']);
+  h.composers.created('B.md',{mtime:1001,size:20});assert.deepEqual(h.texts('B.md'),['Text']);assert.deepEqual(Object.keys(h.values),[KEY+'B.md']);
+  h.composers.created('C.md',{mtime:1001,size:20});assert.deepEqual(h.texts('C.md'),[''],'one note takes it');
+  h.composers.undelivered('A.md',{text:'Refused',threadId:'x',newThread:true});assert.deepEqual(h.texts('B.md'),['Text']);h.composers.get('B.md').tab.text.prompt='';
+  h.composers.move('B.md','D.md');h.composers.undelivered('A.md',{text:'Refused',threadId:'x',newThread:true});assert.deepEqual(h.texts('D.md'),['Refused'],'an earlier message finds the note');
+});
+test('the other texts behind a closed lock come back after a restart',()=>{
+  const shared=emptyText('Shared'),composer=composerWith([existing('a',shared),existing('b',shared)]);composer.tabs[1].kept=emptyText('Second');
+  assert.deepEqual(restoredComposer(JSON.parse(JSON.stringify(storedComposer(composer)))).tabs.map(tab=>[tab.text.prompt,tab.kept?.prompt]),[['Shared',undefined],['Shared','Second']]);
+});
+test('a late delivery goes to the tab with the model of the message',()=>{
+  const h=store(),composer=h.composers.get('Note.md'),text=emptyText('Compare'),tab=(model:string)=>createTab({target:'new',chosen:true,text,overrides:{modelSelection:{instanceId:'codex',model}}});
+  composer.tabs=[tab('sol'),tab('astra')];composer.tab=composer.tabs[0];
+  h.composers.delivered('Note.md',{text:'Compare',threadId:'b',newThread:true,modelSelection:{instanceId:'codex',model:'astra'}},thread('b'));
+  assert.deepEqual(composer.tabs.map(tab=>[tab.text.prompt,tab.destination?.threadId]),[['Compare',undefined],['','b']]);
 });
 test('a late delivery empties the tab of the message, and shows it in the open composer',()=>{
   const h=store(),composer=h.composers.get('Note.md');let shown=0;composer.view={refresh:()=>{shown++;}};
@@ -65,6 +98,8 @@ test('a message that T3 refused later goes back to its tab, but not over a newer
   h.composers.undelivered('Note.md',late('a'));assert.deepEqual(composer.tabs.map(tab=>[tab.target,tab.text.prompt]),[['new','Compare'],['existing',''],['existing','']]);assert.deepEqual(composer.tabs[0].overrides.modelSelection,{instanceId:'codex',model:'sol'});
   h.composers.undelivered('Note.md',late('b',false));assert.deepEqual(composer.tabs.map(tab=>[tab.target,tab.text.prompt]),[['new','Compare'],['existing','Compare'],['existing','']]);assert.equal(composer.tabs[0].text,composer.tabs[1].text);
   composer.tabs[2].text.prompt='Newer';h.composers.undelivered('Note.md',late('c',false));assert.equal(composer.tabs[2].text.prompt,'Newer');
-  h.composers.undelivered('Note.md',late('closed'));assert.deepEqual(h.texts(),['Compare','Compare','Newer'],'its tab was closed');
+  h.composers.undelivered('Note.md',late('closed'));assert.deepEqual(h.texts(),['Compare','Compare','Newer'],'its tab was closed, and another tab has the text');
+  h.composers.undelivered('Note.md',{...late('closed',false),text:'Only copy',projectKey:'q'});h.composers.undelivered('Note.md',{...late('closed too'),text:'New thread'});
+  assert.deepEqual(composer.tabs.slice(3).map(tab=>[tab.text.prompt,tab.target,tab.destination?.threadId,tab.projectKey]),[['Only copy','existing','closed','q'],['New thread','new',undefined,undefined]]);
   const single=store();single.composers.undelivered('Note.md',late('a'));assert.deepEqual(single.texts(),['Compare']);
 });

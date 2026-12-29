@@ -6,7 +6,7 @@ import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 const compiled=build({stdin:{contents:"export * from './src/conversations/chat-ui'; export * from './src/conversations/note-composers'; export {ProjectCreationCancelled} from './src/projects/project-create-ui'; export {RequestDeliveryError} from './src/app/bridge';",resolveDir:process.cwd(),sourcefile:'chat-ui-fixture.ts'},bundle:true,platform:'node',format:'cjs',write:false});
-interface FixtureOptions {automatic?:boolean;remembered?:boolean;steering?:boolean;busy?:boolean;restriction?:string;noteContent?:string|(()=>Promise<string>);drafts?:string[];composer?:unknown;gone?:Record<string,string>;contextLabel?:string}
+interface FixtureOptions {automatic?:boolean;remembered?:boolean;steering?:boolean;busy?:boolean;restriction?:string;noteContent?:string|(()=>Promise<string>);drafts?:string[];composer?:unknown;gone?:Record<string,string>;contextLabel?:string;beforeResult?:(index:number)=>unknown}
 async function fixture({automatic=false,remembered=false,steering=false,busy=false,restriction='',noteContent,drafts,contextLabel}:FixtureOptions={}){
  const {document,window}=parseHTML('<html><body></body></html>'),modals:any[]=[],notices:string[]=[],sent:any[]=[],checks:any[]=[],previews:string[]=[],preparing:string[]=[];
  const proto=window.HTMLElement.prototype as any;
@@ -707,9 +707,9 @@ async function tabsFixture(results:Array<Record<number,{error:string;unconfirmed
  h.modal.close();
  Object.assign(h.host,{
   canSendToSeveral:()=>allowed,
-  sendToSeveral:async(sends:any[])=>{
+  sendToSeveral:async(sends:any[],_prompts:string[],settle:(result:any)=>void)=>{
    several.push(sends);const result=results.shift()??{};if(result instanceof Error)throw result;
-   return sends.map((item,index)=>result[index]?{item,unconfirmed:false,...result[index]}:{item,thread:item.destination??{threadId:`created-${++created}`,projectKey:item.projectKey,label:`Synthetic ${created}`}});
+   for(const [index,item] of sends.entries()){await options.beforeResult?.(index);settle(result[index]?{item,unconfirmed:false,...result[index]}:{item,thread:item.destination??{threadId:`created-${++created}`,projectKey:item.projectKey,label:`Synthetic ${created}`}});}
   },
   getDefaultDestination:async()=>continuation,
   getDestination:async(destination:any)=>{const reason=gone.get(destination.threadId);if(reason)throw Error(reason);return {...destination,unavailable:undefined,detail:undefined,status:'Idle'};},
@@ -870,4 +870,53 @@ test('files, skills and commands go only to the tabs that have them',async()=>{
  assert.deepEqual(list(h.several[0],(item:any)=>item.options.context&&list(item.options.context.records,(record:any)=>record.kind)),[['mention','skill'],['mention'],undefined]);
  const other=await tabsFixture();await other.add();await other.use('other');other.type('/compact');await other.modal.choose();
  assert.deepEqual(list(other.several[0],(item:any)=>item.options.providerCommand),[undefined,'compact']);
+});
+test('a tab stays with the usual thread that it showed when the note uses another thread last',async()=>{
+ const h=await tabsFixture([],{remembered:true});h.type('Ask');assert.deepEqual(h.threads(),[['default','checked']]);
+ await h.add();assert.deepEqual(h.threads(),[['existing','checked'],['new',undefined]]);assert.equal(h.stored().tabs[0].thread.threadId,'checked');
+ // The thread was not read yet when the tab got company.
+ const slow=await tabsFixture([],{remembered:true});let read=(_value:any)=>{};slow.modal.close();slow.modal.tab.destination=undefined;slow.host.getDefaultDestination=()=>new Promise(resolve=>{read=resolve;});slow.modal.open();
+ slow.modal.addTab();assert.deepEqual(slow.threads()[0],['default',undefined]);await new Promise(done=>setImmediate(done));read(continuation);await slow.settle();assert.deepEqual(slow.threads()[0],['existing','checked']);
+});
+test('a tab that was added and closed again leaves no choice behind',async()=>{
+ const h=await tabsFixture();h.type('Later');await h.add();h.button('Close this tab').click();h.modal.close();assert.deepEqual(h.threads(),[['new',undefined]]);
+ const next=await tabsFixture([],{composer:h.composer,remembered:true});assert.deepEqual(next.threads(),[['default','checked']]);assert.equal(next.modal.field.value,'Later');
+});
+test('in 1:1 mode, an earlier choice does not block the thread of the note',async()=>{
+ const h=await tabsFixture();h.modal.select('new');h.type('Ask');h.modal.close();
+ const next=await tabsFixture([],{composer:h.exports.restoredComposer(h.stored()),remembered:true,restriction:'This note keeps its thread.'});
+ assert.deepEqual(next.threads(),[['default','checked']]);await next.modal.choose();assert.deepEqual(next.sent.map(item=>item.text),['Ask']);
+});
+test('each accepted message is stored before the next one is sent',async()=>{
+ const between:any[]=[],h:any=await tabsFixture([{1:{error:'Refused.'}}],{beforeResult:()=>between.push(h.stored().tabs.map((tab:any)=>[tab.text,tab.thread?.threadId]))});
+ h.type('Compare');await h.add();await h.add();await h.modal.choose();
+ assert.deepEqual(between,[[['Compare',undefined],['Compare',undefined],['Compare',undefined]],[['','created-1'],['Compare',undefined],['Compare',undefined]],[['','created-1'],['Compare',undefined],['Compare',undefined]]]);
+ assert.deepEqual(h.stored().tabs.map((tab:any)=>[tab.text,tab.thread?.threadId]),[['','created-1'],['Compare',undefined],['','created-2']]);assert.equal(h.modal.tabs[0].text,h.modal.tabs[2].text);
+});
+test('a refused text stays when the composer was opened again during the send',async()=>{
+ let second:any;const h:any=await tabsFixture([{0:{error:'Refused.'}}],{beforeResult:index=>{if(!index){second=new h.exports.SendComposer(h.app,h.host,h.composer);second.open();}}});
+ h.type('Own words');await h.add();h.button('Same text in all tabs').click();h.type('Second');await h.modal.choose();
+ second.close();assert.deepEqual(h.texts(),['Own words','']);assert.deepEqual(h.stored().tabs.map((tab:any)=>tab.text),['Own words','']);
+});
+test('a sent text with an inserted note leaves a composer that was opened again during the send',async()=>{
+ const h:any=await tabsFixture([],{noteContent:'Note body.',beforeResult:index=>{if(!index)new h.exports.SendComposer(h.app,h.host,h.composer).open();}});
+ h.type('Ask');await h.add();h.button('Insert Synthetic.md contents into composer').click();await h.settle();await h.modal.choose();
+ assert.match(h.several[0][0].prompt,/^Note body\.\n\nAsk$/);assert.deepEqual(h.texts(),['','']);
+});
+test('a text that left its tab while a choice was open does not come back',async()=>{
+ const h=await tabsFixture();h.type('Sent earlier');let choose=(_key:string)=>{};h.host.chooseProject=()=>new Promise<string>(resolve=>{choose=resolve;});
+ const change=h.modal.changeProject('other');h.composer.tab.text.prompt='';h.composer.view.refresh();choose('other');await change;await h.settle();
+ assert.deepEqual(h.texts(),['']);assert.equal(h.modal.field.value,'');h.modal.close();assert.deepEqual(h.texts(),['']);
+});
+test('a file reference stays with the project where it was chosen when the composer opens again',async()=>{
+ const h=await tabsFixture();h.host.searchFiles=async()=>['README.md'];h.type('@README');await new Promise(done=>setImmediate(done));const enter=new h.window.Event('keydown',{cancelable:true});Object.assign(enter,{key:'Enter'});h.modal.field.dispatchEvent(enter);
+ await h.add();await h.use('other');h.modal.close();
+ const next=await tabsFixture([],{composer:h.composer});await next.modal.choose();
+ assert.deepEqual(list(next.several[0],(item:any)=>[item.projectKey,Boolean(item.options.context)]),[['project',true],['other',false]]);
+});
+test('Enter and the button read a thread and its models again after a time without a connection',async()=>{
+ const h=await tabsFixture([],{gone:{A:'Offline.'}}),{getModels}=h.host;await h.existing('A');h.type('Ask');h.modal.close();
+ h.host.getModels=async()=>{throw Error('Offline.');};Object.assign(h.modal.tab,{recheck:true,modelLoadKey:undefined});h.modal.open();await h.settle();assert.equal(h.detail().textContent,'Offline.');assert.match(h.modal.tab.modelError,/Offline/);
+ assert.equal(h.button('Send message').disabled,false,'only a new read can tell');await h.modal.choose();assert.equal(h.sent.length,0);assert.match(h.notices.at(-1)!,/Offline/);
+ h.gone.clear();h.host.getModels=getModels;await h.modal.choose();assert.deepEqual(h.sent.map(item=>item.text),['Ask']);
 });
