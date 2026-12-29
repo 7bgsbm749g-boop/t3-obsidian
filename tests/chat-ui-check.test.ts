@@ -1111,3 +1111,44 @@ test('the workspace button waits for a send, and a failed read leaves the choice
  const lost=await tabsFixture(),{getModels}=lost.host;lost.host.getModels=async(...args:any[])=>{const workspace=Promise.reject(Error('Offline'));workspace.catch(()=>{});return {...await getModels(...args),workspace};};
  lost.modal.tab.modelLoadKey=undefined;lost.modal.onOpen();await lost.settle();assert.equal(lost.button('Choose workspace').hidden,true);assert.equal(lost.modal.tab.modelError,undefined);
 });
+test('note composer Choose model toggles the picker only while focused, including via command palette and folded tabs',async()=>{
+ const h=await tabsFixture();const picker=()=>h.document.querySelector('.t3-model-picker');
+ let activeEl:any=h.document.body;
+ Object.defineProperty(h.document,'activeElement',{get:()=>activeEl,configurable:true});
+ const origFocus=h.window.HTMLElement.prototype.focus;
+ h.window.HTMLElement.prototype.focus=function(this:any){activeEl=this;origFocus?.call(this);this.dispatchEvent(new h.window.Event('focusin',{bubbles:true}));};
+ const focus=(el:HTMLElement)=>{el.focus();};
+ focus(h.modal.field);
+ assert.equal(h.modal.canChooseModel,true);assert.equal(picker(),null);
+ h.modal.toggleModelPicker();await h.settle();
+ assert.ok(picker(),'opens model picker');assert.equal(h.modal.canChooseModel,true,'stays available to close');
+ h.modal.toggleModelPicker();await h.settle();
+ assert.equal(picker(),null,'closes model picker');assert.equal(h.document.activeElement,h.modal.field,'returns cursor to message box');
+
+ // Clicking into the note editor disables the command so Cmd+M keeps its normal note behavior.
+ const editorInput=h.document.createElement('div');editorInput.tabIndex=0;editorInput.className='cm-content';h.document.body.appendChild(editorInput);
+ focus(editorInput);
+ assert.equal(h.modal.canChooseModel,false,'inactive while editing note');
+
+ // Opening Obsidian command palette from the composer preserves composer focus ownership,
+ // whereas opening it from the note editor does not.
+ const palette=h.document.createElement('div');palette.className='modal-container';
+ const prompt=h.document.createElement('input');prompt.className='prompt-input';palette.appendChild(prompt);h.document.body.appendChild(palette);
+ focus(prompt);
+ assert.equal(h.modal.canChooseModel,false,'still inactive when command palette opened from note');
+ focus(h.modal.field);
+ focus(prompt);
+ assert.equal(h.modal.canChooseModel,true,'remains available when command palette opened from composer');
+
+ // Folded multi-tab composer unfolds cleanly and opens the picker.
+ focus(h.modal.field);await h.add();h.button('Hide tabs').click();
+ assert.equal(h.button('Choose model').hidden,true);assert.equal(h.modal.canChooseModel,true);
+ h.modal.toggleModelPicker();await h.settle();
+ assert.equal(h.button('Choose model').hidden,false,'unfolds composer');assert.ok(picker(),'opens model picker after unfolding');
+ h.modal.toggleModelPicker();await h.settle();assert.equal(picker(),null);
+
+ // Busy or closed composer disables the command.
+ h.setBusy(true);assert.equal(h.modal.canChooseModel,false,'inactive while busy');h.setBusy(false);
+ assert.equal(h.modal.canChooseModel,true);
+ h.modal.close();assert.equal(h.modal.canChooseModel,false,'inactive after close');
+});

@@ -111,10 +111,11 @@ Use **T3 Code: Open thread in right sidebar…** to select a connected project
 and reopen an existing thread. Choose **New thread (no note stream)** there to
 start an independent chat without note context.
 
-Use **Choose model in sidebar chat** to open or close the model picker of the active
-chat. To do this with a key, assign one in Obsidian's **Hotkeys** settings, for example
-**Cmd+M** (**Ctrl+M** on Windows and Linux) as in T3 Code. The key acts only while a
-sidebar chat is active.
+Use **T3 Code: Choose model** to open or close the model picker in whichever T3
+composer is active (the note composer when focused, or the active sidebar chat).
+To do this with a key, assign one in Obsidian's **Hotkeys** settings, for example
+**Cmd+M** (**Ctrl+M** on Windows and Linux) as in T3 Code. The key acts only while
+a T3 composer is active, so it keeps its usual effect while editing notes.
 
 Use **Branch this thread** for a related question that needs a separate chat
 based on the current conversation. The branch starts from the latest stable

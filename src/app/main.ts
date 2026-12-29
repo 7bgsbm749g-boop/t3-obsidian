@@ -657,6 +657,13 @@ export default class SendToT3 extends Plugin {
       renderRequests:(element,target,state,options)=>this.renderRunRequests(element,target,state,options?.includeQuestions!==false),
     } satisfies SidebarHost);
     this.sidebarThreads.install();
+    this.addCommand({id:'choose-model',name:'Choose model',checkCallback:checking=>{
+      if(this.stopped)return false;
+      const target=this.composerPanel?.canChooseModel?this.composerPanel:this.sidebarThreads?.canChooseModel?this.sidebarThreads:undefined;
+      if(!target)return false;
+      if(!checking)target.toggleModelPicker();
+      return true;
+    }});
     this.inboxViewState=loadInboxViewState(this.app.loadLocalStorage(`t3-note-inbox-view:${this.settings.vaultId}`));
     this.noteInboxView=new NoteInboxController(this.app,this,{
       notes:()=>this.inboxNotes(),change:(note,action)=>this.changeInboxNote(note,action),state:()=>this.inboxViewState,

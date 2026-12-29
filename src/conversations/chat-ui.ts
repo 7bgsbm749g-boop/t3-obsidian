@@ -183,7 +183,10 @@ export class SendComposer extends NoteTabPanel {
   /** Set after a send to several threads: a retry belongs to the same group of replies. */
   private grouped=false;
   private modelPicker?:ComposerModelPicker;
+  private modelButton?:HTMLButtonElement;
   private modelOpening?:HTMLButtonElement;
+  private hadFocus=false;
+  private unwatchFocus?:()=>void;
   private picker?:AbortController;
   private suggestions?:ComposerSuggestions;
   constructor(app:App,private host:ChatHost,composer:NoteComposer|string=''){
@@ -521,7 +524,7 @@ export class SendComposer extends NoteTabPanel {
     const streaming=this.button(options,'Composer mode','text-cursor-input',()=>{tab.overrides.inline={...tab.overrides.inline,enabled:!resolved().inline.enabled};this.refreshAvailability?.();},'t3-send-streaming');streaming.setAttribute('role','switch');const streamingLabel=streaming.createSpan();
     const streamingName=options.createSpan({text:'Composer mode',attr:{id:`t3-send-streaming-${crypto.randomUUID()}`,hidden:''}});streaming.setAttribute('aria-labelledby',streamingName.id);streaming.removeAttribute('aria-label');streaming.removeAttribute('title');
     const actions=controls.createDiv({cls:'t3-send-actions'});
-    const model=this.button(actions,'Choose model','bot',()=>{void this.chooseModel(model);},'t3-send-model');
+    const model=this.modelButton=this.button(actions,'Choose model','bot',()=>{void this.chooseModel(model);},'t3-send-model');
     model.empty();const providerIcon=model.createSpan({cls:'t3-send-provider'}),modelLabel=model.createSpan();setIcon(model.createSpan(),'chevron-down');
     const thread=this.button(actions,'Choose thread','message-circle',()=>{
       this.host.warmExisting?.(tab.projectKey);
@@ -619,7 +622,20 @@ export class SendComposer extends NoteTabPanel {
     };
     this.unwatchBusy?.();this.unwatchBusy=this.host.onBusyChange?.(()=>{if(this.opened&&revision===this.revision)this.refreshAvailability?.();});
     this.unwatchQuestions?.();this.unwatchQuestions=this.host.onQuestionChange?.(()=>{if(this.opened&&revision===this.revision)this.refreshAvailability?.();});
+    this.unwatchFocus?.();
+    const doc=this.modalEl.ownerDocument;
+    const trackFocus=(event:Event)=>{
+      const target=event.target as (Node&{closest?:(selector:string)=>Element|null})|null;
+      if(!target||typeof target.nodeType!=='number')return;
+      if(this.modalEl.contains(target)||this.modelPicker?.el.contains(target)){this.hadFocus=true;return;}
+      // Keep composer ownership while Obsidian's command palette or another modal is open above it.
+      if(typeof target.closest==='function'&&target.closest('.modal-container,.prompt'))return;
+      this.hadFocus=false;
+    };
+    doc.addEventListener('focusin',trackFocus,true);
+    this.unwatchFocus=()=>doc.removeEventListener('focusin',trackFocus,true);
     this.refreshAvailability();for(const item of this.tabs)this.loadTab(item);this.initialFocusElement()?.focus({preventScroll:true});
+    this.hadFocus=Boolean(doc.activeElement&&this.modalEl.contains(doc.activeElement));
   }
   private closePreservingScroll(){
     const editors=this.app.workspace?.getLeavesOfType('markdown').map(leaf=>(leaf.view as MarkdownView).editor).filter(Boolean)??[];
@@ -671,6 +687,23 @@ export class SendComposer extends NoteTabPanel {
     }
     await tab.modelTask;if(current())this.refreshAvailability?.();
   }
+  private hasComposerFocus():boolean {
+    const active=this.modalEl.ownerDocument.activeElement as (Node&{closest?:(selector:string)=>Element|null})|null;
+    if(active&&(this.modalEl.contains(active)||this.modelPicker?.el.contains(active)))return true;
+    return Boolean(this.hadFocus&&active&&typeof active.closest==='function'&&active.closest('.modal-container,.prompt'));
+  }
+  get canChooseModel():boolean {
+    if(!this.opened||!this.modalEl.isConnected||!this.hasComposerFocus())return false;
+    if(this.modelPicker)return true;
+    const anchor=this.modelButton;
+    return Boolean(anchor&&anchor.isConnected&&!anchor.disabled&&!this.choosing&&!this.host.busy&&this.host.getModels&&!this.questionPanel?.isActive&&!this.question(this.tab));
+  }
+  toggleModelPicker(){
+    if(!this.canChooseModel)return;
+    if(this.modelPicker){this.modelPicker.close();return;}
+    if(this.folded())this.collapse(false);
+    if(this.modelButton)void this.chooseModel(this.modelButton);
+  }
   private async chooseModel(anchor:HTMLButtonElement){
     if(this.modelPicker){this.modelPicker.close();return;}
     if(this.choosing||this.host.busy||!this.host.getModels||this.modelOpening===anchor)return;
@@ -699,7 +732,7 @@ export class SendComposer extends NoteTabPanel {
     finally{this.endChoice();}
   }
   onClose(){
-    this.noteToggleRevision++;this.loadingNote=false;this.disposeRequests?.();this.disposeRequests=undefined;this.modelPicker?.close(false);this.picker?.abort();this.capture();this.questionPanel?.dispose();this.questionPanel=undefined;this.suggestions?.dispose();this.suggestions=undefined;this.opened=false;this.modalEl.classList.remove('t3-has-question-drawer');this.unwatchBusy?.();this.unwatchBusy=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;for(const tab of this.tabs)this.cancelCheck(tab);if(this.composer.view===this)this.composer.view=undefined;
+    this.noteToggleRevision++;this.loadingNote=false;this.disposeRequests?.();this.disposeRequests=undefined;this.modelPicker?.close(false);this.modelButton=undefined;this.hadFocus=false;this.unwatchFocus?.();this.unwatchFocus=undefined;this.picker?.abort();this.capture();this.questionPanel?.dispose();this.questionPanel=undefined;this.suggestions?.dispose();this.suggestions=undefined;this.opened=false;this.modalEl.classList.remove('t3-has-question-drawer');this.unwatchBusy?.();this.unwatchBusy=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;for(const tab of this.tabs)this.cancelCheck(tab);if(this.composer.view===this)this.composer.view=undefined;
   }
   /** The open tab sent its text to a composer that stays open. */
   private clearMessage(){

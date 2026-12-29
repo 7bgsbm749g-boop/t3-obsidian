@@ -139,9 +139,10 @@ export class SidebarThreads {
     this.plugin.addCommand({id:'sidebar-new-chat',name:'New chat in right sidebar',checkCallback:checking=>{if(!this.host.ready())return false;if(!checking)void this.startNewChat(this.source()).catch(error=>this.report(error));return true;}});
     this.plugin.addCommand({id:'sidebar-side-chat',name:'Branch a thread into a side chat',checkCallback:checking=>{const view=this.activeView(),source=this.source();if(!this.host.ready()||!source||this.isForking(source)||view?.target&&!view.canAsk)return false;if(!checking)void this.startSideChat(source);return true;}});
     this.plugin.addCommand({id:'sidebar-subagent',name:'View subagent in right sidebar…',checkCallback:checking=>{const source=this.source();if(!this.host.ready()||!source)return false;if(!checking)void this.chooseSubagent(source);return true;}});
-    this.plugin.addCommand({id:'sidebar-model',name:'Choose model in sidebar chat',checkCallback:checking=>{const view=this.activeView();if(!view?.canChooseModel)return false;if(!checking)view.toggleModelPicker();return true;}});
   }
   private activeView(){return this.app.workspace.getActiveViewOfType(SidebarThreadView);}
+  get canChooseModel(){return !!this.activeView()?.canChooseModel;}
+  toggleModelPicker(){this.activeView()?.toggleModelPicker();}
   source(){return this.activeView()?.target??this.host.source();}
   /** Obsidian loads a tab in the background only when it is needed. Until then, its saved state has the path of the note. */
   private async noteMoved(leaf:WorkspaceLeaf,from:string,to:string){
