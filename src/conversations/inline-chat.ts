@@ -88,7 +88,7 @@ export class InlineChatManager {
   reserveAtCursor(editor:Editor,info:MarkdownView|MarkdownFileInfo,insertion:CursorInsertion,requestId:string,expectedPath:string,initialInput:InitialInlineInput|undefined,options:ResolvedJobOptions):InlineJob {
     return this.reserveAt(editor,info,resolveCursorInsertion(editor.getValue(),insertion),requestId,expectedPath,initialInput,options,true);
   }
-  private reserveAt(editor:Editor,info:MarkdownView|MarkdownFileInfo,offset:number,requestId:string,expectedPath:string,initialInput:InitialInlineInput|undefined,options:ResolvedJobOptions,paragraphBreak=false):InlineJob {
+  reserveAt(editor:Editor,info:MarkdownView|MarkdownFileInfo,offset:number,requestId:string,expectedPath:string,initialInput:InitialInlineInput|undefined,options:ResolvedJobOptions,paragraphBreak=false):InlineJob {
     if(this.stopped)throw Error('The plugin was disabled.');
     const file=info.file;if(!file||file.path!==expectedPath||file.extension.toLowerCase()!=='md')throw Error('The original Markdown note is no longer open. Reopen it and ask T3 again.');
     const id=requestId,createdAt=new Date().toISOString(),mode=options.inline.intermediateMode,region=initialRegion(id,initialInput,file.basename,mode,{startedAt:createdAt},'sending');

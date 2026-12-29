@@ -128,6 +128,7 @@ import {loadFolderLinks,upsertFolderLink,folderLinkForPath,sameWorkspacePath,typ
 import {loadFolderLinkChanges,mergeFolderLinkChanges,applyFolderLinkChanges,changedFolderLinks,mergeLegacyFolderLinks,type FolderLinkChange} from '../projects/folder-link-sync';
 import {installPaletteChat,type PaletteChatController} from '../conversations/palette-chat';
 import {SendGesture} from '../responses/send-gesture';
+import {draftOf,nextReplyOffset,rememberReply,sendToEach,type Draft,type FailedSend,type GroupedSend,type ReplyGroup,type SendGroup,type TabSend} from '../conversations/several-threads';
 import {NoteSendDestination,SendComposer,openChatFlow,openNoteSendFlow,type ChatHost,type ChatDestination,type PendingComposerQuestion,type SendPreparation} from '../conversations/chat-ui';
 import {assertThreadNoteMode,oneToOneNoteThreads,threadNoteMode,type ThreadNoteMode,type ModeThread} from '../conversations/thread-note-mode';
 import {lastUsedNoteThread,loadNoteThreads,mergeNoteThreads,mutateNoteThreads,previousNoteThreads,bindNoteThreadIds,resolveNoteThreadPaths,type NoteThread} from '../notes/note-threads';
@@ -165,7 +166,7 @@ const directConnection=(paired:PairedConnection):Connection&{connectionId:string
 /** A send of selected text only: it does not carry the whole note. */
 const scopedSend=(context?:EditorChatContext,prompt?:string)=>!!(context?.anchor||context?.canonicalAnchor||context?.smartScope||context?.referenceSelection)||!!prompt?.startsWith('Selected text:\n');
 type SteeringSource={document:string;ranges:Span[]};
-type ChatRoute={preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions};
+type ChatRoute={several?:GroupedSend;preparation?:SendPreparation;threadId?:string;responseId?:string;newThread?:boolean;expectedProjectKey?:string;projectOverrideKey?:string;jobOptions?:ResolvedJobOptions};
 type PaletteActionContext={file:TFile;editor?:EditorChatContext};
 interface InlineStreamingSettings {keepIntermediate:boolean;intermediateMode?:IntermediateMode;finalAnswerFormat?:FinalAnswerFormat}
 interface Settings {noteInbox?:NoteInboxData;threadNoteMode:ThreadNoteMode;projectCreationLocations:ProjectCreationLocation[];noteContexts?:NoteContextRecord[];smartSend?:SmartSendData;responseBindings?:ResponseBindingData;codebase?:CodebaseState;threadTitleGeneration:ThreadTitleGeneration; paired:PairedConnection[];directProjects:Project[]; pending: Request[]; vaultHost?:VaultHost; inlineStreaming:InlineStreamingSettings; settlementJobs:ThreadSettlementJob[];autoSettleThreads:boolean;smartSendEnabled:boolean;hideObsidianThreads?:boolean; folderLinks:FolderLink[];folderLinkChanges:FolderLinkChange[];noteThreads:NoteThread[];vaultId:string;vaultLocations:VaultLocation[] }
@@ -437,7 +438,11 @@ export default class SendToT3 extends Plugin {
     try{await this.save();}catch(saveError){this.recordSendFailure(request,saveError,'failure-save',startedAt);}
   }
   private async loadSettings():Promise<StoredSettings|null>{return storedSettings(await this.loadData());}
-  private localDraft(){const value:unknown=this.app.loadLocalStorage(this.chatDraftKey);return typeof value==='string'?value:'';}
+  private localDraft():Draft{const value:unknown=this.app.loadLocalStorage(this.chatDraftKey);return Array.isArray(value)?value.filter((text):text is string=>typeof text==='string'):typeof value==='string'?value:'';}
+  /** The line of the command palette has the draft of one tab. A list waits unchanged for the composer. */
+  private paletteDraft(){
+    return {getDraft:()=>{const draft=this.localDraft();return typeof draft==='string'?draft:'';},saveDraft:(text:string)=>{if(typeof this.localDraft()==='string')this.app.saveLocalStorage(this.chatDraftKey,text);}};
+  }
   private stopContentHash?:()=>void;
   private pluginUpdates?:PluginUpdates;
   private startPluginUpdates(){
@@ -756,7 +761,7 @@ export default class SendToT3 extends Plugin {
         this.registerDomEvent(document,'touchstart',remember,true);
       }
       this.noteInboxView?.refresh();
-      this.paletteChat=installPaletteChat(this.app,(prompt,selection,showSelector,source)=>this.openPaletteAction(prompt,selection,showSelector,source),{pluginId:this.manifest.id,onError:error=>new Notice(`T3 Code: ${message(error)}`,10000),getDraft:()=>this.localDraft(),saveDraft:draft=>this.app.saveLocalStorage(this.chatDraftKey,draft),captureSource:()=>this.capturePaletteSource()});
+      this.paletteChat=installPaletteChat(this.app,(prompt,selection,showSelector,source)=>this.openPaletteAction(prompt,selection,showSelector,source),{pluginId:this.manifest.id,onError:error=>new Notice(`T3 Code: ${message(error)}`,10000),...this.paletteDraft(),captureSource:()=>this.capturePaletteSource()});
       this.registerInterval(window.setInterval(()=>this.paletteChat?.reconcile(),2000));
       this.folderIndicators=installFolderIndicators(()=>indicatorRoots,()=>this.settings.folderLinks,()=>{
         const all=this.explorerResponses();
@@ -1673,7 +1678,7 @@ export default class SendToT3 extends Plugin {
   }
   private openAsk(file:TFile,selection='',captured?:EditorChatContext,focusedQuestion?:{target:QuestionTarget;notePath?:string;closeOnFinish?:boolean}){
     const context=this.captureChatContext(file,selection,captured),base=this.noteComposerHost(file,selection,context);
-    const send=async(text:string,key:string|undefined,options:ResolvedJobOptions|undefined,destination?:ChatDestination,newThread=false)=>{
+    const send=async(text:string,key:string|undefined,options:ResolvedJobOptions|undefined,destination?:ChatDestination,newThread=false,several?:GroupedSend)=>{
       if(!text.trim())throw Error('Enter a message before sending.');
       const running=this.agentEdits.get(file);
       if(running?.edit.activity.running){
@@ -1681,10 +1686,14 @@ export default class SendToT3 extends Plugin {
         const transport=new SidebarThreadTransport(environment=>this.inlineThreadAccess(environment),randomId);
         await transport.send(running.target,text,randomId(),randomId(),{context:options?.context,delivery:{intent:'steer',mode:{type:'steer_active',targetRunId:running.edit.turnId}}});return;
       }
-      const route={threadId:destination?.threadId,responseId:destination?.responseId,expectedProjectKey:destination?.projectKey,projectOverrideKey:key,newThread,jobOptions:options};
-      if(options?.providerCommand)return newThread?base.sendToNew(text,key,()=>options):base.sendChat(text,key,()=>options,destination);
+      const route={...(several?{several}:{}),threadId:destination?.threadId,responseId:destination?.responseId,expectedProjectKey:destination?.projectKey,projectOverrideKey:key,newThread,jobOptions:options};
+      const command=options?.providerCommand;
+      if(command&&(!several||command==='feedback')){
+        await (newThread?base.sendToNew(text,key,()=>options):base.sendChat(text,key,()=>options,destination));
+        if(!several&&command==='feedback')this.clearSentDraft(text,{jobOptions:options});return;
+      }
       if(options?.inline.enabled!==false){
-        const selected=context?.canonicalAnchor?.text??selection;
+        const selected=command?'':context?.canonicalAnchor?.text??selection;
         const initialQuestion=options?.inlineNote?options.inlineUserPrompt:text;
         return this.sendResolvedChat(selected?'Selected text:\n'+selected+'\n\n'+text:text,{path:file.path},context?{...context,initialQuestion}:undefined,route);
       }
@@ -1706,6 +1715,7 @@ export default class SendToT3 extends Plugin {
       }catch(error){edit.finish(message(error));throw error;}
     };
     const startsInEditorStream=!this.agentEdits.get(file)?.edit.activity.running;
+    const group:SendGroup={replies:{ids:[]},accepted:[],notes:new Map()};
     const host=this.withSendAvailability({...base,getInlineDefaults:()=>this.inlineDefaults(startsInEditorStream),
       pendingQuestion:threadId=>this.activeNoteQuestion(file,focusedQuestion,selection,context,threadId),
       onQuestionChange:listener=>this.questions?this.questions.subscribe(listener):()=>{},
@@ -1714,8 +1724,48 @@ export default class SendToT3 extends Plugin {
       acceptedDestination:()=>{const run=this.agentEdits.get(file)?.target,previous=run&&this.previousNoteThread(file.path,run.threadId);return run&&previous?{threadId:run.threadId,projectKey:projectKey(this.projectForNoteThread(previous)),label:run.title}:undefined;},
       sendChat:(text,key,resolve,destination)=>send(text,key,resolve?.(),destination),
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
+      canSendToSeveral:()=>this.settings.threadNoteMode!=='one-to-one',
+      sendToSeveral:async(sends,prompts)=>{
+        let failures:FailedSend[]=[];
+        await host.runDefaultSend!(async()=>{failures=await this.sendToSeveral(file,context,group,sends,prompts,(item,several)=>send(item.prompt,item.projectKey,item.options,item.destination,!item.destination,several));});
+        return failures;
+      },
     });
-    this.composerPanel=new SendComposer(this.app,host,this.localDraft());this.composerPanel.open();
+    // A composer for one thread shows the first text. The others wait for the next composer with tabs.
+    const texts=[this.localDraft()].flat(),waiting=focusedQuestion||!startsInEditorStream||!host.canSendToSeveral!()?texts.splice(1):[];
+    if(waiting.length)host.draftChanged=draft=>base.draftChanged?.(draftOf([draft,waiting].flat()));
+    this.composerPanel=new SendComposer(this.app,host,draftOf(texts));this.composerPanel.open();
+  }
+  /** The messages of several tabs, as one normal send after the other. Every send
+   * uses the note text from before the first one, so no reply enters a later message. */
+  private async sendToSeveral(file:TFile,context:EditorChatContext|undefined,group:SendGroup,sends:TabSend[],prompts:string[],send:(item:TabSend,several:GroupedSend)=>Promise<void>):Promise<FailedSend[]>{
+    const startedAt=Date.now(),known=(prompt:string)=>group.notes.has(prompt),notes=new Map(group.notes);
+    if(!prompts.every(known)){
+      // The earlier replies place the next one without the anchor, so the anchor cannot refuse a changed selection.
+      if(context?.anchor&&!context.referenceSelection&&!context.editor.getValue().includes(context.anchor.text))throw Error('The selected text moved or changed. Select it again before asking T3.');
+      const noteFile=await this.noteAttachment(file.path,context?.view);
+      for(const prompt of prompts)if(!known(prompt))notes.set(prompt,noteFile);
+    }
+    if(!sends.some(item=>known(item.prompt)))group.accepted=[];
+    const failures=await sendToEach(sends,item=>send(item,{group,noteFile:notes.get(item.prompt),titleSuffix:item.titleSuffix}));
+    // Without a new reply, the next send reads the current note again.
+    if(failures.length<sends.length||failures.some(failure=>failure.unconfirmed))group.notes=notes;
+    try{
+      const unsent=failures.map(failure=>failure.item.text);
+      this.clearDraft(text=>!unsent.includes(text)&&sends.some(item=>item.text===text));
+      // The next normal send continues the thread of the first tab.
+      const first=group.accepted.length>1?this.previousNoteThread(file.path,group.accepted[0]):undefined;
+      if(first){this.rememberNoteThread(first,first.threadId);await this.save();}
+    }catch(error){this.recordSendFailure(undefined,error,'several-threads-cleanup',startedAt);}
+    return failures;
+  }
+  private clearSentDraft(prompt:string,options?:ChatRoute&{sourceContext?:EditorChatContext}){
+    const sent=this.sentDraft(prompt,options);if(sent)this.clearDraft(text=>text===sent);
+  }
+  /** Removes only the texts that were sent. The others, also of another composer, stay. */
+  private clearDraft(sent:(text:string)=>boolean){
+    const draft=this.localDraft(),left=[draft].flat().filter(text=>!sent(text));
+    this.app.saveLocalStorage(this.chatDraftKey,Array.isArray(draft)&&left.length?left:left[0]??'');
   }
   /** Keep text that Inline agent typed out of the next Smart Send. */
   private async rememberInlineEdit(path:string,id:string,before:string,after:string){
@@ -2066,12 +2116,14 @@ export default class SendToT3 extends Plugin {
     if(route)return this.sendResolvedChat(route.options?.providerCommand?prompt:question,{path:file.path},context,{threadId:route.destination?.threadId,responseId:route.destination?.responseId,expectedProjectKey:route.destination?.projectKey,projectOverrideKey:route.key,newThread:route.newThread,jobOptions:route.options});
     return this.openChatWithNote({path:file.path},question,context);
   }
-  private previewSend(path:string,context:EditorChatContext|undefined,insertion:CursorInsertion|null|undefined,enabled:boolean,ownsSend=false){
+  private previewSend(path:string,context:EditorChatContext|undefined,insertion:CursorInsertion|null|undefined,enabled:boolean,ownsSend=false,replies?:ReplyGroup){
     if(!enabled||this.busy&&!ownsSend||this.stopped)return ()=>{};
     const view=context?.view??this.noteView(path);
     if(!view?.editor||view.file?.path!==path)return ()=>{};
     const document=view.editor.getValue();
     if(context&&inlineSteeringTarget(document,context.editor.posToOffset(context.editor.getCursor()),context.responseId))return ()=>{};
+    const below=nextReplyOffset(document,replies);
+    if(below!==undefined)return this.sendPreviews.begin(view as MarkdownView,below);
     let offset=endInsertionOffset(document);
     if(context?.anchor&&!context.referenceSelection)offset=insertionOffset(document,context.anchor);
     else if(context?.insertion)offset=resolveCursorInsertion(document,context.insertion);
@@ -2326,11 +2378,13 @@ export default class SendToT3 extends Plugin {
     let finishPreview:(()=>void)|undefined;
     try{
       await this.sendChat(prompt,note,{...options,requestId,sourceContext:context,onTargetResolved:()=>{
-        finishPreview=this.previewSend(note.path,context,undefined,true,true);
+        finishPreview=this.previewSend(note.path,context,undefined,true,true,options.several?.group.replies);
       },onPrepared:async request=>{
         // The pending indicator never enters image or prompt snapshots.
         if(request.inlineSteering)return;
-        job=context.anchor&&!context.referenceSelection&&!activeId?manager.reserve(context.editor,context.view,context.anchor,requestId,note.path,initialInput,jobOptions):context.insertion?manager.reserveAtCursor(context.editor,context.view,context.insertion,requestId,note.path,initialInput,jobOptions):manager.reserveAtEnd(context.editor,context.view,requestId,note.path,initialInput,jobOptions);
+        const below=nextReplyOffset(context.editor.getValue(),options.several?.group.replies);
+        job=below!==undefined?manager.reserveAt(context.editor,context.view,below,requestId,note.path,initialInput,jobOptions):context.anchor&&!context.referenceSelection&&!activeId?manager.reserve(context.editor,context.view,context.anchor,requestId,note.path,initialInput,jobOptions):context.insertion?manager.reserveAtCursor(context.editor,context.view,context.insertion,requestId,note.path,initialInput,jobOptions):manager.reserveAtEnd(context.editor,context.view,requestId,note.path,initialInput,jobOptions);
+        if(options.several)rememberReply(context.editor.getValue(),requestId,options.several.group.replies);
         this.sendPreviews.hide(context.view as MarkdownView);
         await manager.prepare(job,request);
       }});
@@ -2357,7 +2411,7 @@ export default class SendToT3 extends Plugin {
     if(!threadIsActive(current)||!responseOwnsActiveTurn(current,hosted.record.state))throw Error('This response no longer owns the active turn. Reopen the chooser or explicitly choose a thread. No message was sent.');
     if(responsePath!==note.path)hosted={...hosted,record:await this.deviceInline!.relocateResponse(hosted.record,note.path)};
     const jobOptions=resolveJobOptions({enabled:true,finalAnswerFormat:hosted.record.request.finalAnswerFormat},{modelSelection:options.jobOptions?.modelSelection,interactionMode:options.jobOptions?.interactionMode,context:options.jobOptions?.context});
-    await this.sendChat(prompt,note,{preparation:this.titlePreparation(connection,current),threadId,responseId:id,projectOverrideKey:projectKey(project),jobOptions,sourceContext:context,onPrepared:request=>{
+    await this.sendChat(prompt,note,{several:options.several,preparation:this.titlePreparation(connection,current),threadId,responseId:id,projectOverrideKey:projectKey(project),jobOptions,sourceContext:context,onPrepared:request=>{
       if(request.inlineSteering?.jobId!==id)throw Error('This response no longer owns the active turn. Reopen the chooser before sending.');
     }});
   }
@@ -2891,21 +2945,24 @@ export default class SendToT3 extends Plugin {
     if(!threadId||!thread||thread.id!==threadId||thread.projectId!==project.id||thread.archivedAt||thread.deletedAt||preparation.connectionId!==connection.connectionId||preparation.environmentId!==connection.environmentId)return;
     return thread;
   }
-  private async requestTitle(connection:Connection,project:Project,threadId:string|undefined,notePath:string|undefined,preparation?:SendPreparation){
-    if(!threadId)return noteThreadTitle(notePath,this.settings.threadTitleGeneration);
+  private async requestTitle(connection:Connection,project:Project,threadId:string|undefined,notePath:string|undefined,preparation?:SendPreparation,suffix?:string){
+    if(!threadId)return noteThreadTitle(notePath,this.settings.threadTitleGeneration,suffix);
     const thread=this.preparedThread(connection,project,threadId,preparation)??await this.returnRetry.run(()=>this.readChatThread(connection,project,threadId));
     return typeof thread.title==='string'&&thread.title.trim()?thread.title.slice(0,160):'T3 thread';
   }
-  /** The composer text is part of this message. */
-  private sendsDraft(prompt:string,options?:ChatRoute&{sourceContext?:EditorChatContext}):boolean{
-    if(options?.sourceContext?.smartQuestion)return true;
-    const draft=this.localDraft(),inline=options?.jobOptions?.inlineNote;
-    return !!draft&&(draft===(inline?options.jobOptions!.inlineUserPrompt??prompt:prompt)||!inline&&prompt.endsWith(`\n\n**USER ASKS:**\n${draft}`));
+  /** The text of the stored draft that is part of this message, or nothing. */
+  private sentDraft(prompt:string,options?:ChatRoute&{sourceContext?:EditorChatContext}):string{
+    const draft=this.localDraft(),source=options?.sourceContext,inline=options?.jobOptions?.inlineNote;
+    if(source?.smartQuestion&&typeof draft==='string')return draft;
+    const submitted=inline?options.jobOptions!.inlineUserPrompt??prompt:source?.initialQuestion??prompt;
+    return [draft].flat().find(text=>text&&(text===submitted||!inline&&prompt.endsWith(`\n\n**USER ASKS:**\n${text}`)))??'';
   }
   async sendChat(prompt:string,note?:{path:string},options?:ChatRoute&{requestId?:string;barePrompt?:boolean;inlineAgent?:boolean;onAccepted?:(request:Request,threadId:string)=>void;sourceContext?:EditorChatContext;onTargetResolved?:()=>void;onPrepared?:(request:Request)=>void|Promise<void>}):Promise<void> {
     if(!this.busy&&this.waitingSends.items.length){
-      const draft=this.sendsDraft(prompt,options)?this.localDraft():'',sent=await this.sendWaitingFirst();
-      if(draft&&sent.some(request=>request.draft===draft&&this.sameDestination(request,note?.path,options)))return;
+      const draft=this.sentDraft(prompt,options),sent=await this.sendWaitingFirst();
+      // The same text of another tab is a message of its own.
+      const other=(request:Request)=>!options?.several?.group.accepted.includes(acceptedRequestThread(request)!);
+      if(draft&&sent.some(request=>[request.draft].flat().includes(draft)&&other(request)&&this.sameDestination(request,note?.path,options)))return;
     }
     if(this.busy)throw Error('Another send is in progress. Wait for it to finish.');
     if(!prompt.trim())throw Error('Enter a message before sending.');
@@ -2958,24 +3015,30 @@ export default class SendToT3 extends Plugin {
         });
       }
       if(this.stopped)throw Error('The plugin was disabled before sending.');
-      const title=await this.requestTitle(connection,project,threadId,note?.path,options?.preparation);
+      const title=await this.requestTitle(connection,project,threadId,note?.path,options?.preparation,options?.several?.titleSuffix);
       // An Inline agent edit carries its own text window around the caret.
       const context=options?.sourceContext;
-      const noteFile=note&&attachesNote({providerCommand:!!options?.jobOptions?.providerCommand,steer:!!options?.responseId,selection:scopedSend(context,prompt),inlineAgent:!!options?.inlineAgent,inlineNote:!!options?.jobOptions?.inlineNote})?await this.noteAttachment(note.path,context?.view):undefined;
+      const noteFile=note&&attachesNote({providerCommand:!!options?.jobOptions?.providerCommand,steer:!!options?.responseId,selection:scopedSend(context,prompt),inlineAgent:!!options?.inlineAgent,inlineNote:!!options?.jobOptions?.inlineNote})?options?.several?options.several.noteFile:await this.noteAttachment(note.path,context?.view):undefined;
       if(note){early=this.takeEarlyUpload(note.path);use={environmentId:connection.environmentId,file:noteFile};}
       const attachments=[...(images?.attachments??[]),...(noteFile?[noteFile]:[])];
       request={...(this.settings.hideObsidianThreads===true&&!threadId?{hideObsidianThread:true}:{}),...(options?.inlineAgent&&note?{inlineAgentPath:note.path}:{}),...(smartCapture?{smartSend:smartCapture}:{}),...(options?.jobOptions?{jobOptions:options.jobOptions}:{}),id:options?.requestId??randomId(),requestedAt:Date.now(),project:{...project},title,prompt:text,connection,...(attachments.length?{attachments}:{}),...(images?.attachments.length?{context:images.context}:{}),...(threadId?{threadId}:{}),...(note?{noteThread:this.noteThreadIntent(note.path,project,connection)}:{}),...this.folderLinkIntent(link)};
       if(options?.jobOptions?.context?.records?.length)request.context={version:1,records:[...(request.context?.records??[]),...structuredClone(options.jobOptions.context.records)]};
-      if(this.sendsDraft(prompt,options))request.draft=this.localDraft();
-      if(note&&!options?.barePrompt)await this.prepareNoteSteering(request,note.path,prompt,options?.sourceContext,options?.responseId,steeringSource);
+      const own=this.sentDraft(prompt,options);if(own)request.draft=options?.several?[own]:own;
+      if(note&&!options?.barePrompt){
+        // Text that goes to several threads stays in the note: moving it into one reply would take it from the next send.
+        const source=options?.sourceContext;
+        await this.prepareNoteSteering(request,note.path,prompt,options?.several&&source?{...source,referenceSelection:true}:source,options?.responseId,steeringSource);
+      }
       await options?.onPrepared?.(request);
       this.settings.pending.push(request);
       try{await this.save();}catch(e){this.settings.pending=this.settings.pending.filter(r=>r!==request);throw e;}
-      const accepted=await this.dispatch(request,false,false,preparing);
+      const accepted=await this.dispatch(request,!!options?.several,false,preparing);
       use=this.noteFileUse(request,noteFile);
       if(accepted)options?.onAccepted?.(request,accepted);
-      try{
-        if(this.sendsDraft(prompt,options))this.app.saveLocalStorage(this.chatDraftKey,'');
+      // The draft of several sends stays until the last one.
+      if(options?.several){if(accepted)options.several.group.accepted.push(accepted);}
+      else try{
+        this.clearSentDraft(prompt,options);
       }catch(error){this.recordSendFailure(request,error,'draft-cleanup',startedAt);}
     }catch(e){if(request)await this.failRequest(request,e,'preparation',startedAt);else if(!(e instanceof ProjectCreationCancelled))this.recordSendFailure(undefined,e,'preparation',startedAt);if(e instanceof ProjectCreationCancelled||e instanceof RequestDeliveryError)throw e;throw new RequestDeliveryError(`${message(e)} No message was sent or queued.`,Boolean(request));}
     finally{clearSmartSendPreparation(this.smartData());this.busy=false;if(early&&note)this.discardUnusedUpload(early,Promise.resolve(use));}
@@ -3727,13 +3790,17 @@ export default class SendToT3 extends Plugin {
       return true;
     }
     if(!acceptedRequestThread(request))return false;
-    if(request.draft&&request.draft===this.localDraft())this.app.saveLocalStorage(this.chatDraftKey,'');
+    if(request.draft)this.clearDraft(text=>[request.draft].flat().includes(text));
     return true;
   }
-  /** A message that ends without delivery gives its text back to an empty composer. */
+  /** A message that ends without delivery gives its text back to an empty composer, or
+   * to the list with the texts of other tabs. */
   private async endWaiting(request:Request,error:unknown,stage:string,uncertain=false){
     await this.failRequest(request,error,stage,Date.now(),uncertain);
-    if(request.draft&&!acceptedRequestThread(request)&&!this.localDraft())this.app.saveLocalStorage(this.chatDraftKey,request.draft);
+    if(!request.draft||acceptedRequestThread(request))return;
+    const draft=this.localDraft();
+    if(!draft.length)this.app.saveLocalStorage(this.chatDraftKey,request.draft);
+    else if(Array.isArray(draft))this.app.saveLocalStorage(this.chatDraftKey,[...new Set([draft,request.draft].flat())]);
   }
   /** Messages keep their order. Returns the waiting messages that T3 now has. */
   private async sendWaitingFirst():Promise<Request[]>{
