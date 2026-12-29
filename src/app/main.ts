@@ -135,7 +135,7 @@ import {NoteSendDestination,SendComposer,openChatFlow,openNoteSendFlow,type Chat
 import {ExistingThreadModal} from '../conversations/existing-thread-modal';
 import {assertThreadNoteMode,filterAvailableModeThreads,oneToOneNoteThreads,threadNoteMode,type ThreadNoteMode,type ModeThread} from '../conversations/thread-note-mode';
 import {lastUsedNoteThread,loadNoteThreads,mergeNoteThreads,mutateNoteThreads,previousNoteThreads,bindNoteThreadIds,resolveNoteThreadPaths,type NoteThread} from '../notes/note-threads';
-import {noteIndicators,type NoteIndicator} from '../responses/explorer-responses';
+import {noteIndicators,type ExplorerResponse,type NoteIndicator} from '../responses/explorer-responses';
 import {changeNoteInbox,inboxNotes,mergeNoteInbox,type NoteInboxData,type InboxAction,type InboxNote} from '../notes/note-inbox';
 import {NoteInboxController,loadInboxViewState,type InboxViewState} from '../notes/note-inbox-view';
 import {changeInboxThreads,dispatchSequence,inboxThreadTargets,type InboxThreadChangeResult} from '../notes/note-inbox-threads';
@@ -323,6 +323,17 @@ export default class SendToT3 extends Plugin {
   private inboxOptimistic=new Map<string,OptimisticInboxAction[]>();
   private inboxDispatchedSettle=new Set<string>();
   private inboxIndicators=new Map<string,NoteIndicator>();
+  private vaultFilesVersion=0;
+  private inboxNotesCache=new Map<boolean,{
+    bindings:readonly ResponseRequest[];
+    data:NoteInboxData|undefined;
+    vaultId:string;
+    vaultFilesVersion:number;
+    responses:ExplorerResponse[];
+    indicators:Map<string,NoteIndicator>;
+    nextSnoozeUntil:number;
+    notes:InboxNote[];
+  }>();
   private inboxViewState:InboxViewState=loadInboxViewState(undefined);
   private completionGlow?:CompletionGlow;
   private inboxSettleSync?:NoteInboxSettleSync;
@@ -844,8 +855,13 @@ export default class SendToT3 extends Plugin {
         for(const root of indicatorRoots)decorateMobileActivityTabs(root,mobileTabs.map(activityLeafPath),mobileTabs.indexOf(mobile?.activeTab?.(mobileTabs) as typeof mobileTabs[number]),!!mobile?.settings?.wrap,notes);
       });
       // Explorer, tab and focus changes redraw through their events. The
-      // interval only detects response state changes and acknowledgements.
-      this.registerInterval(window.setInterval(()=>{if(!this.folderIndicators?.poll())this.noteInboxView?.refresh();},1000));
+      // interval only detects response state changes and acknowledgements;
+      // NoteInboxView schedules its own wake timer for snoozed notes.
+      this.vaultFilesVersion++;
+      this.registerEvent(this.app.vault.on('create',file=>{this.vaultFilesVersion++;if(file instanceof TFile&&file.extension.toLowerCase()==='md')this.noteInboxView?.refresh();}));
+      this.registerEvent(this.app.vault.on('delete',()=>{this.vaultFilesVersion++;}));
+      this.registerEvent(this.app.vault.on('rename',()=>{this.vaultFilesVersion++;}));
+      this.registerInterval(window.setInterval(()=>{this.folderIndicators?.poll();},1000));
       this.registerEvent(this.app.workspace.on('layout-change',()=>this.folderIndicators?.refresh()));
       this.registerEvent(this.app.workspace.on('file-open',()=>this.folderIndicators?.refresh()));
       this.registerEvent(this.app.workspace.on('active-leaf-change',()=>this.folderIndicators?.refresh()));
@@ -1275,7 +1291,43 @@ export default class SendToT3 extends Plugin {
     const responses=this.explorerResponses();
     const exists=(path:string)=>this.app.vault.getAbstractFileByPath(path) instanceof TFile;
     const indicators=freshIndicators?noteIndicators(responses,exists):this.inboxIndicators;
-    return inboxNotes(responseBindingRequests(this.settings.responseBindings??{}),responses,indicators,optimistic?this.optimisticNoteInbox():this.settings.noteInbox??{},this.settings.vaultId,exists);
+    const bindings=this.settings.responseBindings?responseBindingRequests(this.settings.responseBindings):[];
+    const hasOptimistic=optimistic&&this.inboxOptimistic.size>0;
+    const data=hasOptimistic?this.optimisticNoteInbox():this.settings.noteInbox;
+    const now=Date.now();
+    if(!hasOptimistic){
+      const cached=this.inboxNotesCache.get(freshIndicators);
+      if(
+        cached
+        &&now<cached.nextSnoozeUntil
+        &&((cached.bindings.length===0&&bindings.length===0)||cached.bindings===bindings)
+        &&cached.data===data
+        &&cached.vaultId===this.settings.vaultId
+        &&cached.vaultFilesVersion===this.vaultFilesVersion
+        &&cached.responses.length===responses.length
+        &&cached.indicators.size===indicators.size
+      ){
+        let same=true;
+        for(let i=0;i<responses.length;i++){
+          const prev=cached.responses[i],next=responses[i];
+          if(prev.id!==next.id||prev.notePath!==next.notePath||prev.active!==next.active||prev.input!==next.input||prev.complete!==next.complete||prev.completionId!==next.completionId){same=false;break;}
+        }
+        if(same&&cached.indicators!==indicators){
+          for(const [path,next] of indicators){
+            const prev=cached.indicators.get(path);
+            if(!prev||prev.active!==next.active||prev.input!==next.input||prev.complete!==next.complete||prev.total!==next.total||(prev.unread??0)!==(next.unread??0)){same=false;break;}
+          }
+        }
+        if(same)return cached.notes;
+      }
+    }
+    const notes=inboxNotes(bindings,responses,indicators,data??{},this.settings.vaultId,exists,now);
+    if(!hasOptimistic){
+      let nextSnoozeUntil=Infinity;
+      for(const note of notes)if(note.until!==undefined&&note.until<nextSnoozeUntil)nextSnoozeUntil=note.until;
+      this.inboxNotesCache.set(freshIndicators,{bindings,data,vaultId:this.settings.vaultId,vaultFilesVersion:this.vaultFilesVersion,responses,indicators,nextSnoozeUntil,notes});
+    }
+    return notes;
   }
   private async applyRemoteInboxSettlement(changes:readonly InboxSettleChange[]){
     if(this.stopped||!changes.length)return;
