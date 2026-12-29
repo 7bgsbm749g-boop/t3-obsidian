@@ -14,7 +14,7 @@ export interface ComposerTab {
   text:ComposerText;
   /** The text of this tab from before the lock, until the shared text changes. */
   kept?:ComposerText;
-  /** The user chose the project, thread or model. Any other single tab opens with the usual thread. */
+  /** The user chose the project, thread, workspace or model. Any other single tab opens with the usual thread. */
   chosen?:boolean;
   /** The model name of a tab that started its thread itself. Other threads have their title. */
   name?:string;

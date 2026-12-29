@@ -41,9 +41,12 @@ label if it appears, to run a command.
   thread is fixed.
 - For a new thread in a Git repository, the workspace button chooses where the thread
   works: **Current checkout** is the project folder, **New worktree** is a new copy of
-  the repository with its own branch. It starts at the setting of T3 for the project.
-  A choice applies to this thread only. A thread that exists keeps its workspace, and a
-  folder without Git has no button.
+  the repository with its own branch. It starts at the default of T3: the setting of the
+  project or the machine, then the `t3.json` of the repository. The composer reads
+  this default when it opens a tab. A thread that exists keeps its workspace. There is no
+  button for a folder that is not a Git repository itself, for **No project** and **New
+  project**, and with an older T3 server. These threads use the default of T3, and so do
+  the small panel of **choose destination**, the command palette and a new sidebar chat.
 - The switch chooses between **Editor stream**, which adds a reply block, and
   **Inline agent**, which types Markdown at the caret or replaces the selection.
   Inline agent stays open and shows the activity. It stops when the editor text
@@ -81,8 +84,8 @@ Each note has its own composer. Its tabs, texts and lock stay when it closes, af
 send and after a restart, on this device. It opens with all tabs in view. It moves with
 a renamed note and ends with a deleted one. When another device renamed the note, it
 moves only if that device did not also change the note. A composer without tabs keeps
-its text and opens with the usual thread, unless you chose another project, thread or
-model for a message that you did not send yet. The command palette has a text of its own.
+its text and opens with the usual thread, unless you chose another project, thread,
+workspace or model for a message that you did not send yet. The command palette has a text of its own.
 
 - **Lock.** With the lock closed, all tabs have the same text. With the lock open, each
   tab has its own. Closing it gives all tabs the text of the open tab; opening it
