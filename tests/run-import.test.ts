@@ -139,3 +139,49 @@ test('importRuns groups linked delegated runs once for All runs without dropping
  assert.equal(followStarted,true);
  assert.equal(followAfterSeen,'child-msg','follow boundary stays at newest available run');
 });
+
+test('indexed establishBindings and importRuns handle large multi-run threads with explicit, timestamp, duplicate, and delegated runs',()=>{
+ const count=200;
+ const atSec=(s:number)=>new Date(Date.UTC(2026,9,6,10,0,s)).toISOString();
+ // Mix explicit v2 runs, timestamp-matched runs (turnId: null), an ambiguous duplicate timestamp pair, and a delegated parent->child pair.
+ const turns:Record<string,any>={};
+ const messages:any[]=[];
+ for(let i=1;i<=count;i++){
+  const t=atSec(i*10),tAns=atSec(i*10+5),turnId=`run-${i}`,msgId=`prompt-${i}`;
+  const isTimestampOnly=i>=50&&i<100;
+  const isDelegatedParent=i===150,isDelegatedChild=i===151;
+  turns[turnId]={
+   turnId,ordinal:i,state:'completed',requestedAt:t,completedAt:tAns,
+   ...(isTimestampOnly?{}:{messageId:msgId}),
+   ...(isDelegatedParent?{delegatedCompletion:{disposition:'open',delivery:{messageId:'prompt-151',generation:1,taskIds:['sub-1']}}}:{}),
+  };
+  messages.push(
+   {id:msgId,role:'user',turnId:isTimestampOnly?null:turnId,text:`Prompt ${i}`,createdAt:t,streaming:false,...(isDelegatedChild?{createdBy:'agent',creationSource:'mcp',delegatedCompletion:{parentRunId:'run-150',generation:1,taskIds:['sub-1']}}:{})},
+   {id:`ans-${i}`,role:'assistant',turnId,text:`Answer ${i}`,createdAt:tAns,streaming:false},
+  );
+ }
+ // Add two user messages sharing one timestamp with an unbound turn: must remain ambiguous/unavailable.
+ const dupAt=atSec(9999);
+ turns['dup-turn']={turnId:'dup-turn',ordinal:count+1,state:'completed',requestedAt:dupAt,completedAt:atSec(10005)};
+ messages.push(
+  {id:'dup-a',role:'user',turnId:null,text:'Dup A',createdAt:dupAt,streaming:false},
+  {id:'dup-b',role:'user',turnId:null,text:'Dup B',createdAt:dupAt,streaming:false},
+ );
+ const state=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:{snapshotSequence:10,thread:{messages,activities:[],turns,latestTurn:turns['run-200'],session:{status:'ready',activeTurnId:null}}}}).state;
+ assert.equal(state.bindings?.['prompt-75']?.turnId,'run-75','timestamp-inferred binding must resolve uniquely');
+ assert.equal(state.bindings?.['prompt-75']?.kind,'timestamp');
+ assert.equal(state.bindings?.['dup-a'],undefined,'duplicate user timestamps must remain unbound');
+ assert.equal(state.bindings?.['dup-b'],undefined);
+ const runs=importRuns(state);
+ assert.equal(runs.length,count+2);
+ assert.equal(runs.filter(availableImportRun).length,count);
+ assert.equal(runs.find(r=>r.messageId==='prompt-75')?.turnId,'run-75');
+ assert.equal(runs.find(r=>r.messageId==='prompt-75')?.status,'Completed');
+ assert.match(runs.find(r=>r.messageId==='dup-a')?.unavailable??'',/prompt-to-run/);
+ // Verify delegated pair 150 -> 151 deduplicates during attachAllImportRuns.
+ const attached:string[]=[];
+ return attachAllImportRuns(runs,false,async run=>{attached.push(run.turnId!);return {duplicate:false,following:false,saveState:'saved'};}).then(()=>{
+  assert.equal(attached.length,count-1,'delegated child run-151 must be covered by parent run-150');
+  assert.ok(attached.includes('run-150')&&!attached.includes('run-151'));
+ });
+});

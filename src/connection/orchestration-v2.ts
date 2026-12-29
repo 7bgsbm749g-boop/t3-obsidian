@@ -16,58 +16,96 @@ export function socketUrl(origin:string,ticket:string):string{
   url.searchParams.set('wsTicket',ticket);url.searchParams.set('orchestrationProtocol',String(T3_PROTOCOL_VERSION));return url.href;
 }
 const array=<T>(value:readonly T[]|null|undefined):T[]=>Array.isArray(value)?value as T[]:[];
+function hasOmittedBody(item:WireTurnItem):boolean {
+ const value=item as WireTurnItem&Record<string,unknown>;
+ return value.textOmitted===true||value.filesOmitted===true||value.promptOmitted===true||value.resultOmitted===true;
+}
 /** Restore the public dedupeBodies wire format before reducers see it. Only
  * equal bodies are omitted by T3; missing source records remain an error. */
 function restoreSnapshotBodies(snapshot:WireSnapshot):WireSnapshot {
  const p=snapshot.projection;
- const messages=new Map(p.messages.map(message=>[message.id,message.text]));
+ const turnItems=array(p.turnItems),visibleTurnItems=array(p.visibleTurnItems);
+ let needsRestore=false;
+ for(const item of turnItems)if(hasOmittedBody(item)){needsRestore=true;break;}
+ if(!needsRestore)for(const row of visibleTurnItems)if((row.visibility==='local'||row.sourceThreadId===p.thread.id)&&hasOmittedBody(row.item)){needsRestore=true;break;}
+ if(!needsRestore)return snapshot;
  const extra=p as typeof p&Record<string,unknown>;
- const checkpoints=Array.isArray(extra.checkpoints)?extra.checkpoints:[];
- const mapped=new Map<WireTurnItem,WireTurnItem>();
+ let messages:Map<string,string>|undefined;
+ let checkpoints:Map<unknown,Record<string,unknown>>|undefined;
+ let subagents:Map<unknown,InlineSubagent>|undefined;
+ const getMessages=()=>messages??=new Map(p.messages.map(message=>[message.id,message.text]));
+ const getCheckpoints=()=>{
+  if(!checkpoints){
+   checkpoints=new Map();
+   if(Array.isArray(extra.checkpoints))for(const entry of extra.checkpoints)if(isRecord(entry)&&!checkpoints.has(entry.id))checkpoints.set(entry.id,entry);
+  }
+  return checkpoints;
+ };
+ const getSubagents=()=>{
+  if(!subagents){
+   subagents=new Map();
+   for(const entry of array(p.subagents))if(!subagents.has(entry.id))subagents.set(entry.id,entry);
+  }
+  return subagents;
+ };
+ const mapped=turnItems.length&&visibleTurnItems.length?new Map<WireTurnItem,WireTurnItem>():undefined;
  const restore=(item:WireTurnItem)=>{
-  const cached=mapped.get(item);if(cached)return cached;
-  const value=item as WireTurnItem&Record<string,unknown>,next={...value};let changed=false;
+  const cached=mapped?.get(item);if(cached)return cached;
+  const value=item as WireTurnItem&Record<string,unknown>;
+  let next:(WireTurnItem&Record<string,unknown>)|undefined;
   const copy=(marker:string,field:string,body:unknown)=>{
    if(value[marker]!==true)return;
    if(body===undefined)throw Error('T3 omitted a response body without its source record.');
-   next[field]=body;delete next[marker];changed=true;
+   next??={...value};
+   next[field]=body;delete next[marker];
   };
-  if(['user_message','assistant_message'].includes(item.type))copy('textOmitted','text',messages.get(item.messageId??''));
-  if(item.type==='checkpoint'){
-   const source:unknown=checkpoints.find((entry:unknown)=>isRecord(entry)&&entry.id===value.checkpointId);
-   copy('filesOmitted','files',isRecord(source)?source.files:undefined);
+  if(item.type==='user_message'||item.type==='assistant_message'){
+   if(value.textOmitted===true)copy('textOmitted','text',getMessages().get(item.messageId??''));
+  }else if(item.type==='checkpoint'){
+   if(value.filesOmitted===true){
+    const source=getCheckpoints().get(value.checkpointId);
+    copy('filesOmitted','files',source?source.files:undefined);
+   }
+  }else if(item.type==='subagent'){
+   if(value.promptOmitted===true||value.resultOmitted===true){
+    const source=getSubagents().get(value.subagentId);
+    copy('promptOmitted','prompt',isRecord(source)&&source.promptOmitted!==true?source.prompt:undefined);
+    copy('resultOmitted','result',isRecord(source)&&source.resultOmitted!==true?source.result:undefined);
+   }
   }
-  if(item.type==='subagent'){
-   const source=array(p.subagents).find(entry=>entry.id===value.subagentId);
-   copy('promptOmitted','prompt',isRecord(source)&&source.promptOmitted!==true?source.prompt:undefined);
-   copy('resultOmitted','result',isRecord(source)&&source.resultOmitted!==true?source.result:undefined);
-  }
-  const result=changed?next:item;mapped.set(item,result);return result;
+  const result=next??item;mapped?.set(item,result);return result;
  };
- return {...snapshot,projection:{...p,turnItems:array(p.turnItems).map(restore),visibleTurnItems:array(p.visibleTurnItems).map(row=>row.visibility==='local'||row.sourceThreadId===p.thread.id?{...row,item:restore(row.item)}:row)}};
+ return {...snapshot,projection:{...p,turnItems:turnItems.map(restore),visibleTurnItems:visibleTurnItems.map(row=>row.visibility==='local'||row.sourceThreadId===p.thread.id?{...row,item:restore(row.item)}:row)}};
 }
 /** Compact snapshots omit duplicate local entries, not their contents. Restore
  * the same item references before hydration, reducers or display consume them. */
 export function restoreCompactSnapshot(snapshot:WireSnapshot):WireSnapshot {
  snapshot=restoreSnapshotBodies(snapshot);
   if(snapshot.turnItemsOmitLocalVisible!==true)return snapshot;
-  const p=snapshot.projection,local=array(p.visibleTurnItems).filter(row=>row.visibility==='local'||row.sourceThreadId===p.thread.id).map(row=>row.item);
-  const items=[...new Map([...local,...array(p.turnItems)].map(item=>[item.id,item])).values()];
-  return {...snapshot,turnItemsOmitLocalVisible:undefined,projection:{...p,turnItems:items}};
+  const p=snapshot.projection,items=new Map<string,WireTurnItem>();
+  for(const row of array(p.visibleTurnItems))if(row.visibility==='local'||row.sourceThreadId===p.thread.id)items.set(row.item.id,row.item);
+  for(const item of array(p.turnItems))items.set(item.id,item);
+  return {...snapshot,turnItemsOmitLocalVisible:undefined,projection:{...p,turnItems:[...items.values()]}};
 }
 const active=(status:string)=>status==='preparing'||status==='starting'||status==='running'||status==='waiting';
 export const terminal=(status:string)=>status==='completed'||status==='failed'||status==='interrupted'||status==='cancelled'||status==='rolled_back'||status==='expired';
 const runState=(status:string)=>status==='failed'?'error':status==='cancelled'||status==='rolled_back'?'interrupted':active(status)?'running':status;
 
-/** The response model's `turnId` field holds a T3 app run ID.
- * Provider turns and child nodes must never settle an app run. */
-export function responseRun(run:WireRun,messages:InlineMessage[]=[]):InlineTurn {
-  const parent=messages.find(m=>m.id===run.userMessageId)?.delegatedCompletion?.parentRunId;
+function buildResponseRun(run:WireRun,parent:string|undefined,assistantMessageId:string|undefined):InlineTurn {
   return {turnId:run.id,state:runState(run.status),messageId:run.userMessageId,
     requestedAt:run.requestedAt,startedAt:run.startedAt,completedAt:run.completedAt,ordinal:run.ordinal,
     ...(run.workspacePreparation?.type==='worktree'?{awaitsWorktree:!run.startedAt&&['preparing','failed','interrupted'].includes(run.status)}:{}),...(run.status==='cancelled'&&!run.startedAt?{skipped:true}:{}),
     ...(parent?{delegatedParentRunId:parent}:{}),...(Object.hasOwn(run,'delegatedCompletion')?{delegatedCompletion:run.delegatedCompletion}:{}),
-    assistantMessageId:messages.filter(m=>m.role==='assistant'&&m.turnId===run.id).at(-1)?.id};
+    assistantMessageId};
+}
+
+/** The response model's `turnId` field holds a T3 app run ID.
+ * Provider turns and child nodes must never settle an app run. */
+export function responseRun(run:WireRun,messages:InlineMessage[]=[]):InlineTurn {
+  const parent=messages.find(m=>m.id===run.userMessageId)?.delegatedCompletion?.parentRunId;
+  let assistantMessageId:string|undefined;
+  for(let i=messages.length-1;i>=0;i--){const m=messages[i];if(m.role==='assistant'&&m.turnId===run.id){assistantMessageId=m.id;break;}}
+  return buildResponseRun(run,parent,assistantMessageId);
 }
 /** Retain lifecycle evidence without copying child prompts or results. */
 function responseSubagent(item:InlineSubagent):InlineSubagent {
@@ -91,6 +129,7 @@ export function normalizeV2ShellThread(thread:WireThread){
 }
 
 export function itemActivities(item:WireTurnItem,requests:Record<string,WireRuntimeRequest>={}):InlineActivity[]{
+  if(item.type==='user_message'||item.type==='assistant_message'||item.type==='reasoning'||item.type==='checkpoint')return [];
   const at=item.startedAt??item.updatedAt,base={turnId:item.runId??null,createdAt:at,sequence:item.ordinal};
   if(item.type==='subagent')return [{...base,id:`v2:${item.id}`,kind:'response.subagent',summary:item.title??'Subagent',payload:{subagent:itemSubagent(item)}}];
   if(workspacePreparation(item))return [{...base,id:`v2:${item.id}`,kind:'response.worktree-setup',summary:'Worktree setup',payload:{status:terminal(item.status)?item.status==='completed'?'completed':item.status==='failed'?'failed':'stopped':'inProgress',completedAt:item.completedAt,output:item.output}}];
@@ -109,7 +148,6 @@ export function itemActivities(item:WireTurnItem,requests:Record<string,WireRunt
     if(!pending)result.push({...base,createdAt:request.resolvedAt??item.completedAt??item.updatedAt,id:`v2:${item.id}:resolved`,kind:`${kind}.resolved`,summary:'Request closed',payload});
     return result;
   }
-  if(['user_message','assistant_message','reasoning','checkpoint'].includes(item.type))return [];
   const status=terminal(item.status)?item.status==='failed'?'failed':item.status==='interrupted'||item.status==='cancelled'?'stopped':'completed':'inProgress';
   if(['compaction','proposed_plan','todo_list','notification','error'].includes(item.type))return [{...base,id:`v2:${item.id}`,
     kind:item.type==='compaction'?'context-compaction':item.type==='proposed_plan'?'response.proposed-plan':item.type==='todo_list'?'response.plan':'response.notification',
@@ -133,28 +171,69 @@ export function normalizeV2Snapshot(snapshot:unknown):unknown{
   }
   if(!isRecord(snapshot.projection)||!isRecord(snapshot.projection.thread)||typeof snapshot.projection.thread.id!=='string'||!Array.isArray(snapshot.projection.messages)||!Array.isArray(snapshot.projection.runs))throw Error('T3 returned an invalid v2 thread projection.');
   const p=restoreCompactSnapshot(snapshot as unknown as WireSnapshot).projection;
-  const messageItems=new Map<string,WireTurnItem>(array(p.turnItems).filter(item=>item.type==='assistant_message').map(item=>[item.messageId!,item]));
-  const messages:InlineMessage[]=p.messages.map(m=>{const item=messageItems.get(m.id);return {...m,turnId:m.runId??null,...(item?{itemId:item.id,updatedAt:item.updatedAt}:{})};});
-  for(const item of array(p.turnItems))if(item.type==='reasoning')messages.push(reasoningMessage(item));
-  const runs=[...p.runs].sort((a,b)=>a.ordinal-b.ordinal),current=runs.filter(r=>r.status!=='queued').at(-1)??runs.at(-1);
-  const running=runs.filter(r=>active(r.status)).at(-1);
-  const requests=Object.fromEntries(array(p.runtimeRequests).map(r=>[r.id,r]));
-  const items=array(p.turnItems),controls=items.filter(i=>['user_input_request','approval_request'].includes(i.type));
-  const activities=items.flatMap(i=>itemActivities(i,requests));
-  const pending=controls.filter(i=>itemActivities(i,requests).length===1);
-  const failure=items.filter(i=>i.type==='error'&&i.runId===current?.id).at(-1)?.failure;
-  const subagents:Record<string,InlineSubagent>=Object.fromEntries(array(p.subagents).map(item=>[item.id,responseSubagent(item)]));
-  for(const item of items)if(item.type==='subagent'&&!subagents[item.subagentId??item.id]){
-    const child=itemSubagent(item);subagents[child.id]=child;
+  const items=array(p.turnItems);
+  const messageItems=new Map<string,WireTurnItem>();
+  const reasoningItems:WireTurnItem[]=[];
+  for(const item of items){
+    if(item.type==='assistant_message')messageItems.set(item.messageId!,item);
+    else if(item.type==='reasoning')reasoningItems.push(item);
   }
-  const backgroundLiveness=items.some(i=>['subagent','background_task','background_command','monitor'].includes(i.type)&&!terminal(i.status))||Object.values(subagents).some(i=>i.completionWake==='always'&&(!terminal(i.status)||i.completionDelivery?.state==='pending'));
+  const messages:InlineMessage[]=p.messages.map(m=>{const item=messageItems.get(m.id);return {...m,turnId:m.runId??null,...(item?{itemId:item.id,updatedAt:item.updatedAt}:{})};});
+  for(const item of reasoningItems)messages.push(reasoningMessage(item));
+  const parentByMessageId=new Map<string,string>(),seenMessageIds=new Set<string>(),lastAssistantByTurnId=new Map<string,string>();
+  for(const m of messages){
+    if(!seenMessageIds.has(m.id)){
+      seenMessageIds.add(m.id);
+      if(m.delegatedCompletion?.parentRunId)parentByMessageId.set(m.id,m.delegatedCompletion.parentRunId);
+    }
+    if(m.role==='assistant'&&m.turnId!==null)lastAssistantByTurnId.set(m.turnId,m.id);
+  }
+  const runs=[...p.runs].sort((a,b)=>a.ordinal-b.ordinal);
+  let current:WireRun|undefined,running:WireRun|undefined;
+  for(const r of runs){
+    if(r.status!=='queued')current=r;
+    if(active(r.status))running=r;
+  }
+  current??=runs.at(-1);
+  const turns:Record<string,InlineTurn>={};
+  for(const r of runs)turns[r.id]=buildResponseRun(r,r.userMessageId!==undefined?parentByMessageId.get(r.userMessageId):undefined,lastAssistantByTurnId.get(r.id));
+  const latestTurn=current?buildResponseRun(current,current.userMessageId!==undefined?parentByMessageId.get(current.userMessageId):undefined,lastAssistantByTurnId.get(current.id)):undefined;
+  const requests:Record<string,WireRuntimeRequest>={};
+  for(const r of array(p.runtimeRequests))requests[r.id]=r;
+  const subagents:Record<string,InlineSubagent>={};
+  for(const item of array(p.subagents))subagents[item.id]=responseSubagent(item);
+  const activities:InlineActivity[]=[],v2Controls:Record<string,WireTurnItem>={},worktreeHandoffs:Record<string,NonNullable<ReturnType<typeof worktreeHandoff>>>={};
+  let hasPendingApprovals=false,hasPendingUserInput=false,backgroundLiveness=false;
+  let failure:WireTurnItem['failure'];
+  for(const item of items){
+    const produced=itemActivities(item,requests);
+    for(const activity of produced)activities.push(activity);
+    if(item.type==='user_input_request'||item.type==='approval_request'){
+      v2Controls[item.id]=item;
+      if(produced.length===1){
+        if(item.type==='approval_request')hasPendingApprovals=true;
+        else hasPendingUserInput=true;
+      }
+    }else if(item.type==='error'&&item.runId===current?.id){
+      failure=item.failure;
+    }else if(item.type==='subagent'){
+      const id=item.subagentId??item.id;
+      if(!subagents[id])subagents[id]=itemSubagent(item);
+    }
+    if(!backgroundLiveness&&(item.type==='subagent'||item.type==='background_task'||item.type==='background_command'||item.type==='monitor')&&!terminal(item.status))backgroundLiveness=true;
+    if(item.type==='dynamic_tool'){
+      const handoff=worktreeHandoff(item);
+      if(handoff)worktreeHandoffs[handoff.id]=handoff;
+    }
+  }
+  if(!backgroundLiveness)backgroundLiveness=Object.values(subagents).some(i=>i.completionWake==='always'&&(!terminal(i.status)||i.completionDelivery?.state==='pending'));
   return {snapshotSequence:snapshot.snapshotSequence,page:{hasMore:snapshot.hasMoreHistory===true},
     thread:{...p.thread,protocolVersion:2,messages,activities,
-      turns:Object.fromEntries(runs.map(r=>[r.id,responseRun(r,messages)])),subagents,
-      worktreeHandoffs:Object.fromEntries(items.flatMap(item=>{const handoff=worktreeHandoff(item);return handoff?[[handoff.id,handoff]]:[];})),latestTurn:current?responseRun(current,messages):undefined,
+      turns,subagents,
+      worktreeHandoffs,latestTurn,
       session:sessionFor(running??current,p.thread.runtimeMode,failure?.message),
-      hasPendingApprovals:pending.some(i=>i.type==='approval_request'),hasPendingUserInput:pending.some(i=>i.type==='user_input_request'),backgroundLiveness,
-      v2Requests:requests,v2Controls:Object.fromEntries(controls.map(i=>[i.id,i])),
+      hasPendingApprovals,hasPendingUserInput,backgroundLiveness,
+      v2Requests:requests,v2Controls,
       legacyMessageIds:p.thread.historyOrigin==='v1_import'?p.messages.filter(m=>m.runId===null).map(m=>m.id):[]}};
 }
 
@@ -201,7 +280,8 @@ export function applyV2ControlEvent(state:InlineThreadState,input:unknown):Inlin
   // Omitted output is not evidence that a previously displayed image vanished.
   // A full replacement or unsuccessful terminal status can retire that image.
   const preservedImages=new Set(items.filter(item=>!replacesToolImages(item)).map(item=>`v2:${item.id}:images`));
-  const updates=items.flatMap(item=>itemActivities(item,requests)).filter(activity=>!preservedImages.has(activity.id)||!state.activities.some(known=>known.id===activity.id)),ids=new Set(updates.map(item=>item.id));
+  const knownActivityIds=new Set(state.activities.map(known=>known.id));
+  const updates=items.flatMap(item=>itemActivities(item,requests)).filter(activity=>!preservedImages.has(activity.id)||!knownActivityIds.has(activity.id)),ids=new Set(updates.map(item=>item.id));
   const replacedImages=new Set(items.map(item=>`v2:${item.id}:images`).filter(id=>!preservedImages.has(id)));
   return {...state,v2Requests:requests,v2Controls:controls,activities:[...state.activities.filter(activity=>!ids.has(activity.id)&&!replacedImages.has(activity.id)),...updates]};
 }
