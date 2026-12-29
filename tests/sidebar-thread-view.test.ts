@@ -40,8 +40,9 @@ async function fixture(kind='thread',parentRunning=false){
  class DialogSetting {constructor(private el:any){}addButton(build:(button:any)=>void){const el=document.createElement('button');this.el.appendChild(el);const button={setButtonText:(text:string)=>{el.textContent=text;return button;},setCta:()=>button,setDestructive:()=>button,setDisabled:()=>button,onClick:(run:()=>void)=>{el.addEventListener('click',run);return button;}};build(button);return this;}}
  class FileReader {result='data:image/png;base64,YWJj';onload?:()=>void;onloadend?:()=>void;readAsDataURL(){this.onload?.();this.onloadend?.();}abort(){}}
  let renderMarkdown:((app:any,text:string,el:any)=>Promise<void>)|undefined;
+ let clock=1_000;
  const mdRenders:string[]=[];
- const context:any={module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,editorInfoField,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>'de',setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(appArg:any,text:string,el:any)=>{mdRenders.push(text);if(renderMarkdown)return renderMarkdown(appArg,text,el);if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob,setTimeout,clearTimeout};
+ const context:any={module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,editorInfoField,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>'de',setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(appArg:any,text:string,el:any)=>{mdRenders.push(text);if(renderMarkdown)return renderMarkdown(appArg,text,el);if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob,setTimeout,clearTimeout,performance:{now:()=>clock}};
  runInNewContext((await compiled).outputFiles[0].text,context);
  const contentEl=document.createElement('div');document.body.appendChild(contentEl);
  let serial=0,fail=false;
@@ -50,7 +51,7 @@ async function fixture(kind='thread',parentRunning=false){
  const target={kind,threadId:'thread',projectId:'project',environmentId:'env',title:'Synthetic',...(kind==='thread'?{}:{parent:{threadId:'parent',projectId:'project',environmentId:'env'}})};
  await view.setState({target},{});
  const snapshot=async(extra:any={})=>{[...watches].reverse().find(watch=>watch.id==='thread').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[{id:'user',role:'user',text:'Question',turnId:'run',streaming:false},{id:'reply',role:'assistant',text:'Answer',turnId:'run',streaming:true}],activities:[],...extra}}});await Promise.resolve();await Promise.resolve();};
- return {frames:0,dialogs:()=>dialogs,context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,mdRenders,setMarkdownRender:(fn?:(app:any,text:string,el:any)=>Promise<void>)=>{renderMarkdown=fn;},setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
+ return {frames:0,dialogs:()=>dialogs,advance:(ms:number)=>{clock+=ms;},context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,mdRenders,setMarkdownRender:(fn?:(app:any,text:string,el:any)=>Promise<void>)=>{renderMarkdown=fn;},setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
 }
 test('native pages share transcript, preserve composer during updates, reject stale/wrong-source data and stop on close',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retained draft');const field=f.contentEl.querySelector('textarea');assert.match(f.contentEl.textContent!,/Question.*Answer/s);
@@ -605,6 +606,13 @@ test('pre-update busy tabs record an open baseline, held-queue side chats stay o
  // Round 2: archived, backed-off-a, side-settled/gone-orig, and side-both-gone/gone-orig-3 back off; side-gone/live-orig and side-open/gone-orig-2 stay polled!
  await t2.closeSettledInBackground();
  assert.deepEqual(asked[1],['retargeted-a','same-target','side-gone','live-orig','side-open','gone-orig-2'],'only absent threads, settled+absent-orig side chats, and both-absent side chats back off');
+ // Absent backoff lasts 300s: still skipped at 299s, polled again at 300s.
+ f.advance(299_000);
+ await t2.closeSettledInBackground();
+ assert.equal(asked[2].includes('archived'),false,'absent backoff stays active just before 300s');
+ f.advance(1_000);
+ await t2.closeSettledInBackground();
+ assert.equal(asked[3].includes('archived'),true,'absent backoff expires at 300s so restored threads are polled again');
  // Absent-backoff key check without a loaded pass: retargeting backedOffRetarget to backed-off-b polls it immediately.
  sideBatch=[];batch=[backedOffRetarget];
  backedOffRetarget.getViewState=()=>({state:{target:{kind:'thread',threadId:'backed-off-b',projectId:'project',environmentId:'env',title:'b'}}});

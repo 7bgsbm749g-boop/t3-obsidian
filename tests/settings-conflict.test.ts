@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {loadPlugin} from './plugin-fixture';
 import {randomUUID} from 'node:crypto';
 import {indexedDB,IDBObjectStore} from 'fake-indexeddb';
-async function harness(initial:any,deviceId=randomUUID()){
+async function harness(initial:any,deviceId=randomUUID(),globals:Record<string,unknown>={}){
   let current=initial,saves=0,local:any={deviceId};
   const notices:Array<{message:string}>=[],layoutReady:Array<()=>void>=[];
   class Notice {constructor(message:string){notices.push({message});}}
@@ -19,7 +19,7 @@ async function harness(initial:any,deviceId=randomUUID()){
     addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
   }
   const api={Plugin,TFile,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice};
-  const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout});
+  const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout,...globals});
   const plugin=new module.exports.default();await plugin.onload();
   return {plugin,TFile,deviceId,notices,layoutReady,saves:()=>saves,current:()=>current,setCurrent:(value:any)=>{current=value;}};
 }
@@ -99,7 +99,8 @@ test('closing settled chats requires an explicit saved opt-in and follows Sync',
   }
 });
 test('legacy server background close allows one quick retry then throttles before access, and startup layout-ready defers while connecting',async()=>{
-  const h=await harness({vaultId:'vault',closeSettledChats:true}),p=h.plugin;
+  let clock=10_000;
+  const h=await harness({vaultId:'vault',closeSettledChats:true},undefined,{performance:{now:()=>clock}}),p=h.plugin;
   let accessCalls=0,shellCalls=0,failAccess=true,failShell=true;
   p.inlineThreadAccess=async()=>{
     accessCalls++;
@@ -121,44 +122,56 @@ test('legacy server background close allows one quick retry then throttles befor
   await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
   assert.equal(uncapped,1,'legacy server switches to uncapped on the first round');
   assert.equal(accessCalls,2);assert.equal(shellCalls,1);
-  // Second consecutive FULL_THREAD_LIST failure arms the ~5-minute throttle.
-  const beforeFail2=Date.now();
+  // Second consecutive FULL_THREAD_LIST failure arms the 295s performance.now throttle window.
   await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
-  const afterFail2=Date.now();
   assert.equal(accessCalls,3);assert.equal(shellCalls,2);
-  const failSlot=p.legacyCloseSettledAt.get('legacy-env');
-  assert.ok(failSlot&&failSlot.until>=beforeFail2+290_000&&failSlot.until<=afterFail2+300_000,'second failure arms ~295s throttle window');
-  // Throttled call short-circuits before inlineThreadAccess.
+  assert.equal(p.legacyCloseSettledAt.get('legacy-env')?.until,clock+295_000,'second failure arms exact 295s performance.now throttle window');
+  // Throttled calls just before 295s short-circuit before inlineThreadAccess.
+  clock+=294_000;
   assert.equal(await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),undefined,'repeated failures obey 5-minute throttle');
   assert.equal(accessCalls,3,'throttled check skips inlineThreadAccess');assert.equal(shellCalls,2);
-  // Once the 5-minute window expires, a successful read resets retry state and throttles for ~295s again.
-  p.legacyCloseSettledAt.set('legacy-env',{until:0,retried:true});
+  // Advancing the monotonic clock past 295s expires the throttle; a successful read resets retry state and arms a new 295s window.
+  clock+=1_000;
   failShell=false;
-  const beforeOk=Date.now();
   const rows=await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;});
-  const afterOk=Date.now();
   assert.equal(rows?.length,1);assert.equal(accessCalls,4);assert.equal(shellCalls,3);
-  const okSlot=p.legacyCloseSettledAt.get('legacy-env');
-  assert.ok(okSlot&&okSlot.until>=beforeOk+290_000&&okSlot.until<=afterOk+300_000,'successful read arms ~295s throttle window');
+  assert.equal(p.legacyCloseSettledAt.get('legacy-env')?.until,clock+295_000,'successful read arms exact 295s performance.now throttle window');
+  clock+=294_000;
   assert.equal(await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),undefined,'successful read throttles subsequent legacy checks');
   assert.equal(accessCalls,4,'post-success throttle skips inlineThreadAccess');assert.equal(shellCalls,3);
-  // Verify success truly cleared retried: expire only until without touching retried, fail once, and confirm the next call still retries.
-  okSlot.until=0;failShell=true;
+  // Advance past the post-success throttle naturally and verify success cleared retried so a later failure gets one quick retry again.
+  clock+=1_000;failShell=true;
   await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
   assert.equal(shellCalls,4);
   await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
   assert.equal(shellCalls,5,'successful read cleared retried so a later transient failure gets one quick retry again');
-  // Modern servers (shellThreadFamilies:true) are never throttled and clear any prior legacy entry.
-  let modernAccess=0;
+  // Modern servers (shellThreadFamilies:true) use exact capped family reads, forward refused, never invoke onUncapped, clear prior legacy entries, and are never throttled.
+  let modernAccess=0,modernUncapped=0;
+  const familyCalls:string[]=[],refusedIds:string[]=[];
   p.legacyCloseSettledAt.set('modern-env',{until:0,retried:true});
   p.inlineThreadAccess=async(env:string)=>{
     assert.equal(env,'modern-env');modernAccess++;
-    return {origin:'https://modern',api:Object.assign(async()=>{throw Error('unexpected');},{capabilities:{shellThreadFamilies:true}})};
+    return {origin:'https://modern',api:Object.assign(async(path:string)=>{throw Error('unexpected shell read '+path);},{
+      capabilities:{shellThreadFamilies:true},
+      acquireUnaryRpc:async()=>({closed:false,close(){},call:async(tag:string,payload:any)=>{
+        assert.equal(tag,'orchestration.getThreadFamily');
+        familyCalls.push(payload.threadId);
+        if(payload.threadId==='refused-id')throw Error('refused');
+        return {threads:[{id:payload.threadId,settledOverride:null}]};
+      }}),
+    })};
   };
-  assert.equal((await host.threadRows('modern-env',[]))?.length,0);
+  const modernRows=await host.threadRows('modern-env',['t1'],(id:string)=>refusedIds.push(id),['t1','t2'],()=>{modernUncapped++;});
+  assert.equal(modernRows?.length,1,'modern server returns exact family row');
+  assert.deepEqual(familyCalls,['t1'],'modern server requests only capped ids via getThreadFamily, never allIds or FULL_THREAD_LIST');
+  assert.equal(modernUncapped,0,'modern server never invokes onUncapped');
   assert.equal(p.legacyCloseSettledAt.has('modern-env'),false,'modern server clears legacy throttle entry');
-  assert.equal((await host.threadRows('modern-env',[]))?.length,0);
+  const modernRows2=await host.threadRows('modern-env',['refused-id'],(id:string)=>refusedIds.push(id),['refused-id','t2'],()=>{modernUncapped++;});
+  assert.equal(modernRows2?.length,0);
   assert.equal(modernAccess,2,'modern server runs consecutive reads without 5-minute throttling');
+  assert.deepEqual(familyCalls,['t1','refused-id']);
+  assert.deepEqual(refusedIds,['refused-id'],'modern server forwards refused callback for failed family reads');
+  assert.equal(modernUncapped,0);
   // onLayoutReady sets startupCloseSettledPending for both connecting=true and chatReadinessError(), then refreshMachines re-runs with recheck=true.
   const bgArgs:boolean[]=[];
   p.sidebarThreads.closeSettledInBackground=async(recheck=false)=>{bgArgs.push(recheck);};
