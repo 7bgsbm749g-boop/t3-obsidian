@@ -101,7 +101,9 @@ export function clearSent(composer:NoteComposer,sent:Map<ComposerTab,string>):vo
   for(const tab of composer.tabs){const next=done(tab)?cleared.get(tab.text):undefined;if(next)tab.text=next;}
   for(const text of cleared.values()){
     Object.assign(text,emptyText(),{context:undefined});
-    dropKept(composer,text);
+    // A panel for one thread did not send the other texts behind the lock.
+    if(source)for(const tab of source.composer.tabs){if(tab.kept&&inlineNoteState(tab.kept).draft===sent.get(composer.tab))tab.kept=undefined;}
+    else dropKept(composer,text);
   }
   joinEmpty(composer);
 }
