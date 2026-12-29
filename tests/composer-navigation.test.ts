@@ -138,3 +138,35 @@ test('the iPhone panel and fallback launcher clear the native toolbar',()=>{
   assert.ok(rules.some(rule=>rule.includes('--t3-send-bottom: calc(var(--native-toolbar-clearance,')));
   assert.ok(rules.some(rule=>rule.includes('.t3-composer-launcher ~ .modal')&&rule.includes('+ 3rem')));
 });
+
+test('the iPhone composer keeps a full-size tap target without the raised modal button',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  const rule=css.match(/body\.is-ios\.is-phone \.t3-send-panel > :is\(\.modal-header-button, \.modal-close-button\)\s*\{([^}]+)\}/)?.[1];
+  assert.ok(rule,'cover the current and legacy Obsidian close controls');
+  assert.match(rule,/--raised:\s*none/);
+  assert.match(rule,/--icon-size:\s*16px/);
+  assert.match(rule,/width:\s*var\(--touch-size-m, 44px\)/);
+  assert.match(rule,/height:\s*var\(--touch-size-m, 44px\)/);
+  assert.match(css,/\.t3-send-panel \.t3-send-context\s*\{[^}]*min-height:\s*var\(--touch-size-m, 44px\)[^}]*padding-inline-end:[^;]*--touch-size-m/);
+  assert.match(css,/\.t3-send-panel\.t3-has-question-drawer > \.modal-header-button\s*\{\s*display:\s*none/);
+});
+
+test('the native iPhone composer clears the dismiss button above the keyboard and the dock when hidden',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  const rule=[...css.matchAll(/body\.is-ios\.is-phone\.has-native-chrome:not\(\.has-native-bar\) \.modal\.send-to-t3-tab-panel\.t3-send-panel\s*\{([^}]+)\}/g)]
+    .map(match=>match[1]).find(text=>text.includes('--keyboard-height'));
+  assert.ok(rule,'respond to Obsidian keyboard height independently of focus');
+  assert.match(rule,/--t3-keyboard-up:\s*max\(0, sign\(var\(--keyboard-height, 0px\) - 100px\)\)/);
+  assert.match(rule,/--t3-dismiss-clearance:\s*calc\(max\(44px, var\(--native-button-size, 44px\)\) \+ 2 \* var\(--size-4-2\)\)/);
+  assert.match(rule,/--t3-panel-bottom:\s*calc\(\(1 - var\(--t3-keyboard-up\)\) \* var\(--t3-send-bottom\) \+ var\(--t3-keyboard-up\) \* var\(--t3-dismiss-clearance\)\)/);
+  assert.match(rule,/bottom:\s*var\(--t3-panel-bottom\)/);
+  assert.doesNotMatch(rule,/inset-inline|width:/,'keep the normal composer margins');
+});
+
+test('narrow iPhones keep the menu arrows and the full footer width',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  assert.doesNotMatch(css,/\.t3-send-controls\s*\{[^}]*--t3-keyboard-up/);
+  assert.match(css,/\.is-ios\.is-phone \.t3-send-panel :is\(\.t3-send-project, \.t3-send-model, \.t3-send-thread\) > span:last-child\s*\{\s*flex-shrink: 0/);
+  assert.match(css,/\.is-ios\.is-phone \.t3-send-panel \.t3-send-controls\s*\{[^}]*flex-wrap: wrap/);
+  assert.doesNotMatch(css,/\.is-ios\.is-phone [^{\n]*\.t3-send-(?:model|thread|streaming)[^{\n]*> span[^{\n]*\{[^}]*display:\s*none/);
+});
