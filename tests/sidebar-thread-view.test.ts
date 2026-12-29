@@ -40,8 +40,9 @@ async function fixture(kind='thread',parentRunning=false){
  class DialogSetting {constructor(private el:any){}addButton(build:(button:any)=>void){const el=document.createElement('button');this.el.appendChild(el);const button={setButtonText:(text:string)=>{el.textContent=text;return button;},setCta:()=>button,setDestructive:()=>button,setDisabled:()=>button,onClick:(run:()=>void)=>{el.addEventListener('click',run);return button;}};build(button);return this;}}
  class FileReader {result='data:image/png;base64,YWJj';onload?:()=>void;onloadend?:()=>void;readAsDataURL(){this.onload?.();this.onloadend?.();}abort(){}}
  let renderMarkdown:((app:any,text:string,el:any)=>Promise<void>)|undefined;
+ let clock=1_000;
  const mdRenders:string[]=[];
- const context:any={module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,editorInfoField,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>'de',setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(appArg:any,text:string,el:any)=>{mdRenders.push(text);if(renderMarkdown)return renderMarkdown(appArg,text,el);if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob,setTimeout,clearTimeout};
+ const context:any={module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,editorInfoField,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>'de',setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(appArg:any,text:string,el:any)=>{mdRenders.push(text);if(renderMarkdown)return renderMarkdown(appArg,text,el);if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob,setTimeout,clearTimeout,performance:{now:()=>clock}};
  runInNewContext((await compiled).outputFiles[0].text,context);
  const contentEl=document.createElement('div');document.body.appendChild(contentEl);
  let serial=0,fail=false;
@@ -50,7 +51,7 @@ async function fixture(kind='thread',parentRunning=false){
  const target={kind,threadId:'thread',projectId:'project',environmentId:'env',title:'Synthetic',...(kind==='thread'?{}:{parent:{threadId:'parent',projectId:'project',environmentId:'env'}})};
  await view.setState({target},{});
  const snapshot=async(extra:any={})=>{[...watches].reverse().find(watch=>watch.id==='thread').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[{id:'user',role:'user',text:'Question',turnId:'run',streaming:false},{id:'reply',role:'assistant',text:'Answer',turnId:'run',streaming:true}],activities:[],...extra}}});await Promise.resolve();await Promise.resolve();};
- return {frames:0,dialogs:()=>dialogs,context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,mdRenders,setMarkdownRender:(fn?:(app:any,text:string,el:any)=>Promise<void>)=>{renderMarkdown=fn;},setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
+ return {frames:0,dialogs:()=>dialogs,advance:(ms:number)=>{clock+=ms;},context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,mdRenders,setMarkdownRender:(fn?:(app:any,text:string,el:any)=>Promise<void>)=>{renderMarkdown=fn;},setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
 }
 test('native pages share transcript, preserve composer during updates, reject stale/wrong-source data and stop on close',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retained draft');const field=f.contentEl.querySelector('textarea');assert.match(f.contentEl.textContent!,/Question.*Answer/s);
@@ -464,6 +465,20 @@ test('loaded tabs stay open for v2 background commands, provider background task
  await runCase('provider pendingBackgroundTasks',{providerThreads:[{id:'pt-1',pendingBackgroundTasks:[{taskId:'bg1',kind:'command'}]}]},{providerThreads:[{id:'pt-1',pendingBackgroundTasks:[]}]});
  await runCase('pending secret_request',{turnItems:[{id:'sec',type:'secret_request',status:'completed',ordinal:1,runId:'r1',secretStatus:'pending'}]},{turnItems:[{id:'sec',type:'secret_request',status:'completed',ordinal:1,runId:'r1',secretStatus:'submitted'}]});
  await runCase('pending link_request',{turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending'}]},{turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'linked'}]});
+ const staleLinkByUser=v2({messages:[{id:'u2',role:'user',text:'Continue',createdBy:'user',createdAt:'2026-12-29T10:05:00Z',runId:'r2',streaming:false}],turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending',startedAt:'2026-12-29T10:00:00Z'}]});
+ assert.equal(staleLinkByUser.thread.sidebarBackgroundWork,false,'user message after link_request moves past unanswered link card');
+ const staleLinkByRun=v2({runs:[{id:'r1',status:'completed',ordinal:1,requestedAt:'2026-12-29T09:59:00Z'},{id:'r2',status:'completed',ordinal:2,requestedAt:'2026-12-29T10:05:00Z'}],turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending',startedAt:'2026-12-29T10:00:00Z'}]});
+ assert.equal(staleLinkByRun.thread.sidebarBackgroundWork,false,'later completed run moves past unanswered link card');
+ const freshLink=v2({runs:[{id:'r1',status:'completed',ordinal:1,requestedAt:'2026-12-29T09:59:00Z'}],turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending',startedAt:'2026-12-29T10:00:00Z'}]});
+ assert.equal(freshLink.thread.sidebarBackgroundWork,true,'link_request created during the latest run still waits on user');
+ const scheduledLink=v2({messages:[{id:'u2',role:'user',text:'Cron',createdBy:'user',scheduledTaskId:'sched-1',createdAt:'2026-12-29T10:05:00Z',updatedAt:'2026-12-29T10:05:00Z',runId:'r2',streaming:false}],runs:[{id:'r1',status:'completed',ordinal:1,requestedAt:'2026-12-29T09:59:00Z'},{id:'r2',status:'failed',ordinal:2,userMessageId:'u2',requestedAt:'2026-12-29T10:05:00Z'}],turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending',startedAt:'2026-12-29T10:00:00Z'}]});
+ assert.equal(scheduledLink.thread.sidebarBackgroundWork,true,'scheduled-task message with failed run does not dismiss link card');
+ const idleCompactLink=v2({messages:[{id:'c1',role:'user',text:'/compact',createdBy:'agent',creationSource:'server',createdAt:'2026-12-29T10:05:00Z',updatedAt:'2026-12-29T10:05:00Z',runId:'r2',streaming:false}],runs:[{id:'r1',status:'completed',ordinal:1,requestedAt:'2026-12-29T09:59:00Z'},{id:'r2',status:'completed',ordinal:2,userMessageId:'c1',requestedAt:'2026-12-29T10:05:00Z'}],turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending',startedAt:'2026-12-29T10:00:00Z'}]});
+ assert.equal(idleCompactLink.thread.sidebarBackgroundWork,true,'silent idle compaction run does not dismiss link card');
+ const failedCompactLink=v2({messages:[{id:'c1',role:'user',text:'/compact',idleCompaction:{mode:'before_cache_expires'},createdBy:'agent',creationSource:'server',createdAt:'2026-12-29T10:05:00Z',updatedAt:'2026-12-29T10:05:00Z',runId:'r2',streaming:false}],runs:[{id:'r1',status:'completed',ordinal:1,requestedAt:'2026-12-29T09:59:00Z'},{id:'r2',status:'completed',ordinal:2,userMessageId:'c1',requestedAt:'2026-12-29T10:05:00Z'}],turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending',startedAt:'2026-12-29T10:00:00Z'},{id:'cmp',type:'compaction',status:'failed',ordinal:2,runId:'r2'}]});
+ assert.equal(failedCompactLink.thread.sidebarBackgroundWork,false,'non-silent failed-compaction run moves past link card');
+ const updatedAfterLink=v2({messages:[{id:'u2',role:'user',text:'Delivered',createdBy:'user',createdAt:'2026-12-29T09:58:00Z',updatedAt:'2026-12-29T10:05:00Z',runId:'r2',streaming:false}],turnItems:[{id:'lnk',type:'link_request',status:'completed',ordinal:1,runId:'r1',linkStatus:'pending',startedAt:'2026-12-29T10:00:00Z'}]});
+ assert.equal(updatedAfterLink.thread.sidebarBackgroundWork,false,'user message updatedAt after link card moves past it');
  const watched=await settling('side-chat');
  const watchSnap=(pullRequests:any[])=>v2({thread:{id:'thread',projectId:'project',settledOverride:null,pullRequests}});
  assert.equal(watchSnap([{watch:{until:'merged'}}]).thread.sidebarBackgroundWork,true,'watched PR on thread sets sidebarBackgroundWork');
@@ -505,14 +520,150 @@ test('a side chat closes with its original chat',async()=>{
 });
 test('tabs that Obsidian has not loaded are checked with one read per machine',async()=>{
  const f=await fixture(),closed:string[]=[],reads:any[]=[];let on=true,during=()=>{};
- const leaf=(threadId:string,state:any={},view:any={})=>({isDeferred:true,parent:{},getViewState:()=>({...view,state:{target:{kind:'thread',threadId,projectId:'project',environmentId:'env',title:threadId},settledSeen:{own:false},...state}}),detach(){closed.push(threadId);}});
- const late:any=leaf('late'),leaves:any[]=[leaf('settled'),leaf('open'),leaf('draft',{draft:'Text'}),leaf('context',{context:{version:1,records:[{}]}}),leaf('unknown',{settledSeen:undefined}),leaf('pinned',{},{pinned:true}),leaf('busy'),late,{...leaf('loaded'),isDeferred:false}];
+ const leaf=(threadId:string,state:any={},view:any={})=>{const entry:any={isDeferred:true,parent:{},getViewState:()=>({...view,state:{target:{kind:'thread',threadId,projectId:'project',environmentId:'env',title:threadId},settledSeen:{own:false},...state}}),detach(){entry.parent=undefined;closed.push(threadId);}};return entry;};
+ const unknownSettled=leaf('unknown-settled',{settledSeen:undefined}),unknownOpen=leaf('unknown-open',{settledSeen:undefined});
+ const late:any=leaf('late'),leaves:any[]=[leaf('settled'),leaf('open'),leaf('draft',{draft:'Text'}),leaf('context',{context:{version:1,records:[{}]}}),unknownSettled,unknownOpen,leaf('pinned',{},{pinned:true}),leaf('busy'),leaf('queued'),late,{...leaf('loaded'),isDeferred:false}];
  f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-thread'?leaves:[];
- const rows=['settled','draft','context','unknown','pinned','busy','late'].map(id=>({id,settledOverride:'settled',...(id==='busy'?{status:'running'}:{})}));
- const threads=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>on,threadRows:async(environmentId:string,ids:string[])=>{reads.push([environmentId,ids.length]);during();return [...rows,{id:'open',settledOverride:null}];}});
+ let unknownOpenState:string|null=null;
+ const rows=()=>[...['settled','draft','context','unknown-settled','pinned','busy','queued','late'].map(id=>({id,settledOverride:'settled' as string|null,...(id==='busy'?{status:'running'}:id==='queued'?{status:'queued'}:{})})),{id:'open',settledOverride:null},{id:'unknown-open',settledOverride:unknownOpenState}];
+ const threads=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>on,threadRows:async(environmentId:string,ids:string[])=>{reads.push([environmentId,ids.length]);during();return rows();}});
  on=false;await threads.closeSettledInBackground();assert.deepEqual(reads,[]);on=true;
- during=()=>{late.isDeferred=false;};await threads.closeSettledInBackground();assert.deepEqual(reads,[['env',4]],'only tabs that can close are read');assert.deepEqual(closed,['settled']);
- leaves.splice(0,leaves.length,leaf('pinned',{},{pinned:true}));await threads.closeSettledInBackground();assert.equal(reads.length,1,'without such a tab T3 is not asked');
+ during=()=>{late.isDeferred=false;};await threads.closeSettledInBackground();
+ assert.deepEqual(reads,[['env',7]],'only eligible tabs (including pre-update unknown baselines) are read');
+ assert.deepEqual(closed,['settled'],'already-settled unknown tab, queued tab, busy tab, and late-loaded tab stay open');
+ // On the second round, unknown-settled is now skipped, while unknown-open closes once settled.
+ during=()=>{};unknownOpenState='settled';
+ await threads.closeSettledInBackground();
+ assert.deepEqual(reads[1],['env',4],'unknown-settled baseline is remembered and skipped on later rounds');
+ assert.deepEqual(closed,['settled','unknown-open'],'pre-update tab seen open closes when later settled');
+ leaves.splice(0,leaves.length,leaf('pinned',{},{pinned:true}));await threads.closeSettledInBackground();assert.equal(reads.length,2,'without eligible tabs T3 is not asked');
+});
+test('unloaded side chats stay open when their own row fails, cap background reads at 64 ids, and respect throttled reads',async()=>{
+ const f=await fixture(),closed:string[]=[],asked:string[][]=[];
+ const sideLeaf=(threadId:string,parentId:string)=>({isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'side-chat',threadId,projectId:'project',environmentId:'env',title:threadId,parent:{threadId:parentId,projectId:'project',environmentId:'env',title:'Parent'}},settledSeen:{own:false,original:false}}}),detach(){closed.push(threadId);}});
+ const sideLeaves=[sideLeaf('side-refused','parent-1'),sideLeaf('side-archived','parent-1')];
+ f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-side-chat'?sideLeaves:[];
+ let throttled=true;
+ const threads=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>true,threadRows:async(_env:string,ids:string[],refused?:(id:string)=>void)=>{
+  asked.push(ids);
+  if(throttled)return undefined;
+  refused?.('side-refused');
+  return [{id:'parent-1',settledOverride:'settled'}];
+ }});
+ await threads.closeSettledInBackground();assert.deepEqual(closed,[],'throttled read closes nothing');
+ throttled=false;await threads.closeSettledInBackground();
+ assert.deepEqual(closed,['side-archived'],'refused side chat stays open while absent archived side chat closes');
+ // Cap at 64 ids per machine per round, rotating oldest-checked first.
+ const many=Array.from({length:70},(_,i)=>({isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'thread',threadId:`t-${i}`,projectId:'project',environmentId:'env',title:`t-${i}`},settledSeen:{own:false}}}),detach(){}}));
+ f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-thread'?many:[];
+ asked.length=0;
+ const tMany=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>true,threadRows:async(_e:string,ids:string[])=>{asked.push([...ids]);return ids.map(id=>({id,settledOverride:null}));}});
+ await tMany.closeSettledInBackground();assert.equal(asked[0].length,64,'first round caps at 64 ids');
+ await tMany.closeSettledInBackground();assert.equal(asked[1].length,64,'second round caps at 64 ids');
+ for(let i=64;i<70;i++)assert.ok(asked[1].includes(`t-${i}`),`second round checks remaining tab t-${i} first`);
+});
+test('pre-update busy tabs record an open baseline, held-queue side chats stay open, and rotation/backoff/keyed baselines work',async()=>{
+ const f=await fixture(),closed:string[]=[];
+ const mk=(threadId:string,state:any={})=>{const entry:any={isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'thread',threadId,projectId:'project',environmentId:'env',title:threadId},...state}}),detach(){entry.parent=undefined;closed.push(threadId);}};return entry;};
+ const watched=mk('watched');
+ const heldSide:any={isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'side-chat',threadId:'side',projectId:'project',environmentId:'env',title:'Side',parent:{threadId:'orig',projectId:'project',environmentId:'env',title:'Orig'}}}}),detach(){heldSide.parent=undefined;closed.push('side');}};
+ f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-thread'?[watched]:type==='t3-side-chat'?[heldSide]:[];
+ let step=0;
+ const threads=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>true,threadRows:async()=>step===0
+  ?[{id:'watched',settledOverride:null,pendingBackgroundTasks:[{taskId:'pr'}]},{id:'side',settledOverride:null,status:'interrupted',handoffBlocked:true},{id:'orig',settledOverride:null}]
+  :step===1
+   ?[{id:'watched',settledOverride:'settled',pendingBackgroundTasks:[]},{id:'side',settledOverride:null,status:'interrupted',handoffBlocked:true},{id:'orig',settledOverride:'settled'}]
+   :[{id:'side',settledOverride:null,status:'interrupted',handoffBlocked:false},{id:'orig',settledOverride:'settled'}]
+ });
+ await threads.closeSettledInBackground();assert.deepEqual([...closed],[],'round 0 records open baselines for busy pre-update tabs and held-queue side chat');
+ step=1;await threads.closeSettledInBackground();assert.deepEqual([...closed],['watched'],'watched tab closes when settled; held-queue side chat stays open when original settles');
+ step=2;await threads.closeSettledInBackground();assert.deepEqual([...closed],['watched','side'],'held-queue side chat closes once handoffBlocked clears');
+
+ // Absent (archived) pre-update tab backs off; side chat absent-backoff only when original is absent and own is settled or absent;
+ // target-key mismatch and loaded-leaf reset (for both baseline and absent backoff) are verified independently; throwing reads rotate; uncapped closes all 70; recheck=true vs interval re-run.
+ const archived=mk('archived'),backedOffRetarget=mk('backed-off-a'),retargeted=mk('retargeted-a'),reloaded=mk('same-target');
+ const mkSide=(threadId:string,parentId:string)=>{const entry:any={isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'side-chat',threadId,projectId:'project',environmentId:'env',title:threadId,parent:{threadId:parentId,projectId:'project',environmentId:'env',title:parentId}}}}),detach(){entry.parent=undefined;closed.push(threadId);}};return entry;};
+ const sideAbsentLiveOrig=mkSide('side-gone','live-orig');
+ const sideSettledAbsentOrig=mkSide('side-settled','gone-orig');
+ const sideOpenAbsentOrig=mkSide('side-open','gone-orig-2');
+ const sideBothAbsent=mkSide('side-both-gone','gone-orig-3');
+ const many=Array.from({length:70},(_,i)=>mk(`m-${i}`,{settledSeen:{own:false}}));
+ let batch:any[]=[archived,backedOffRetarget,retargeted,reloaded],sideBatch:any[]=[sideAbsentLiveOrig,sideSettledAbsentOrig,sideOpenAbsentOrig,sideBothAbsent];
+ let failNext=false,uncapped=false,settleMany=false,retargetSettled=false;const asked:string[][]=[];
+ const absentIds=new Set(['archived','backed-off-a','side-gone','gone-orig','gone-orig-2','side-both-gone','gone-orig-3']);
+ f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-thread'?batch:type==='t3-side-chat'?sideBatch:[];
+ const t2=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>true,threadRows:async(_e:string,ids:string[],_r:any,allIds?:readonly string[],onUncapped?:()=>void)=>{
+  const used=uncapped?(onUncapped?.(),[...(allIds??ids)]):[...ids];
+  asked.push(used);
+  if(failNext){failNext=false;throw Error('connection closed');}
+  return used.filter(id=>!absentIds.has(id)).map(id=>({
+   id,
+   settledOverride:(id==='side-settled'||(settleMany&&id.startsWith('m-'))||(retargetSettled&&id==='retargeted-b'))?'settled':null,
+  }));
+ }});
+ await t2.closeSettledInBackground();
+ assert.deepEqual(asked[0],['archived','backed-off-a','retargeted-a','same-target','side-gone','live-orig','side-settled','gone-orig','side-open','gone-orig-2','side-both-gone','gone-orig-3']);
+ // Round 2: archived, backed-off-a, side-settled/gone-orig, and side-both-gone/gone-orig-3 back off; side-gone/live-orig and side-open/gone-orig-2 stay polled!
+ await t2.closeSettledInBackground();
+ assert.deepEqual(asked[1],['retargeted-a','same-target','side-gone','live-orig','side-open','gone-orig-2'],'only absent threads, settled+absent-orig side chats, and both-absent side chats back off');
+ // Absent backoff lasts 300s: still skipped at 299s, polled again at 300s.
+ f.advance(299_000);
+ await t2.closeSettledInBackground();
+ assert.equal(asked[2].includes('archived'),false,'absent backoff stays active just before 300s');
+ f.advance(1_000);
+ await t2.closeSettledInBackground();
+ assert.equal(asked[3].includes('archived'),true,'absent backoff expires at 300s so restored threads are polled again');
+ // Absent-backoff key check without a loaded pass: retargeting backedOffRetarget to backed-off-b polls it immediately.
+ sideBatch=[];batch=[backedOffRetarget];
+ backedOffRetarget.getViewState=()=>({state:{target:{kind:'thread',threadId:'backed-off-b',projectId:'project',environmentId:'env',title:'b'}}});
+ asked.splice(0);await t2.closeSettledInBackground();
+ assert.deepEqual(asked,[['backed-off-b']],'absent-backoff key mismatch polls new target immediately without a loaded pass');
+ // Loaded-leaf reset clears absent backoff for the SAME target id.
+ batch=[archived];archived.isDeferred=false;await t2.closeSettledInBackground();
+ archived.isDeferred=true;asked.splice(0);await t2.closeSettledInBackground();
+ assert.deepEqual(asked,[['archived']],'loading a leaf clears its absent backoff for the same target');
+ // Target-key match tested WITHOUT a loaded pass in between: retargeted-a had own:false in memory; retargeting directly to retargeted-b (settled) must NOT close it.
+ batch=[retargeted];retargetSettled=true;
+ retargeted.getViewState=()=>({state:{target:{kind:'thread',threadId:'retargeted-b',projectId:'project',environmentId:'env',title:'b'}}});
+ const closedBeforeRetarget=closed.length;
+ await t2.closeSettledInBackground();
+ assert.equal(closed.length,closedBeforeRetarget,'target-key mismatch ignores previous target baseline without a loaded pass');
+ // Loaded-leaf reset tested with the SAME target id: same-target had own:false in memory; loading and deferring again with saved own:true must skip it.
+ batch=[reloaded];reloaded.isDeferred=false;await t2.closeSettledInBackground();
+ reloaded.isDeferred=true;reloaded.getViewState=()=>({state:{target:{kind:'thread',threadId:'same-target',projectId:'project',environmentId:'env',title:'same-target'},settledSeen:{own:true}}});
+ asked.splice(0);await t2.closeSettledInBackground();assert.equal(asked.length,0,'loading a leaf clears its in-memory baseline for the same target');
+ // Throwing batch still rotates oldest-checked first; uncapped reads and closes ALL 70 settled tabs at once.
+ batch=many;failNext=true;await t2.closeSettledInBackground();assert.equal(asked[0].length,64);
+ await t2.closeSettledInBackground();for(let i=64;i<70;i++)assert.ok(asked[1].includes(`m-${i}`),'failed round still rotates remaining tabs');
+ uncapped=true;settleMany=true;const closedBeforeMany=closed.length;
+ await t2.closeSettledInBackground();assert.equal(asked[2].length,70,'uncapped legacy server reads all eligible tabs in one FULL_THREAD_LIST');
+ assert.equal(closed.length-closedBeforeMany,70,'uncapped legacy server closes all 70 settled tabs including tabs 65-70');
+ // Failed uncapped read marks ALL 70 tabs as checked (not only the first 64), so a subsequent capped read does not jump tabs 65-70 ahead of 0-63.
+ const manyFail=Array.from({length:70},(_,i)=>mk(`u-${i}`,{settledSeen:{own:false}}));
+ batch=manyFail;let failUncapped=true;const uncappedAsked:string[][]=[];
+ const tUncappedFail=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>true,threadRows:async(_e:string,ids:string[],_r:any,allIds?:readonly string[],onUncapped?:()=>void)=>{
+  if(failUncapped){onUncapped?.();failUncapped=false;uncappedAsked.push([...(allIds??ids)]);throw Error('legacy drop');}
+  uncappedAsked.push([...ids]);return ids.map(id=>({id,settledOverride:null}));
+ }});
+ await tUncappedFail.closeSettledInBackground();assert.equal(uncappedAsked[0].length,70);
+ await tUncappedFail.closeSettledInBackground();assert.equal(uncappedAsked[1].length,64);
+ assert.equal(uncappedAsked[1].includes('u-64'),false,'failed uncapped read marks tabs 65-70 as checked too');
+ // Concurrent calls: interval call (recheck=false) is skipped while in flight; connection-finished call (recheck=true) triggers one re-run.
+ let release!:()=>void,inFlightCalls=0;
+ const single=mk('in-flight',{settledSeen:{own:false}});batch=[single];
+ const t3=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>true,threadRows:async()=>{
+  inFlightCalls++;
+  if(inFlightCalls===1||inFlightCalls===2)await new Promise<void>(r=>{release=r;});
+  return [{id:'in-flight',settledOverride:null}];
+ }});
+ const p1=t3.closeSettledInBackground();
+ await t3.closeSettledInBackground(); // interval tick (recheck=false) -> skipped
+ release();await p1;await new Promise(r=>setTimeout(r,0));
+ assert.equal(inFlightCalls,1,'interval tick during an active check does not queue an immediate re-run');
+ const p2=t3.closeSettledInBackground();
+ await t3.closeSettledInBackground(true); // connection-finished trigger (recheck=true) -> queues one re-run
+ release();await p2;await new Promise(r=>setTimeout(r,0));
+ assert.equal(inFlightCalls,3,'connection-finished recheck=true triggers one follow-up pass');
 });
 test('the end of the plugin and of the app is known before their views close',async()=>{
  const f=await fixture(),handlers:any={},ends:(()=>void)[]=[];f.app.workspace.on=(name:string,run:unknown)=>{handlers[name]=run;};

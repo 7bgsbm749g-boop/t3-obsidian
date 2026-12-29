@@ -1,7 +1,7 @@
 import {readThreadStreamItem,type ThreadStreamItem} from './thread-events';
 import {outgoingMessage} from './send-contracts';
 import {isRecord} from '../shared/values';
-import type {WireRun,WireRuntimeRequest,WireTurnItem,WireThread,WireSnapshot,ThreadSnapshot,V2ControlEvent} from './wire-types';
+import type {WireMessage,WireRun,WireRuntimeRequest,WireTurnItem,WireThread,WireSnapshot,ThreadSnapshot,V2ControlEvent} from './wire-types';
 import type {InlineActivity,InlineMessage,InlineThreadState,InlineTurn,InlineSubagent} from '../conversations/inline-thread';
 import {toolImageSources,withoutToolImageData,replacesToolImages} from '../responses/image-results';
 import {htmlRenderFromToolItem} from '../responses/html-results';
@@ -203,6 +203,13 @@ export function normalizeV2Snapshot(snapshot:unknown):unknown{
   const subagents:Record<string,InlineSubagent>={};
   for(const item of array(p.subagents))subagents[item.id]=responseSubagent(item);
   const rolledBackRuns=new Set(runs.filter(r=>r.status==='rolled_back').map(r=>r.id));
+  const timestamp=(value:string|undefined)=>{const ms=value?Date.parse(value):NaN;return Number.isFinite(ms)?ms:undefined;};
+  const isIdleCompaction=(m:WireMessage)=>m.idleCompaction!=null||(m.createdBy==='agent'&&m.creationSource==='server'&&m.text?.trim()==='/compact');
+  const idleCompactionMessages=new Set(p.messages.filter(isIdleCompaction).map(m=>m.id));
+  const failedCompactionRuns=new Set(items.filter(item=>item.type==='compaction'&&item.status==='failed'&&item.runId).map(item=>item.runId!));
+  let movedPastLinkAt:number|undefined;
+  for(const m of p.messages)if(m.role==='user'&&m.createdBy==='user'&&m.scheduledTaskId==null&&!idleCompactionMessages.has(m.id)){const at=timestamp(m.updatedAt??m.createdAt);if(at!==undefined&&(movedPastLinkAt===undefined||at>movedPastLinkAt))movedPastLinkAt=at;}
+  for(const r of runs)if(r.status==='completed'&&!(r.userMessageId&&idleCompactionMessages.has(r.userMessageId)&&!failedCompactionRuns.has(r.id))){const at=timestamp(r.requestedAt);if(at!==undefined&&(movedPastLinkAt===undefined||at>movedPastLinkAt))movedPastLinkAt=at;}
   const activities:InlineActivity[]=[],v2Controls:Record<string,WireTurnItem>={},worktreeHandoffs:Record<string,NonNullable<ReturnType<typeof worktreeHandoff>>>={};
   let hasPendingApprovals=false,hasPendingUserInput=false,backgroundLiveness=false,sidebarBackgroundWork=false;
   let failure:WireTurnItem['failure'];
@@ -225,7 +232,7 @@ export function normalizeV2Snapshot(snapshot:unknown):unknown{
     if(!sidebarBackgroundWork&&(
       ((item.type==='command_execution'||item.type==='dynamic_tool'&&!(isRecord(item.input)&&item.input.persistent===true))&&!terminal(item.status)&&!(item.runId&&rolledBackRuns.has(item.runId)))
       ||item.type==='secret_request'&&item.secretStatus==='pending'
-      ||item.type==='link_request'&&item.linkStatus==='pending'
+      ||(item.type==='link_request'&&item.linkStatus==='pending'&&(()=>{const at=timestamp(item.startedAt??item.updatedAt);return movedPastLinkAt===undefined||at===undefined||movedPastLinkAt<=at;})())
     ))sidebarBackgroundWork=true;
     if(item.type==='dynamic_tool'){
       const handoff=worktreeHandoff(item);

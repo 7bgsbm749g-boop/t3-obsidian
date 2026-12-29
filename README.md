@@ -134,8 +134,8 @@ All three pages use native Obsidian workspace tabs and theme variables. Close
 the tab to stop its live reader. Closing the tab does not delete the T3
 conversation, except for a side chat without any message. Turn on **Close settled
 chats** under **Replies** to close a chat's tab when you settle its thread in T3. The
-tabs of its side chats close too. Pinned tabs, running chats and chats with an unsent
-message stay open, and so does a thread that was already settled when you opened it. Saved layouts retain open targets and unsent drafts. The sidebar
+tabs of its side chats close too; subagent tabs follow only their own thread. Pinned tabs, running chats and chats with an unsent
+message stay open, and so does a thread that was already settled when you opened it. Unloaded tabs are checked only while the setting is on and the tab is unpinned — usually within a minute on current T3 servers or about five minutes on older ones (longer with many unloaded tabs) — and already-settled unloaded tabs are not checked again until you open them, except a side chat whose original chat is still open; keeping unloaded tabs open for a held queued message requires T3 v0.1.17 or later. Saved layouts retain open targets and unsent drafts. The sidebar
 shows the most recent 200 messages. Approval and question requests still use the
 existing T3 controls.
 

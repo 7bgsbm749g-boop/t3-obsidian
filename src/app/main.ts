@@ -216,6 +216,8 @@ export default class SendToT3 extends Plugin {
   private signInRetryTimer?:ReturnType<typeof setTimeout>;
   connecting=false;
   connectionSyncComplete=false;
+  private startupCloseSettledPending=false;
+  private legacyCloseSettledAt=new Map<string,{until:number;retried?:boolean}>();
   machineErrors:Record<string,string>={};
   private nativeToken:CloudAccount|undefined;
   private nativeRefreshing:Promise<CloudAccount>|undefined;
@@ -611,7 +613,22 @@ export default class SendToT3 extends Plugin {
       projects:()=>this.sidebarProjects(),
       details:target=>this.detailsSource(target),
       closeSettled:()=>this.settings.closeSettledChats,
-      threadRows:async(environmentId,ids)=>{const access=await this.inlineThreadAccess(environmentId);return readThreadRows(access,ids,undefined,()=>{/* The other threads still count. */},access.api.capabilities?.shellThreadFamilies===true);},
+      threadRows:async(environmentId,ids,refused,allIds,onUncapped)=>{
+        const started=typeof performance!=='undefined'&&typeof performance.now==='function'?performance.now():Date.now();
+        if(started<(this.legacyCloseSettledAt.get(environmentId)?.until??0))return;
+        const access=await this.inlineThreadAccess(environmentId);
+        const exact=access.api.capabilities?.shellThreadFamilies===true;
+        if(exact)this.legacyCloseSettledAt.delete(environmentId);
+        else onUncapped?.();
+        try{
+          const rows=await readThreadRows(access,exact?ids:(allIds??ids),undefined,refused??(()=>{/* The other threads still count. */}),exact);
+          if(!exact)this.legacyCloseSettledAt.set(environmentId,{until:started+295_000});
+          return rows;
+        }catch(error){
+          if(!exact)this.legacyCloseSettledAt.set(environmentId,{until:this.legacyCloseSettledAt.get(environmentId)?.retried?started+295_000:0,retried:true});
+          throw error;
+        }
+      },
       noteProject:path=>this.sidebarNoteProject(path),
       noteContext:async path=>({path,footer:this.messageFooter(path,true),file:await this.noteAttachment(path)}),
       warmThreads:()=>this.prepareImportAccess(),
@@ -660,7 +677,8 @@ export default class SendToT3 extends Plugin {
     } satisfies SidebarHost);
     this.sidebarThreads.install();
     const closeSettled=()=>{if(!this.stopped)void this.sidebarThreads?.closeSettledInBackground().catch(()=>{/* The next round asks again. */});};
-    this.app.workspace.onLayoutReady(closeSettled);this.registerInterval(window.setInterval(closeSettled,60_000));
+    this.app.workspace.onLayoutReady(()=>{if(this.stopped)return;if(this.connecting||this.chatReadinessError())this.startupCloseSettledPending=true;if(!this.chatReadinessError())closeSettled();});
+    this.registerInterval(window.setInterval(closeSettled,60_000));
     this.addCommand({id:'choose-model',name:'Choose model',checkCallback:checking=>{
       if(this.stopped)return false;
       const target=this.composerPanel?.canChooseModel?this.composerPanel:this.sidebarThreads?.canChooseModel?this.sidebarThreads:undefined;
@@ -3652,7 +3670,7 @@ export default class SendToT3 extends Plugin {
       this.syncProjectSources();await this.projectDiscovery?.refresh(force);
       if(generation!==this.cloudGeneration||this.stopped)return;
       this.machineErrors={};for(const c of [...this.accountCandidates.values(),...this.settings.paired]){const error=this.projectDiscovery?.error(this.sourceKey(c));if(error)this.machineErrors[c.environmentId]=error;}
-    }finally{if(run===this.refreshRun)this.connecting=false;if(generation===this.cloudGeneration&&(this.nativeAccount||this.cloudAccount))this.cloudChanged?.();}})();
+    }finally{if(run===this.refreshRun)this.connecting=false;if(generation===this.cloudGeneration&&(this.nativeAccount||this.cloudAccount))this.cloudChanged?.();if(this.startupCloseSettledPending&&!this.stopped&&!this.chatReadinessError()){this.startupCloseSettledPending=false;void this.sidebarThreads?.closeSettledInBackground(true).catch(()=>{});}}})();
     this.machineRefreshing=work;try{await work;}finally{if(this.machineRefreshing===work)this.machineRefreshing=undefined;}
   }
   linkFolder(folder:TFolder,project:Project){

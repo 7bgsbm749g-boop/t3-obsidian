@@ -6,22 +6,22 @@ import assert from 'node:assert/strict';
 import {loadPlugin} from './plugin-fixture';
 import {randomUUID} from 'node:crypto';
 import {indexedDB,IDBObjectStore} from 'fake-indexeddb';
-async function harness(initial:any,deviceId=randomUUID()){
+async function harness(initial:any,deviceId=randomUUID(),globals:Record<string,unknown>={}){
   let current=initial,saves=0,local:any={deviceId};
-  const notices:Array<{message:string}>=[];
+  const notices:Array<{message:string}>=[],layoutReady:Array<()=>void>=[];
   class Notice {constructor(message:string){notices.push({message});}}
   class TFile {constructor(public path='') {}}
   class Base{}
   class Plugin {
-    app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},workspace:{onLayoutReady:()=>{},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},vault:{configDir:'.obsidian',getAbstractFileByPath:(_path:string)=>null as any,adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}}}};
+    app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},workspace:{onLayoutReady:(cb:()=>void)=>{layoutReady.push(cb);},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},vault:{configDir:'.obsidian',getAbstractFileByPath:(_path:string)=>null as any,adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}}}};
     async loadData(){return current;}
     async saveData(value:any){current=value;saves++;}
     addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
   }
   const api={Plugin,TFile,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice};
-  const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout});
+  const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout,...globals});
   const plugin=new module.exports.default();await plugin.onload();
-  return {plugin,TFile,deviceId,notices,saves:()=>saves,current:()=>current,setCurrent:(value:any)=>{current=value;}};
+  return {plugin,TFile,deviceId,notices,layoutReady,saves:()=>saves,current:()=>current,setCurrent:(value:any)=>{current=value;}};
 }
 
 async function noteRoutingHarness(){
@@ -97,6 +97,105 @@ test('closing settled chats requires an explicit saved opt-in and follows Sync',
     h.setCurrent({...h.current(),closeSettledChats:value===true});await h.plugin.onExternalSettingsChange();
     assert.equal(h.plugin.settings.closeSettledChats,value===true);
   }
+});
+test('legacy server background close allows one quick retry then throttles before access, and startup layout-ready defers while connecting',async()=>{
+  let clock=10_000;
+  const h=await harness({vaultId:'vault',closeSettledChats:true},undefined,{performance:{now:()=>clock}}),p=h.plugin;
+  let accessCalls=0,shellCalls=0,failAccess=true,failShell=true;
+  p.inlineThreadAccess=async()=>{
+    accessCalls++;
+    if(failAccess)throw Error('still connecting');
+    return {origin:'https://legacy',api:Object.assign(async(path:string)=>{
+      shellCalls++;
+      if(failShell)throw Error('temporary failure');
+      assert.equal(path,'/api/orchestration/shell');
+      return {threads:[{id:'t1',settledOverride:'settled'},{id:'t2',settledOverride:null}]};
+    },{capabilities:{}})};
+  };
+  const host=p.sidebarThreads.host;
+  let uncapped=0;
+  // Access failure does not burn the one quick retry.
+  await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/still connecting/);
+  assert.equal(accessCalls,1);assert.equal(shellCalls,0);
+  failAccess=false;
+  // First FULL_THREAD_LIST failure allows one quick retry.
+  await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
+  assert.equal(uncapped,1,'legacy server switches to uncapped on the first round');
+  assert.equal(accessCalls,2);assert.equal(shellCalls,1);
+  // Second consecutive FULL_THREAD_LIST failure arms the 295s performance.now throttle window.
+  await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
+  assert.equal(accessCalls,3);assert.equal(shellCalls,2);
+  assert.equal(p.legacyCloseSettledAt.get('legacy-env')?.until,clock+295_000,'second failure arms exact 295s performance.now throttle window');
+  // Throttled calls just before 295s short-circuit before inlineThreadAccess.
+  clock+=294_000;
+  assert.equal(await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),undefined,'repeated failures obey 5-minute throttle');
+  assert.equal(accessCalls,3,'throttled check skips inlineThreadAccess');assert.equal(shellCalls,2);
+  // Advancing the monotonic clock past 295s expires the throttle; a successful read resets retry state and arms a new 295s window.
+  clock+=1_000;
+  failShell=false;
+  const rows=await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;});
+  assert.equal(rows?.length,2,'legacy server reads allIds rather than capped ids');assert.equal(accessCalls,4);assert.equal(shellCalls,3);
+  assert.equal(p.legacyCloseSettledAt.get('legacy-env')?.until,clock+295_000,'successful read arms exact 295s performance.now throttle window');
+  clock+=294_000;
+  assert.equal(await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),undefined,'successful read throttles subsequent legacy checks');
+  assert.equal(accessCalls,4,'post-success throttle skips inlineThreadAccess');assert.equal(shellCalls,3);
+  // Advance past the post-success throttle naturally and verify success cleared retried so a later failure gets one quick retry again.
+  clock+=1_000;failShell=true;
+  await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
+  assert.equal(shellCalls,4);
+  await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
+  assert.equal(shellCalls,5,'successful read cleared retried so a later transient failure gets one quick retry again');
+  // A legacy server that keeps failing after a 295s throttle window expires re-arms the 295s window immediately without another quick retry.
+  clock+=295_000;
+  await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
+  assert.equal(shellCalls,6);
+  assert.equal(await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),undefined,'continuously failing legacy server re-arms 295s throttle immediately');
+  assert.equal(shellCalls,6);
+  // Modern servers (shellThreadFamilies:true) use exact capped family reads, forward refused, never invoke onUncapped, clear prior legacy entries, and are never throttled.
+  let modernAccess=0,modernUncapped=0;
+  const familyCalls:string[]=[],refusedIds:string[]=[];
+  p.legacyCloseSettledAt.set('modern-env',{until:0,retried:true});
+  p.inlineThreadAccess=async(env:string)=>{
+    assert.equal(env,'modern-env');modernAccess++;
+    return {origin:'https://modern',api:Object.assign(async(path:string)=>{throw Error('unexpected shell read '+path);},{
+      capabilities:{shellThreadFamilies:true},
+      acquireUnaryRpc:async()=>({closed:false,close(){},call:async(tag:string,payload:any)=>{
+        assert.equal(tag,'orchestration.getThreadFamily');
+        familyCalls.push(payload.threadId);
+        if(payload.threadId==='refused-id')throw Error('refused');
+        return {threads:[{id:payload.threadId,settledOverride:null}]};
+      }}),
+    })};
+  };
+  const modernRows=await host.threadRows('modern-env',['t1'],(id:string)=>refusedIds.push(id),['t1','t2'],()=>{modernUncapped++;});
+  assert.equal(modernRows?.length,1,'modern server returns exact family row');
+  assert.deepEqual(familyCalls,['t1'],'modern server requests only capped ids via getThreadFamily, never allIds or FULL_THREAD_LIST');
+  assert.equal(modernUncapped,0,'modern server never invokes onUncapped');
+  assert.equal(p.legacyCloseSettledAt.has('modern-env'),false,'modern server clears legacy throttle entry');
+  const modernRows2=await host.threadRows('modern-env',['refused-id'],(id:string)=>refusedIds.push(id),['refused-id','t2'],()=>{modernUncapped++;});
+  assert.equal(modernRows2?.length,0);
+  assert.equal(modernAccess,2,'modern server runs consecutive reads without 5-minute throttling');
+  assert.deepEqual(familyCalls,['t1','refused-id']);
+  assert.deepEqual(refusedIds,['refused-id'],'modern server forwards refused callback for failed family reads');
+  assert.equal(modernUncapped,0);
+  // onLayoutReady sets startupCloseSettledPending for both connecting=true and chatReadinessError(), then refreshMachines re-runs with recheck=true.
+  const bgArgs:boolean[]=[];
+  p.sidebarThreads.closeSettledInBackground=async(recheck=false)=>{bgArgs.push(recheck);};
+  const startupReady=h.layoutReady.find((cb:()=>void)=>String(cb).includes('startupCloseSettledPending'));
+  assert.ok(startupReady,'onload registers the closeSettled onLayoutReady callback');
+  p.connecting=false;p.chatReadinessError=()=>'Not connected';p.startupCloseSettledPending=false;
+  startupReady();
+  assert.equal(p.startupCloseSettledPending,true,'onLayoutReady marks deferred startup check when chatReadinessError() is non-empty');
+  assert.deepEqual(bgArgs,[],'onLayoutReady skips immediate check when not ready');
+  p.chatReadinessError=()=>undefined;p.connecting=true;p.startupCloseSettledPending=false;
+  startupReady();
+  assert.equal(p.startupCloseSettledPending,true,'onLayoutReady marks deferred startup check while connecting');
+  assert.deepEqual(bgArgs,[false],'onLayoutReady still runs immediate check for already-ready machines');
+  p.initializeProjectCatalog=async()=>{};
+  p.syncProjectSources=()=>{};
+  await p.refreshMachines(true);
+  assert.deepEqual(bgArgs,[false,true],'refreshMachines runs deferred startup check with recheck=true');
+  assert.equal(p.startupCloseSettledPending,false);
 });
 test('automatic thread settlement requires an explicit saved opt-in on startup and Sync refresh',async()=>{
   for(const value of [undefined,false,'true',1,true]){
