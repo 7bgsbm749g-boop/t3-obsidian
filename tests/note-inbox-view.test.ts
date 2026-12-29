@@ -771,3 +771,46 @@ test('hover row actions handle delayed pen activation and delayed pen slide-off 
   assert.equal(f.menus.length,0,'delayed pen slide-off must not trigger Snooze menu');
   assert.deepEqual(f.opened,[],'delayed pen slide-off must not open note');
 });
+
+test('large-list render keeps exact order and unchanged refresh skips DOM churn and wake timer resets',async(t)=>{
+  const f=await fixture();t.after(()=>f.controller.dispose());
+  const snoozeAt=Date.now()+60_000;
+  const large=Array.from({length:400},(_,i)=>({
+    path:`Docs/Note-${String(i).padStart(3,'0')}.md`,
+    ids:[`id-${i}`],
+    activity:`act-${i}`,
+    updatedAt:1_700_000_000_000-i*1000,
+    section:i<40?'pinned':i===399?'snoozed':'regular',
+    pinned:i<40,
+    indicator:{active:0,input:0,total:1,complete:1},
+    ...(i===399?{until:snoozeAt}:{}),
+  }));
+  f.setNotes(large);
+  f.controller.refresh();
+  assert.equal(f.visiblePaths().length,399,'all 399 pinned+regular notes render while collapsed snoozed shelf stays hidden');
+  assert.equal(f.visiblePaths()[0],'Docs/Note-000.md');
+  assert.equal(f.visiblePaths()[398],'Docs/Note-398.md');
+  const firstRow=f.view().contentEl.querySelector<HTMLElement>('.nav-file-title[data-path="Docs/Note-000.md"]')!;
+
+  // Count DOM mutations and setTimeout calls during unchanged refreshes.
+  let mutations=0;
+  const observer=new f.window.MutationObserver((recs:any)=>{if(recs.length)mutations+=recs.length;});
+  observer.observe(f.view().contentEl,{childList:true,subtree:true,attributes:true});
+  const win=f.window as any;
+  const origSetTimeout=win.setTimeout;
+  let timerResets=0;
+  win.setTimeout=(...args:any[])=>{timerResets++;return origSetTimeout(...args);};
+  try{
+    for(let i=0;i<5;i++){
+      f.setNotes(large.map(n=>({...n,ids:[...n.ids],indicator:{...n.indicator}})));
+      f.controller.refresh();
+    }
+    await Promise.resolve();
+    assert.equal(mutations,0,'unchanged refreshes perform zero DOM mutations');
+    assert.equal(timerResets,0,'unchanged snooze deadline does not churn wake setTimeout');
+    assert.equal(f.view().contentEl.querySelector('.nav-file-title[data-path="Docs/Note-000.md"]'),firstRow);
+  }finally{
+    win.setTimeout=origSetTimeout;
+    observer.disconnect();
+  }
+});

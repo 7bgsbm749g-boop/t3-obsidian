@@ -12,6 +12,10 @@ import type {InboxNote} from './note-inbox';
 const INBOX_THREAD_CONCURRENCY=4;
 
 export interface NoteThreadLinks {targets:ThreadTarget[];complete:boolean}
+export interface NoteThreadIndex {
+  bindings:Map<string,ResponseRequest>;
+  responses:Map<string,ExplorerResponse>;
+}
 export interface InboxThreadChangeResult {
   live:Array<ThreadTarget&{minSnapshotSequence?:number}>;
   parked:ThreadTarget[];
@@ -20,18 +24,45 @@ export interface InboxThreadChangeResult {
 export const dispatchSequence=(result:unknown):number|undefined=>
   isRecord(result)&&typeof result.sequence==='number'&&Number.isSafeInteger(result.sequence)&&result.sequence>=0?result.sequence:undefined;
 
-function collectThreadTargets(
-  note:InboxNote,
+/** Pre-index bindings and responses by stream ID for O(1) lookups across many notes. */
+export function createNoteThreadIndex(
   bindings:readonly ResponseRequest[],
   responses:readonly ExplorerResponse[],
+):NoteThreadIndex {
+  const byBinding=new Map<string,ResponseRequest>();
+  for(const binding of bindings)if(!byBinding.has(binding.id))byBinding.set(binding.id,binding);
+  const byResponse=new Map<string,ExplorerResponse>();
+  for(const response of responses)if(!byResponse.has(response.id))byResponse.set(response.id,response);
+  return {bindings:byBinding,responses:byResponse};
+}
+
+function collectThreadTargets(
+  note:InboxNote,
+  index:NoteThreadIndex,
   strict:boolean,
 ):NoteThreadLinks {
-  const targets=new Map<string,ThreadTarget>();
+  let first:ThreadTarget|undefined;
+  let targets:Map<string,ThreadTarget>|undefined;
   let complete=true;
   const record=(target:Partial<ThreadTarget>|undefined)=>{
     if(!target?.environmentId||!target.projectId||!target.threadId){
       if(strict)throw Error('The T3 thread for a stream in this note is unavailable. Reattach that stream before settling the note.');
       complete=false;return;
+    }
+    if(!first){
+      first={environmentId:target.environmentId,projectId:target.projectId,threadId:target.threadId};
+      return;
+    }
+    if(!targets){
+      if(first.environmentId===target.environmentId&&first.threadId===target.threadId){
+        if(first.projectId!==target.projectId){
+          if(strict)throw Error('The linked T3 thread has conflicting project details.');
+          complete=false;
+        }
+        return;
+      }
+      targets=new Map<string,ThreadTarget>();
+      targets.set(JSON.stringify([first.environmentId,first.threadId]),first);
     }
     const key=JSON.stringify([target.environmentId,target.threadId]),previous=targets.get(key);
     if(previous&&previous.projectId!==target.projectId){
@@ -41,21 +72,32 @@ function collectThreadTargets(
     targets.set(key,{environmentId:target.environmentId,projectId:target.projectId,threadId:target.threadId});
   };
   for(const id of note.ids){
-    const binding=bindings.find(binding=>binding.id===id),completion=responses.find(response=>response.id===id)?.completion;
+    const binding=index.bindings.get(id),completion=index.responses.get(id)?.completion;
     const target=binding?{environmentId:binding.threadEnvironmentId,projectId:binding.projectId,threadId:binding.threadId}:completion;
     record(target);
   }
-  return {targets:[...targets.values()],complete:complete&&targets.size>0};
+  const list=targets?[...targets.values()]:first?[first]:[];
+  return {targets:list,complete:complete&&list.length>0};
 }
 
 /** Collect linked threads for reconciliation without throwing on incomplete streams. */
-export function noteThreadLinks(note:InboxNote,bindings:readonly ResponseRequest[],responses:readonly ExplorerResponse[]):NoteThreadLinks{
-  return collectThreadTargets(note,bindings,responses,false);
+export function noteThreadLinks(
+  note:InboxNote,
+  bindings:readonly ResponseRequest[],
+  responses:readonly ExplorerResponse[],
+  index?:NoteThreadIndex,
+):NoteThreadLinks{
+  return collectThreadTargets(note,index??createNoteThreadIndex(bindings,responses),false);
 }
 
 /** Historical bindings retain the original machine and thread, even after Stop. */
-export function inboxThreadTargets(note:InboxNote,bindings:readonly ResponseRequest[],responses:readonly ExplorerResponse[]):ThreadTarget[]{
-  const {targets}=collectThreadTargets(note,bindings,responses,true);
+export function inboxThreadTargets(
+  note:InboxNote,
+  bindings:readonly ResponseRequest[],
+  responses:readonly ExplorerResponse[],
+  index?:NoteThreadIndex,
+):ThreadTarget[]{
+  const {targets}=collectThreadTargets(note,index??createNoteThreadIndex(bindings,responses),true);
   if(!targets.length)throw Error('This note no longer has a T3 stream.');
   return targets;
 }
