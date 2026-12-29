@@ -139,6 +139,7 @@ export class SidebarThreads {
     this.plugin.addCommand({id:'sidebar-new-chat',name:'New chat in right sidebar',checkCallback:checking=>{if(!this.host.ready())return false;if(!checking)void this.startNewChat(this.source()).catch(error=>this.report(error));return true;}});
     this.plugin.addCommand({id:'sidebar-side-chat',name:'Branch a thread into a side chat',checkCallback:checking=>{const view=this.activeView(),source=this.source();if(!this.host.ready()||!source||this.isForking(source)||view?.target&&!view.canAsk)return false;if(!checking)void this.startSideChat(source);return true;}});
     this.plugin.addCommand({id:'sidebar-subagent',name:'View subagent in right sidebar…',checkCallback:checking=>{const source=this.source();if(!this.host.ready()||!source)return false;if(!checking)void this.chooseSubagent(source);return true;}});
+    this.plugin.addCommand({id:'sidebar-model',name:'Choose model in sidebar chat',checkCallback:checking=>{const view=this.activeView();if(!view?.canChooseModel)return false;if(!checking)view.toggleModelPicker();return true;}});
   }
   private activeView(){return this.app.workspace.getActiveViewOfType(SidebarThreadView);}
   source(){return this.activeView()?.target??this.host.source();}
@@ -634,6 +635,8 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     this.offered=offered;this.owner.refreshSelectionBars();
   }
   get canCite(){return !this.closed&&!this.gone&&!!(this.target||this.project)&&!!this.composer?.canInsert;}
+  get canChooseModel(){return !this.closed&&!!this.composer?.canChooseModel;}
+  toggleModelPicker(){void this.composer?.toggleModelPicker();}
   /** T3's own rule for a side chat. One at a time is on its way. */
   get canAsk(){return !this.closed&&this.kind==='thread'&&!!this.target&&this.online&&this.sideChats&&!this.nested&&!worktreePending(this.state,this.worktreePath)&&!this.owner.isForking(this.target);}
   cite(quote:string){
