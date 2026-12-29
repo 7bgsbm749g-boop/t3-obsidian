@@ -8,12 +8,12 @@ import {randomUUID} from 'node:crypto';
 import {indexedDB,IDBObjectStore} from 'fake-indexeddb';
 async function harness(initial:any,deviceId=randomUUID()){
   let current=initial,saves=0,local:any={deviceId};
-  const notices:Array<{message:string}>=[];
+  const notices:Array<{message:string}>=[],layoutReady:Array<()=>void>=[];
   class Notice {constructor(message:string){notices.push({message});}}
   class TFile {constructor(public path='') {}}
   class Base{}
   class Plugin {
-    app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},workspace:{onLayoutReady:()=>{},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},vault:{configDir:'.obsidian',getAbstractFileByPath:(_path:string)=>null as any,adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}}}};
+    app={loadLocalStorage:()=>local,saveLocalStorage:(_:string,value:any)=>{local=value;},workspace:{onLayoutReady:(cb:()=>void)=>{layoutReady.push(cb);},on:()=>({}),getActiveViewOfType:()=>undefined,getLeavesOfType:()=>[]},vault:{configDir:'.obsidian',getAbstractFileByPath:(_path:string)=>null as any,adapter:{exists:async()=>true,read:async()=>'',mkdir:async()=>{},write:async()=>{}}}};
     async loadData(){return current;}
     async saveData(value:any){current=value;saves++;}
     addSettingTab(){}registerEvent(){}addCommand(){}register(_cleanup:()=>void){}
@@ -21,7 +21,7 @@ async function harness(initial:any,deviceId=randomUUID()){
   const api={Plugin,TFile,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice};
   const module=await loadPlugin(api,{indexedDB,setTimeout,clearTimeout});
   const plugin=new module.exports.default();await plugin.onload();
-  return {plugin,TFile,deviceId,notices,saves:()=>saves,current:()=>current,setCurrent:(value:any)=>{current=value;}};
+  return {plugin,TFile,deviceId,notices,layoutReady,saves:()=>saves,current:()=>current,setCurrent:(value:any)=>{current=value;}};
 }
 
 async function noteRoutingHarness(){
@@ -98,34 +98,57 @@ test('closing settled chats requires an explicit saved opt-in and follows Sync',
     assert.equal(h.plugin.settings.closeSettledChats,value===true);
   }
 });
-test('legacy server background close retries after a failed read and throttles after success, and startup retries after connecting',async()=>{
+test('legacy server background close allows one quick retry then throttles before access, and startup layout-ready defers while connecting',async()=>{
   const h=await harness({vaultId:'vault',closeSettledChats:true}),p=h.plugin;
-  let calls=0,shouldFail=true;
-  p.inlineThreadAccess=async()=>({origin:'https://legacy',api:Object.assign(async(path:string)=>{
-    calls++;
-    if(shouldFail)throw Error('temporary failure');
-    assert.equal(path,'/api/orchestration/shell');
-    return {threads:[{id:'t1',settledOverride:'settled'}]};
-  },{capabilities:{}})});
+  let accessCalls=0,shellCalls=0,failAccess=true,failShell=true;
+  p.inlineThreadAccess=async()=>{
+    accessCalls++;
+    if(failAccess)throw Error('still connecting');
+    return {origin:'https://legacy',api:Object.assign(async(path:string)=>{
+      shellCalls++;
+      if(failShell)throw Error('temporary failure');
+      assert.equal(path,'/api/orchestration/shell');
+      return {threads:[{id:'t1',settledOverride:'settled'}]};
+    },{capabilities:{}})};
+  };
   const host=p.sidebarThreads.host;
   let uncapped=0;
+  // Access failure does not burn the one quick retry.
+  await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/still connecting/);
+  assert.equal(accessCalls,1);assert.equal(shellCalls,0);
+  failAccess=false;
+  // First FULL_THREAD_LIST failure allows one quick retry.
   await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
   assert.equal(uncapped,1,'legacy server switches to uncapped on the first round');
-  shouldFail=false;
+  assert.equal(accessCalls,2);assert.equal(shellCalls,1);
+  // Second consecutive FULL_THREAD_LIST failure arms the 5-minute throttle.
+  await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
+  assert.equal(accessCalls,3);assert.equal(shellCalls,2);
+  // Throttled call short-circuits before inlineThreadAccess.
+  assert.equal(await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),undefined,'repeated failures obey 5-minute throttle');
+  assert.equal(accessCalls,3,'throttled check skips inlineThreadAccess');assert.equal(shellCalls,2);
+  // Once the 5-minute window expires, a successful read resets retry state and throttles again.
+  p.legacyCloseSettledAt.set('legacy-env',{until:0,retried:true});
+  failShell=false;
   const rows=await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;});
-  assert.equal(rows?.length,1,'failed read does not burn the 5-minute slot');
-  assert.equal(uncapped,2,'retry still reads uncapped');
+  assert.equal(rows?.length,1);assert.equal(accessCalls,4);assert.equal(shellCalls,3);
   assert.equal(await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),undefined,'successful read throttles subsequent legacy checks');
-  assert.equal(calls,2);
-  // Startup retry when refreshMachines finishes while startupCloseSettledPending is set.
-  let bgRuns=0;
-  p.sidebarThreads.closeSettledInBackground=async()=>{bgRuns++;};
+  assert.equal(accessCalls,4,'post-success throttle skips inlineThreadAccess');assert.equal(shellCalls,3);
+  // onLayoutReady sets startupCloseSettledPending while connecting even when another machine is ready, then refreshMachines re-runs with recheck=true.
+  const bgArgs:boolean[]=[];
+  p.sidebarThreads.closeSettledInBackground=async(recheck=false)=>{bgArgs.push(recheck);};
   p.chatReadinessError=()=>undefined;
-  p.startupCloseSettledPending=true;
+  p.connecting=true;
+  p.startupCloseSettledPending=false;
+  const startupReady=h.layoutReady.find((cb:()=>void)=>String(cb).includes('startupCloseSettledPending'));
+  assert.ok(startupReady,'onload registers the closeSettled onLayoutReady callback');
+  startupReady();
+  assert.equal(p.startupCloseSettledPending,true,'onLayoutReady marks deferred startup check while connecting');
+  assert.deepEqual(bgArgs,[false],'onLayoutReady still runs immediate check for already-ready machines');
   p.initializeProjectCatalog=async()=>{};
   p.syncProjectSources=()=>{};
   await p.refreshMachines(true);
-  assert.equal(bgRuns,1,'refreshMachines runs deferred startup closeSettled check');
+  assert.deepEqual(bgArgs,[false,true],'refreshMachines runs deferred startup check with recheck=true');
   assert.equal(p.startupCloseSettledPending,false);
 });
 test('automatic thread settlement requires an explicit saved opt-in on startup and Sync refresh',async()=>{

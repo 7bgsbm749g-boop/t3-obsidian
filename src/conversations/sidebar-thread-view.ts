@@ -182,9 +182,9 @@ export class SidebarThreads {
     if(leaf.view instanceof SidebarThreadView)leaf.view.noteMoved(from,to);
   }
   /** Obsidian does not load a tab in the background after a start, so it does not follow its thread. */
-  async closeSettledInBackground(){
+  async closeSettledInBackground(recheck=false){
     if(this.ending||!this.host.closeSettled?.()||!this.host.threadRows||!this.host.ready())return;
-    if(this.closingSettled){this.closeSettledAgain=true;return;}
+    if(this.closingSettled){if(recheck)this.closeSettledAgain=true;return;}
     const now=monotonicNow(),machines=new Map<string,{leaf:WorkspaceLeaf;target:SidebarTarget}[]>();
     for(const leaf of (Object.keys(TYPES) as SidebarKind[]).flatMap(kind=>this.app.workspace.getLeavesOfType(TYPES[kind]))){
       if(!leaf.isDeferred){this.backgroundSeen.delete(leaf);this.backgroundAbsentUntil.delete(leaf);continue;}

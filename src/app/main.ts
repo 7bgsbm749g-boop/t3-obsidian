@@ -217,8 +217,7 @@ export default class SendToT3 extends Plugin {
   connecting=false;
   connectionSyncComplete=false;
   private startupCloseSettledPending=false;
-  private legacyCloseSettledAt=new Map<string,number>();
-  private legacyEnvironments=new Set<string>();
+  private legacyCloseSettledAt=new Map<string,{until:number;retried?:boolean}>();
   machineErrors:Record<string,string>={};
   private nativeToken:CloudAccount|undefined;
   private nativeRefreshing:Promise<CloudAccount>|undefined;
@@ -616,18 +615,19 @@ export default class SendToT3 extends Plugin {
       closeSettled:()=>this.settings.closeSettledChats,
       threadRows:async(environmentId,ids,refused,allIds,onUncapped)=>{
         const started=typeof performance!=='undefined'&&typeof performance.now==='function'?performance.now():Date.now();
-        if(this.legacyEnvironments.has(environmentId)&&started<(this.legacyCloseSettledAt.get(environmentId)??0))return;
+        if(started<(this.legacyCloseSettledAt.get(environmentId)?.until??0))return;
         const access=await this.inlineThreadAccess(environmentId);
         const exact=access.api.capabilities?.shellThreadFamilies===true;
-        if(exact){this.legacyEnvironments.delete(environmentId);this.legacyCloseSettledAt.delete(environmentId);}
-        else{
-          this.legacyEnvironments.add(environmentId);
-          if(started<(this.legacyCloseSettledAt.get(environmentId)??0))return;
-          onUncapped?.();
+        if(exact)this.legacyCloseSettledAt.delete(environmentId);
+        else onUncapped?.();
+        try{
+          const rows=await readThreadRows(access,exact?ids:(allIds??ids),undefined,refused??(()=>{/* The other threads still count. */}),exact);
+          if(!exact)this.legacyCloseSettledAt.set(environmentId,{until:started+295_000});
+          return rows;
+        }catch(error){
+          if(!exact)this.legacyCloseSettledAt.set(environmentId,{until:this.legacyCloseSettledAt.get(environmentId)?.retried?started+295_000:0,retried:true});
+          throw error;
         }
-        const rows=await readThreadRows(access,exact?ids:(allIds??ids),undefined,refused??(()=>{/* The other threads still count. */}),exact);
-        if(!exact)this.legacyCloseSettledAt.set(environmentId,started+295_000);
-        return rows;
       },
       noteProject:path=>this.sidebarNoteProject(path),
       noteContext:async path=>({path,footer:this.messageFooter(path,true),file:await this.noteAttachment(path)}),
@@ -3670,7 +3670,7 @@ export default class SendToT3 extends Plugin {
       this.syncProjectSources();await this.projectDiscovery?.refresh(force);
       if(generation!==this.cloudGeneration||this.stopped)return;
       this.machineErrors={};for(const c of [...this.accountCandidates.values(),...this.settings.paired]){const error=this.projectDiscovery?.error(this.sourceKey(c));if(error)this.machineErrors[c.environmentId]=error;}
-    }finally{if(run===this.refreshRun)this.connecting=false;if(generation===this.cloudGeneration&&(this.nativeAccount||this.cloudAccount))this.cloudChanged?.();if(this.startupCloseSettledPending&&!this.stopped&&!this.chatReadinessError()){this.startupCloseSettledPending=false;void this.sidebarThreads?.closeSettledInBackground().catch(()=>{});}}})();
+    }finally{if(run===this.refreshRun)this.connecting=false;if(generation===this.cloudGeneration&&(this.nativeAccount||this.cloudAccount))this.cloudChanged?.();if(this.startupCloseSettledPending&&!this.stopped&&!this.chatReadinessError()){this.startupCloseSettledPending=false;void this.sidebarThreads?.closeSettledInBackground(true).catch(()=>{});}}})();
     this.machineRefreshing=work;try{await work;}finally{if(this.machineRefreshing===work)this.machineRefreshing=undefined;}
   }
   linkFolder(folder:TFolder,project:Project){

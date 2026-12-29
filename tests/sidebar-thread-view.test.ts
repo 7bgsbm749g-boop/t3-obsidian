@@ -574,31 +574,65 @@ test('pre-update busy tabs record an open baseline, held-queue side chats stay o
    ?[{id:'watched',settledOverride:'settled',pendingBackgroundTasks:[]},{id:'side',settledOverride:null,status:'interrupted',handoffBlocked:true},{id:'orig',settledOverride:'settled'}]
    :[{id:'side',settledOverride:null,status:'interrupted',handoffBlocked:false},{id:'orig',settledOverride:'settled'}]
  });
- await threads.closeSettledInBackground();assert.deepEqual(closed,[],'round 0 records open baselines for busy pre-update tabs and held-queue side chat');
- step=1;await threads.closeSettledInBackground();assert.deepEqual(closed,['watched'],'watched tab closes when settled; held-queue side chat stays open when original settles');
- step=2;await threads.closeSettledInBackground();assert.deepEqual(closed,['watched','side'],'held-queue side chat closes once handoffBlocked clears');
+ await threads.closeSettledInBackground();assert.deepEqual([...closed],[],'round 0 records open baselines for busy pre-update tabs and held-queue side chat');
+ step=1;await threads.closeSettledInBackground();assert.deepEqual([...closed],['watched'],'watched tab closes when settled; held-queue side chat stays open when original settles');
+ step=2;await threads.closeSettledInBackground();assert.deepEqual([...closed],['watched','side'],'held-queue side chat closes once handoffBlocked clears');
 
- // Absent (archived) pre-update tab backs off; loading a leaf drops in-memory baseline; throwing read rotates >64 tabs; uncapped skips 64-ID cap.
- const archived=mk('archived'),reused=mk('reused-a');
+ // Absent (archived) pre-update tab backs off; side chat absent-backoff only when original is absent too;
+ // target-key mismatch and loaded-leaf reset are each verified independently; throwing read rotates; uncapped closes all 70; recheck=true vs interval re-run.
+ const archived=mk('archived'),retargeted=mk('retargeted-a'),reloaded=mk('same-target');
+ const sideAbsentLiveOrig:any={isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'side-chat',threadId:'side-gone',projectId:'project',environmentId:'env',title:'Gone',parent:{threadId:'live-orig',projectId:'project',environmentId:'env',title:'Live'}}}}),detach(){sideAbsentLiveOrig.parent=undefined;closed.push('side-gone');}};
+ const sideSettledAbsentOrig:any={isDeferred:true,parent:{},getViewState:()=>({state:{target:{kind:'side-chat',threadId:'side-settled',projectId:'project',environmentId:'env',title:'Settled',parent:{threadId:'gone-orig',projectId:'project',environmentId:'env',title:'Gone'}}}}),detach(){sideSettledAbsentOrig.parent=undefined;closed.push('side-settled');}};
  const many=Array.from({length:70},(_,i)=>mk(`m-${i}`,{settledSeen:{own:false}}));
- let batch:any[]=[archived,reused],failNext=false,uncapped=false;const asked:string[][]=[];
- f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-thread'?batch:[];
+ let batch:any[]=[archived,retargeted,reloaded],sideBatch:any[]=[sideAbsentLiveOrig,sideSettledAbsentOrig];
+ let failNext=false,uncapped=false,settleMany=false,retargetSettled=false;const asked:string[][]=[];
+ f.app.workspace.getLeavesOfType=(type:string)=>type==='t3-thread'?batch:type==='t3-side-chat'?sideBatch:[];
  const t2=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>true,threadRows:async(_e:string,ids:string[],_r:any,allIds?:readonly string[],onUncapped?:()=>void)=>{
   const used=uncapped?(onUncapped?.(),[...(allIds??ids)]):[...ids];
   asked.push(used);
   if(failNext){failNext=false;throw Error('connection closed');}
-  return used.filter(id=>id!=='archived').map(id=>({id,settledOverride:null}));
+  return used.filter(id=>id!=='archived'&&id!=='side-gone'&&id!=='gone-orig').map(id=>({
+   id,
+   settledOverride:(id==='side-settled'||(settleMany&&id.startsWith('m-'))||(retargetSettled&&id==='retargeted-b'))?'settled':null,
+  }));
  }});
- await t2.closeSettledInBackground();assert.deepEqual(asked[0],['archived','reused-a']);
- await t2.closeSettledInBackground();assert.deepEqual(asked[1],['reused-a'],'archived tab backs off instead of polling every minute');
- // Loading reused drops its baseline; target change ignores stale baseline.
- reused.isDeferred=false;await t2.closeSettledInBackground();
- reused.isDeferred=true;reused.getViewState=()=>({state:{target:{kind:'thread',threadId:'reused-b',projectId:'project',environmentId:'env',title:'b'},settledSeen:{own:true}}});
- asked.splice(0);await t2.closeSettledInBackground();assert.equal(asked.length,0,'reused leaf with own:true is skipped cleanly');
- // Throwing batch still rotates oldest-checked first; uncapped reads all 70 at once.
+ await t2.closeSettledInBackground();
+ assert.deepEqual(asked[0],['archived','retargeted-a','same-target','side-gone','live-orig','side-settled','gone-orig']);
+ // Round 2: archived and side-settled/gone-orig back off, while side-gone with live-orig stays polled!
+ await t2.closeSettledInBackground();
+ assert.deepEqual(asked[1],['retargeted-a','same-target','side-gone','live-orig'],'absent thread and settled side chat with absent original back off; absent side chat with live original stays polled');
+ // Target-key match tested WITHOUT a loaded pass in between: retargeted-a had own:false in memory; retargeting directly to retargeted-b (settled) must NOT close it.
+ sideBatch=[];batch=[retargeted];retargetSettled=true;
+ retargeted.getViewState=()=>({state:{target:{kind:'thread',threadId:'retargeted-b',projectId:'project',environmentId:'env',title:'b'}}});
+ const closedBeforeRetarget=closed.length;
+ await t2.closeSettledInBackground();
+ assert.equal(closed.length,closedBeforeRetarget,'target-key mismatch ignores previous target baseline without a loaded pass');
+ // Loaded-leaf reset tested with the SAME target id: same-target had own:false in memory; loading and deferring again with saved own:true must skip it.
+ batch=[reloaded];reloaded.isDeferred=false;await t2.closeSettledInBackground();
+ reloaded.isDeferred=true;reloaded.getViewState=()=>({state:{target:{kind:'thread',threadId:'same-target',projectId:'project',environmentId:'env',title:'same-target'},settledSeen:{own:true}}});
+ asked.splice(0);await t2.closeSettledInBackground();assert.equal(asked.length,0,'loading a leaf clears its in-memory baseline for the same target');
+ // Throwing batch still rotates oldest-checked first; uncapped reads and closes ALL 70 settled tabs at once.
  batch=many;failNext=true;await t2.closeSettledInBackground();assert.equal(asked[0].length,64);
  await t2.closeSettledInBackground();for(let i=64;i<70;i++)assert.ok(asked[1].includes(`m-${i}`),'failed round still rotates remaining tabs');
- uncapped=true;await t2.closeSettledInBackground();assert.equal(asked[2].length,70,'uncapped legacy server reads all eligible tabs in one FULL_THREAD_LIST');
+ uncapped=true;settleMany=true;const closedBeforeMany=closed.length;
+ await t2.closeSettledInBackground();assert.equal(asked[2].length,70,'uncapped legacy server reads all eligible tabs in one FULL_THREAD_LIST');
+ assert.equal(closed.length-closedBeforeMany,70,'uncapped legacy server closes all 70 settled tabs including tabs 65-70');
+ // Concurrent calls: interval call (recheck=false) is skipped while in flight; connection-finished call (recheck=true) triggers one re-run.
+ let release!:()=>void,inFlightCalls=0;
+ const single=mk('in-flight',{settledSeen:{own:false}});batch=[single];
+ const t3=new f.exports.SidebarThreads(f.app,{},{ready:()=>true,closeSettled:()=>true,threadRows:async()=>{
+  inFlightCalls++;
+  if(inFlightCalls===1||inFlightCalls===2)await new Promise<void>(r=>{release=r;});
+  return [{id:'in-flight',settledOverride:null}];
+ }});
+ const p1=t3.closeSettledInBackground();
+ await t3.closeSettledInBackground(); // interval tick (recheck=false) -> skipped
+ release();await p1;await new Promise(r=>setTimeout(r,0));
+ assert.equal(inFlightCalls,1,'interval tick during an active check does not queue an immediate re-run');
+ const p2=t3.closeSettledInBackground();
+ await t3.closeSettledInBackground(true); // connection-finished trigger (recheck=true) -> queues one re-run
+ release();await p2;await new Promise(r=>setTimeout(r,0));
+ assert.equal(inFlightCalls,3,'connection-finished recheck=true triggers one follow-up pass');
 });
 test('the end of the plugin and of the app is known before their views close',async()=>{
  const f=await fixture(),handlers:any={},ends:(()=>void)[]=[];f.app.workspace.on=(name:string,run:unknown)=>{handlers[name]=run;};
