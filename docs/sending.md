@@ -47,8 +47,8 @@ label if it appears, to run a command.
   applies to this send. **Use destination default** resets it. The permissions of the
   destination do not change.
 
-Enter sends and Shift+Enter adds a line. The draft stays after a failed send and
-when a picker closes. A change of the project clears the thread, the model and the
+Enter sends and Shift+Enter adds a line. The text stays after a failed send and when
+the composer or a picker closes. A change of the project clears the thread, the model and the
 file and skill references. With multiple machines, the project row lists **No
 project** and **New project** per machine without a separate popup chooser; a new
 project is created when you send.
@@ -68,8 +68,14 @@ send. It refuses file and skill references.
 The plus button of the composer adds a tab. Each tab sends its own message to its own
 thread. A new tab copies the open one with **New thread**; its project, model and
 thread buttons change only that tab. So one send can start several threads with other
-models or projects, and can include existing threads. The cross of the open tab removes
-it. With one thread left, there are no tabs. 1:1 mode has no plus button.
+models or projects, and can include existing threads. Each tab has a cross; on a phone,
+only the open one. With one thread left, there are no tabs. 1:1 mode has no plus button.
+
+Each note has its own composer. Its tabs, texts and lock stay when it closes, after a
+send and after a restart, on this device. It opens with all tabs in view. It moves with
+a renamed note and ends with a deleted one. A composer without tabs keeps its text and
+opens with the usual thread, unless you chose another project, thread or model for a
+message that you did not send yet. The command palette has a text of its own.
 
 - **Lock.** With the lock closed, all tabs have the same text. With the lock open, each
   tab has its own. Closing it gives all tabs the text of the open tab; opening it
@@ -77,15 +83,16 @@ it. With one thread left, there are no tabs. 1:1 mode has no plus button.
 - **Collapse.** The chevron folds the tabs. With the lock closed, the composer then
   writes to all threads and hides the buttons that belong to one tab. With the lock
   open, the open tab stays visible and the others become a number.
-- **Names.** A tab with a new thread has the name of its model, and an existing thread
-  has its title. The project is added when it is not the one of the first tab. Several
-  new threads of one note get the tab name in their title, unless T3 names all new
-  threads.
-- **Send.** Enter sends all tabs. A tab without text, or with the thread of an earlier
-  tab, stops the send and is marked. The note or selection is the same for all tabs. A
-  file or skill reference goes only to tabs of the project, and for a skill the
-  provider, in which it was selected. A provider command runs in the tabs that have it;
-  the others get it as text.
+- **Names.** A tab with a new thread has the name of its model, also after the first
+  send; its thread title is in the tooltip. A tab for an existing thread has the title.
+  The project is added when it is not the one of the first tab. Several new threads of
+  one note get the tab name in their title, unless T3 names all new threads.
+- **Send.** Enter sends all tabs that have a text; the number on the button counts them.
+  A tab with the thread of an earlier tab stops the send and is marked. The note or
+  selection is the same for all tabs. A file or skill reference goes only to tabs of the
+  project, and for a skill the provider, in which it was selected. A provider command
+  runs in the tabs that have it; the others get it as text.
+- **After the send.** Each tab is empty and continues its thread with the next message.
 - Inline agent has one place in the note, so several threads always use Editor stream.
   A pending question of an existing thread opens in the composer only without tabs.
 
@@ -104,21 +111,16 @@ and reply block. Stop, steering and recovery work for each reply.
   place of that reply.
 - Keep the note open in its tab until all sends end. The remaining sends fail if
   another note replaces it.
-- A failed send does not stop the others. The composer opens again with only the failed
-  tabs; each has a red dot and shows the reason when it is open. The replies of the next
-  send go below the first ones. The same text has the same note again. A changed text,
-  or a send that no thread got, has the current note. A thread without a delivery
-  receipt is named in a notice and its tab does not stay, because the message can be
-  there.
+- A failed send does not stop the others. The composer opens again; each tab that
+  failed has its text, a red dot and the reason. The replies of the next send go below
+  the first ones. The same text has the same note again. A changed text, or a send that
+  no thread got, has the current note. A thread without a delivery receipt is named in a
+  notice and its tab does not keep the text, because the message can be there.
+- With the lock closed, the tabs that failed share their text until it is sent. Then all
+  tabs have the same text again.
 - The next normal send continues the thread of the first tab that sent.
-- Closing the composer ends its tabs, and so does opening it again from a menu or a
-  command. The draft, which is the same for all notes, keeps the different texts of the
-  tabs. A text leaves it when all threads that it went to confirmed it. The first text
-  opens with the usual thread. Each other text opens in a tab with **Choose a thread**
-  and is not sent until you choose one. Where only one thread is possible, as in 1:1
-  mode, the composer shows the first text and the others stay in the draft. While such
-  texts wait, the command palette does not show or change them, and it does not keep a
-  question that you typed there but did not send.
+- Where only one thread is possible, as in 1:1 mode, the composer has the text of the
+  open tab and no tabs. The tabs come back when several threads are possible again.
 
 ## Send feedback
 
@@ -176,8 +178,8 @@ A message waits for at most 12 hours and five starts of Obsidian. A message into
 running response that did not leave the device is not sent at a later start, because that
 turn has probably ended. A message that ends in one of these ways gets the usual failed
 state in its note, without a notice. The only notice is for a message that T3 refused. In
-each case, the text of the message goes back into an empty composer. The texts of several
-tabs all go back. An inline edit does not wait, because it can only change the note while
+each case, the text of the message goes back into its tab, or into the composer of its
+note, but never over a newer text. An inline edit does not wait, because it can only change the note while
 that note stays open.
 
 If T3 answers a send with an error, nothing is repeated, and the send fails as usual. T3

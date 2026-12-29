@@ -129,12 +129,12 @@ test('a send that waited while the phone closed Obsidian reaches T3 once at the 
   h.state.network='down';h.show(false);
   void send(first.plugin,request).catch(()=>{});
   await until(()=>first.plugin.returnRetry.waiting.size);
-  h.values.set('send-to-t3-code-chat-draft-v1','Synthetic message');
+  h.values.set('send-to-t3-code-palette-draft-v1','Synthetic message');
   h.state.network='up';h.state.hidden=false;
   const second=await h.start();assert.deepEqual(h.state.commands,[]);
   second.layoutReady();await until(()=>h.messages().length&&!second.plugin.busy);
   assert.deepEqual(h.messages(),[commandId(request.id,'message')]);assert.deepEqual(await h.saved(),[]);
-  assert.equal(h.values.get('send-to-t3-code-chat-draft-v1'),'','The sent question leaves the composer');
+  assert.equal(h.values.get('send-to-t3-code-palette-draft-v1'),null,'The sent question leaves the command palette');
   const third=await h.start();third.layoutReady();await new Promise(done=>setTimeout(done,20));
   assert.equal(h.messages().length,1);
 });
@@ -174,11 +174,11 @@ for(const event of ['pause','return'] as const)test(`a start without a connectio
 });
 
 test('a new message goes after a waiting one, and the same composer text is not sent twice',async()=>{
-  const h=await phone(),{plugin}=await h.start(),draft='send-to-t3-code-chat-draft-v1',options={newThread:true,projectOverrideKey:'c:p'};
+  const h=await phone(),{plugin}=await h.start(),draft='send-to-t3-code-palette-draft-v1',options={newThread:true,projectOverrideKey:'c:p'};
   const texts=()=>[...h.state.stored.values()].filter(command=>command.type==='message.dispatch').map(command=>command.text);
   h.values.set(draft,'First');h.state.network='no-acknowledgement';await plugin.sendChat('First',undefined,options);
   h.values.set(draft,'First');h.state.network='up';await plugin.sendChat('First',undefined,options);
-  assert.equal(texts().length,1);assert.equal(h.values.get(draft),'');
+  assert.equal(texts().length,1);assert.equal(h.values.get(draft),null);
   h.state.network='no-acknowledgement';h.values.set(draft,'Second');await plugin.sendChat('Second',undefined,options);
   h.state.network='up';h.values.set(draft,'Third');await plugin.sendChat('Third',undefined,options);
   assert.deepEqual(texts().map(text=>/First|Second|Third/.exec(text)![0]),['First','Second','Third']);
@@ -186,7 +186,7 @@ test('a new message goes after a waiting one, and the same composer text is not 
 });
 
 test('the same composer text for another destination is a new message, and other text in the composer has no effect',async()=>{
-  const h=await phone(),{plugin}=await h.start(),draft='send-to-t3-code-chat-draft-v1';
+  const h=await phone(),{plugin}=await h.start(),draft='send-to-t3-code-palette-draft-v1';
   const texts=()=>[...h.state.stored.values()].filter(command=>command.type==='message.dispatch').map(command=>/Continue|Action/.exec(command.text)![0]);
   const waiting=async()=>{h.values.set(draft,'Continue');h.state.network='no-acknowledgement';await plugin.sendChat('Continue',undefined,{newThread:true,projectOverrideKey:'c:p'});h.state.network='up';};
   await waiting();h.values.set(draft,'Continue');await plugin.sendChat('Action',undefined,{newThread:true,projectOverrideKey:'c:p'});
@@ -199,40 +199,52 @@ test('the same composer text for another destination is a new message, and other
 });
 
 test('a waiting message that T3 refuses is named once, not repeated, and its text goes back to the composer',async()=>{
-  const h=await phone(),first=await h.start(),request=h.request({draft:'Synthetic message'}),draft='send-to-t3-code-chat-draft-v1';h.values.set(draft,'');
+  const h=await phone(),first=await h.start(),request=h.request({draft:'Synthetic message'}),draft='send-to-t3-code-palette-draft-v1';h.values.set(draft,'');
   first.plugin.settings.pending.push(request);await first.plugin.save();h.state.network='refused';
   const second=await h.start();second.layoutReady();await until(async()=>!(await h.saved()).length);await new Promise(done=>setTimeout(done,20));
   assert.equal(h.state.notices.filter(text=>/refused a message/.test(text)).length,1);assert.equal(h.state.notices.length,1);assert.deepEqual(h.messages(),[]);assert.equal(h.values.get(draft),'Synthetic message');
 });
 
 test('a start removes a message that is too old without a notice, and does not replace newer composer text',async()=>{
-  const h=await phone(),first=await h.start(),draft='send-to-t3-code-chat-draft-v1';h.values.set(draft,'Newer text');
+  const h=await phone(),first=await h.start(),draft='send-to-t3-code-palette-draft-v1';h.values.set(draft,'Newer text');
   first.plugin.settings.pending.push(h.request({draft:'Old text',requestedAt:Date.now()-WAITING_LIFETIME_MS}));await first.plugin.save();
   const second=await h.start();second.layoutReady();await new Promise(done=>setTimeout(done,20));
   assert.deepEqual(await h.saved(),[]);assert.deepEqual(h.state.commands,[]);assert.deepEqual(h.state.notices,[]);
   assert.equal(h.values.get(draft),'Newer text');
 });
 
-const draftKey='send-to-t3-code-chat-draft-v1';
-const sharedText=()=>({group:{replies:{ids:[]},accepted:[] as string[],notes:new Map()}});
+const composerKey='send-to-t3-code-composer-v1:Note.md',note={path:'Note.md'};
+const group=()=>({group:{replies:{ids:[]},accepted:[] as Array<{threadId:string}>,notes:new Map()}});
+const noteThread={notePath:'Note.md',projectId:'p',projectTitle:'P',workspaceRoot:'/',connectionId:'c'};
+const tabs=(h:Awaited<ReturnType<typeof phone>>)=>(h.values.get(composerKey) as any)?.tabs.map((tab:any)=>[tab.text,tab.target,tab.thread?.threadId??tab.modelSelection?.model]);
 test('several new threads with the same text each get their message when the first one waits',async()=>{
-  const h=await phone(),{plugin}=await h.start(),several=sharedText(),options={several,newThread:true,projectOverrideKey:'c:p'};
-  h.values.set(draftKey,['Compare']);h.state.network='no-acknowledgement';await plugin.sendChat('Compare',undefined,options);
+  const h=await phone(),{plugin}=await h.start(),several=group(),options={words:'Compare',several,newThread:true,projectOverrideKey:'c:p'};
+  h.state.network='no-acknowledgement';await plugin.sendChat('Compare',undefined,options);
   h.state.network='up';await plugin.sendChat('Compare',undefined,options);
-  assert.equal(h.messages().length,2);assert.equal(new Set(several.group.accepted).size,2);
+  assert.equal(h.messages().length,2);assert.equal(new Set(several.group.accepted.map(thread=>thread.threadId)).size,2);
   assert.deepEqual(await h.saved(),[]);
 });
 
-test('a waiting message of several tabs is not sent twice by the next composer',async()=>{
-  const h=await phone(),{plugin}=await h.start(),options={newThread:true,projectOverrideKey:'c:p'};
-  h.values.set(draftKey,['Compare','Other']);h.state.network='no-acknowledgement';await plugin.sendChat('Compare',undefined,{...options,several:sharedText()});
-  h.state.network='up';await plugin.sendChat('Compare',undefined,{...options,several:sharedText()});
-  assert.equal(h.messages().length,1);assert.deepEqual([...h.values.get(draftKey) as string[]],['Other']);
+test('a waiting message is not sent twice by the next composer, and its tab gets the thread that has it',async()=>{
+  const h=await phone(),{plugin}=await h.start(),first=group(),next=group(),options={words:'Compare',newThread:true,projectOverrideKey:'c:p'};
+  h.state.network='no-acknowledgement';await plugin.sendChat('Compare',undefined,{...options,several:first});
+  h.state.network='up';await plugin.sendChat('Compare',undefined,{...options,several:next});
+  assert.equal(h.messages().length,1);assert.equal(next.group.accepted[0].threadId,first.group.accepted[0].threadId);
 });
 
-test('the texts of several waiting messages all go back to the composer when T3 refuses them',async()=>{
-  const h=await phone(),first=await h.start();h.values.set(draftKey,'');
-  first.plugin.settings.pending.push(h.request({draft:['First']}),h.request({draft:['Second']}));await first.plugin.save();h.state.network='refused';
+test('a message that reaches T3 at the next start leaves its tab, which continues the thread',async()=>{
+  const h=await phone(),first=await h.start(),request=h.request({draft:'Compare',noteThread});
+  h.values.set(composerKey,{tabs:[{text:'Compare',target:'new',projectKey:'c:p',chosen:true},{text:'Other',target:'new',projectKey:'c:p',chosen:true}],open:0,locked:false});
+  first.plugin.settings.pending.push(request);await first.plugin.save();
+  const second=await h.start();second.layoutReady();await until(async()=>!(await h.saved()).length);await until(()=>!second.plugin.busy);
+  assert.deepEqual(tabs(h),[['','existing',commandId(request.id,'thread')],['Other','new',undefined]]);
+});
+
+test('the texts of waiting messages go back to their tabs when T3 refuses them, but not over a newer text',async()=>{
+  const h=await phone(),first=await h.start(),requests=['First','Second','Third'].map(draft=>h.request({draft,noteThread}));
+  const tab=(index:number,text='')=>({text,target:'existing',projectKey:'c:p',chosen:true,thread:{threadId:commandId(requests[index].id,'thread'),projectKey:'c:p',label:'Synthetic note'}});
+  h.values.set(composerKey,{tabs:[tab(0),tab(1),tab(2,'Newer text')],open:0,locked:false});
+  first.plugin.settings.pending.push(...requests);await first.plugin.save();h.state.network='refused';
   const second=await h.start();second.layoutReady();await until(async()=>!(await h.saved()).length);await new Promise(done=>setTimeout(done,20));
-  assert.deepEqual([...h.values.get(draftKey) as string[]],['First','Second']);assert.deepEqual(h.messages(),[]);
+  assert.deepEqual(tabs(h),[['First','new',undefined],['Second','new',undefined],['Newer text','new',undefined]]);assert.deepEqual(h.messages(),[]);
 });
