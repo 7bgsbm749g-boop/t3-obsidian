@@ -1566,6 +1566,13 @@ test('Enter shows a question that waited while the user typed',async()=>{
   assert.deepEqual(h.marks(),[true,false,false]);assert.equal(h.find('.t3-question-drawer'),null);await h.composer.choose();
   assert.ok(h.find('.t3-question-drawer'));assert.deepEqual(h.sent,[]);h.answer('a');assert.equal(h.field().value,'Compare both');h.composer.close();h.controller.dispose();
 });
+test('a question stays in its tab when the thread cannot take a message',async()=>{
+  const h=await tabComposer('Compare',['a','b']),{host}=h.composer;h.composer.close();h.ask('a');host.getDestination=async()=>({label:'Thread',unavailable:true,detail:'Waiting for approval.'});
+  const open=async(state:any)=>{const composer=new h.exports.SendComposer(h.app,host,state);composer.open();await h.settle();return composer;},asks=(composer:any)=>Boolean(composer.contentEl.querySelector('.t3-question-drawer'));
+  const tabs=await open(h.state);assert.equal(h.state.tabs[0].destination.unavailable,true);assert.deepEqual([asks(tabs),tabs.contentEl.querySelectorAll('.t3-send-tab-question').length],[true,1]);tabs.close();
+  Object.assign(host,{getDefaultThread:()=>'a',getDefaultDestination:async()=>({label:'Thread unavailable',unavailable:true,detail:'Waiting for approval.'})});
+  const one=await open('Message');assert.equal(one.tab.target,'default');assert.equal(one.tab.destination.unavailable,true);assert.equal(asks(one),true);h.answer('a');await h.settle();assert.equal(asks(one),false);assert.equal(one.tab.text.prompt,'Message');one.close();h.controller.dispose();
+});
 test('a thread that waited is read again after the answer',async()=>{
   const h=await tabComposer('Compare',['a','b']);h.composer.close();h.waiting.add('a');h.ask('a');h.reads.length=0;
   const next=new h.exports.SendComposer(h.app,h.composer.host,h.state);next.open();await h.settle();assert.equal(h.state.tabs[0].destination.waiting,true);assert.ok(next.contentEl.querySelector('.t3-question-drawer'));

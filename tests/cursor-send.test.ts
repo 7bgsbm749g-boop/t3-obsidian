@@ -814,7 +814,25 @@ test('a thread that waits for an answer can be chosen but gets no message',async
  let known=0;h.plugin.questions={openQuestions:()=>Array(known),load:async(...args:any[])=>{loads.push(args);}};
  const waiting=(await read({hasPendingUserInput:true})).destination;assert.deepEqual([waiting.threadId,waiting.unavailable,waiting.waiting],['a',true,true]);assert.match(waiting.detail,/waiting for an answer/);assert.deepEqual(loads,[['environment','a']]);
  const idle=(await read({})).destination;assert.deepEqual([idle.unavailable,idle.waiting,loads.length],[undefined,undefined,1]);
- known=1;await read({});assert.equal(loads.length,2,'another client can have answered');await assert.rejects(read({hasPendingUserInput:true,hasPendingApprovals:true}),/waiting for approval/);
+ known=1;await read({});assert.equal(loads.length,2,'another client can have answered');await assert.rejects(read({hasPendingUserInput:true,hasPendingApprovals:true}),/waiting for approval/);assert.equal(loads.length,3,'its question can be answered');
+});
+test('Answer finds the tab by the thread that it will have, and an added tab shares the empty text',async()=>{
+ const h=await severalFixture('Note text.'),known=(threadId:string)=>({notePath:h.file.path,noteId:'note',projectId:'project',workspaceRoot:'/project',connectionId:'',environmentId:'environment',threadId,selectedAt:'2026-10-01T00:00:00Z'});
+ Object.assign(h.plugin.settings,{directProjects:[{id:'project',title:'Project',workspaceRoot:'/project'}],paired:[],threadNoteMode:'many-to-many',noteThreads:['a','b','c'].map(known)});h.plugin.orderedPaired=()=>[];
+ h.plugin.questions={openQuestions:()=>[],isHidden:()=>false,isDismissed:()=>false,subscribe:()=>()=>{}};
+ let usual='a',steering=false;h.plugin.destinationContext=()=>({steering,getNotePath:()=>h.file.path,getDefaultThread:()=>usual,getDefaultProjectKey:()=>'project',getProjectName:()=>'Project'});
+ const answer=(threadId:string)=>{h.plugin.openAsk(h.file,'',undefined,{target:{environmentId:'environment',threadId,requestId:'request'},notePath:h.file.path});return h.plugin.composerPanel;},shown=(composer:any)=>[Array.from(composer.tabs,(tab:any)=>tab.destination?.threadId??tab.target),composer.tabs.indexOf(composer.tab)];
+ /** The first tab steered a reply of thread a, and nothing was sent. */
+ const steered=()=>{h.plugin.composerPanel.close();h.plugin.composers.delete(h.file.path);const composer=composerOf(h);closeWith(composer,'','');const [first,second]=composer.tabs;composer.locked=true;second.text=first.text;
+  Object.assign(first,{target:'default',destination:{...h.thread('a').destination,responseId:'response'}});Object.assign(second,{target:'existing',chosen:true,destination:h.thread('c').destination});};
+ steered();steering=true;let composer=answer('a');assert.deepEqual(shown(composer),[['a','c'],0],'the reply still runs');
+ steered();steering=false;usual='b';composer=answer('b');assert.deepEqual(shown(composer),[['a','c','b'],2],'another thread is the usual one now');
+ assert.equal(new Set(Array.from(composer.tabs,(tab:any)=>tab.text)).size,1,'the lock is closed');composer.close();
+ steered();composer=composerOf(h);composer.tab.text.prompt='Next';composer.close();composer=answer('b');assert.deepEqual(prompts(composer),['Next','Next',''],'an unsent text does not go to the added tab');composer.close();
+});
+test('the default thread of a composer for one response is the thread of that response',async()=>{
+ const h=await severalFixture('Note text.');Object.assign(h.plugin,{defaultNoProjectMachine:()=>undefined,noteThread:()=>({projectId:'project',environmentId:'environment',threadId:'usual'}),steeringDestination:(id:string)=>id==='response'?{record:{request:{threadId:'answering'}}}:undefined});
+ delete h.plugin.destinationContext;const host=(responseId?:string)=>h.plugin.destinationContext({path:h.file.path},responseId?{editor:h.editor,view:h.view,responseId}:undefined);assert.deepEqual([host().getDefaultThread(),host('response').getDefaultThread(),host('ended').getDefaultThread()],['usual','answering',undefined]);
 });
 test('a question about one response uses its thread, not the tabs or an earlier choice',async()=>{
  const h=await severalFixture('Note text.'),open=(responseId?:string)=>composerOf(h,h.file,responseId?{responseId}:{}),targets=(composer:any)=>Array.from(composer.tabs,(tab:any)=>[tab.text.prompt,tab.target]);
