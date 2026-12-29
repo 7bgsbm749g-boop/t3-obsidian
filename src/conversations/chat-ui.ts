@@ -72,6 +72,7 @@ export interface ChatHost {
   getTargetDescription(projectKey?:string):string;
   onProjectChange?(listener:()=>void):()=>void;
   getProjectChoices():{key:string;label:string}[];
+  /** The thread of a tab without a choice. With `steering`, it is the thread of the response. */
   getDefaultThread(projectKey?:string):string|undefined;
   getDefaultDestination?(projectKey?:string,signal?:AbortSignal):Promise<ChatDestination>;
   /** The current title and state of a thread that was chosen earlier. */
@@ -225,10 +226,10 @@ export class SendComposer extends NoteTabPanel {
     if(option)return option;
     return super.initialFocusElement();
   }
-  /** The open question of the thread of a tab. */
+  /** The open question of the thread of a tab, also when the thread cannot take a message now. */
   private question(tab:ComposerTab):PendingComposerQuestion|undefined {
     const {target,destination,projectKey}=tab;
-    return this.host.pendingQuestion?.(target==='new'?undefined:destination?destination.unavailable&&!destination.waiting?undefined:destination.threadId:target==='default'?this.host.getDefaultThread(projectKey):undefined);
+    return this.host.pendingQuestion?.(target==='new'?undefined:destination?.threadId??(target==='default'?this.host.getDefaultThread(projectKey):undefined));
   }
   /** The question of the open tab has ended. The next open question follows, also from another tab. */
   private answered(tab:ComposerTab,close?:boolean){

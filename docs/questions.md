@@ -55,7 +55,8 @@ With tabs, each tab has the question of its own thread:
 - **Send** goes past the tabs that wait. Their text stays, and the composer opens again at
   the first of them.
 - After an answer, the next question of the same thread follows, and then the next tab
-  with one. The thread is read again before its next message.
+  with one. A thread that waited when the composer read it is read again before its next
+  message.
 - **Dismiss** is in the footer, because the close button of the composer is in the corner.
 
 **Answer** opens the tab of the thread that asks. Without such a tab, it adds one; a
