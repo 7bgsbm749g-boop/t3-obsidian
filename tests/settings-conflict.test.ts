@@ -109,7 +109,7 @@ test('legacy server background close allows one quick retry then throttles befor
       shellCalls++;
       if(failShell)throw Error('temporary failure');
       assert.equal(path,'/api/orchestration/shell');
-      return {threads:[{id:'t1',settledOverride:'settled'}]};
+      return {threads:[{id:'t1',settledOverride:'settled'},{id:'t2',settledOverride:null}]};
     },{capabilities:{}})};
   };
   const host=p.sidebarThreads.host;
@@ -134,7 +134,7 @@ test('legacy server background close allows one quick retry then throttles befor
   clock+=1_000;
   failShell=false;
   const rows=await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;});
-  assert.equal(rows?.length,1);assert.equal(accessCalls,4);assert.equal(shellCalls,3);
+  assert.equal(rows?.length,2,'legacy server reads allIds rather than capped ids');assert.equal(accessCalls,4);assert.equal(shellCalls,3);
   assert.equal(p.legacyCloseSettledAt.get('legacy-env')?.until,clock+295_000,'successful read arms exact 295s performance.now throttle window');
   clock+=294_000;
   assert.equal(await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),undefined,'successful read throttles subsequent legacy checks');
@@ -145,6 +145,12 @@ test('legacy server background close allows one quick retry then throttles befor
   assert.equal(shellCalls,4);
   await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
   assert.equal(shellCalls,5,'successful read cleared retried so a later transient failure gets one quick retry again');
+  // A legacy server that keeps failing after a 295s throttle window expires re-arms the 295s window immediately without another quick retry.
+  clock+=295_000;
+  await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
+  assert.equal(shellCalls,6);
+  assert.equal(await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),undefined,'continuously failing legacy server re-arms 295s throttle immediately');
+  assert.equal(shellCalls,6);
   // Modern servers (shellThreadFamilies:true) use exact capped family reads, forward refused, never invoke onUncapped, clear prior legacy entries, and are never throttled.
   let modernAccess=0,modernUncapped=0;
   const familyCalls:string[]=[],refusedIds:string[]=[];
