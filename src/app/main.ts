@@ -13,7 +13,7 @@ import {InlineAgentEdit} from '../conversations/inline-agent-edit';
 import {SidebarThreadTransport,type SidebarProject,type SidebarTarget} from '../conversations/sidebar-thread-model';
 import {savedResponseProof} from '../responses/saved-response-proof';
 import {RouteStatus} from '../connection/route-status';
-import {readImportThreads,readImportRuns,readImportRun,readImportPreview,importHistoryState} from '../conversations/import-source';
+import {readImportThreads,readImportRuns,readImportRun,readImportPreview,importHistoryState,createImportBatch,type ImportRunBatch} from '../conversations/import-source';
 import {readImportAccess} from '../conversations/import-access';
 import {orderedRoutes,routeGroups,routePairing,routeMethod,localRoute,routeNames,type ConnectionMethod} from '../connection/routes';
 import {forEachBounded} from '../shared/bounded-work';
@@ -1972,12 +1972,22 @@ export default class SendToT3 extends Plugin {
         await renderRunImportPreview(this.app,run,el,child,signal,this.htmlResults);
       },
       attach:(project,thread,run,follow)=>this.importRun(file.path,project,thread.id,run.messageId,follow,undefined,catalogs.get(run)),
-      attachAll:async(project,thread,runs,follow)=>{
-        if(this.stopped||this.busy||!this.deviceInline)throw Error('Obsidian is unavailable or sending another request.');
-        this.busy=true;
-        try{return await attachAllImportRuns(runs,follow,(run,follow,followAfter,followOnly)=>this.attachImportRun(file.path,project,thread.id,run.messageId,follow,undefined,catalogs.get(run),followAfter,followOnly));}finally{this.busy=false;}
-      },
+      attachAll:(project,thread,runs,follow)=>this.importAllRuns(file.path,project,thread.id,runs,follow,run=>catalogs.get(run)),
     });
+  }
+  async importAllRuns(notePath:string,project:Project,threadId:string,runs:ImportRun[],follow=false,catalogFor?:(run:ImportRun)=>ImportRun[]|undefined):Promise<RunImportResult>{
+    if(this.stopped||this.busy||!this.deviceInline)throw Error('Obsidian is unavailable or sending another request.');
+    this.busy=true;
+    const batch=createImportBatch();
+    const orderedRunIds=runs.filter(run=>!!run.turnId&&run.status!=='Unavailable'&&run.unavailable===undefined).reverse().map(run=>run.turnId!);
+    const runOrderIndex=new Map(orderedRunIds.map((id,index)=>[id,index]));
+    try{
+      return await attachAllImportRuns(runs,follow,(run,shouldFollow,followAfter,followOnly)=>{
+        const start=run.turnId?runOrderIndex.get(run.turnId):undefined;
+        const upcoming=start!==undefined?orderedRunIds.slice(start):undefined;
+        return this.attachImportRun(notePath,project,threadId,run.messageId,shouldFollow,undefined,catalogFor?.(run)??runs,followAfter,followOnly,batch,upcoming);
+      });
+    }finally{batch.dispose();this.busy=false;}
   }
   private noteCatchUpThreads(notePath:string,document=''){
     return noteCatchUpThreads(notePath,this.settings.vaultId,this.settings.responseBindings??{},document,id=>{
@@ -2007,20 +2017,26 @@ export default class SendToT3 extends Plugin {
           if(!thread)throw Error('This note no longer has a stream from this thread.');
           const project=await this.recoveryProject(thread.projectId,thread.environmentId),access=await this.inlineThreadAccess(thread.environmentId);
           const catalog=await readImportRuns(access,thread.threadId,thread.projectId);
-          for(const run of catchUpRuns(thread,catalog)){
-            if(this.stopped||file.path!==path)throw Error('The note moved or the plugin was disabled. Try again.');
-            // A future-stream subscription may have attached this run while
-            // history loaded. Recheck its exact binding before importing it.
-            const current=await deviceNoteIO(this.app).readNote(path);
-            if(current===undefined)throw Error('Destination note not found.');
-            const latest=this.noteCatchUpThreads(path,current).find(thread=>threadTargetKey(thread)===threadTargetKey(chosen));
-            if(!latest)throw Error('This note no longer has a stream from this thread.');
-            if(!catchUpRuns(latest,catalog).some(candidate=>candidate.messageId===run.messageId))continue;
-            const result=await this.attachImportRun(path,project,thread.threadId,run.messageId,false,undefined,catalog);
-            if(result.saveState==='saved'){if(!result.duplicate)saved++;}
-            else if(result.saveState==='streaming')streaming++;
-            else {pending++;throw Error(runImportResultMessage(result));}
-          }
+          const pendingRuns=catchUpRuns(thread,catalog);
+          const upcomingRunIds=pendingRuns.map(run=>run.turnId).filter((id):id is string=>!!id);
+          const batch=createImportBatch();
+          try{
+            for(let index=0;index<pendingRuns.length;index++){
+              const run=pendingRuns[index];
+              if(this.stopped||file.path!==path)throw Error('The note moved or the plugin was disabled. Try again.');
+              // A future-stream subscription may have attached this run while
+              // history loaded. Recheck its exact binding before importing it.
+              const current=await deviceNoteIO(this.app).readNote(path);
+              if(current===undefined)throw Error('Destination note not found.');
+              const latest=this.noteCatchUpThreads(path,current).find(thread=>threadTargetKey(thread)===threadTargetKey(chosen));
+              if(!latest)throw Error('This note no longer has a stream from this thread.');
+              if(!catchUpRuns(latest,catalog).some(candidate=>candidate.messageId===run.messageId))continue;
+              const result=await this.attachImportRun(path,project,thread.threadId,run.messageId,false,undefined,catalog,undefined,false,batch,upcomingRunIds.slice(index));
+              if(result.saveState==='saved'){if(!result.duplicate)saved++;}
+              else if(result.saveState==='streaming')streaming++;
+              else {pending++;throw Error(runImportResultMessage(result));}
+            }
+          }finally{batch.dispose();}
         }catch(error){failures.push(`${chosen.title}: ${message(error)}`);}
         if(this.stopped)break;
       }
@@ -2053,16 +2069,18 @@ export default class SendToT3 extends Plugin {
     for(const display of matches.filter(display=>!display.cancelled))await this.executeAgentCommand({version:1,id:randomId(),kind:display.destinations.filter(destination=>!destination.removed).length===1?'cancel-thread-stream':'remove-stream-destination',subscriptionId:display.id,destination:notePath});
   }
 
-  private async readImportHistory(project:Project,threadId:string,messageId:string,catalog?:ImportRun[]){
+  private async readImportHistory(project:Project,threadId:string,messageId:string,catalog?:ImportRun[],batch?:ImportRunBatch,upcomingRunIds?:readonly string[]){
     if(this.stopped)throw Error('The plugin is disabled.');
     const {environmentId}=this.connection(project);
     const source={threadId,projectId:project.id,environmentId},access=await this.inlineThreadAccess(environmentId);
     const index=catalog??await readImportRuns(access,threadId,project.id);
     const selected=index.find(run=>run.messageId===messageId);
     if(!selected?.turnId)throw Error('This response is no longer in the T3 run index.');
-    // Register the exact root and complete answer once. The response feed
-    // reuses this snapshot while retrieving the selected history separately.
-    const {snapshot}=await readImportRun(access,threadId,project.id,selected.turnId,{firstPageOnly:true,selected});
+    // Batch imports share one fresh authoritative full-history read; single
+    // imports register the exact root and answer first while retrieving history.
+    const {snapshot}=batch
+      ? await batch.readRun(access,threadId,project.id,selected.turnId,{upcomingRunIds})
+      : await readImportRun(access,threadId,project.id,selected.turnId,{firstPageOnly:true,selected});
     const turn=snapshot.thread.turns?.[selected.turnId]??(snapshot.thread.latestTurn?.turnId===selected.turnId?snapshot.thread.latestTurn:undefined);
     if(typeof turn?.messageId==='string'?turn.messageId!==messageId:!snapshot.thread.messages.some(message=>message.id===messageId&&message.role==='user'&&message.turnId===selected.turnId))throw Error('The selected run no longer belongs to this source prompt.');
     if(snapshot.thread.deletedAt||snapshot.thread.archivedAt)throw Error('This source thread is no longer available.');
@@ -2075,10 +2093,21 @@ export default class SendToT3 extends Plugin {
     this.busy=true;
     try{return await this.attachImportRun(notePath,project,threadId,messageId,follow,insertion,catalog);}finally{this.busy=false;}
   }
-  private async attachImportRun(notePath:string,project:Project,threadId:string,messageId:string,follow=false,insertion?:CursorInsertion|null,catalog?:ImportRun[],followAfter=messageId,followOnly=false):Promise<RunImportResult>{
+  private async attachImportRun(notePath:string,project:Project,threadId:string,messageId:string,follow=false,insertion?:CursorInsertion|null,catalog?:ImportRun[],followAfter=messageId,followOnly=false,batch?:ImportRunBatch,upcomingRunIds?:readonly string[]):Promise<RunImportResult>{
     if(this.stopped||!this.deviceInline)throw Error('Obsidian is unavailable.');
     await this.assertNoteMode(notePath,{...this.connection(project),projectId:project.id,threadId});
-    const history=await this.readImportHistory(project,threadId,messageId,catalog),run=history.run??importRuns(history.state).find(run=>run.messageId===messageId);
+    let useBatch=batch&&!followOnly?batch:undefined;
+    if(useBatch&&!useBatch.loaded){
+      const peek=await deviceNoteIO(this.app).readNote(notePath);
+      if(peek!==undefined){
+        const source={threadId,projectId:project.id,environmentId:this.connection(project).environmentId};
+        const existing=findRunImport(peek,source,messageId);
+        if(existing&&!responseFrame(peek,existing.bindingId)&&!localResponseBindings(peek,responseBindingRequests(this.settings.responseBindings??{})).some(request=>request.id===existing.bindingId&&request.vaultId===this.settings.vaultId)){
+          useBatch=undefined;
+        }
+      }
+    }
+    const history=await this.readImportHistory(project,threadId,messageId,catalog,useBatch,useBatch?upcomingRunIds:undefined),run=history.run??importRuns(history.state).find(run=>run.messageId===messageId);
     if(!run||run.unavailable||!run.turnId||!run.turn)throw Error(run?.unavailable??'This response is no longer in the T3 history.');
     if(followOnly){if(follow)await this.followImportedThread(history.source,notePath,followAfter,history.state);return {duplicate:true,following:follow,saveState:'saved'};}
     const document=await deviceNoteIO(this.app).readNote(notePath);if(document===undefined)throw Error('Destination note not found.');
@@ -2097,9 +2126,12 @@ export default class SendToT3 extends Plugin {
       await this.deviceInline.register(inserted,history.snapshot);
       bindingId=id;
     }
-    await this.ensureNoteIdentity(notePath);
-    this.rememberNoteThread(this.noteThreadIntent(notePath,project,{...this.connection(project),environmentId:history.source.environmentId}),threadId);
-    await this.save(true);
+    if(!batch?.noteRemembered){
+      await this.ensureNoteIdentity(notePath);
+      this.rememberNoteThread(this.noteThreadIntent(notePath,project,{...this.connection(project),environmentId:history.source.environmentId}),threadId);
+      await this.save(true);
+      if(batch)batch.noteRemembered=true;
+    }
     let save:Pick<RunImportResult,'saveState'|'pendingReason'>={saveState:pending?'streaming':'saved'};
     if(pending&&bindingId&&run.status!=='Running'){
       const result=await this.deviceInline.waitForSave(bindingId);

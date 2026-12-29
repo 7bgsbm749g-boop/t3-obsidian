@@ -132,10 +132,22 @@ function retiredV1Turn(turn:InlineTurn):InlineTurn {
   return ['preparing','starting','running','waiting','queued'].includes(turn.state)?{...turn,state:'interrupted'}:turn;
 }
 function legacyMessages(state:InlineThreadState,turns:Record<string,InlineTurn>,bindings?:Record<string,InlineBinding>){
+  if(!state.legacyMessageIds?.length)return state.messages;
   const imported=new Set(state.legacyMessageIds);
+  let assistantTurns:Map<string,string[]>|undefined;
+  const turnsForAssistant=(messageId:string)=>{
+    if(!assistantTurns){
+      assistantTurns=new Map();
+      for(const turn of Object.values(turns))if(turn.assistantMessageId){
+        const list=assistantTurns.get(turn.assistantMessageId);
+        if(list)list.push(turn.turnId);else assistantTurns.set(turn.assistantMessageId,[turn.turnId]);
+      }
+    }
+    return assistantTurns.get(messageId)??[];
+  };
   return state.messages.map(message=>{
     if(message.turnId||!imported.has(message.id))return message;
-    const ids=message.role==='user'&&bindings?.[message.id]?[bindings[message.id].turnId]:message.role==='assistant'?Object.values(turns).filter(turn=>turn.assistantMessageId===message.id).map(turn=>turn.turnId):[];
+    const ids=message.role==='user'&&bindings?.[message.id]?[bindings[message.id].turnId]:message.role==='assistant'?turnsForAssistant(message.id):[];
     return ids.length===1?{...message,turnId:ids[0]}:message;
   });
 }
@@ -156,22 +168,82 @@ function establishBindings(state:InlineThreadState):InlineThreadState {
   // Canonical recovery can confirm observed steering even when the feed stops
   // before its next output. Require the saved exact request and active run,
   // output created afterwards, and no authoritative newer primary association.
-  for(const [id,request] of Object.entries(starts))if(!request.failed&&!request.turnId&&request.activeTurnId){
-    const turn=turns[request.activeTurnId],created=Date.parse(request.requestedAt);
-    const crossed=Object.values(turns).some(t=>t.turnId!==request.activeTurnId&&t.requestedAt===request.requestedAt);
-    const active=state.session?.activeTurnId===request.activeTurnId||turn?.state==='completed'&&Date.parse(turn.completedAt??'')>=created;
-    if(!crossed&&active&&state.messages.some(m=>m.role==='assistant'&&m.turnId===request.activeTurnId&&Date.parse(m.createdAt??'')>=created))starts[id]={...request,turnId:request.activeTurnId};
+  const startEntries=Object.entries(starts);
+  if(startEntries.some(([,request])=>!request.failed&&!request.turnId&&request.activeTurnId)){
+    const turnsByRequestedAt=new Map<string,{count:number;firstId:string}>();
+    for(const t of Object.values(turns))if(t.requestedAt!==undefined){
+      const entry=turnsByRequestedAt.get(t.requestedAt);
+      if(entry)entry.count++;else turnsByRequestedAt.set(t.requestedAt,{count:1,firstId:t.turnId});
+    }
+    const maxAssistantCreated=new Map<string,number>();
+    for(const m of state.messages)if(m.role==='assistant'&&m.turnId!==null){
+      const parsed=Date.parse(m.createdAt??'');
+      if(Number.isFinite(parsed)){
+        const prev=maxAssistantCreated.get(m.turnId);
+        if(prev===undefined||parsed>prev)maxAssistantCreated.set(m.turnId,parsed);
+      }
+    }
+    for(const [id,request] of startEntries)if(!request.failed&&!request.turnId&&request.activeTurnId){
+      const turn=turns[request.activeTurnId],created=Date.parse(request.requestedAt);
+      const reqEntry=turnsByRequestedAt.get(request.requestedAt);
+      const crossed=!!reqEntry&&(reqEntry.count>1||reqEntry.firstId!==request.activeTurnId);
+      const active=state.session?.activeTurnId===request.activeTurnId||turn?.state==='completed'&&Date.parse(turn.completedAt??'')>=created;
+      const latestAssistant=maxAssistantCreated.get(request.activeTurnId);
+      if(!crossed&&active&&latestAssistant!==undefined&&latestAssistant>=created)starts[id]={...request,turnId:request.activeTurnId};
+    }
   }
-  for(const message of state.messages.filter(m=>m.role==='user')){
+  let userCreatedAtCounts:Map<string,number>|undefined;
+  let turnsByMessageId:Map<string,Set<string>>|undefined;
+  let unboundTurnsByRequestedAt:Map<string,Set<string>>|undefined;
+  const ensureIndexes=()=>{
+    if(turnsByMessageId)return;
+    userCreatedAtCounts=new Map();
+    for(const m of state.messages)if(m.role==='user'&&m.createdAt)userCreatedAtCounts.set(m.createdAt,(userCreatedAtCounts.get(m.createdAt)??0)+1);
+    turnsByMessageId=new Map();
+    unboundTurnsByRequestedAt=new Map();
+    for(const t of Object.values(turns)){
+      if(t.messageId){
+        let set=turnsByMessageId.get(t.messageId);
+        if(!set){set=new Set();turnsByMessageId.set(t.messageId,set);}
+        set.add(t.turnId);
+      }else if(t.requestedAt){
+        let set=unboundTurnsByRequestedAt.get(t.requestedAt);
+        if(!set){set=new Set();unboundTurnsByRequestedAt.set(t.requestedAt,set);}
+        set.add(t.turnId);
+      }
+    }
+  };
+  const recordTurnMessage=(turn:InlineTurn,messageId:string)=>{
+    turns[turn.turnId]={...turn,messageId};
+    if(!turnsByMessageId)return;
+    if(!turn.messageId&&turn.requestedAt){
+      const unbound=unboundTurnsByRequestedAt!.get(turn.requestedAt);
+      unbound?.delete(turn.turnId);
+    }
+    let set=turnsByMessageId.get(messageId);
+    if(!set){set=new Set();turnsByMessageId.set(messageId,set);}
+    set.add(turn.turnId);
+  };
+  for(const message of state.messages){
+    if(message.role!=='user')continue;
     if(message.turnId&&message.delegatedCompletion&&turns[message.turnId])turns[message.turnId]={...turns[message.turnId],delegatedParentRunId:message.delegatedCompletion.parentRunId};
     const request=starts[message.id];
     if(request?.failed)continue;
-    if(message.turnId){bindings[message.id]={turnId:message.turnId,kind:'explicit'};const turn=turns[message.turnId];if(turn&&!turn.messageId&&(!message.createdAt||turn.requestedAt===message.createdAt))turns[message.turnId]={...turn,messageId:message.id};continue;}
-    const matches=Object.values(turns).filter(t=>t.messageId===message.id||!t.messageId&&message.createdAt&&t.requestedAt===message.createdAt&&state.messages.filter(m=>m.role==='user'&&m.createdAt===message.createdAt).length===1);
+    if(message.turnId){
+      bindings[message.id]={turnId:message.turnId,kind:'explicit'};
+      const turn=turns[message.turnId];
+      if(turn&&!turn.messageId&&(!message.createdAt||turn.requestedAt===message.createdAt))recordTurnMessage(turn,message.id);
+      continue;
+    }
+    ensureIndexes();
+    const byMsg=turnsByMessageId!.get(message.id);
+    const byTime=message.createdAt&&userCreatedAtCounts!.get(message.createdAt)===1?unboundTurnsByRequestedAt!.get(message.createdAt):undefined;
+    const matchCount=(byMsg?.size??0)+(byTime?.size??0);
     // A provider turn shared by steering must not steal the primary timestamp.
-    if(matches.length===1){
-      const turnId=matches[0].turnId,kind=matches[0].messageId===message.id?'start':'timestamp',previous=bindings[message.id];
-      turns[turnId]={...matches[0],messageId:message.id};
+    if(matchCount===1){
+      const turnId=byMsg?.size?byMsg.values().next().value!:byTime!.values().next().value!;
+      const matched=turns[turnId],kind=matched.messageId===message.id?'start':'timestamp',previous=bindings[message.id];
+      recordTurnMessage(matched,message.id);
       // This sequence marks when the association was first observed, not the
       // global watermark of every later snapshot. Exact start event sequences
       // remain in starts and are never replaced by this inferred evidence.
@@ -556,9 +628,9 @@ export function renderInlineTurn(state:InlineThreadState,turnId:string,threadId:
 export function turnPhase(state:InlineThreadState,turnId:string):'running'|'complete'|'interrupted'|'error' {
   if(state.latestTurn?.turnId===turnId&&['completed','interrupted','error'].includes(state.latestTurn.state))return state.latestTurn.state==='completed'?'complete':state.latestTurn.state as 'interrupted'|'error';
   if(state.session?.activeTurnId===turnId)return 'running';
-  const messages=state.messages.filter(m=>m.turnId===turnId&&m.role==='assistant');
   const known=state.turns?.[turnId];
   if(known&&['completed','interrupted','error'].includes(known.state))return known.state==='completed'?'complete':known.state as 'interrupted'|'error';
+  const messages=state.messages.filter(m=>m.turnId===turnId&&m.role==='assistant');
   // In a complete canonical transcript, a newer user-anchored primary turn establishes a
   // boundary: finalized prose entirely before it is no longer streaming.
   // Require timestamps and the actual newer prompt; partial windows, fan-out

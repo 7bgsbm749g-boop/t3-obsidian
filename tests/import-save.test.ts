@@ -19,6 +19,7 @@ import {SharedThreadStreams} from '../src/conversations/shared-thread-stream';
 import {DeviceResponseManager} from '../src/responses/device-local-responses';
 import type {LocalResponseSaveResult} from '../src/responses/local-response-save';
 import {handoffItem,handoffMessageId,handoffPrompt} from './fixtures/worktree-handoff';
+import {settingsSocket} from './rpc-fixture';
 
 type SaveOutcome=LocalResponseSaveResult|((id:string)=>LocalResponseSaveResult|Promise<LocalResponseSaveResult>);
 
@@ -247,7 +248,7 @@ async function realAllRunsFixture(count:number,options:{failTurnItemOn?:(itemId:
   const readCatalog=()=>readImportRuns(access,source.threadId,source.projectId);
   const importAll=async(follow=true)=>{
     const catalog=await readCatalog();
-    return attachAllImportRuns(catalog,follow,(run,shouldFollow,followAfter,followOnly)=>plugin.attachImportRun(file.path,{id:source.projectId},source.threadId,run.messageId,shouldFollow,undefined,catalog,followAfter,followOnly));
+    return {...await plugin.importAllRuns(file.path,{id:source.projectId},source.threadId,catalog,follow)};
   };
   const dispose=()=>{deviceInline.dispose();threadSources.dispose();};
   return {plugin,deviceInline,source,file,runs,displays,commands,requests,fullState,existingHeader,read:()=>document,readCatalog,importAll,liveWatches:()=>liveWatches,makeProjection,dispose};
@@ -688,4 +689,170 @@ test('All runs handles an interrupted run with a failed worktree handoff continu
     assert.match(h.read(),/Verified final answer 8\./);
     assert.equal(h.displays.length,1);
   }finally{h.dispose();}
+});
+
+test('All runs of 24 completed runs across 6 history pages performs one full-history pass and verifies every run',async()=>{
+  class Base{}
+  const apiStub={Plugin:Base,Platform:{isMobile:true},Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Notice:Base};
+  const source={threadId:randomUUID(),projectId:randomUUID(),environmentId:'synthetic-machine'},file={path:'Batch24.md'};
+  const header='# Batch 24\n\nExisting intro.\n';
+  let document=header;
+  const module=await loadPlugin(apiStub,{URLSearchParams,setTimeout,clearTimeout});
+  const plugin=new module.exports.default();
+  plugin.app={
+    loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},
+    workspace:{getLeavesOfType:()=>[]},
+    vault:{
+      getFileByPath:(p:string)=>p===file.path?file:undefined,
+      getMarkdownFiles:()=>assert.fail('Vault enumeration is retired'),
+      read:async()=>document,
+      process:async(_file:any,change:(value:string)=>string)=>{document=change(document);return document;},
+      adapter:{exists:async(p:string)=>p===file.path},
+    },
+  };
+  plugin.settings={vaultId:randomUUID(),inlineStreaming:{enabled:true},responseBindings:{},noteThreads:[]};
+  let saveCalls=0;
+  plugin.save=async()=>{saveCalls++;};
+  plugin.connection=()=>({environmentId:source.environmentId});
+  plugin.localResponseTarget=async()=>({environmentId:source.environmentId,workspaceRoot:'/synthetic',directory:'.obsidian/inline'});
+
+  const count=24,pageCount=6;
+  const at=(minutes:number)=>new Date(Date.UTC(2026,9,20,10,minutes)).toISOString();
+  const thread={id:source.threadId,projectId:source.projectId,title:'Paged 24-run thread'};
+  const runs=Array.from({length:count},(_,index)=>{
+    const n=index+1;
+    return {n,runId:`run-${n}`,messageId:`prompt-${n}`,answerId:`answer-${n}`,itemId:`item-answer-${n}`,prompt:`Prompt ${n}`,answer:`Verified paged answer ${n}.`,requestedAt:at(n*2),completedAt:at(n*2+1)};
+  });
+  const byItemId=new Map(runs.map(r=>[r.itemId,r]));
+  const itemsFor=(r:(typeof runs)[number])=>[
+    {sourceThreadId:source.threadId,item:{id:`item-${r.messageId}`,type:'user_message',messageId:r.messageId,runId:r.runId,text:r.prompt,streaming:false,status:'completed',ordinal:r.n*3-2,startedAt:r.requestedAt,updatedAt:r.requestedAt}},
+    {sourceThreadId:source.threadId,item:{id:`item-tool-${r.n}`,type:'command_execution',runId:r.runId,toolName:'shell',input:'echo ok',output:'ok',status:'completed',ordinal:r.n*3-1,startedAt:r.requestedAt,updatedAt:r.completedAt}},
+    {sourceThreadId:source.threadId,item:{id:r.itemId,type:'assistant_message',messageId:r.answerId,runId:r.runId,text:r.answer,streaming:false,status:'completed',ordinal:r.n*3,startedAt:r.completedAt,updatedAt:r.completedAt}},
+  ];
+  const recent=runs.slice(-4),older=runs.slice(0,-4);
+  const pages:Array<ReturnType<typeof itemsFor>>=[];
+  let end=older.length;
+  for(let p=0;p<pageCount;p++){
+    const size=Math.ceil(end/(pageCount-p)),start=end-size;
+    pages.push(older.slice(start,end).flatMap(itemsFor));
+    end=start;
+  }
+
+  let boundedCalls=0,historyCalls=0,rpcCalls=0,inFlightRpcs=0,maxInFlightRpcs=0,failRun10=true;
+  const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{
+    assert.equal(tag,'orchestration.getTurnItem');
+    rpcCalls++;inFlightRpcs++;maxInFlightRpcs=Math.max(maxInFlightRpcs,inFlightRpcs);
+    return new Promise((resolve,reject)=>{
+      setTimeout(()=>{
+        inFlightRpcs--;
+        if(failRun10&&payload.itemId==='item-answer-10'){reject(Object.assign(Error('Temporary turn-item failure'),{kind:'RpcError'}));return;}
+        const target=byItemId.get(payload.itemId)!;
+        resolve({item:{id:target.itemId,threadId:source.threadId,runId:target.runId,messageId:target.answerId,type:'assistant_message',text:target.answer,streaming:false,status:'completed',updatedAt:target.completedAt}});
+      },5);
+    });
+  });
+  const api=t3Api(async path=>{
+    if(path==='/api/auth/websocket-ticket')return {ticket:'ticket'};
+    if(path.includes('/bounded?')){
+      boundedCalls++;
+      return {
+        snapshotSequence:100,hasMoreHistory:true,historyCursor:'p-0',turnItemsOmitLocalVisible:true,
+        projection:{
+          thread,
+          runs:recent.map(r=>({id:r.runId,ordinal:r.n,userMessageId:r.messageId,status:'completed',requestedAt:r.requestedAt,completedAt:r.completedAt})),
+          messages:recent.flatMap(r=>[{id:r.messageId,role:'user',runId:r.runId,text:r.prompt,streaming:false,createdAt:r.requestedAt},{id:r.answerId,role:'assistant',runId:r.runId,text:r.answer,streaming:false,createdAt:r.completedAt}]),
+          turnItems:[],visibleTurnItems:recent.flatMap(itemsFor).map(row=>({...row,visibility:'local'})),runtimeRequests:[],
+        },
+      };
+    }
+    const match=/cursor=p-(\d+)/.exec(path);
+    assert.ok(match,`unexpected path ${path}`);
+    historyCalls++;
+    const idx=Number(match[1]);
+    return {snapshotSequence:100,hasMoreHistory:idx+1<pages.length,nextCursor:idx+1<pages.length?`p-${idx+1}`:null,items:pages[idx]};
+  },'https://synthetic.invalid',url=>new Socket(url) as unknown as WebSocket);
+  const access={origin:'https://synthetic.invalid',api};
+  plugin.inlineThreadAccess=async()=>access;
+
+  const fullState=applyThreadItem({messages:[],activities:[]},{kind:'snapshot',snapshot:readThreadSnapshot(normalizeV2Snapshot({
+    snapshotSequence:100,hasMoreHistory:false,
+    projection:{
+      thread,
+      runs:runs.map(r=>({id:r.runId,ordinal:r.n,userMessageId:r.messageId,status:'completed',requestedAt:r.requestedAt,completedAt:r.completedAt})),
+      messages:runs.flatMap(r=>[{id:r.messageId,role:'user',runId:r.runId,text:r.prompt,streaming:false,createdAt:r.requestedAt},{id:r.answerId,role:'assistant',runId:r.runId,text:r.answer,streaming:false,createdAt:r.completedAt}]),
+      turnItems:runs.flatMap(r=>itemsFor(r).map(x=>x.item)),visibleTurnItems:[],runtimeRequests:[],
+    },
+  }))}).state;
+  const displays:ThreadDisplay[]=[];
+  plugin.executeAgentCommand=async(command:any)=>displayCommand(displays,command,{
+    readThread:async()=>fullState,validateDestination:async()=>{},responseBindings:async()=>[],
+    prepareDisplay:async()=>{throw Error('unexpected');},attachDisplay:async()=>{},save:async()=>{},
+  },0);
+
+  const threadSources=new SharedThreadStreams(()=>({stop(){}}));
+  const deviceInline=new DeviceResponseManager(plugin.settings.vaultId,{
+    threadSources,
+    localBindings:()=>responseBindingRequests(plugin.settings.responseBindings),
+    saveLocalBinding:async request=>{plugin.settings.responseBindings=updateResponseBindingData(plugin.settings.responseBindings,request,'synthetic');},
+    retainLocalCompletion:async(request,saved,update,savedBody)=>{if(saved&&update?.turnId)plugin.settings.responseBindings=completeResponseBinding(plugin.settings.responseBindings,request,update.turnId,contentHash(savedBody??update.body),'synthetic');},
+    loadLocalFinal:async()=>undefined,
+    loadLocalCompletion:async()=>undefined,
+    openedNotes:()=>[{path:file.path,document}],
+    isOpen:p=>p===file.path,
+    readNote:async p=>p===file.path?document:undefined,
+    updateNote:async(p,change)=>{if(p!==file.path)return;document=change(document);return document;},
+    access:async()=>access,
+    localFinalNotes:{
+      read:async p=>p===file.path?document:undefined,
+      missing:async p=>p!==file.path,
+      compareAndSet:async(p,before,after,guard)=>{if(p!==file.path||document!==before||guard?.()===false)return false;document=after;return true;},
+    },
+  });
+  plugin.deviceInline=deviceInline;
+
+  try{
+    const catalog=await readImportRuns(access,source.threadId,source.projectId);
+    assert.equal(catalog.length,count);
+    assert.equal(boundedCalls,1);assert.equal(historyCalls,pageCount);
+
+    // Pass 1: 24 runs imported in ONE authoritative full-history pass, continuing past isolated run-10 verification error.
+    boundedCalls=0;historyCalls=0;rpcCalls=0;saveCalls=0;
+    const first=await plugin.importAllRuns(file.path,{id:source.projectId},source.threadId,catalog,true);
+    assert.deepEqual({...first},{duplicate:false,following:true,saveState:'streaming'});
+    assert.equal(boundedCalls,1,'All runs must perform exactly 1 full-history bounded fetch');
+    assert.equal(historyCalls,pageCount,'All runs must walk history pages exactly once (not N times)');
+    assert.ok(rpcCalls>=count,'Every completed run must still execute an authoritative turn-item verification');
+    assert.ok(maxInFlightRpcs>1,'Turn-item verification should overlap concurrently within bounded pool limits');
+    assert.equal(saveCalls,1,'Note thread identity/link should be saved once per batch rather than N times');
+    assert.equal(document.match(/:::send-to-t3-response /g)?.length,1,'only the failed verification anchor stays open');
+    assert.doesNotMatch(document,/Verified paged answer 10\./);
+    assert.equal(displays.length,1);
+    assert.deepEqual(displays[0].boundary,runs.map(r=>r.messageId));
+
+    // Pass 2: retry finishes run 10 with 1 fresh authoritative pass and only 1 turn-item verification.
+    failRun10=false;boundedCalls=0;historyCalls=0;rpcCalls=0;
+    const retry=await plugin.importAllRuns(file.path,{id:source.projectId},source.threadId,catalog,true);
+    assert.deepEqual({...retry},{duplicate:true,following:true,saveState:'saved'});
+    assert.equal(boundedCalls,1);assert.equal(historyCalls,pageCount);
+    assert.doesNotMatch(document,/:::send-to-t3-response/);
+    let previousOffset=header.length-1;
+    for(const r of runs){
+      const offset=document.indexOf(r.answer);
+      assert.ok(offset>previousOffset,`run ${r.n} answer must appear in strict chronological order`);
+      previousOffset=offset;
+      assert.ok(findRunImport(document,source,r.messageId),`run ${r.n} receipt must remain intact`);
+    }
+
+    // Pass 3: repeat when all 24 runs are already saved performs 0 network reads and leaves the note untouched.
+    const finalNote=document;
+    boundedCalls=0;historyCalls=0;rpcCalls=0;
+    const repeat=await plugin.importAllRuns(file.path,{id:source.projectId},source.threadId,catalog,true);
+    assert.deepEqual({...repeat},{duplicate:true,following:true,saveState:'saved'});
+    assert.equal(boundedCalls,0);assert.equal(historyCalls,0);assert.equal(rpcCalls,0);
+    assert.equal(document,finalNote);
+  }finally{
+    deviceInline.dispose();
+    threadSources.dispose();
+    api.disposeUnaryRpc?.();
+  }
 });

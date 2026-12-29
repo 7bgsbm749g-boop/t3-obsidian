@@ -10,7 +10,22 @@ import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
 import {uploadNoteFiles} from './note-attachment';
 import {FULL_THREAD_LIST,readThreadRows} from './thread-list';
 
-export const SEND_ACKNOWLEDGEMENT_MS=120_000;
+const SEND_ACKNOWLEDGEMENT_MS=120_000;
+const TURN_ITEM_PREFETCH_CONCURRENCY=6;
+const IMPORT_PROGRESS_INTERVAL_MS=100;
+const RELEVANT_IMPORT_TYPES=new Set(['user_message','assistant_message','error','approval_request','user_input_request','run_interrupt_request']);
+export {SEND_ACKNOWLEDGEMENT_MS};
+export interface TurnItemPrefetchTarget {threadId:string;itemId:string;revision?:string}
+type TurnItemPrefetcher=(targets:readonly TurnItemPrefetchTarget[],signal?:AbortSignal)=>()=>void;
+const TURN_ITEM_PREFETCH=Symbol.for('t3-obsidian.prefetchTurnItems');
+type PrefetchableT3Api=T3Api&{[TURN_ITEM_PREFETCH]?:TurnItemPrefetcher};
+/** Start a batch-scoped, single-consume prefetch of authoritative turn-item
+ * reads over the existing unary RPC pool. Call the returned disposer when the
+ * batch ends so unconsumed entries are aborted and removed immediately. */
+export function prefetchTurnItems(api:T3Api,targets:readonly TurnItemPrefetchTarget[],signal?:AbortSignal):()=>void {
+  return (api as PrefetchableT3Api)[TURN_ITEM_PREFETCH]?.(targets,signal)??(()=>{});
+}
+const compareCreatedAt=(a?:string,b?:string)=>{const left=a??'',right=b??'';return left<right?-1:left>right?1:0;};
 export interface SendTransmission {onMessageSent:()=>void;onThreadCreateSent:()=>void}
 export interface T3RequestOptions {beforeThreadCreate?:()=>void|Promise<void>;/** Runs just before a command leaves, and must end first. */beforeCommand?:()=>Promise<void>;beforeSendTransmission?:()=>void;sendPreparationSignal?:AbortSignal;sendTransmission?:SendTransmission;signal?:AbortSignal;compactImport?:boolean;deferHistoricalDetails?:{messageIds:string[];turnIds:string[]};continueHistory?:()=>boolean;onImportSnapshot?:(snapshot:import('./wire-types').ThreadSnapshot)=>void}
 export type AbortableT3Api=(path:string,payload?:unknown,options?:T3RequestOptions)=>Promise<unknown>;
@@ -46,6 +61,49 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
   const outputs=new Map<string,WireTurnItem>();
   const outputSizes=new Map<string,number>();let outputCharacters=0;
   const senderTitles=new Map<string,{title?:string;absentUntil?:number}>();let senderRefresh=-Infinity;
+  const prefetchedTurnItems=new Map<string,Promise<unknown>>();
+  const turnItemKey=(threadId:string,itemId:string,revision?:string)=>JSON.stringify([threadId,itemId,revision??null]);
+  const startTurnItemPrefetch:TurnItemPrefetcher=(targets,signal)=>{
+    if(!targets.length||signal?.aborted)return ()=>{};
+    const controller=new AbortController();
+    const cancel=()=>controller.abort(signal?.reason??cancelledRequest());
+    signal?.addEventListener('abort',cancel,{once:true});
+    const owned=new Map<string,Promise<unknown>>();
+    const queued:Array<{key:string;promise:Promise<unknown>;payload:{threadId:string;itemId:string;revision?:string};resolve:(value:unknown)=>void;reject:(error:unknown)=>void}>=[];
+    for(const target of targets){
+      const key=turnItemKey(target.threadId,target.itemId,target.revision);
+      if(prefetchedTurnItems.has(key))continue;
+      let resolve!:(value:unknown)=>void,reject!:(error:unknown)=>void;
+      const promise=new Promise<unknown>((res,rej)=>{resolve=res;reject=rej;});
+      promise.catch(()=>{});
+      prefetchedTurnItems.set(key,promise);
+      owned.set(key,promise);
+      queued.push({key,promise,payload:{threadId:target.threadId,itemId:target.itemId,...(target.revision?{revision:target.revision}:{})},resolve,reject});
+    }
+    let cursor=0;
+    const worker=async()=>{
+      while(!controller.signal.aborted){
+        const entry=queued[cursor++];if(!entry)return;
+        try{
+          const result=await unaryCall('orchestration.getTurnItem',entry.payload,controller.signal);
+          entry.resolve(isRecord(result)?result.item:undefined);
+        }catch(error){
+          // Evict failed prefetches immediately so a transient socket error
+          // never fails bystander runs; any live waiter still sees the error.
+          if(prefetchedTurnItems.get(entry.key)===entry.promise)prefetchedTurnItems.delete(entry.key);
+          entry.reject(error);
+        }
+      }
+    };
+    const count=Math.min(TURN_ITEM_PREFETCH_CONCURRENCY,queued.length);
+    for(let i=0;i<count;i++)void worker();
+    return ()=>{
+      signal?.removeEventListener('abort',cancel);
+      controller.abort(cancelledRequest());
+      for(const [key,promise] of owned)if(prefetchedTurnItems.get(key)===promise)prefetchedTurnItems.delete(key);
+      for(let i=cursor;i<queued.length;i++)queued[i].reject(cancelledRequest());
+    };
+  };
   async function mutate(options:T3RequestOptions|undefined,run:(rpc:T3RpcConnection,submit:T3RpcConnection['call'])=>Promise<unknown>){
     const signal=options?.signal;
     if(!options?.sendTransmission){
@@ -126,8 +184,10 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
         const shell:unknown=await abortableRead(exactThreads?readThreadRows(rowAccess,asked,signal,id=>refused.add(id)).then(threads=>({threads})):raw(FULL_THREAD_LIST,undefined,{signal}),signal);
         if(isRecord(shell)&&Array.isArray(shell.threads)){
           const threads=readThreadList({threads:[...(shell.threads as unknown[]),...(Array.isArray(shell.archivedThreads)?shell.archivedThreads as unknown[]:[])]});
+          const threadsById=new Map<string,(typeof threads)[number]>();
+          for(const thread of threads)if(!threadsById.has(thread.id))threadsById.set(thread.id,thread);
           for(const id of asked){
-            const known=senderTitles.get(id),sender=threads.find(t=>t.id===id),title=sender?.title;
+            const known=senderTitles.get(id),sender=threadsById.get(id),title=sender?.title;
             senderTitles.delete(id);
             senderTitles.set(id,refused.has(id)?known??{}:!sender?{absentUntil:now+300_000}:typeof title==='string'&&title.trim()&&title.length<=160?{title}:{});
           }
@@ -149,8 +209,11 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
     const p=snapshot.projection,runs=[...p.runs].sort((a,b)=>a.ordinal-b.ordinal);
     const current=runs.filter(run=>run.status!=='queued').at(-1)??runs.at(-1);
     const required=new Set([current?.id,p.thread.activeRunId,p.thread.latestRunId,...deferred?.turnIds??[]]);
-    for(const run of runs)if(run.userMessageId&&deferred?.messageIds.includes(run.userMessageId))required.add(run.id);
-    for(const message of p.messages)if(deferred?.messageIds.includes(message.id)&&message.runId)required.add(message.runId);
+    const deferredMessageIds=deferred?.messageIds.length?new Set(deferred.messageIds):undefined;
+    if(deferredMessageIds){
+      for(const run of runs)if(run.userMessageId&&deferredMessageIds.has(run.userMessageId))required.add(run.id);
+      for(const message of p.messages)if(deferredMessageIds.has(message.id)&&message.runId)required.add(message.runId);
+    }
     const historical=new Set(deferred?runs.filter(run=>!required.has(run.id)&&terminal(run.status)).map(run=>run.id):[]);
     // HTML references contribute to saved replies. Handoff output supplies
     // continuation ownership. Neither is optional historical display detail.
@@ -186,7 +249,12 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
       // Cancellation must leave the shared cache bounded too.
       while(outputs.size>256||outputCharacters>2_000_000){const key=outputs.keys().next().value!;outputs.delete(key);outputCharacters-=outputSizes.get(key)??0;outputSizes.delete(key);}
     }
-    return {...snapshot,projection:{...snapshot.projection,messages,turnItems:items.map(i=>hydrated.get(JSON.stringify([snapshot.projection.thread.id,i.id,i.updatedAt]))??outputs.get(JSON.stringify([snapshot.projection.thread.id,i.id,i.updatedAt]))??i)}};
+    const threadId=snapshot.projection.thread.id;
+    const turnItems=!hydrated.size&&!outputs.size?items:items.map(i=>{
+      const key=JSON.stringify([threadId,i.id,i.updatedAt]);
+      return hydrated.get(key)??outputs.get(key)??i;
+    });
+    return {...snapshot,projection:{...snapshot.projection,messages,turnItems}};
   }
   const api:T3Api=async(path,payload,options)=>{
     requestAborted(options?.signal);
@@ -212,6 +280,14 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
     if(path==='/api/assets/create-url')return unaryCall('assets.createUrl',payload,options?.signal);
     // Internal adapter route: the server provides this read over RPC only.
     if(path==='/api/orchestration/turn-item'){
+      if(isRecord(payload)&&typeof payload.threadId==='string'&&typeof payload.itemId==='string'&&(payload.revision===undefined||typeof payload.revision==='string')){
+        const key=turnItemKey(payload.threadId,payload.itemId,payload.revision);
+        const prefetched=prefetchedTurnItems.get(key);
+        if(prefetched){
+          prefetchedTurnItems.delete(key);
+          return abortableRead(prefetched,options?.signal);
+        }
+      }
       const result=await unaryCall('orchestration.getTurnItem',payload,options?.signal);
       return isRecord(result)?result.item:undefined;
     }
@@ -244,7 +320,7 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
       const root=path.split('?')[0],query=new URLSearchParams(path.split('?')[1]),controlOnly=query.get('controlOnly')==='true',importOnly=query.get('importRuns')==='true',importRunId=query.get('importRunId'),skipHydration=query.get('skipHydration')==='true',findSubagent=query.get('subagentId')??undefined;
       let rawSnapshot=readRawSnapshot(await raw(root+'/bounded?compactTurnItems=1'+(importOnly?'&deferWork=1&dedupeBodies=1':''),payload,{...options,...(importOnly?{compactImport:true}:{})}));
       if(!('projection' in rawSnapshot)||!rawSnapshot.projection)return normalizeV2Snapshot(rawSnapshot);
-      const relevant=(item:WireTurnItem)=>['user_message','assistant_message','error','approval_request','user_input_request','run_interrupt_request'].includes(item.type)||!!htmlRenderFromToolItem(item);
+      const relevant=(item:WireTurnItem)=>RELEVANT_IMPORT_TYPES.has(item.type)||item.type==='dynamic_tool'&&!!htmlRenderFromToolItem(item);
       if(importOnly){
         const p=rawSnapshot.projection;
         rawSnapshot={...rawSnapshot,projection:{...p,turnItems:p.turnItems?.filter(relevant),visibleTurnItems:p.visibleTurnItems?.filter(row=>relevant(row.item))}};
@@ -270,29 +346,48 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
       // Full recovery follows opaque cursors rather than asking for one
       // unbounded HTTP body. Keep the initial control-plane watermark so live
       // events committed during pagination still replay after this snapshot.
-      const conversation=(item:WireTurnItem)=>['user_message','assistant_message'].includes(item.type);
+      const conversation=(item:WireTurnItem)=>item.type==='user_message'||item.type==='assistant_message';
       const needed=(item:WireTurnItem)=>importOnly?relevant(item):!importRunId||conversation(item)||item.runId===importRunId;
-      const rows=(snapshot.projection.visibleTurnItems??[]).filter(row=>needed(row.item));
+      const p=snapshot.projection,threadId=p.thread.id;
+      const pages:Array<NonNullable<typeof p.visibleTurnItems>>=[p.visibleTurnItems??[]];
       let cursor=snapshot.historyCursor,more=snapshot.hasMoreHistory===true;const cursors=new Set<string>();
       const recoveredSnapshot=()=>{
-      const p=snapshot.projection,items=new Map<string,WireTurnItem>(),messages=new Map<string,WireMessage>();
-      for(const row of rows)if(row.sourceThreadId===p.thread.id)items.set(row.item.id,row.item);
-      for(const item of p.turnItems??[])if(needed(item))items.set(item.id,item);
-      for(const item of items.values())if((item.type==='user_message'||item.type==='assistant_message')&&typeof item.messageId==='string'&&typeof item.text==='string')messages.set(item.messageId,{id:item.messageId,threadId:p.thread.id,runId:item.runId??null,nodeId:item.nodeId,role:item.type==='user_message'?'user':'assistant',text:item.text,streaming:item.streaming===true,createdAt:item.startedAt??item.updatedAt,context:item.context,attachments:item.attachments??[],createdBy:item.createdBy,creationSource:item.creationSource,senderThreadId:item.senderThreadId,delegatedCompletion:item.delegatedCompletion});
-      for(const message of p.messages)messages.set(message.id,message);
-      return {...snapshot,hasMoreHistory:more,projection:{...p,turnItems:[...items.values()].sort((a,b)=>a.ordinal-b.ordinal),messages:[...messages.values()].sort((a,b)=>(a.createdAt??'').localeCompare(b.createdAt??''))}};
+        const items=new Map<string,WireTurnItem>(),messages=new Map<string,WireMessage>();
+        for(let pageIndex=pages.length-1;pageIndex>=0;pageIndex--){
+          for(const row of pages[pageIndex])if(row.sourceThreadId===threadId&&needed(row.item))items.set(row.item.id,row.item);
+        }
+        for(const item of p.turnItems??[])if(needed(item))items.set(item.id,item);
+        for(const item of items.values()){
+          if(importOnly&&item.type==='dynamic_tool'&&htmlRenderFromToolItem(item))items.set(item.id,{...item,input:undefined});
+          if((item.type==='user_message'||item.type==='assistant_message')&&typeof item.messageId==='string'&&typeof item.text==='string'){
+            messages.set(item.messageId,{id:item.messageId,threadId,runId:item.runId??null,nodeId:item.nodeId,role:item.type==='user_message'?'user':'assistant',text:item.text,streaming:item.streaming===true,createdAt:item.startedAt??item.updatedAt,context:item.context,attachments:item.attachments??[],createdBy:item.createdBy,creationSource:item.creationSource,senderThreadId:item.senderThreadId,delegatedCompletion:item.delegatedCompletion});
+          }
+        }
+        for(const message of p.messages)messages.set(message.id,message);
+        return {...snapshot,hasMoreHistory:more,projection:{...p,turnItems:[...items.values()].sort((a,b)=>a.ordinal-b.ordinal),messages:[...messages.values()].sort((a,b)=>compareCreatedAt(a.createdAt,b.createdAt)),...(importOnly?{visibleTurnItems:[]}:{})}};
       };
-      const importedSnapshot=()=>{const recovered=recoveredSnapshot();return normalizeV2Snapshot({...recovered,projection:{...recovered.projection,turnItems:recovered.projection.turnItems.map(item=>htmlRenderFromToolItem(item)?{...item,input:undefined}:item),visibleTurnItems:[]}});};
-      if(importOnly&&options?.onImportSnapshot)options.onImportSnapshot(importedSnapshot());
+      const importedSnapshot=()=>normalizeV2Snapshot(recoveredSnapshot());
+      let lastImportEmit=-Infinity;
+      if(importOnly&&options?.onImportSnapshot){lastImportEmit=Date.now();options.onImportSnapshot(importedSnapshot());}
       while(more&&options?.continueHistory?.()!==false){
         if(!cursor||cursors.has(cursor))throw Error('T3 returned an invalid or repeated history cursor.');
         cursors.add(cursor);
         const page=readHistory(await raw(root+'/history?cursor='+encodeURIComponent(cursor)+(importOnly?'&view=conversation&deferWork=1':''),undefined,{...options,...(importOnly?{compactImport:true}:{})}));
-        rows.unshift(...page.items.filter(row=>needed(row.item)));cursor=page.nextCursor;more=page.hasMoreHistory===true;
-        if(findSubagent&&page.items.some(row=>row.sourceThreadId===snapshot.projection.thread.id&&row.item.type==='subagent'&&(row.item.subagentId??row.item.id)===findSubagent))break;
-        // New roots make more runs usable. Tool-only pages do not need to
-        // rebuild and publish the same conversation on every network chunk.
-        if(importOnly&&options?.onImportSnapshot&&more&&page.items.some(row=>row.item.type==='user_message'))options.onImportSnapshot(importedSnapshot());
+        pages.push(page.items);
+        let hasUserMessage=false,foundSubagent=false;
+        for(const row of page.items){
+          const item=row.item;
+          if(item.type==='user_message')hasUserMessage=true;
+          if(findSubagent&&row.sourceThreadId===threadId&&item.type==='subagent'&&(item.subagentId??item.id)===findSubagent)foundSubagent=true;
+        }
+        cursor=page.nextCursor;more=page.hasMoreHistory===true;
+        if(foundSubagent)break;
+        // New roots make more runs usable. Tool-only pages and rapid bursts do
+        // not need to rebuild and normalize the full conversation on every chunk.
+        if(importOnly&&options?.onImportSnapshot&&more&&hasUserMessage&&Date.now()-lastImportEmit>=IMPORT_PROGRESS_INTERVAL_MS){
+          lastImportEmit=Date.now();
+          options.onImportSnapshot(importedSnapshot());
+        }
       }
       if(importOnly)return importedSnapshot();
       return normalizeV2Snapshot(skipHydration?recoveredSnapshot():await hydrate(recoveredSnapshot(),options?.deferHistoricalDetails,options?.signal));
@@ -301,5 +396,6 @@ export function t3Api(raw:AbortableT3Api,origin:string,makeSocket?:SocketFactory
   };
   api.acquireUnaryRpc=signal=>unary.acquire(signal);
   api.disposeUnaryRpc=()=>unary.dispose();
+  (api as PrefetchableT3Api)[TURN_ITEM_PREFETCH]=startTurnItemPrefetch;
   return api;
 }
