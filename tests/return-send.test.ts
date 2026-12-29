@@ -1,5 +1,5 @@
 import {indexedDB} from 'fake-indexeddb';
-import {test} from 'node:test';
+import {afterEach,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,webcrypto} from 'node:crypto';
 import {parseHTML} from 'linkedom';
@@ -13,6 +13,10 @@ import {settingsSocket} from './rpc-fixture';
 
 type Saved={id:string;directPlan?:{dispatched?:true};requestedAt?:number};
 type Network='up'|'down'|'before-dispatch'|'no-acknowledgement'|'silent-connection'|'silent-acknowledgement'|'lost-command'|'refused'|'gateway-error'|'interrupted';
+/** Pages that a test left open. Their timers would keep the test process alive. */
+const open=new Set<{onunload():void}>();
+afterEach(()=>{for(const plugin of open)plugin.onunload();open.clear();});
+
 /** A phone with one connected machine. `network` decides how far a send gets. The machine
  * stores a command once and answers a repeated one with its first result, as T3 does. */
 async function phone(){
@@ -61,7 +65,7 @@ async function phone(){
   /** Start Obsidian. The previous page, if any, ended without an unload. */
   const start=async()=>{
     listeners=[];ready=[];
-    const plugin=new module.exports.default();await plugin.onload();plugin.captureNoteContext=async()=>{};
+    const plugin=new module.exports.default();open.add(plugin);await plugin.onload();plugin.captureNoteContext=async()=>{};
     const layoutReady=()=>ready.find(run=>String(run).includes('waitingSends'))!();
     return {plugin,layoutReady};
   };
@@ -84,7 +88,6 @@ for(const network of ['down','before-dispatch'] as const)test(`a send that lost 
   h.state.network='up';h.show(true);
   assert.equal(await sending,commandId(request.id,'thread'));
   assert.deepEqual(h.messages(),[commandId(request.id,'message')]);assert.deepEqual(await h.saved(),[]);
-  plugin.onunload();
 });
 
 for(const network of ['no-acknowledgement','silent-acknowledgement','lost-command'] as const)test(`a message without an answer (${network}) is stored once after the return`,async()=>{
@@ -93,7 +96,6 @@ for(const network of ['no-acknowledgement','silent-acknowledgement','lost-comman
   await new Promise(done=>setTimeout(done,20));h.state.network='up';h.show(true);
   assert.equal(await sending,commandId(request.id,'thread'));await until(async()=>!(await h.saved()).length);
   assert.deepEqual(h.messages(),[commandId(request.id,'message')]);assert.deepEqual(h.state.notices,[]);
-  plugin.onunload();
 });
 test('a message without an answer or a connection stays saved, and is confirmed later without a notice',async()=>{
   const h=await phone(),{plugin}=await h.start(),request=h.request();
@@ -103,7 +105,6 @@ test('a message without an answer or a connection stays saved, and is confirmed 
   assert.equal((await h.saved())[0].directPlan!.dispatched,true);
   h.state.network='up';await until(async()=>!(await h.saved()).length);
   assert.deepEqual(h.messages(),[commandId(request.id,'message')]);assert.deepEqual(h.state.notices,[]);
-  plugin.onunload();
 });
 
 for(const network of ['gateway-error','interrupted'] as const)test(`a message without an answer waits without a notice when its machine is not ready (${network})`,async()=>{
@@ -114,7 +115,6 @@ for(const network of ['gateway-error','interrupted'] as const)test(`a message wi
   await new Promise(done=>setTimeout(done,20));assert.equal((await h.saved()).length,1);
   h.state.network='up';await until(async()=>!(await h.saved()).length);
   assert.deepEqual(h.messages(),[commandId(request.id,'message')]);assert.deepEqual(h.state.notices,[]);
-  plugin.onunload();
 });
 test('a refusal of a repeated command shows that T3 does not have the message',async()=>{
   const h=await phone(),{plugin}=await h.start(),request=h.request();
@@ -122,7 +122,6 @@ test('a refusal of a repeated command shows that T3 does not have the message',a
   await new Promise(done=>setTimeout(done,20));h.state.network='refused';h.show(true);
   assert.match((await sending).message,/No message was sent or queued\.$/);
   assert.deepEqual(await h.saved(),[]);assert.deepEqual(h.messages(),[]);assert.deepEqual(h.state.notices,[]);
-  plugin.onunload();
 });
 
 test('a send that waited while the phone closed Obsidian reaches T3 once at the next start',async()=>{
@@ -172,7 +171,6 @@ for(const event of ['pause','return'] as const)test(`a start without a connectio
   h.state.network='up';if(event==='return')h.show(true);
   await until(async()=>!(await h.saved()).length);
   assert.deepEqual(h.messages(),[commandId(request.id,'message')]);assert.deepEqual(h.state.notices,[]);
-  second.plugin.onunload();
 });
 
 test('a new message goes after a waiting one, and the same composer text is not sent twice',async()=>{
@@ -185,7 +183,6 @@ test('a new message goes after a waiting one, and the same composer text is not 
   h.state.network='up';h.values.set(draft,'Third');await plugin.sendChat('Third',undefined,options);
   assert.deepEqual(texts().map(text=>/First|Second|Third/.exec(text)![0]),['First','Second','Third']);
   assert.ok(!h.state.notices.some(text=>/thread before/.test(text)));
-  plugin.onunload();
 });
 
 test('the same composer text for another destination is a new message, and other text in the composer has no effect',async()=>{
@@ -199,7 +196,6 @@ test('the same composer text for another destination is a new message, and other
   assert.equal(plugin.sameDestination(request,'Other note.md',{newThread:true}),false);
   assert.equal(plugin.sameDestination(request,undefined,{newThread:true,projectOverrideKey:'c:other'}),false);
   assert.equal(plugin.sameDestination(request,undefined,{newThread:true}),true);
-  plugin.onunload();
 });
 
 test('a waiting message that T3 refuses is named once, not repeated, and its text goes back to the composer',async()=>{
@@ -207,7 +203,6 @@ test('a waiting message that T3 refuses is named once, not repeated, and its tex
   first.plugin.settings.pending.push(request);await first.plugin.save();h.state.network='refused';
   const second=await h.start();second.layoutReady();await until(async()=>!(await h.saved()).length);await new Promise(done=>setTimeout(done,20));
   assert.equal(h.state.notices.filter(text=>/refused a message/.test(text)).length,1);assert.equal(h.state.notices.length,1);assert.deepEqual(h.messages(),[]);assert.equal(h.values.get(draft),'Synthetic message');
-  second.plugin.onunload();
 });
 
 test('a start removes a message that is too old without a notice, and does not replace newer composer text',async()=>{
