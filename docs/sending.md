@@ -39,6 +39,14 @@ label if it appears, to run a command.
 - The thread button starts at the previous thread of the note, or at New thread. A
   selected thread changes the destination; it does not send. In 1:1 mode, the linked
   thread is fixed.
+- For a new thread in a Git repository, the workspace button chooses where the thread
+  works: **Current checkout** is the project folder, **New worktree** is a new copy of
+  the repository with its own branch. It starts at the default of T3: the setting of the
+  project or the machine, then the `t3.json` of the repository. The composer reads
+  this default when it opens a tab. A thread that exists keeps its workspace. There is no
+  button for a folder that is not a Git repository itself, for **No project** and **New
+  project**, and with an older T3 server. These threads use the default of T3, and so do
+  the small panel of **choose destination**, the command palette and a new sidebar chat.
 - The switch chooses between **Editor stream**, which adds a reply block, and
   **Inline agent**, which types Markdown at the caret or replaces the selection.
   Inline agent stays open and shows the activity. It stops when the editor text
@@ -48,8 +56,8 @@ label if it appears, to run a command.
   destination do not change.
 
 Enter sends and Shift+Enter adds a line. The text stays after a failed send and when
-the composer or a picker closes. A change of the project clears the thread, the model and the
-file and skill references. With multiple machines, the project row lists **No
+the composer or a picker closes. A change of the project clears the thread, the model, the
+workspace and the file and skill references. With multiple machines, the project row lists **No
 project** and **New project** per machine without a separate popup chooser; a new
 project is created when you send.
 
@@ -66,17 +74,18 @@ send. It refuses file and skill references.
 ## Several threads
 
 The plus button of the composer adds a tab. Each tab sends its own message to its own
-thread. A new tab copies the open one with **New thread**; its project, model and
-thread buttons change only that tab. So one send can start several threads with other
-models or projects, and can include existing threads. Each tab has a cross; on a
+thread. A new tab copies the open one with **New thread**; its project, workspace,
+model and thread buttons change only that tab. So one send can start several threads
+with other models or projects, each in its own worktree if you choose that, and can
+include existing threads. Each tab has a cross; on a
 phone or tablet, only the open one. With one thread left, there are no tabs. 1:1 mode has no plus button.
 
 Each note has its own composer. Its tabs, texts and lock stay when it closes, after a
 send and after a restart, on this device. It opens with all tabs in view. It moves with
 a renamed note and ends with a deleted one. When another device renamed the note, it
 moves only if that device did not also change the note. A composer without tabs keeps
-its text and opens with the usual thread, unless you chose another project, thread or
-model for a message that you did not send yet. The command palette has a text of its own.
+its text and opens with the usual thread, unless you chose another project, thread,
+workspace or model for a message that you did not send yet. The command palette has a text of its own.
 
 - **Lock.** With the lock closed, all tabs have the same text. With the lock open, each
   tab has its own. Closing it gives all tabs the text of the open tab; opening it

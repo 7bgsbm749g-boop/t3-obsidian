@@ -11,7 +11,7 @@ import {proofKey,proof} from './dpop';
 import type {Connection,Project,Request} from '../app/bridge';
 import type {InlineStartRequest} from '../conversations/inline-thread';
 import {existingThreadTurn,responseOwnsActiveTurn,type ThreadChoice} from '../conversations/thread-target';
-import {readNewThreadDefaults,type NewThreadDefaults} from '../conversations/model-defaults';
+import {readNewThreadDefaults,type NewThreadDefaults,type WorkspaceMode} from '../conversations/model-defaults';
 import {T3ContentError,T3HttpError} from '../conversations/thread-access-cache';
 import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
 import {trackWait} from './open-waits';
@@ -231,12 +231,12 @@ export function commandId(id:string,name:string){
  if(!isUuid(id))throw Error('Invalid request ID.');
  const b=Buffer.from(sha1(Buffer.concat([Buffer.from(id.replace(/-/g,''),'hex'),Buffer.from(name)]))).slice(0,16);b[6]=(b[6]&15)|80;b[8]=(b[8]&63)|128;const h=b.toString('hex');return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
 }
-export function prepareNewThreadSend(project:Project,api:ThreadAccess['api'],origin:string,parallelHead=false){
+export function prepareNewThreadSend(project:Project,api:ThreadAccess['api'],origin:string,parallelHead=false,workspace?:WorkspaceMode){
  return readNewThreadDefaults(api,origin,project,undefined,async()=>{
   const legacy=readWireProjects(await api(RECENT_THREAD_LIST)).find(p=>p.id===project.id);
   if(!legacy)throw Error('Project no longer exists. Scan this connection again.');
   return legacy;
- },parallelHead);
+ },parallelHead,workspace);
 }
 
 export async function sendDirect(r:Request,s:PairedSession|undefined,save:()=>Promise<void>,fetcher?:Fetcher,access?:ThreadAccess,beforeThreadCreate?:()=>void|Promise<void>,preparing?:Promise<NewThreadDefaults>,transmission?:Pick<T3RequestOptions,'sendTransmission'|'signal'>){
@@ -244,7 +244,7 @@ export async function sendDirect(r:Request,s:PairedSession|undefined,save:()=>Pr
  const beforeCommand=async()=>{const plan=r.directPlan;if(!plan||plan.dispatched)return;plan.dispatched=true;await save();};
  const requestOptions={beforeThreadCreate,beforeCommand,...transmission};
  const api=(path:string,payload?:unknown)=>environment('/api/orchestration/'+path,payload,requestOptions);
- const hash=Buffer.from(sha256(Buffer.from(JSON.stringify({project:r.project.id,title:r.title,prompt:r.prompt,attachments:r.attachments??[],context:r.context??null,...(r.threadId?{threadId:r.threadId}:{}),...(r.jobOptions?.modelSelection?{modelSelection:r.jobOptions.modelSelection}:{}),...(r.jobOptions?.interactionMode?{interactionMode:r.jobOptions.interactionMode}:{})})))).toString('hex');
+ const hash=Buffer.from(sha256(Buffer.from(JSON.stringify({project:r.project.id,title:r.title,prompt:r.prompt,attachments:r.attachments??[],context:r.context??null,...(r.threadId?{threadId:r.threadId}:{}),...(r.jobOptions?.modelSelection?{modelSelection:r.jobOptions.modelSelection}:{}),...(r.jobOptions?.interactionMode?{interactionMode:r.jobOptions.interactionMode}:{}),...(!r.threadId&&r.jobOptions?.workspace?{workspace:r.jobOptions.workspace}:{})})))).toString('hex');
  if(r.directPlan&&(r.directPlan.hash!==hash||r.directPlan.environmentId!==r.connection.environmentId))throw Error('Saved request no longer matches its original content or environment.');
  if(!r.directPlan){
   if(r.threadId){
@@ -263,7 +263,7 @@ export async function sendDirect(r:Request,s:PairedSession|undefined,save:()=>Pr
   const project=r.project;
   // Speculative reads can fail before the dispatch connection recovers.
   // Retry preparation only, before saving or attempting any mutation.
-  const readDefaults=()=>prepareNewThreadSend(project,environment,access?.origin??endpoint(r.connection.url||''));
+  const readDefaults=()=>prepareNewThreadSend(project,environment,access?.origin??endpoint(r.connection.url||''),false,r.jobOptions?.workspace);
   const defaults=await (preparing?preparing.catch(readDefaults):readDefaults());
   const {workspaceStrategy,...accessDefaults}=defaults;
   const common={threadId:commandId(r.id,'thread'),...accessDefaults,...(r.jobOptions?.modelSelection?{modelSelection:structuredClone(r.jobOptions.modelSelection)}:{}),interactionMode:r.jobOptions?.interactionMode??'default',createdAt:new Date().toISOString()};

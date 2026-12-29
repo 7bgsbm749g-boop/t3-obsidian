@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {resolveNewThreadModel,resolveNewThreadDefaults,readNewThreadDefaults} from '../src/conversations/model-defaults';
+import {resolveNewThreadModel,resolveNewThreadDefaults,readNewThreadDefaults,readWorkspaceMode} from '../src/conversations/model-defaults';
 import {modelConfig,settingsSocket} from './rpc-fixture';
 
 test('new threads use the configured environment default without adding reasoning options',()=>{
@@ -107,4 +107,44 @@ test('workspace preparation uses the repository branch and keeps non-repository 
   const defaults=await readNewThreadDefaults(api,'https://t3.example',{id:'p',workspaceRoot:'/project'},url=>new Socket(url) as any);
   assert.deepEqual(defaults.workspaceStrategy,isRepo?{type:'worktree',baseRef:current?'topic':'HEAD',startFromOrigin:false}:{type:'root'});
  }
+});
+
+const workspaceApi:any=async()=>({ticket:'test'});
+const workspaceSocket=(config:any,isRepo:boolean,calls:string[]=[],file='')=>{
+ const Socket=settingsSocket(()=>config,undefined,(tag,payload)=>{calls.push(payload.relativePath??tag);assert.equal(payload.cwd,'/project');return tag==='projects.readFile'?{contents:'ref: refs/heads/topic\n'}:{isRepo,refs:isRepo?[{name:'topic',current:true}]:[]};},()=>{calls.push('t3.json');return file;});
+ return (url:string)=>new Socket(url) as any;
+};
+test('a chosen workspace replaces the default of T3 in both directions',async()=>{
+ for(const [setting,choice] of [['worktree','local'],['local','worktree']] as const){
+  const config:any=modelConfig(),calls:string[]=[];config.settings.defaultThreadEnvMode=setting;
+  const defaults=await readNewThreadDefaults(workspaceApi,'https://t3.example',{id:'p',workspaceRoot:'/project'},workspaceSocket(config,true,calls),async()=>({id:'p'}),true,choice);
+  assert.deepEqual(defaults.workspaceStrategy,choice==='local'?{type:'root'}:{type:'worktree',baseRef:'topic',startFromOrigin:false});
+  assert.deepEqual(calls,choice==='local'?[]:['.git/HEAD'],'the project folder needs no branch');
+ }
+});
+test('a chosen worktree never becomes a thread in the project folder',async()=>{
+ await assert.rejects(readNewThreadDefaults(workspaceApi,'https://t3.example',{id:'p',workspaceRoot:'/project'},workspaceSocket(modelConfig(),false),undefined,false,'worktree'),/not a Git repository/);
+});
+test('the t3.json of a repository decides when nobody set the workspace in T3',async()=>{
+ const config:any=modelConfig(),project={id:'p',workspaceRoot:'/project'};delete config.settings.defaultThreadEnvMode;
+ const read=async(file:string,calls:string[]=[])=>[await readWorkspaceMode(workspaceApi,'https://t3.example',config,project,workspaceSocket(config,true,[],file)),(await readNewThreadDefaults(workspaceApi,'https://t3.example',project,workspaceSocket(config,true,calls,file),async()=>project,true)).workspaceStrategy.type];
+ const worktree=['worktree','worktree'],folder=['local','root'],calls:string[]=[];
+ assert.deepEqual(await read('{"defaultThreadEnvMode":"worktree"}',calls),worktree);assert.deepEqual(calls.sort(),['.git/HEAD','t3.json'],'both are read once');
+ assert.deepEqual(await read('\uFEFF{\n // "https://example.com", a comment\n "iconPath":"a//b.svg", /* one, } */ "defaultThreadEnvMode":"worktree",\n}'),worktree,'comments and trailing commas');
+ for(const file of ['','{"defaultThreadEnvMode":"local"}','{"defaultThreadEnvMode":"other"}','{"iconPath":"a.svg"}','not JSON','null'])assert.deepEqual(await read(file),folder,file);
+ for(const value of ['local','worktree']){config.settings.defaultThreadEnvMode=value;assert.deepEqual(await read(`{"defaultThreadEnvMode":"${value==='local'?'worktree':'local'}"}`),value==='local'?folder:worktree,'the setting of T3 comes first');}
+});
+test('a t3.json that this device may not read counts as missing, and a lost connection does not',async()=>{
+ const config:any=modelConfig(),project={id:'p',workspaceRoot:'/project'};delete config.settings.defaultThreadEnvMode;
+ const socket=(error:unknown)=>{const Socket=settingsSocket(()=>config,undefined,()=>({isRepo:true,refs:[{name:'topic',current:true}]}),()=>{throw error;});return (url:string)=>new Socket(url) as any;};
+ const read=(error:unknown)=>readWorkspaceMode(workspaceApi,'https://t3.example',config,project,socket(error));
+ assert.equal(await read(Object.assign(Error('No access'),{kind:'EnvironmentAuthorizationError'})),'local');await assert.rejects(read(Error('Synthetic loss')));
+});
+test('the composer gets the workspace default of a repository, and no choice for another folder',async()=>{
+ const config:any=modelConfig(),read=(isRepo:boolean,calls:string[]=[])=>readWorkspaceMode(workspaceApi,'https://t3.example',config,{id:'p',workspaceRoot:'/project'},workspaceSocket(config,isRepo,calls));
+ assert.equal(await read(true),'local');
+ config.settings.defaultThreadEnvMode='worktree';assert.equal(await read(true),'worktree');assert.equal(await read(false),undefined);
+ config.settings.projectSettingsOverrides.p={defaultThreadEnvMode:'local'};assert.equal(await read(true),'local');
+ // The project of an older server can have a setting that this read does not see.
+ const calls:string[]=[];config.settings.projectSettingsFolded=false;assert.equal(await read(true,calls),undefined);assert.deepEqual(calls,[]);
 });

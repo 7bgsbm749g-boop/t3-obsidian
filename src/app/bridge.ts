@@ -1,6 +1,7 @@
 import {isRecord} from '../shared/values';
 import type {SmartCapture} from '../notes/smart-send';
 import type {ResolvedJobOptions} from '../conversations/job-options';
+import type {WorkspaceMode} from '../conversations/model-defaults';
 import type {NoteCommand} from '../notes/note-command';
 import {prepareNewThreadSend,readDirect,sendDirect,type PairedSession,type DirectPlan,type DirectReadOptions} from '../connection/direct';
 import {abortableRead,requestAborted,type SendTransmission} from '../connection/t3-api';
@@ -41,10 +42,10 @@ export async function runBridge(connection:Connection,args:string[],options:Dire
   const access=connection.environmentId&&runtime?.access?await abortableRead(runtime.access(connection.environmentId),options.signal):undefined;
   return readDirect(connection,args,access?undefined:await abortableRead(Promise.resolve(runtime?.pairedSession?.(connection.connectionId??'')),options.signal),undefined,{...options,access});
 }
-export function prepareSend(connection:Connection,project:Project,threadId:string|undefined,parallelHead:boolean){
+export function prepareSend(connection:Connection,project:Project,threadId:string|undefined,parallelHead:boolean,workspace?:WorkspaceMode){
   const open=runtime?.access;
   if(threadId||connection.transport!=='direct'||!connection.environmentId||!open)return;
-  const work=open(connection.environmentId).then(access=>prepareNewThreadSend(project,access.api,access.origin,parallelHead));
+  const work=open(connection.environmentId).then(access=>prepareNewThreadSend(project,access.api,access.origin,parallelHead,workspace));
   // Preparation can outlive a locally rejected or empty send.
   void work.catch(()=>{});
   return work;

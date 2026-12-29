@@ -12,11 +12,11 @@ const existing=(id:string,text:ComposerText)=>createTab({target:'existing',desti
 const composerWith=(tabs:NoteComposer['tabs'],locked=true):NoteComposer=>({tabs,tab:tabs[0],locked,references:new Map()});
 
 test('a composer comes back with its tabs, open tab, lock and shared texts',()=>{
-  const shared=emptyText('Same'),composer=composerWith([existing('a',shared),createTab({target:'new',projectKey:'q',chosen:true,name:'Sol',text:shared,overrides:{interactionMode:'plan',modelSelection:{instanceId:'codex',model:'sol'}}}),createTab({target:'new',chosen:true,text:emptyText('Refused')})]);
+  const shared=emptyText('Same'),composer=composerWith([existing('a',shared),createTab({target:'new',projectKey:'q',chosen:true,name:'Sol',text:shared,overrides:{interactionMode:'plan',workspace:'worktree',modelSelection:{instanceId:'codex',model:'sol'}}}),createTab({target:'new',chosen:true,text:emptyText('Refused')})]);
   composer.tab=composer.tabs[1];
   const back=restoredComposer(JSON.parse(JSON.stringify(storedComposer(composer))));
   assert.deepEqual(back.tabs.map(tab=>[tab.text.prompt,tab.target,tab.projectKey,tab.destination?.threadId,tab.name]),[['Same','existing','p','a',undefined],['Same','new','q',undefined,'Sol'],['Refused','new',undefined,undefined,undefined]]);
-  assert.equal(back.tabs.indexOf(back.tab),1);assert.deepEqual(back.tab.overrides,{interactionMode:'plan',modelSelection:{instanceId:'codex',model:'sol'}});
+  assert.equal(back.tabs.indexOf(back.tab),1);assert.deepEqual(back.tab.overrides,{interactionMode:'plan',workspace:'worktree',modelSelection:{instanceId:'codex',model:'sol'}});
   assert.equal(back.tabs[0].text,back.tabs[1].text,'a change of one changes both');assert.notEqual(back.tabs[0].text,back.tabs[2].text);
   composer.locked=false;const own=restoredComposer(storedComposer(composer));assert.notEqual(own.tabs[0].text,own.tabs[1].text);assert.equal(own.locked,false);
 });
@@ -96,9 +96,9 @@ test('a late delivery empties the tab of the message, and shows it in the open c
   const single=store();single.composers.get('Note.md').tab.text.prompt='Ask';single.composers.delivered('Note.md',{text:'Ask',threadId:'a',newThread:true},thread('a'));assert.deepEqual(single.values,{},'nothing is left to store');
 });
 test('a message that T3 refused later goes back to its tab, but not over a newer text',()=>{
-  const h=store(),composer=h.composers.get('Note.md'),text=emptyText(),late=(id:string,newThread=true)=>({text:'Compare',threadId:id,newThread,modelSelection:{instanceId:'codex',model:'sol'}});
+  const h=store(),composer=h.composers.get('Note.md'),text=emptyText(),late=(id:string,newThread=true)=>({text:'Compare',threadId:id,newThread,modelSelection:{instanceId:'codex',model:'sol'},workspace:'worktree' as const});
   composer.tabs=[existing('a',text),existing('b',text),existing('c',text)];composer.tab=composer.tabs[0];
-  h.composers.undelivered('Note.md',late('a'));assert.deepEqual(composer.tabs.map(tab=>[tab.target,tab.text.prompt]),[['new','Compare'],['existing',''],['existing','']]);assert.deepEqual(composer.tabs[0].overrides.modelSelection,{instanceId:'codex',model:'sol'});
+  h.composers.undelivered('Note.md',late('a'));assert.deepEqual(composer.tabs.map(tab=>[tab.target,tab.text.prompt]),[['new','Compare'],['existing',''],['existing','']]);assert.deepEqual(composer.tabs[0].overrides,{modelSelection:{instanceId:'codex',model:'sol'},workspace:'worktree'});
   h.composers.undelivered('Note.md',late('b',false));assert.deepEqual(composer.tabs.map(tab=>[tab.target,tab.text.prompt]),[['new','Compare'],['existing','Compare'],['existing','']]);assert.equal(composer.tabs[0].text,composer.tabs[1].text);
   composer.tabs[2].text.prompt='Newer';h.composers.undelivered('Note.md',late('c',false));assert.equal(composer.tabs[2].text.prompt,'Newer');
   h.composers.undelivered('Note.md',late('closed'));assert.deepEqual(h.texts(),['Compare','Compare','Newer'],'its tab was closed, and another tab has the text');
@@ -113,6 +113,12 @@ test('a late delivery goes to the tab with the project and the options of the me
   composer.tabs=[newTab(text,'p','sol','high'),newTab(text,'q','sol','low'),newTab(text,'q','sol','high')];composer.tab=composer.tabs[0];
   h.composers.delivered('Note.md',{text:'Compare',threadId:'b',projectKey:'q',newThread:true,modelSelection:{instanceId:'codex',model:'sol',options:[{id:'effort',value:'high'}]}},thread('b'));
   assert.deepEqual(composer.tabs.map(tab=>[tab.text.prompt,tab.destination?.threadId]),[['Compare',undefined],['Compare',undefined],['','b']]);
+});
+test('a late delivery goes to the tab with the workspace of the message',()=>{
+  const h=store(),composer=h.composers.get('Note.md'),text=emptyText('Compare'),tab=(workspace?:'local'|'worktree')=>{const item=newTab(text,'p','sol');item.overrides.workspace=workspace;return item;};
+  composer.tabs=[tab(),tab('worktree')];composer.tab=composer.tabs[0];
+  h.composers.delivered('Note.md',{text:'Compare',threadId:'b',projectKey:'p',newThread:true,modelSelection:{instanceId:'codex',model:'sol'},workspace:'worktree'},thread('b'));
+  assert.deepEqual(composer.tabs.map(tab=>tab.destination?.threadId),[undefined,'b']);
 });
 test('a late delivery goes to the tab of its thread, and the texts behind the lock stay',()=>{
   const h=store(),composer=h.composers.get('Note.md'),text=emptyText('Compare');
