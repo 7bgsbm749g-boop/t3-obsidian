@@ -69,10 +69,13 @@ test('a renamed folder takes the composers of its notes along',()=>{
 test('a note that Obsidian Sync deletes and writes again at another path keeps its composer',()=>{
   const h=store(),mark={mtime:1000.4,size:20};h.composers.get('A.md').tab.text.prompt='Text';h.composers.save('A.md');
   h.composers.delete('A.md',mark);assert.deepEqual(h.values,{});h.composers.created('Other.md',{mtime:1001,size:21});assert.deepEqual(h.texts('Other.md'),['']);
-  h.composers.created('B.md',{mtime:1001,size:20});assert.deepEqual(h.texts('B.md'),['Text']);assert.deepEqual(Object.keys(h.values),[KEY+'B.md']);
+  assert.equal(h.composers.created('B.md',{mtime:1001,size:20}),'A.md','its messages move too');assert.deepEqual(h.texts('B.md'),['Text']);assert.deepEqual(Object.keys(h.values),[KEY+'B.md']);
   h.composers.created('C.md',{mtime:1001,size:20});assert.deepEqual(h.texts('C.md'),[''],'one note takes it');
-  h.composers.undelivered('A.md',{text:'Refused',threadId:'x',newThread:true});assert.deepEqual(h.texts('B.md'),['Text']);h.composers.get('B.md').tab.text.prompt='';
-  h.composers.move('B.md','D.md');h.composers.undelivered('A.md',{text:'Refused',threadId:'x',newThread:true});assert.deepEqual(h.texts('D.md'),['Refused'],'an earlier message finds the note');
+});
+test('a new note with the earlier path of another one gets its own messages back',()=>{
+  const h=store();h.composers.get('Untitled.md');h.composers.move('Untitled.md','Idea.md');h.composers.get('Idea.md').tab.text.prompt='About the idea';
+  h.composers.undelivered('Untitled.md',{text:'About the new note',threadId:'x',newThread:true});
+  assert.deepEqual([h.texts('Untitled.md'),h.texts('Idea.md')],[['About the new note'],['About the idea']]);
 });
 test('the other texts behind a closed lock come back after a restart',()=>{
   const shared=emptyText('Shared'),composer=composerWith([existing('a',shared),existing('b',shared)]);composer.tabs[1].kept=emptyText('Second');
@@ -102,4 +105,32 @@ test('a message that T3 refused later goes back to its tab, but not over a newer
   h.composers.undelivered('Note.md',{...late('closed',false),text:'Only copy',projectKey:'q'});h.composers.undelivered('Note.md',{...late('closed too'),text:'New thread'});
   assert.deepEqual(composer.tabs.slice(3).map(tab=>[tab.text.prompt,tab.target,tab.destination?.threadId,tab.projectKey]),[['Only copy','existing','closed','q'],['New thread','new',undefined,undefined]]);
   const single=store();single.composers.undelivered('Note.md',late('a'));assert.deepEqual(single.texts(),['Compare']);
+});
+
+const newTab=(text:ComposerText,projectKey:string,model:string,effort?:string)=>createTab({target:'new',chosen:true,projectKey,text,overrides:{modelSelection:{instanceId:'codex',model,...(effort?{options:[{id:'effort',value:effort}]}:{})}}});
+test('a late delivery goes to the tab with the project and the options of the message',()=>{
+  const h=store(),composer=h.composers.get('Note.md'),text=emptyText('Compare');
+  composer.tabs=[newTab(text,'p','sol','high'),newTab(text,'q','sol','low'),newTab(text,'q','sol','high')];composer.tab=composer.tabs[0];
+  h.composers.delivered('Note.md',{text:'Compare',threadId:'b',projectKey:'q',newThread:true,modelSelection:{instanceId:'codex',model:'sol',options:[{id:'effort',value:'high'}]}},thread('b'));
+  assert.deepEqual(composer.tabs.map(tab=>[tab.text.prompt,tab.destination?.threadId]),[['Compare',undefined],['Compare',undefined],['','b']]);
+});
+test('the thread of a new tab never replaces the thread of another one',()=>{
+  const h=store(),composer=h.composers.get('Note.md'),text=emptyText('Compare');
+  composer.tabs=[{...existing('a',text),chosen:undefined,defaultSelection:{instanceId:'codex',model:'sol'}},createTab({target:'new',chosen:true,text})];composer.tab=composer.tabs[0];
+  h.composers.delivered('Note.md',{text:'Compare',threadId:'b',newThread:true,modelSelection:{instanceId:'codex',model:'sol'}},thread('b'));
+  assert.deepEqual(composer.tabs.map(tab=>[tab.text.prompt,tab.destination?.threadId]),[['Compare','a'],['','b']]);
+});
+test('a returned message of a composer without tabs has its thread and model again',()=>{
+  const model={instanceId:'codex',model:'sol'},back=(newThread:boolean)=>{const h=store();h.composers.undelivered('Note.md',{text:'Ask',threadId:'x',projectKey:'q',newThread,modelSelection:model});const [tab]=restoredComposer(h.values[KEY+'Note.md']).tabs;return [tab.text.prompt,tab.target,tab.destination?.threadId,tab.projectKey,tab.chosen,tab.overrides.modelSelection];};
+  assert.deepEqual(back(true),['Ask','new',undefined,'q',true,model]);assert.deepEqual(back(false),['Ask','existing','x','q',true,model]);
+});
+test('a tab with other tabs is stored with the usual thread that it showed',()=>{
+  const tab=(destination:any)=>createTab({target:'default',text:emptyText('Text'),destination}),stored=(tabs:NoteComposer['tabs'])=>storedComposer(composerWith(tabs))!.tabs.map(item=>[item.target,item.thread?.threadId]);
+  const steered={...thread('a'),responseId:'reply'},other=createTab({target:'new',chosen:true,text:emptyText('Other')});
+  assert.deepEqual(stored([tab(steered),other]),[['existing','a'],['new',undefined]]);assert.deepEqual(stored([tab({...steered,unavailable:true}),other])[0],['default',undefined]);
+  assert.deepEqual(stored([tab(steered)]),[['default',undefined]],'without other tabs, the note decides');
+});
+test('a composer for one thread names the composer of its note',()=>{
+  const composer=composerWith([existing('a',emptyText('First')),existing('b',emptyText('Second'))],false);
+  const view=oneTab(composer);assert.equal(view.source,composer);assert.equal(view.tab.text,composer.tab.text);assert.equal(oneTab(noteComposer()).source,undefined);
 });

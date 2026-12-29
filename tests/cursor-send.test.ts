@@ -771,6 +771,12 @@ test('each note has its own composer, which follows the note and ends with it',a
  h.plugin.composers.move(h.file.path,'Folder/Renamed.md');assert.deepEqual(prompts(composerOf(h)),[''],'another note with the old name has none');assert.deepEqual(prompts(composerOf(h,{path:'Folder/Renamed.md',extension:'md'})),['First','Second']);
  h.plugin.composers.delete('Folder/Renamed.md');assert.equal(saved(h,'Folder/Renamed.md'),undefined);assert.deepEqual(prompts(composerOf(h,{path:'Folder/Renamed.md',extension:'md'})),['']);
 });
+test('a message that waits for T3 follows its note, and a new note with the old path does not get it',async()=>{
+ const h=await severalFixture('Note text.'),request=(notePath:string)=>({id:notePath,noteThread:{notePath}}),first=request('Untitled.md');let saves=0;
+ Object.assign(h.plugin,{waitingSends:{items:[first]},saveDeviceState:async()=>{saves++;}});h.plugin.settings.pending=[first,request('Other.md')];
+ h.plugin.moveMessages('Untitled.md','Idea.md');const later=request('Untitled.md');h.plugin.settings.pending.push(later);
+ assert.deepEqual(Array.from(h.plugin.settings.pending,(item:any)=>item.noteThread.notePath),['Idea.md','Other.md','Untitled.md']);assert.equal(saves,1);
+});
 test('a composer that opens again has the words without the inserted note',async()=>{
  const h=await severalFixture('Note text.'),first=composerOf(h),text=first.tab.text;Object.assign(text,{prompt:'Note text.\n\nWords',inlineNote:true,insertedNote:'Note text.'});first.field={value:text.prompt};first.drawnTab=first.tab;
  const next=composerOf(h);first.close();assert.deepEqual(prompts(next),['Words']);assert.deepEqual(saved(h),['Words']);

@@ -920,3 +920,57 @@ test('Enter and the button read a thread and its models again after a time witho
  assert.equal(h.button('Send message').disabled,false,'only a new read can tell');await h.modal.choose();assert.equal(h.sent.length,0);assert.match(h.notices.at(-1)!,/Offline/);
  h.gone.clear();h.host.getModels=getModels;await h.modal.choose();assert.deepEqual(h.sent.map(item=>item.text),['Ask']);
 });
+
+/** The panel for one response of a note that has two tabs. */
+async function responseFixture(locked=false){
+ const steered={...continuation,responseId:'reply'},h=await tabsFixture(),note=h.exports.noteComposer('First');h.modal.close();
+ const tab=(threadId:string,text:any)=>h.exports.createTab({target:'existing',chosen:true,projectKey:'project',destination:{threadId,projectKey:'project',label:threadId},text});
+ Object.assign(note,{tabs:[tab('A',note.tab.text),tab('B',locked?note.tab.text:h.exports.emptyText('Second'))],locked});note.tab=note.tabs[0];
+ h.host.getDefaultDestination=async()=>steered;h.host.steering=true;h.host.saveComposer=()=>{};
+ const modal:any=new h.exports.SendComposer(h.app,h.host,h.exports.oneTab(note,true));modal.open();
+ const settle=async()=>{await Promise.all(modal.tabs.map((item:any)=>item.modelReady));await new Promise(done=>setImmediate(done));};await settle();
+ const press=async(label:string)=>{Array.from(modal.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')===label)!.click();await settle();};
+ return {...h,note,modal,press,settle,type:(text:string)=>{modal.field.value=text;modal.field.dispatchEvent(new h.window.Event('input'));},
+  state:()=>list(note.tabs,(item:any)=>[item.text.prompt,item.target,item.destination?.threadId])};
+}
+test('a tab that is added while one response is asked about stays with the note',async()=>{
+ const h=await responseFixture();assert.equal(h.modal.tabs.length,1);h.type('About the reply');await h.press('Add a thread');h.type('For another model');h.modal.close();
+ assert.deepEqual(h.state(),[['About the reply','existing','A'],['Second','existing','B'],['About the reply','default','checked'],['For another model','new',undefined]]);
+ assert.deepEqual(h.exports.storedComposer(h.note).tabs[2].thread.threadId,'checked');
+ const shared=await responseFixture(true);shared.type('For all');await shared.press('Add a thread');assert.deepEqual(shared.state().map(([text]:any)=>text),['For all','For all','For all','For all']);assert.equal(new Set(shared.note.tabs.map((item:any)=>item.text)).size,1);
+});
+test('a response whose thread has a tab opens that tab with the added one',async()=>{
+ const h=await responseFixture();h.note.tabs[1].destination.threadId='checked';h.type('About the reply');await h.press('Add a thread');
+ assert.deepEqual(h.state(),[['About the reply','existing','A'],['Second','existing','checked'],['About the reply','new',undefined]]);
+});
+test('a panel for one thread shows the text of its note after an earlier send ends',async()=>{
+ const h=await responseFixture();assert.equal(h.modal.field.value,'First');
+ h.exports.clearSent(h.note,new Map([[h.note.tabs[0],'First']]));h.note.view.refresh();assert.equal(h.modal.field.value,'');
+ h.type('Next');assert.equal(h.note.tabs[0].text.prompt,'Next');
+ h.note.tabs[0].text=h.exports.emptyText('Returned');h.note.view.refresh();assert.equal(h.modal.field.value,'Returned');h.type('Edited');assert.equal(h.note.tabs[0].text.prompt,'Edited');
+});
+test('a tab that steers a reply does that while the panel is open, and keeps its thread afterwards',async()=>{
+ const h=await tabsFixture([],{remembered:true});h.modal.close();h.host.getDefaultDestination=async()=>({...continuation,responseId:'reply'});h.modal.open();await h.settle();
+ h.type('Ask');await h.add();h.button('Same text in all tabs').click();h.type('Only the new thread');h.open(0);h.type('');await h.modal.choose();
+ assert.deepEqual([h.stored().tabs[0].target,h.stored().tabs[0].thread.threadId],['existing','checked']);
+ // The note used the new thread last.
+ h.host.getDefaultDestination=async()=>({...continuation,threadId:'created-1'});
+ const next:any=new h.exports.SendComposer(h.app,h.host,h.composer);assert.deepEqual(list(next.tabs,(tab:any)=>[tab.target,tab.destination.threadId,tab.destination.responseId]),[['existing','checked',undefined],['existing','created-1',undefined]]);
+ const both=await tabsFixture([],{remembered:true});both.modal.close();both.host.getDefaultDestination=async()=>({...continuation,responseId:'reply'});both.modal.open();await both.settle();both.type('Ask');await both.add();await both.modal.choose();
+ assert.equal(both.several[0][0].destination.responseId,'reply');
+});
+test('a file reference stays in its project when only one tab is left',async()=>{
+ const h=await tabsFixture();h.host.searchFiles=async()=>['README.md'];h.type('@README');await new Promise(done=>setImmediate(done));const event=new h.window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});h.modal.field.dispatchEvent(event);
+ assert.equal(h.modal.resolvedOptions().context.records.length,1);
+ await h.add();await h.use('other');h.button('Close Opus').click();assert.equal(h.modal.tabs.length,1);await h.modal.choose();assert.equal(h.sent[0].key,'other');assert.equal(h.sent[0].options.context,undefined);
+});
+test('one tab that is left after a refused send is not a choice for later messages',async()=>{
+ const h=await tabsFixture([{1:{error:'Offline.'}}]);h.type('Compare');await h.add();await h.modal.choose();assert.equal(h.modal.opened,true);
+ await h.settle();h.button('Close Sol').click();assert.equal(h.modal.tabs.length,1);await h.modal.choose();assert.equal(h.several.length,2);assert.equal(h.modal.tab.chosen,false);assert.equal(h.stored(),null);
+});
+test('Enter reads the models again after an incomplete answer, but not for a chosen model',async()=>{
+ const h=await tabsFixture(),{getModels}=h.host;let reads=0;const load=async(selection:boolean)=>{h.host.getModels=async(...args:any[])=>{reads++;const result=await getModels(...args);return selection?result:{...result,selection:undefined};};};
+ await load(false);h.modal.tab.modelLoadKey=undefined;h.modal.onOpen();await h.settle();assert.match(h.modal.tab.modelError,/selected model/);
+ h.type('Ask');await load(true);const before=reads;h.modal.tab.overrides.modelSelection={instanceId:'codex',model:'sol'};await h.modal.readDestination(h.modal.tab);assert.equal(reads,before);
+ h.modal.tab.overrides.modelSelection=undefined;await h.modal.choose();assert.equal(reads,before+1);assert.equal(h.sent.length,1);
+});

@@ -935,9 +935,9 @@ export default class SendToT3 extends Plugin {
       }
       discoverPrompts(file);
     }));
-    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFile)this.composers.move(oldPath,file.path);}));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(!(file instanceof TFile))return;this.composers.move(oldPath,file.path);this.moveMessages(oldPath,file.path);}));
     this.registerEvent(this.app.vault.on('delete',file=>{if(file instanceof TFile)this.composers.delete(file.path,file.stat);}));
-    this.registerEvent(this.app.vault.on('create',file=>{if(file instanceof TFile)this.composers.created(file.path,file.stat);}));
+    this.registerEvent(this.app.vault.on('create',file=>{const before=file instanceof TFile?this.composers.created(file.path,file.stat):undefined;if(before)this.moveMessages(before,file.path);}));
     this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{void this.relocateNoteThreads(oldPath,file.path,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
     this.registerEvent(this.app.vault.on('delete',file=>{void this.relocateNoteThreads(file.path,undefined,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
     this.registerEvent(this.app.workspace.on('file-menu',(menu,file,source) => {
@@ -3991,6 +3991,12 @@ export default class SendToT3 extends Plugin {
       if(path)this.composers.delivered(path,this.lateSend(request),this.requestThread(request,acceptedRequestThread(request)!));
     }
     return true;
+  }
+  /** A message that waits for T3 follows its note. A later note can have the old path. */
+  private moveMessages(before:string,after:string){
+    const moved=[...new Set([...this.settings.pending,...this.waitingSends.items])].filter(request=>request.noteThread?.notePath===before);
+    for(const request of moved)request.noteThread!.notePath=after;
+    if(moved.length&&before!==after)void this.saveDeviceState();
   }
   private lateSend(request:Request){return {text:request.draft!,projectKey:projectKey(request.project),threadId:request.threadId??commandId(request.id,'thread'),newThread:!request.threadId,modelSelection:request.jobOptions?.modelSelection};}
   /** A message that ends without delivery gives its text back, but not over a newer one. */
