@@ -14,6 +14,7 @@ import {existingThreadTurn,responseOwnsActiveTurn} from '../conversations/thread
 import {readNewThreadDefaults,type NewThreadDefaults} from '../conversations/model-defaults';
 import {T3ContentError,T3HttpError} from '../conversations/thread-access-cache';
 import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
+import {trackWait} from './open-waits';
 import {t3Api,abortableRead,requestAborted,type AbortableT3Api,type T3RequestOptions} from './t3-api';
 import {T3_PROTOCOL_VERSION,T3_PROTOCOL_HEADER} from './orchestration-v2';
 import type {ThreadAccess} from '../conversations/thread-stream';
@@ -29,7 +30,7 @@ const LIST_SILENCE_MS=60_000;
 interface RemoteEnvironmentDescriptor extends Record<string,unknown>{environmentId:string;label:string;orchestrationProtocolVersion:2}
 export interface PairedConnection {id:string;name:string;url:string;environmentId:string;managed?:boolean;routeKind?:'local'|'https'|'ssh'}
 export interface PairedSession {token:string;expiresAt:number;environmentId:string;url:string;dpopKeyId?:string;accountId?:string;permissions?:string[]}
-export interface DirectPlan {launch?:boolean;generateTitle?:boolean;workspaceStrategy?:import('../conversations/model-defaults').WorkspaceStrategy;hash:string;environmentId:string;phase:'prepared'|'created'|'started';create:CreateThreadCommand|null;turn:TurnStartCommand;observedActiveTurnId?:string;delivery?:InlineStartRequest}
+export interface DirectPlan {/** Saved before the first command leaves. Without it, T3 has nothing of this plan. */dispatched?:true;launch?:boolean;generateTitle?:boolean;workspaceStrategy?:import('../conversations/model-defaults').WorkspaceStrategy;hash:string;environmentId:string;phase:'prepared'|'created'|'started';create:CreateThreadCommand|null;turn:TurnStartCommand;observedActiveTurnId?:string;delivery?:InlineStartRequest}
 export type Fetcher=typeof fetch;
 const threadCatalogs=new WeakMap<Fetcher,ThreadCatalogCache>();
 export const loopbackHost=(host:string)=>['localhost','127.0.0.1','[::1]'].includes(host);
@@ -56,7 +57,9 @@ async function refusalReason(response:Response,signal:AbortSignal):Promise<strin
 export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher=browserFetch,compactImport=false,silenceMs?:number):Promise<unknown>{
  const controller=new AbortController(),cancel=()=>controller.abort(options.signal?.reason);
  let silence:TimerHandle|undefined;
- const heard=()=>{if(silenceMs===undefined)return;cancelTimeout(silence);silence=scheduleTimeout(()=>controller.abort(Error('T3 stopped sending its thread list.')),silenceMs);};
+ // An upload can still make progress without data from the machine, so only a read ends early.
+ const read=!options.method||options.method==='GET'||url.endsWith('/api/auth/websocket-ticket')?trackWait(reason=>controller.abort(reason)):undefined;
+ const heard=()=>{read?.heard();if(silenceMs===undefined)return;cancelTimeout(silence);silence=scheduleTimeout(()=>controller.abort(Error('T3 stopped sending its thread list.')),silenceMs);};
  if(options.signal?.aborted)cancel();else options.signal?.addEventListener('abort',cancel,{once:true});
  try{
   requestAborted(controller.signal);heard();
@@ -64,7 +67,7 @@ export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher
   if(!r.ok){if(r.status===401||r.status===403)throw new T3HttpError(r.status,'T3 access denied or expired. Create a fresh pairing link in T3 and pair this device again.');throw new T3HttpError(r.status,`T3 returned HTTP ${r.status}.`,await refusalReason(r,controller.signal));}
   if(compactImport&&r.body?.getReader){
    const reader=r.body.getReader(),decoder=new TextDecoder('utf-8',{ignoreBOM:true}),parser=new StreamingJson(omitImportField);let complete=false;
-   try{for(;;){const {done,value}=await abortableRead(reader.read(),controller.signal);if(done){complete=true;break;}parser.write(decoder.decode(value,{stream:true}));}parser.write(decoder.decode());return parser.finish();}
+   try{for(;;){const {done,value}=await abortableRead(reader.read(),controller.signal);if(done){complete=true;break;}heard();parser.write(decoder.decode(value,{stream:true}));}parser.write(decoder.decode());return parser.finish();}
    finally{if(!complete)void reader.cancel().catch(()=>{});reader.releaseLock();}
   }
   let body='';
@@ -75,7 +78,7 @@ export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher
   else body=await abortableRead(r.text(),controller.signal);
   try{return parseJson(body);}catch{throw new T3ContentError('T3 returned an invalid response; response contents withheld.');}
  }catch(e){requestAborted(options.signal??undefined);if(e instanceof Error&&e.message.startsWith('T3 '))throw e;throw Object.assign(Error('Cannot reach T3 directly. Check its public address, network access, and that T3 is running. Nothing is queued.'),{cause:e});}
- finally{cancelTimeout(silence);options.signal?.removeEventListener('abort',cancel);}
+ finally{read?.done();cancelTimeout(silence);options.signal?.removeEventListener('abort',cancel);}
 }
 export async function descriptor(url:string,fetcher?:Fetcher,signal?:AbortSignal){
  const d=await jsonHttp(endpoint(url)+'/.well-known/t3/environment',{signal},fetcher);
@@ -176,7 +179,8 @@ export function prepareNewThreadSend(project:Project,api:ThreadAccess['api'],ori
 
 export async function sendDirect(r:Request,s:PairedSession|undefined,save:()=>Promise<void>,fetcher?:Fetcher,access?:ThreadAccess,beforeThreadCreate?:()=>void|Promise<void>,preparing?:Promise<NewThreadDefaults>,transmission?:Pick<T3RequestOptions,'sendTransmission'|'signal'>){
  const environment=access?.api??await environmentApi(r.connection,s,fetcher);
- const requestOptions={beforeThreadCreate,...transmission};
+ const beforeCommand=async()=>{const plan=r.directPlan;if(!plan||plan.dispatched)return;plan.dispatched=true;await save();};
+ const requestOptions={beforeThreadCreate,beforeCommand,...transmission};
  const api=(path:string,payload?:unknown)=>environment('/api/orchestration/'+path,payload,requestOptions);
  const hash=Buffer.from(sha256(Buffer.from(JSON.stringify({project:r.project.id,title:r.title,prompt:r.prompt,attachments:r.attachments??[],context:r.context??null,...(r.threadId?{threadId:r.threadId}:{}),...(r.jobOptions?.modelSelection?{modelSelection:r.jobOptions.modelSelection}:{}),...(r.jobOptions?.interactionMode?{interactionMode:r.jobOptions.interactionMode}:{})})))).toString('hex');
  if(r.directPlan&&(r.directPlan.hash!==hash||r.directPlan.environmentId!==r.connection.environmentId))throw Error('Saved request no longer matches its original content or environment.');
