@@ -1808,7 +1808,7 @@ export default class SendToT3 extends Plugin {
     // The open panel saves its text before the next one reads the composer.
     this.composerPanel?.close();
     const composer=this.noteComposer(file.path);
-    // An open question, an Inline agent run and 1:1 mode have one thread. The tabs wait for the next composer.
+    // An open question, one chosen response, an Inline agent run and 1:1 mode have one thread. The tabs wait for the next composer.
     this.composerPanel=new SendComposer(this.app,host,focusedQuestion||!startsInEditorStream||!host.canSendToSeveral!()||captured?.responseId?oneTab(composer,Boolean(captured?.responseId)):composer);this.composerPanel.open();
   }
   /** The messages of several tabs, as one normal send after the other. Every send

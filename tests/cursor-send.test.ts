@@ -776,6 +776,8 @@ test('a message that waits for T3 follows its note, and a new note with the old 
  Object.assign(h.plugin,{waitingSends:{items:[first]},saveDeviceState:async()=>{saves++;}});h.plugin.settings.pending=[first,request('Other.md')];
  h.plugin.moveMessages('Untitled.md','Idea.md');const later=request('Untitled.md');h.plugin.settings.pending.push(later);
  assert.deepEqual(Array.from(h.plugin.settings.pending,(item:any)=>item.noteThread.notePath),['Idea.md','Other.md','Untitled.md']);assert.equal(saves,1);
+ // The same words from the renamed note are the same message, so T3 does not get it twice.
+ assert.deepEqual(['Idea.md','Untitled.md'].map(path=>h.plugin.sameDestination(first,path)),[true,false]);
 });
 test('a composer that opens again has the words without the inserted note',async()=>{
  const h=await severalFixture('Note text.'),first=composerOf(h),text=first.tab.text;Object.assign(text,{prompt:'Note text.\n\nWords',inlineNote:true,insertedNote:'Note text.'});first.field={value:text.prompt};first.drawnTab=first.tab;

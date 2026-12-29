@@ -36,8 +36,8 @@ export interface NoteComposer {
   references:Map<unknown,{projectKey?:string;provider?:string}>;
   /** The panel that shows this composer. */
   view?:{refresh():void};
-  /** The composer of the note, when this one shows only one thread of it. */
-  source?:NoteComposer;
+  /** The composer of the note and its tab with the same text, when this one shows only one thread. */
+  source?:{composer:NoteComposer;tab:ComposerTab};
 }
 
 export const emptyText=(prompt=''):ComposerText=>({prompt,inlineNote:false,insertedNote:null});
@@ -49,7 +49,7 @@ export function noteComposer(text=''):NoteComposer {
  * `usual` also leaves out a thread that was chosen for one tab. */
 export function oneTab(composer:NoteComposer,usual=false):NoteComposer {
   if(composer.tabs.length===1&&!(usual&&composer.tab.chosen))return composer;
-  const tab=createTab({target:'default',text:composer.tab.text});return {tabs:[tab],tab,locked:true,references:composer.references,source:composer};
+  const tab=createTab({target:'default',text:composer.tab.text});return {tabs:[tab],tab,locked:true,references:composer.references,source:{composer,tab:composer.tab}};
 }
 /** With other tabs, a tab stays with the usual thread that it shows. The note can use another one last. */
 export function keptThread(composer:NoteComposer,{target,destination}:ComposerTab):ChatDestination|undefined {
@@ -79,20 +79,30 @@ export function continueThread(tab:ComposerTab,thread:ChatDestination,name?:stri
   // The thread has the model and mode of this message now.
   Object.assign(tab,{defaultSelection:modelSelection,target:'existing',destination:{...thread,preparation:undefined},projectKey:thread.projectKey??tab.projectKey,chosen:true,copiedModel:undefined,modelLoadKey:undefined,overrides:inline?{inline}:{}});
 }
-/** With a closed lock, the tabs without a text get the next one together. */
+/** With a closed lock, the tabs without a text get the next one together. An empty shown tab keeps its text object. */
 export function joinEmpty(composer:NoteComposer):void {
-  if(!composer.locked)return;
-  const empty=composer.tabs.filter(tab=>!tab.text.prompt),{text}=empty.includes(composer.tab)?composer.tab:empty[0]??composer.tab;
+  const {composer:note,tab:shown}=composer.source??{composer,tab:composer.tab};
+  if(!note.locked)return;
+  const empty=note.tabs.filter(tab=>!tab.text.prompt),{text}=empty.includes(shown)?shown:empty[0]??shown;
   for(const tab of empty)tab.text=text;
+}
+/** A shared text that changed replaces the earlier texts of its tabs. */
+export function dropKept(composer:NoteComposer,text:ComposerText):void {
+  for(const tab of (composer.source?.composer??composer).tabs)if(tab.text===text)tab.kept=undefined;
 }
 /** Takes the text out of tabs that sent it, given as the words of the user. Tabs that did not send it keep it. */
 export function clearSent(composer:NoteComposer,sent:Map<ComposerTab,string>):void {
-  const cleared=new Map<ComposerText,ComposerText>();
+  const {source}=composer,cleared=new Map<ComposerText,ComposerText>();
+  // Another panel can have opened or closed the lock during the send.
+  if(source)composer.tab.text=source.tab.text;
   // The text can be new when another panel changed it during the send.
   const done=(tab:ComposerTab)=>sent.has(tab)&&sent.get(tab)===inlineNoteState(tab.text).draft;
   for(const text of new Set(composer.tabs.filter(done).map(tab=>tab.text)))cleared.set(text,composer.tabs.every(item=>item.text!==text||done(item))?text:emptyText());
-  for(const tab of composer.tabs){const next=done(tab)?cleared.get(tab.text):undefined;if(next){tab.text=next;tab.kept=undefined;}}
-  for(const text of cleared.values())Object.assign(text,emptyText(),{context:undefined});
+  for(const tab of composer.tabs){const next=done(tab)?cleared.get(tab.text):undefined;if(next)tab.text=next;}
+  for(const text of cleared.values()){
+    Object.assign(text,emptyText(),{context:undefined});
+    dropKept(composer,text);
+  }
   joinEmpty(composer);
 }
 
