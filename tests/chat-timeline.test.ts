@@ -84,3 +84,51 @@ test('sidebar keeps generated HTML results outside collapsible work',()=>{
  assert.equal(pages.length,1);assert.match(pages[0].text,/Generated page/);assert.doesNotMatch(pages[0].text,/Old page/);assert.match(pages[0].text,/"environmentId":"env"/);assert.doesNotMatch(workText(segment),/synthetic_html/);assert.equal(segment.history.filter(row=>row.text.includes('```t3-html')).length,0);
  assert.equal(chatTimeline(state)[0].results.length,0);
 });
+
+test('completed turns stay accurate and reuse cached segments across active streaming deltas while reflecting mutations',()=>{
+ const at=(sec:number)=>new Date(Date.parse(start)+sec*1000).toISOString();
+ const state:InlineThreadState={
+  messages:[
+   {id:'u1',role:'user',text:'First question',turnId:'turn-1',streaming:false,createdAt:at(0),sequence:1},
+   {id:'t1',role:'reasoning',text:'**Checking first module**\n\nInspecting details.',turnId:'turn-1',streaming:false,createdAt:at(1),sequence:2},
+   {id:'a1',role:'assistant',text:'First answer.',turnId:'turn-1',streaming:false,createdAt:at(10),sequence:4},
+   {id:'u2',role:'user',text:'Second question',turnId:'turn-2',streaming:false,createdAt:at(20),sequence:5},
+   {id:'t2',role:'reasoning',text:'**Checking second module**\n\nAnalyzing stream.',turnId:'turn-2',streaming:false,createdAt:at(21),sequence:6},
+   {id:'a2',role:'assistant',text:'Part 1',turnId:'turn-2',streaming:true,createdAt:at(25),sequence:8},
+  ],
+  activities:[
+   {id:'act-1',turnId:'turn-1',kind:'tool.completed',createdAt:at(2),sequence:3,summary:'Read',payload:{toolCallId:'tc-1',status:'completed',data:{toolName:'Read',input:{path:'a.ts'}}}},
+   {id:'act-2',turnId:'turn-2',kind:'tool.completed',createdAt:at(22),sequence:7,summary:'Read',payload:{toolCallId:'tc-2',status:'completed',data:{toolName:'Read',input:{path:'b.ts'}}}},
+  ],
+  turns:{
+   'turn-1':{turnId:'turn-1',state:'completed',messageId:'u1',assistantMessageId:'a1',requestedAt:at(0),startedAt:at(0),completedAt:at(12),ordinal:1},
+   'turn-2':{turnId:'turn-2',state:'running',messageId:'u2',requestedAt:at(20),startedAt:at(20),ordinal:2},
+  },
+  session:{status:'running',activeTurnId:'turn-2'},
+ };
+ const source={environmentId:'env',threadId:'thread'};
+ const first=chatTimeline(state,source);
+ assert.equal(first.length,2);
+ assert.equal(first[0].final?.text,'First answer.');
+ assert.equal(first[0].active,false);
+ assert.equal(first[1].active,true);
+ assert.equal(first[1].progress[0].text,'Part 1');
+ assert.match(workText(first[0]),/Read 1 file/);
+ assert.match(workText(first[1]),/Read 1 file/);
+
+ // Stream deltas on turn-2: turn-1 stays memoized (exact reference & content) while turn-2 updates accurately.
+ const nextState:InlineThreadState={
+  ...state,
+  messages:[...state.messages.slice(0,-1),{...state.messages.at(-1)!,text:'Part 1 + Part 2'}],
+ };
+ const second=chatTimeline(nextState,source);
+ assert.strictEqual(second[0],first[0],'unchanged completed turn should reuse cached segment');
+ assert.equal(second[1].progress[0].text,'Part 1 + Part 2');
+ assert.match(workText(second[1]),/Read 1 file/);
+
+ // In-place mutation of a completed turn invalidates its cache entry cleanly.
+ state.messages[2].text='Mutated answer.';
+ const mutated=chatTimeline(state,source);
+ assert.notStrictEqual(mutated[0],first[0]);
+ assert.equal(mutated[0].final?.text,'Mutated answer.');
+});

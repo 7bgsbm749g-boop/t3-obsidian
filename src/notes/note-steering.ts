@@ -11,7 +11,7 @@ interface NoteSteeringDestination {notePath:string;threadId:string;projectId:str
  * A saved routing identity alone cannot prove ownership after a reload. */
 export function noteSteeringTarget<T extends NoteSteeringCandidate>(thread:unknown,destination:NoteSteeringDestination,candidates:readonly T[],preferredId?:string):T|undefined {
   if(!isRecord(thread)||!threadIsActive(thread))return;
-  if(thread.hasPendingApprovals||thread.hasPendingUserInput)throw Error('This conversation is waiting for approval or input. Resolve it in T3 before sending.');
+  if(thread.hasPendingApprovals||thread.hasPendingUserInput)throw Error('This conversation is waiting for approval or input. Resolve an approval in T3, or answer its question in the composer, before sending.');
   const attached=candidates.filter(candidate=>candidate.notePath===destination.notePath&&candidate.threadId===destination.threadId&&candidate.projectId===destination.projectId&&candidate.environmentId===destination.environmentId);
   const matches=attached.filter(candidate=>responseOwnsActiveTurn(thread,candidate.state)&&!['complete','interrupted','error','cancelled'].includes(candidate.state?.status??''));
   if(preferredId){const selected=matches.find(candidate=>candidate.id===preferredId);if(!selected)throw Error('The selected response no longer owns the active turn. Reopen the chooser before sending.');return selected;}

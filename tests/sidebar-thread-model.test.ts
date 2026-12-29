@@ -110,7 +110,7 @@ test('the first message has its note as a file, or says that it went without it'
    if(url==='/api/attachments/create-upload-url')return {attachmentId:'note-1',relativeUrl:'/api/attachments/upload/token.sig',expiresAt:Date.now()+600_000};
    if(url==='/api/orchestration/launch'){sent=body.initialMessage;return {};}
    return {projects:[{id:'project',workspaceRoot:'/project'}],threads:[]};
-  },{acquireUnaryRpc:async()=>({call:async(tag:string)=>{assert.equal(tag,'server.getConfig');return modelConfig();},close(){}})});
+  },{acquireUnaryRpc:async()=>({call:async(tag:string)=>{if(tag==='projects.readFile')return {contents:'',truncated:false,exists:false};assert.equal(tag,'server.getConfig');return modelConfig();},close(){}})});
   await new SidebarThreadTransport(async()=>({origin:'https://t3.example',api}) as unknown as ThreadAccess,()=>'id').launch(project,'@'+path+' Explain','command','thread','message',{context:records},note,()=>{left++;});return sent;
  };
  const file=noteFileAttachment(path,'The text')!,withFile=await launch({path,footer,file});

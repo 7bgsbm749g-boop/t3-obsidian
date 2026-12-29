@@ -3,7 +3,7 @@ import {inRanges,markdownCodeRanges} from './reply-html';
 import {contentHash} from './completion';
 import {snapshotState,finalizeRegion,regionBody,turnForMessage,type InlineTurn} from '../conversations/inline-thread';
 import {readInlineSnapshot} from '../conversations/thread-stream';
-import {parseQuestionToken} from '../interaction/questions';
+import {questionSections} from '../interaction/questions';
 import {clearApprovalControls} from '../interaction/approvals';
 import {commandId} from '../connection/direct';
 import type {ThreadAccess} from '../conversations/thread-stream';
@@ -13,19 +13,13 @@ import {stopWorktreeSetup} from '../projects/worktree-setup';
 /** Seal the visible transcript, without rebuilding it from a possibly stale stream. */
 export function stoppedResponseBody(body:string):string {
   body=clearApprovalControls(body);
-  const protectedCode=markdownCodeRanges(body);
-  const questions=[...body.matchAll(/^<!-- t3-question:start:([^\n]+) -->\n([\s\S]*?)\n<!-- t3-question:end:\1 -->$/gm)].filter(match=>parseQuestionToken(match[1])&&!inRanges(protectedCode,match.index));
-  for(const match of questions.reverse()){
-    let text=match[2].split('\n').filter(line=>line!=='> **T3 · Question pending**'&&line!=='> **T3 · Answer needed**'&&line!==`> [Answer](t3-question:${match[1]})`).join('\n');
-    if(match[2].startsWith('<div class="send-to-t3-question" data-t3-question="'+match[1]+'">'))text=match[2].slice(match[2].indexOf('</div>')+6,-6);
-    body=body.slice(0,match.index)+text+body.slice(match.index+match[0].length);
-  }
+  for(const {from,to} of questionSections(body).reverse())body=body.slice(0,from).trimEnd()+body.slice(to);
   // Collapse keeps its thread header when stopped, with a frozen duration.
   const beforeStop=markdownCodeRanges(body);let stopOffset=0;
   body=body.split('\n').map(line=>{
     const position=stopOffset;stopOffset+=line.length+1;
     if(inRanges(beforeStop,position))return line;
-    line=stopWorktreeSetup(line);
+    line=stopWorktreeSetup(line).replace(/ ?<span class="send-to-t3-answer" data-t3-question="[^"]+"><a [^>]+>Answer<\/a><\/span>/,'');
     if(/^(?:> )?<span class="send-to-t3-context" data-t3-emission-id="/.test(line))return line
       .replace(/ <span class="send-to-t3-inline-spinner" aria-label="Loading"><\/span>/,'')
       .replace(/ <span class="send-to-t3-run-timer"[^>]*>[^<]*<\/span>/,'')
@@ -46,7 +40,7 @@ export function stoppedResponseBody(body:string):string {
   let offset=0;
   const lines=body.split('\n').filter(line=>{
     const position=offset;offset+=line.length+1;
-    return inRanges(code,position)||!(/^(?:> )?<(?:span|button)[^>]*class="send-to-t3-response-activity"[^>]*>.*<\/(?:span|button)>$/.test(line)||/^\*\*[^\n]+ · (?:Sending…?|Importing|Working(?: for)?|Reconnecting|Moving to worktree|Waiting for subagents|Stopped|Interrupted|Error)\*\*(?: <span class="send-to-t3-run-timer"[^>]*>[^<]*<\/span>)?(?: <span class="send-to-t3-inline-spinner" aria-label="Loading"><\/span>)?\s*$/.test(line));
+    return inRanges(code,position)||!(/^(?:> )?<(?:span|button)[^>]*class="send-to-t3-response-activity"[^>]*>.*<\/(?:span|button)>$/.test(line)||/^\*\*[^\n]+ · (?:Sending…?|Importing|Working(?: for)?|Reconnecting|Moving to worktree|Waiting for subagents|Waiting for answer|Stopped|Interrupted|Error)\*\*(?: <span class="send-to-t3-run-timer"[^>]*>[^<]*<\/span>)?(?: <span class="send-to-t3-inline-spinner" aria-label="Loading"><\/span>)?\s*$/.test(line));
   });
   // Rendered replies normally already close fences; also repair old/broken output.
   let fence:{mark:string;prefix:string}|undefined;

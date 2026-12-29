@@ -18,11 +18,12 @@ import type {ThreadChoice} from './thread-target';
 import {errorText,hasControlCharacters,isRecord} from '../shared/values';
 import {pendingQuestions} from '../interaction/questions';
 import type {QuestionController} from '../interaction/question-controller';
-import {scheduleTimeout,cancelTimeout} from '../shared/clock';
+import {clockForDocument,scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
 import {isNoteFileAttachment} from '../connection/note-attachment';
 
 const TYPES:Record<SidebarKind,string>={thread:'t3-thread','side-chat':'t3-side-chat',subagent:'t3-subagent'};
 const LABELS:Record<SidebarKind,string>={thread:'T3 thread','side-chat':'Side chat',subagent:'Subagent'};
+const STREAM_RENDER_INTERVAL_MS=56;
 function draftImages(value:unknown):OutgoingAttachment[]{
   if(!Array.isArray(value)||value.length>4)return [];
   let total=0,encoded=0;const attachments:OutgoingAttachment[]=[];
@@ -371,6 +372,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   private transcript?:ChatTranscript;private composer?:ChatComposer;private status?:HTMLElement;private title?:HTMLElement;private useReplyButton?:HTMLButtonElement;private branchButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;private sourceNote?:HTMLElement;
   private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;private unwatchQuestions?:()=>void;private unwatchWindow?:()=>void;private unwatchSelection?:()=>void;
   private observations?:ChatObservations;
+  private renderTimer?:TimerHandle;private renderClock?:ReturnType<typeof clockForDocument>;private pendingRender?:{target:SidebarTarget;epoch:number};private lastRenderAt=0;private lastActivities?:InlineThreadState['activities'];
   constructor(leaf:WorkspaceLeaf,readonly owner:SidebarThreads,private kind:SidebarKind){super(leaf);}
   getViewType(){return TYPES[this.kind];}getDisplayText(){return this.target?.title??(this.project?'New chat':LABELS[this.kind]);}getIcon(){return this.kind==='subagent'?'bot':this.kind==='side-chat'?'messages-square':'message-circle';}
   private observationSource(){return JSON.stringify([this.target?.environmentId,this.target?.projectId,this.target?.threadId]);}
@@ -402,7 +404,30 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   /** A side chat without a message or a run. */
   private get unused(){return this.kind==='side-chat'&&!!this.target&&this.online&&!this.sending&&!this.pending&&!this.state.messages.length&&!Object.keys(turnsFor(this.state)).length;}
   private details?:ThreadDetailsCard;
-  private clearComponents(){this.details?.close();this.details=undefined;this.unwatchSelection?.();this.unwatchSelection=undefined;this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';}
+  private cancelPendingRender(){
+    if(this.renderTimer!==undefined){(this.renderClock??clockForDocument(this.contentEl.ownerDocument)).clearTimeout(this.renderTimer);this.renderTimer=undefined;this.renderClock=undefined;}
+    this.pendingRender=undefined;
+  }
+  private flushRender(target:SidebarTarget,trackBurst:boolean){
+    this.cancelPendingRender();
+    this.lastRenderAt=trackBurst?Date.now():0;
+    this.transcript?.update(this.state,target);
+    this.updateControls();
+  }
+  private scheduleRender(target:SidebarTarget,epoch:number){
+    this.pendingRender={target,epoch};
+    if(this.renderTimer!==undefined)return;
+    const delay=Math.max(0,STREAM_RENDER_INTERVAL_MS-(Date.now()-this.lastRenderAt));
+    const clock=clockForDocument(this.contentEl.ownerDocument);
+    this.renderClock=clock;
+    this.renderTimer=clock.setTimeout(()=>{
+      this.renderTimer=undefined;this.renderClock=undefined;
+      const pending=this.pendingRender;this.pendingRender=undefined;
+      if(!pending||this.closed||pending.epoch!==this.epoch)return;
+      this.flushRender(pending.target,true);
+    },delay);
+  }
+  private clearComponents(){this.cancelPendingRender();this.details?.close();this.details=undefined;this.unwatchSelection?.();this.unwatchSelection=undefined;this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';this.lastActivities=undefined;}
   private action(parent:HTMLElement,label:string,icon:string|undefined,run:()=>void|Promise<void>){const button=parent.createEl('button',{cls:icon?'clickable-icon t3-chat-icon':'clickable-icon t3-chat-text-action',attr:{type:'button','aria-label':label,title:label}});if(icon)setIcon(button,icon);else button.setText(label);button.addEventListener('click',()=>{void Promise.resolve().then(run).catch(error=>this.owner.report(error));});return button;}
   private layout(){
     this.clearComponents();this.contentEl.empty();this.contentEl.addClass('t3-sidebar-chat');
@@ -493,7 +518,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   }
   private setStatus(text?:string){if(this.status){this.status.hidden=!text;this.status.setText(text??'');}}
   private unavailable(){
-    this.online=false;this.gone=true;this.monitor?.stop();
+    this.cancelPendingRender();this.online=false;this.gone=true;this.monitor?.stop();
     this.setStatus(this.kind==='side-chat'?'This side chat is no longer available. Start a new chat or open the original chat.':'This thread is no longer available.');this.updateControls();
   }
   private applyItem(target:SidebarTarget,epoch:number,item:ThreadStreamItem){
@@ -516,10 +541,30 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
       const payload:unknown=item.event.payload;this.settings={...this.settings,...readComposerSettings(payload)};
       if(isRecord(payload)&&(payload.worktreePath===null||typeof payload.worktreePath==='string'))this.worktreePath=payload.worktreePath;
     }
-    const boundaries=this.state.inputBoundaries;this.state=applyThreadItem(this.state,item).state;this.transcript?.update(this.state,target);
-    if(boundaries!==this.state.inputBoundaries)this.app.workspace.requestSaveLayout();
-    const key=JSON.stringify(this.state.activities.filter(activity=>/approval|user-input/.test(activity.kind)));if(key!==this.requestKey){this.requestKey=key;const questions=this.owner.host.questions?.();questions?.observe(target.environmentId,target.threadId,this.state.activities,this.state.sequence);this.syncComposerQuestion();this.disposeRequests?.();this.requests?.empty();if(this.requests)this.disposeRequests=this.owner.host.renderRequests?.(this.requests,target,this.state,{includeQuestions:!this.composer||!questions});}
-    this.updateControls();
+    const boundaries=this.state.inputBoundaries;this.state=applyThreadItem(this.state,item).state;
+    const boundariesChanged=boundaries!==this.state.inputBoundaries;
+    if(boundariesChanged)this.app.workspace.requestSaveLayout();
+    let requestsChanged=false;
+    if(item.kind==='snapshot'||this.state.activities!==this.lastActivities){
+      this.lastActivities=this.state.activities;
+      const relevant=this.state.activities.filter(activity=>/approval|user-input/.test(activity.kind));
+      const key=relevant.length?JSON.stringify(relevant):'[]';
+      if(key!==this.requestKey){
+        this.requestKey=key;requestsChanged=true;
+        const questions=this.owner.host.questions?.();
+        questions?.observe(target.environmentId,target.threadId,this.state.activities,this.state.sequence);
+        this.syncComposerQuestion();this.disposeRequests?.();this.requests?.empty();
+        if(this.requests)this.disposeRequests=this.owner.host.renderRequests?.(this.requests,target,this.state,{includeQuestions:!this.composer||!questions});
+      }
+    }
+    const streamingDelta=item.kind==='event'&&item.event.type==='thread.message-sent'&&item.event.payload.role==='assistant'&&item.event.payload.streaming===true;
+    if(!streamingDelta||requestsChanged||boundariesChanged){
+      this.flushRender(target,false);
+    }else if(this.renderTimer===undefined&&Date.now()-this.lastRenderAt>=STREAM_RENDER_INTERVAL_MS){
+      this.flushRender(target,true);
+    }else{
+      this.scheduleRender(target,epoch);
+    }
   }
   seedSnapshot(snapshot:ThreadSnapshot){
     if(this.closed||!this.target||this.online)return;
@@ -528,7 +573,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   /** Another try for a thread that was not available, for example because it was in the archive. */
   reconnect(){if(this.gone&&!this.closed)this.connect();}
   private connect(){
-    this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=this.kind==='side-chat'&&!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;this.gone=false;
+    this.cancelPendingRender();this.lastRenderAt=0;this.lastActivities=undefined;this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=this.kind==='side-chat'&&!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;this.gone=false;
     if(!this.target){
       this.root=this.project?.workspaceRoot;
       this.setStatus(!this.project?'Choose a connected T3 project.':this.notePath?'Remove the @ reference to leave the note out of your message.':undefined);
@@ -560,9 +605,10 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
           parentOnline=true;
         }
         if(!parentOnline)return;
+        const prevBusy=this.parentBusy,prevTitle=target.parent?.title;
         state=applyThreadItem(state,item).state;this.parentBusy=sidebarRunning(state);
         if(state.title&&target.parent&&state.title!==target.parent.title){target.parent.title=state.title;this.nameOriginal(state.title);this.app.workspace.requestSaveLayout();}
-        this.updateControls();
+        if(item.kind==='snapshot'||this.parentBusy!==prevBusy||target.parent?.title!==prevTitle)this.updateControls();
       },reconnecting:unavailable};
       this.parentMonitor=this.owner.host.watch(parent,parentCallbacks);
     }

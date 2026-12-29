@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {continueQuestionAnswer,type QuestionContinuationIO} from '../src/interaction/question-continuation';
 import {QuestionController,type QuestionAnswerFollow} from '../src/interaction/question-controller';
-import {renderQuestion,type QuestionTarget} from '../src/interaction/questions';
+import {type QuestionTarget} from '../src/interaction/questions';
+import {questionBlock} from './question-block';
 import {contentHash} from '../src/responses/completion';
 import {responseAnchor} from '../src/responses/native-response-projection';
 import {LocalResponseManager} from '../src/responses/local-response-manager';
@@ -19,7 +20,7 @@ function fixture(){
  const follow:QuestionAnswerFollow={request,command:{type:'thread.user-input.respond',commandId:randomUUID(),threadId:target.threadId,requestId:target.requestId,answers:{choice:'Yes'},createdAt:at(20)},notePath:path,accepted:true};
  const source:ResponseRequest={version:4,localOnly:true,nativeProjection:true,responseContainer:true,id:randomUUID(),initialOwner:randomUUID(),vaultId:'vault',host:{environmentId:'environment',workspaceRoot:'/synthetic',directory:'.obsidian/inline'},notePath:path,threadId:target.threadId,messageId:randomUUID(),projectId:randomUUID(),threadEnvironmentId:'environment',initialHash:contentHash(''),createdAt:at(0),intermediateMode:'collapse',finalAnswerFormat:'raw-markdown'};
  let records:ResponseBindingData=updateResponseBindingData({},source,'test');
- const body='Original saved final.\n\n'+renderQuestion(request,target),saved=body+'\n\nOutside user text.\n';
+ const body='Original saved final.\n\n'+questionBlock(request,target),saved=body+'\n\nOutside user text.\n';
  const documents=new Map([[path,saved]]),registered:ResponseRequest[]=[];
  const thread:any={id:target.threadId,projectId:source.projectId,title:'Late question',messages:[{id:'before',role:'assistant',turnId:'source',text:'Original saved final.',streaming:false,createdAt:at(5)},{id:`async-answer:${target.requestId}`,role:'user',turnId:'answer-run',text:'Continue? Yes',streaming:false,createdAt:at(20)}],activities:[{id:'requested',kind:'user-input.requested',summary:'Question',turnId:'source',createdAt:at(1),payload:request},{id:'resolved',kind:'user-input.resolved',summary:'Resolved',turnId:'source',createdAt:at(20),payload:{requestId:target.requestId,responseMode:'message',answers:{choice:'Yes'}}}],turns:{source:{turnId:'source',messageId:source.messageId,state:'completed',requestedAt:at(0),completedAt:at(10),assistantMessageId:'before'}},latestTurn:{turnId:'answer-run',state:'running',messageId:`async-answer:${target.requestId}`,requestedAt:at(20)},session:{status:'running',activeTurnId:'answer-run'}};
  const io:QuestionContinuationIO={allowed:()=>true,access:async()=>({origin:'https://synthetic.invalid',api:async()=>({snapshotSequence:10,thread})}),bindings:()=>responseBindingRequests(records),notePaths:()=>[...documents.keys()],readNote:async path=>documents.get(path),updateNote:async(path,change,allowed)=>{if(!allowed())return;const current=documents.get(path);if(current===undefined)return;const next=change(current);documents.set(path,next);return next;},savedBodies:async()=>[body],register:async value=>{records=updateResponseBindingData(records,value,'test');registered.push(value);}};

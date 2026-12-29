@@ -6,8 +6,13 @@ import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {loadPlugin} from './plugin-fixture';
 import {noteCatchUpThreads,catchUpRuns} from '../src/conversations/response-catch-up';
-import {runImportReceipt} from '../src/conversations/run-import-receipt';
-import type {ResponseBindingData} from '../src/responses/response-binding-data';
+import {findRunImport,runImportReceipt} from '../src/conversations/run-import-receipt';
+import {completeResponseBinding,responseBindingRequests,updateResponseBindingData,type ResponseBindingData} from '../src/responses/response-binding-data';
+import {contentHash} from '../src/responses/completion';
+import {t3Api} from '../src/connection/t3-api';
+import {SharedThreadStreams} from '../src/conversations/shared-thread-stream';
+import {DeviceResponseManager} from '../src/responses/device-local-responses';
+import {settingsSocket} from './rpc-fixture';
 import type {ImportRun} from '../src/conversations/run-import';
 
 const source={threadId:'thread',projectId:'project',environmentId:'machine'},path='Catch up.md',vaultId='vault';
@@ -134,4 +139,90 @@ test('catch-up keeps a completed tool-only run as the last streamed boundary wit
  // Bound to both an earlier answered run and the completed tool-only run: must not fall back to the earlier run.
  h.attached.length=0;h.plugin.settings.responseBindings=data(binding('first'),binding('third'));
  await h.catchUp();assert.deepEqual(h.attached,['fourth']);
+});
+
+test('multi-run catch-up across multi-page history performs one full-history pass and verifies every run',async()=>{
+ class Base{}
+ const notices:string[]=[];
+ const module=await loadPlugin({Plugin:Base,Modal:Base,FuzzySuggestModal:Base,EditorSuggest:Base,ItemView:Base,PluginSettingTab:Base,Platform:{isMobile:true},Notice:class{constructor(text:string){notices.push(text);}}},{URLSearchParams,setTimeout,clearTimeout});
+ const plugin=new module.exports.default(),file={path};
+ let document='# Catch-up note\n\nInitial saved reply.\n';
+ plugin.app={
+  loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},
+  workspace:{getLeavesOfType:()=>[]},
+  vault:{
+   getFileByPath:(p:string)=>p===path?file:undefined,
+   read:async()=>document,
+   process:async(_f:any,change:(value:string)=>string)=>{document=change(document);return document;},
+   adapter:{exists:async(p:string)=>p===path},
+  },
+ };
+ const totalRuns=13,pageCount=3;
+ const atMin=(n:number)=>new Date(Date.UTC(2026,10,1,0,n)).toISOString();
+ const allRuns=Array.from({length:totalRuns},(_,i)=>({
+  n:i+1,runId:`run-${i+1}`,messageId:`prompt-${i+1}`,answerId:`answer-${i+1}`,itemId:`item-${i+1}`,
+  prompt:`Prompt ${i+1}`,answer:`Caught-up answer ${i+1}.`,requestedAt:atMin(i*2),completedAt:atMin(i*2+1),
+ }));
+ const byItemId=new Map(allRuns.map(r=>[r.itemId,r]));
+ const itemsFor=(r:(typeof allRuns)[number])=>[
+  {sourceThreadId:source.threadId,item:{id:`u-${r.n}`,type:'user_message',messageId:r.messageId,runId:r.runId,text:r.prompt,streaming:false,status:'completed',ordinal:r.n*2-1,startedAt:r.requestedAt,updatedAt:r.requestedAt}},
+  {sourceThreadId:source.threadId,item:{id:r.itemId,type:'assistant_message',messageId:r.answerId,runId:r.runId,text:r.answer,streaming:false,status:'completed',ordinal:r.n*2,startedAt:r.completedAt,updatedAt:r.completedAt}},
+ ];
+ const recent=allRuns.slice(-4),older=allRuns.slice(0,-4);
+ const pages:Array<ReturnType<typeof itemsFor>>=[];
+ let end=older.length;
+ for(let p=0;p<pageCount;p++){const sz=Math.ceil(end/(pageCount-p)),st=end-sz;pages.push(older.slice(st,end).flatMap(itemsFor));end=st;}
+ let fullBounded=0,fullHistory=0,rpcCalls=0;
+ const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{
+  assert.equal(tag,'orchestration.getTurnItem');rpcCalls++;
+  const target=byItemId.get(payload.itemId)!;
+  return {item:{id:target.itemId,threadId:source.threadId,runId:target.runId,messageId:target.answerId,type:'assistant_message',text:target.answer,streaming:false,status:'completed',updatedAt:target.completedAt}};
+ });
+ const api=t3Api(async route=>{
+  if(route==='/api/auth/websocket-ticket')return {ticket:'ticket'};
+  if(route.includes('/bounded?')){
+   if(!route.includes('deferWork=1'))fullBounded++;
+   return {snapshotSequence:50,hasMoreHistory:true,historyCursor:'cp-0',turnItemsOmitLocalVisible:true,projection:{thread:{id:source.threadId,projectId:source.projectId,title:'Catch-up thread'},runs:recent.map(r=>({id:r.runId,ordinal:r.n,userMessageId:r.messageId,status:'completed',requestedAt:r.requestedAt,completedAt:r.completedAt})),messages:recent.flatMap(r=>[{id:r.messageId,role:'user',runId:r.runId,text:r.prompt,streaming:false,createdAt:r.requestedAt},{id:r.answerId,role:'assistant',runId:r.runId,text:r.answer,streaming:false,createdAt:r.completedAt}]),turnItems:[],visibleTurnItems:recent.flatMap(itemsFor).map(row=>({...row,visibility:'local'})),runtimeRequests:[]}};
+  }
+  const idx=Number(/cursor=cp-(\d+)/.exec(route)![1]);
+  if(!route.includes('deferWork=1'))fullHistory++;
+  return {snapshotSequence:50,hasMoreHistory:idx+1<pages.length,nextCursor:idx+1<pages.length?`cp-${idx+1}`:null,items:pages[idx]};
+ },'https://synthetic.invalid',url=>new Socket(url) as unknown as WebSocket);
+ const access={origin:'https://synthetic.invalid',api};
+ plugin.settings={vaultId,inlineStreaming:{enabled:true},responseBindings:data(binding('prompt-1')),noteThreads:[]};
+ plugin.save=async()=>{};
+ plugin.connection=()=>({environmentId:source.environmentId});
+ plugin.recoveryProject=async()=>({id:source.projectId});
+ plugin.localResponseTarget=async()=>({environmentId:source.environmentId,workspaceRoot:'/synthetic',directory:'.obsidian/inline'});
+ plugin.inlineThreadAccess=async()=>access;
+ const threadSources=new SharedThreadStreams(()=>({stop(){}}));
+ const deviceInline=new DeviceResponseManager(vaultId,{
+  threadSources,
+  localBindings:()=>responseBindingRequests(plugin.settings.responseBindings),
+  saveLocalBinding:async req=>{plugin.settings.responseBindings=updateResponseBindingData(plugin.settings.responseBindings,req,'synthetic');},
+  retainLocalCompletion:async(req,saved,upd,body)=>{if(saved&&upd?.turnId)plugin.settings.responseBindings=completeResponseBinding(plugin.settings.responseBindings,req,upd.turnId,contentHash(body??upd.body),'synthetic');},
+  loadLocalFinal:async()=>undefined,loadLocalCompletion:async()=>undefined,
+  openedNotes:()=>[{path,document}],isOpen:p=>p===path,readNote:async p=>p===path?document:undefined,
+  updateNote:async(p,change)=>{if(p!==path)return;document=change(document);return document;},
+  access:async()=>access,
+  localFinalNotes:{read:async p=>p===path?document:undefined,missing:async p=>p!==path,compareAndSet:async(p,b,a,g)=>{if(p!==path||document!==b||g?.()===false)return false;document=a;return true;}},
+ });
+ plugin.deviceInline=deviceInline;
+ try{
+  await plugin.catchUpResponses(file,plugin.noteCatchUpThreads(path,document));
+  assert.equal(fullBounded,1,'catch-up must perform exactly 1 full-history bounded fetch for all 12 new runs');
+  assert.equal(fullHistory,pageCount,'catch-up must walk full history pages once for all 12 new runs');
+  assert.equal(rpcCalls,totalRuns-1,'each of the 12 new runs must still run authoritative turn-item verification');
+  assert.doesNotMatch(document,/:::send-to-t3-response/);
+  let prev=-1;
+  for(const r of allRuns.slice(1)){
+   const offset=document.indexOf(r.answer);
+   assert.ok(offset>prev,`run ${r.n} must appear in chronological order`);
+   prev=offset;
+   assert.ok(findRunImport(document,source,r.messageId));
+  }
+  assert.match(notices.at(-1)!,/12 responses imported and saved/);
+ }finally{
+  deviceInline.dispose();threadSources.dispose();api.disposeUnaryRpc?.();
+ }
 });

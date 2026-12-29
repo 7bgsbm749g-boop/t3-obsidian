@@ -6,7 +6,7 @@ import {EditorView} from '@codemirror/view';
 import * as threadStream from '../src/conversations/thread-stream';
 import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
-import {installElementHelpers} from './dom-factories';
+import {installDomFactories,installElementHelpers} from './dom-factories';
 import {t3Api} from '../src/connection/t3-api';
 import {noteFileAttachment} from '../src/connection/note-attachment';
 const editorInfoField=StateField.define({create:()=>({file:{path:'Synthetic.md',extension:'md',vault:{getName:()=>'Synthetic vault'}}}),update:info=>info});
@@ -14,12 +14,20 @@ const compiled=build({stdin:{contents:"export * from './src/conversations/sideba
 async function fixture(kind='thread',parentRunning=false){
  const {document,window}=parseHTML('<html><body></body></html>');
  installElementHelpers(window);
+ installDomFactories(document);
+ (window as any).innerWidth=1200;(window as any).innerHeight=800;
  let activeEl:any=document.body;
  Object.defineProperty(document,'activeElement',{get:()=>activeEl,configurable:true});
  const origProtoFocus=window.HTMLElement.prototype.focus;
  window.HTMLElement.prototype.focus=function(){activeEl=this;origProtoFocus?.call(this);};
  (window.HTMLElement.prototype as any).setRangeText=function(this:any,text:string,start=0,end=this.value.length){this.value=this.value.slice(0,start)+text+this.value.slice(end);};
- class Component{addChild(){}removeChild(){}}
+ class Component{
+  private listeners:Array<()=>void>=[];
+  addChild(){}removeChild(){}
+  load(){}unload(){for(const stop of this.listeners.splice(0))stop();}
+  register(stop:()=>void){this.listeners.push(stop);}
+  registerDomEvent(target:EventTarget,event:string,listener:EventListener){target.addEventListener(event,listener);this.listeners.push(()=>target.removeEventListener(event,listener));}
+ }
  class ItemView extends Component{app:any;contentEl:any;constructor(readonly leaf:any){super();this.app=app;this.contentEl=leaf.contentEl;}async setState(){}setEphemeralState(){}}
  const choices:any[]=[];
  class FuzzySuggestModal{placeholder='';setPlaceholder(value:string){this.placeholder=value;}open(){choices.push(this);}}
@@ -30,7 +38,9 @@ async function fixture(kind='thread',parentRunning=false){
  class DialogModal {titleEl=document.createElement('div');contentEl=document.createElement('div');open(){dialogs++;(this as any).onOpen();const label=answer();Array.from(this.contentEl.querySelectorAll('button')).find(button=>button.textContent===label)?.click();}close(){dialogs--;(this as any).onClose?.();}}
  class DialogSetting {constructor(private el:any){}addButton(build:(button:any)=>void){const el=document.createElement('button');this.el.appendChild(el);const button={setButtonText:(text:string)=>{el.textContent=text;return button;},setCta:()=>button,setDestructive:()=>button,setDisabled:()=>button,onClick:(run:()=>void)=>{el.addEventListener('click',run);return button;}};build(button);return this;}}
  class FileReader {result='data:image/png;base64,YWJj';onload?:()=>void;onloadend?:()=>void;readAsDataURL(){this.onload?.();this.onloadend?.();}abort(){}}
- const context:any={module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,editorInfoField,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>'de',setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(_app:any,text:string,el:any)=>{if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob};
+ let renderMarkdown:((app:any,text:string,el:any)=>Promise<void>)|undefined;
+ const mdRenders:string[]=[];
+ const context:any={module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,editorInfoField,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>'de',setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(appArg:any,text:string,el:any)=>{mdRenders.push(text);if(renderMarkdown)return renderMarkdown(appArg,text,el);if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob,setTimeout,clearTimeout};
  runInNewContext((await compiled).outputFiles[0].text,context);
  const contentEl=document.createElement('div');document.body.appendChild(contentEl);
  let serial=0,fail=false;
@@ -39,7 +49,7 @@ async function fixture(kind='thread',parentRunning=false){
  const target={kind,threadId:'thread',projectId:'project',environmentId:'env',title:'Synthetic',...(kind==='thread'?{}:{parent:{threadId:'parent',projectId:'project',environmentId:'env'}})};
  await view.setState({target},{});
  const snapshot=async(extra:any={})=>{[...watches].reverse().find(watch=>watch.id==='thread').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[{id:'user',role:'user',text:'Question',turnId:'run',streaming:false},{id:'reply',role:'assistant',text:'Answer',turnId:'run',streaming:true}],activities:[],...extra}}});await Promise.resolve();await Promise.resolve();};
- return {frames:0,dialogs:()=>dialogs,context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
+ return {frames:0,dialogs:()=>dialogs,context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,mdRenders,setMarkdownRender:(fn?:(app:any,text:string,el:any)=>Promise<void>)=>{renderMarkdown=fn;},setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
 }
 test('native pages share transcript, preserve composer during updates, reject stale/wrong-source data and stop on close',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retained draft');const field=f.contentEl.querySelector('textarea');assert.match(f.contentEl.textContent!,/Question.*Answer/s);
@@ -894,4 +904,167 @@ test('a cloud service is asked about once and gets nothing without consent',asyn
  choice='Use OpenAI';micButton(f).click();await settle();assert.equal(sent,0);
  micButton(f).click();await settle();assert.equal(sent,1);assert.equal(f.view.getState().draft,'Spoken.');
  micButton(f).click();await settle();assert.equal(asked,3);
+});
+
+test('rapid streaming token bursts coalesce renders, keep composer/summary DOM stable, flush immediately on snapshots/completion, and cancel timers on close',async()=>{
+ const f=await fixture();
+ const startedAt='2026-11-16T12:00:00Z';
+ await f.snapshot({
+  messages:[{id:'user',role:'user',text:'Stream test',turnId:'run',streaming:false,createdAt:startedAt}],
+  turns:{run:{turnId:'run',state:'running',startedAt}},
+  session:{status:'running',activeTurnId:'run'},
+ });
+ await Promise.resolve();
+ const summary=f.contentEl.querySelector('details.t3-chat-work summary')!;
+ const timerBefore=summary.querySelector('.send-to-t3-run-timer')!;
+ const modelButton=f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Choose model and permissions"]')!;
+ let modelEmptyCount=0;
+ const origEmpty=(modelButton as any).empty.bind(modelButton);
+ (modelButton as any).empty=()=>{modelEmptyCount++;return origEmpty();};
+
+ f.mdRenders.length=0;
+ const watch=[...f.watches].reverse().find(item=>item.id==='thread');
+ let seq=6;
+ // Send 50 rapid streaming token deltas in a burst.
+ for(let i=0;i<50;i++){
+  watch.callbacks.item({
+   kind:'event',
+   event:{
+    sequence:seq++,
+    type:'thread.message-sent',
+    payload:{messageId:'live',role:'assistant',turnId:'run',text:`tok${i} `,streaming:true,createdAt:startedAt},
+   },
+  });
+ }
+ await Promise.resolve();await Promise.resolve();
+ // Leading-edge flush renders first delta immediately; remaining 49 deltas coalesce instead of launching 50 renders.
+ assert.ok(f.mdRenders.length<=4,`expected coalesced renders during burst, got ${f.mdRenders.length}`);
+ assert.match(f.contentEl.textContent!,/tok0/);
+ assert.equal(modelEmptyCount,0,'unchanged model button must not rebuild DOM on streaming deltas');
+ assert.strictEqual(summary.querySelector('.send-to-t3-run-timer'),timerBefore,'summary timer node must be preserved');
+
+ // Wait for trailing coalesced flush -> delivers full 50-token text.
+ await new Promise(resolve=>setTimeout(resolve,80));
+ await Promise.resolve();await Promise.resolve();
+ assert.match(f.contentEl.textContent!,/tok49/);
+ assert.ok(f.mdRenders.length<=8,`expected trailing coalesced renders, got ${f.mdRenders.length}`);
+
+ // Terminal turn update flushes immediately without waiting for the throttle window.
+ watch.callbacks.item({
+  kind:'event',
+  event:{sequence:seq++,type:'thread.message-sent',payload:{messageId:'live',role:'assistant',turnId:'run',text:'FINAL.',streaming:true,createdAt:startedAt}},
+ });
+ watch.callbacks.item({
+  kind:'event',
+  event:{sequence:seq++,type:'thread.message-sent',payload:{messageId:'live',role:'assistant',turnId:'run',text:'',streaming:false,createdAt:startedAt}},
+ });
+ watch.callbacks.item({
+  kind:'event',
+  event:{sequence:seq++,type:'thread.run-updated',payload:{id:'run',status:'completed',ordinal:1,completedAt:'2026-11-16T12:00:10Z'}},
+ });
+ await Promise.resolve();await Promise.resolve();
+ assert.match(f.contentEl.querySelector('.t3-chat-answer')?.textContent??'',/FINAL\./);
+
+ // Pending coalesced timer is cancelled cleanly on onClose.
+ watch.callbacks.item({
+  kind:'event',
+  event:{sequence:seq++,type:'thread.message-sent',payload:{messageId:'late',role:'assistant',turnId:'run-2',text:'A',streaming:true,createdAt:startedAt}},
+ });
+ watch.callbacks.item({
+  kind:'event',
+  event:{sequence:seq++,type:'thread.message-sent',payload:{messageId:'late',role:'assistant',turnId:'run-2',text:'B',streaming:true,createdAt:startedAt}},
+ });
+ const atClose=f.mdRenders.length;
+ await f.view.onClose();
+ await new Promise(resolve=>setTimeout(resolve,80));
+ assert.equal(f.mdRenders.length,atClose,'pending trailing render must not fire after onClose');
+ assert.ok(!f.mdRenders.includes('AB'),'coalesced delta after leading edge must be cancelled on close');
+});
+
+test('ChatTranscript keeps MarkdownRenderer.render single-flight per fragment and renders the latest pending text once settled',async()=>{
+ const f=await fixture();
+ await f.snapshot({
+  messages:[{id:'user',role:'user',text:'Single-flight',turnId:'run',streaming:false}],
+  turns:{run:{turnId:'run',state:'running'}},
+  session:{status:'running',activeTurnId:'run'},
+ });
+ await Promise.resolve();await Promise.resolve();
+ const gates:Array<{text:string;resolve:()=>void}>=[];
+ f.setMarkdownRender((_app:any,text:string,el:any)=>new Promise<void>(resolve=>{
+  gates.push({text,resolve:()=>{el.textContent=text;resolve();}});
+ }));
+ const target=f.view.target;
+ const transcript=(f.view as any).transcript;
+ for(const text of ['v1','v2','v3','v4']){
+  transcript.update({
+   messages:[
+    {id:'user',role:'user',text:'Single-flight',turnId:'run',streaming:false},
+    {id:'live',role:'assistant',text,turnId:'run',streaming:true},
+   ],
+   activities:[],
+   turns:{run:{turnId:'run',state:'running'}},
+   session:{status:'running',activeTurnId:'run'},
+  },target);
+ }
+ // Only the first prose render (plus initial activity row) may be in flight; v2/v3/v4 must NOT overlap.
+ const proseGates=()=>gates.filter(item=>item.text.startsWith('v'));
+ assert.deepEqual(proseGates().map(item=>item.text),['v1'],'overlapping renders for the same fragment must coalesce');
+ proseGates()[0].resolve();
+ await new Promise(resolve=>setImmediate(resolve));
+ // Once v1 settles, only the latest pending value (v4) launches — v2 and v3 are skipped.
+ assert.deepEqual(proseGates().map(item=>item.text),['v1','v4']);
+ proseGates()[1].resolve();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.match(f.contentEl.querySelector('.t3-chat-prose')?.textContent??'',/^v4$/);
+});
+
+test('sidebar model picker opens immediately with cached catalog, updates on background refresh without clobbering user selection, and survives refresh errors',async()=>{
+ const f=await fixture();
+ const baseModel={selection:{instanceId:'codex',model:'gpt-5'},label:'GPT-5',provider:'Codex',driver:'codex',options:[],runtimeModes:['full-access'],plan:false,commands:[],skills:[]};
+ const extraModel={selection:{instanceId:'codex',model:'gpt-5-pro'},label:'GPT-5 Pro',provider:'Codex',driver:'codex',options:[],runtimeModes:['full-access'],plan:false,commands:[],skills:[]};
+ const configured:any[]=[];
+ let refreshCalls=0,resolveRefresh:((models:any[])=>void)|undefined,rejectRefresh:((error:Error)=>void)|undefined;
+ f.owner.transport.catalog=async(_target:any,_cwd:any,refresh?:boolean)=>{
+  if(!refresh)return [baseModel];
+  refreshCalls++;
+  return new Promise((resolve,reject)=>{resolveRefresh=resolve;rejectRefresh=reject;});
+ };
+ f.owner.transport.configure=async(_target:any,settings:any)=>{configured.push(settings);};
+
+ await f.snapshot({modelSelection:{instanceId:'codex',model:'gpt-5'},session:{status:'ready',activeTurnId:null}});
+ await Promise.resolve();await Promise.resolve();
+
+ const button=f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Choose model and permissions"]')!;
+ button.click();
+ // Picker must open synchronously (0 ms wait) while refreshModels(true) is still pending!
+ const picker=f.window.document.querySelector('.t3-model-picker');
+ assert.ok(picker,'warm click must open model picker synchronously from cached catalog');
+ assert.equal(refreshCalls,1,'warm open must trigger background refresh');
+ assert.match(picker!.textContent!,/GPT-5/);
+ assert.doesNotMatch(picker!.textContent!,/GPT-5 Pro/);
+
+ // Background refresh completes while picker stays open: new model appears without clearing search query.
+ const search=picker!.querySelector<HTMLInputElement>('[aria-label="Search models"]')!;
+ search.value='Pro';search.dispatchEvent(new f.window.Event('input'));
+ resolveRefresh!([baseModel,extraModel]);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(search.value,'Pro','background refresh must preserve search input');
+ assert.match(picker!.textContent!,/GPT-5 Pro/,'open picker must reflect refreshed models');
+
+ // Picking a model commits user selection; a failed later background refresh must not hide catalog or error out.
+ picker!.querySelector<HTMLButtonElement>('.t3-model-picker-model')!.click();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(configured.at(-1)?.modelSelection?.model,'gpt-5-pro');
+ assert.equal(f.window.document.querySelector('.t3-model-picker'),null,'picker closes after explicit model selection');
+
+ // Re-open warm and fail the background refresh: picker remains open and usable with zero error notices.
+ button.click();
+ const reopened=f.window.document.querySelector('.t3-model-picker');
+ assert.ok(reopened,'picker reopens synchronously from cache');
+ rejectRefresh!(Error('Transient refresh error'));
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(reopened!.isConnected,true,'failed background refresh must keep open picker usable');
+ assert.equal(f.notices.length,0,'failed warm background refresh must not show disruptive error notice');
+ assert.match(button.textContent!,/GPT-5 Pro/,'explicit user selection must remain intact');
+ await f.view.onClose();
 });

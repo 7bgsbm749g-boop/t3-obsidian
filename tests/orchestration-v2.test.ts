@@ -7,7 +7,7 @@ const normalizeV2Snapshot=(value:unknown)=>readThreadSnapshot(normalizeUnknownSn
 import {applyThreadItem,restoreInlineBindings,inlineBindingCheckpoint,turnForMessage,turnPhase} from '../src/conversations/inline-thread';
 import {pendingQuestions} from '../src/interaction/questions';
 import {pendingApprovals} from '../src/interaction/approvals';
-import {t3Api} from '../src/connection/t3-api';
+import {t3Api,prefetchTurnItems} from '../src/connection/t3-api';
 import {T3UnaryRpcOwner} from '../src/connection/t3-rpc';
 import {environmentApi} from '../src/connection/direct';
 import {settingsSocket} from './rpc-fixture';
@@ -464,5 +464,106 @@ test('seven concurrent non-hydration reads succeed alongside a hydrating snapsho
     const result=expectSnapshot(await hydrating);
     assert.equal(result.thread.activities.length,12);
     for(let i=0;i<12;i++)assert.equal(expectRecord(expectRecord(result.thread.activities[i].payload).data).output,`hydrated-item-${i}`);
+  }finally{owner.dispose();}
+});
+
+test('pre-indexed normalization restores omitted checkpoints and subagents and matches responseRun across large threads',()=>{
+  const count=200;
+  const atSec=(s:number)=>new Date(Date.UTC(2026,9,9,12,0,s)).toISOString();
+  const runs=Array.from({length:count},(_,i)=>({
+    id:`run-${i+1}`,ordinal:i+1,userMessageId:`prompt-${i+1}`,status:'completed',
+    requestedAt:atSec(i*10),completedAt:atSec(i*10+5),
+  }));
+  const messages=runs.flatMap((r,i)=>[
+    {id:r.userMessageId,role:'user',runId:r.id,text:`Prompt ${i+1}`,streaming:false,createdAt:r.requestedAt,...(i>0&&i%25===0?{delegatedCompletion:{parentRunId:`run-${i}`,generation:1,taskIds:[`sub-${i}`]}}:{})},
+    {id:`prog-${i+1}`,role:'assistant',runId:r.id,text:`Progress ${i+1}`,streaming:false,createdAt:atSec(i*10+2)},
+    {id:`ans-${i+1}`,role:'assistant',runId:r.id,text:`Final ${i+1}`,streaming:false,createdAt:r.completedAt},
+  ]);
+  const checkpoints=runs.map((r,i)=>({id:`cp-${i+1}`,files:[`a-${i+1}.ts`]}));
+  // Duplicate checkpoint ID after the first must not override first-match restoration.
+  checkpoints.push({id:'cp-1',files:['duplicate-must-lose.ts']});
+  const subagents=runs.filter((_,i)=>i%10===0).map((r,idx)=>({id:`sub-${idx}`,runId:r.id,title:`Worker ${idx}`,status:'completed',prompt:`Subprompt ${idx}`,result:`Subresult ${idx}`}));
+  const turnItems:any[]=runs.flatMap((r,i)=>[
+    {id:`u-${i+1}`,type:'user_message',messageId:r.userMessageId,runId:r.id,text:'',textOmitted:true,ordinal:i*5+1,status:'completed',updatedAt:r.requestedAt},
+    {id:`a-${i+1}`,type:'assistant_message',messageId:`ans-${i+1}`,runId:r.id,text:'',textOmitted:true,ordinal:i*5+2,status:'completed',updatedAt:r.completedAt},
+    {id:`cp-item-${i+1}`,type:'checkpoint',checkpointId:`cp-${i+1}`,runId:r.id,filesOmitted:true,ordinal:i*5+3,status:'completed',updatedAt:r.completedAt},
+    ...(i%10===0?[{id:`sub-item-${i/10}`,type:'subagent',subagentId:`sub-${i/10}`,runId:r.id,title:`Worker ${i/10}`,promptOmitted:true,resultOmitted:true,ordinal:i*5+4,status:'completed',updatedAt:r.completedAt}]:[]),
+  ]);
+  // Include a pending control and a resolved control to verify single-pass itemActivities handling.
+  turnItems.push(
+    {id:'ctrl-pending',type:'user_input_request',runId:'run-200',requestId:'req-pending',ordinal:count*5+1,status:'waiting',updatedAt:atSec(count*10),questions:[]},
+    {id:'ctrl-closed',type:'approval_request',runId:'run-200',requestId:'req-closed',ordinal:count*5+2,status:'completed',updatedAt:atSec(count*10+1)},
+  );
+  const runtimeRequests=[
+    {id:'req-pending',kind:'user_input',status:'pending',responseCapability:{type:'message'}},
+    {id:'req-closed',kind:'command',status:'resolved',resolvedAt:atSec(count*10+1),responseCapability:{type:'live'}},
+  ];
+  const raw=snapshot({runs,messages,turnItems,runtimeRequests,checkpoints,subagents});
+  const restored=restoreCompactSnapshot(raw);
+  const cp1=restored.projection.turnItems!.find(i=>i.id==='cp-item-1') as unknown as Record<string,unknown>;
+  assert.deepEqual(cp1.files,['a-1.ts'],'first-match checkpoint files must be restored');
+  assert.equal(cp1.filesOmitted,undefined);
+  const sub0=restored.projection.turnItems!.find(i=>i.id==='sub-item-0') as unknown as Record<string,unknown>;
+  assert.equal(sub0.prompt,'Subprompt 0');assert.equal(sub0.result,'Subresult 0');
+  const norm=normalizeV2Snapshot(raw);
+  assert.equal(Object.keys(norm.thread.turns!).length,count);
+  assert.equal(norm.thread.turns!['run-1'].assistantMessageId,'ans-1');
+  assert.equal(norm.thread.turns!['run-26'].delegatedParentRunId,'run-25');
+  assert.equal(norm.thread.latestTurn?.turnId,'run-200');
+  assert.notEqual(norm.thread.latestTurn,norm.thread.turns!['run-200'],'latestTurn must remain a distinct object');
+  assert.equal(norm.thread.hasPendingUserInput,true);
+  assert.equal(norm.thread.hasPendingApprovals,false);
+  assert.equal(norm.thread.messages.find(m=>m.id==='ans-200')?.itemId,'a-200');
+});
+
+test('prefetchTurnItems overlaps authoritative turn-item RPCs, consumes once, never caches failures, and cleans up on dispose',async()=>{
+  const owner=new T3UnaryRpcOwner();
+  let inFlight=0,maxInFlight=0,calls=0,failItem2=true;
+  const pending:Array<()=>void>=[];
+  const Socket=settingsSocket(undefined,undefined,(tag,payload)=>{
+    assert.equal(tag,'orchestration.getTurnItem');
+    calls++;inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);
+    return new Promise((resolve,reject)=>{
+      pending.push(()=>{
+        inFlight--;
+        if(payload.itemId==='item-2'&&failItem2){reject(Object.assign(Error('Transient item error'),{kind:'RpcError'}));return;}
+        resolve({item:{id:payload.itemId,threadId:payload.threadId,text:`verified-${payload.itemId}-${calls}`}});
+      });
+    });
+  });
+  const api=t3Api(async path=>{assert.equal(path,'/api/auth/websocket-ticket');return {ticket:'ticket'};},'https://t3.example',url=>new Socket(url) as any,Infinity,owner);
+  try{
+    const targets=Array.from({length:10},(_,i)=>({threadId:'thread',itemId:`item-${i+1}`,revision:`rev-${i+1}`}));
+    const stop=prefetchTurnItems(api,targets);
+    // Wait until the bounded prefetch worker pool fills to 6 concurrent RPCs.
+    for(let i=0;i<20&&pending.length<6;i++)await new Promise(resolve=>setTimeout(resolve,5));
+    assert.equal(maxInFlight,6,'prefetchTurnItems must overlap up to 6 concurrent RPCs');
+    // Release the first 6 RPCs so items 1..6 settle (item-2 fails and is evicted) and items 7..10 start.
+    for(const release of pending.splice(0))release();
+    for(let i=0;i<20&&pending.length<4;i++)await new Promise(resolve=>setTimeout(resolve,5));
+    // Consume item-1 (prefetched without a new RPC).
+    const callsBeforeConsume=calls;
+    const first=expectRecord(await api('/api/orchestration/turn-item',{threadId:'thread',itemId:'item-1',revision:'rev-1'}));
+    assert.match(String(first.text),/^verified-item-1-/);
+    assert.equal(calls,callsBeforeConsume,'consuming a prefetched item must not issue a duplicate RPC');
+    // Failed item-2 prefetch was evicted so reading it now hits the server fresh.
+    failItem2=false;
+    const item2Read=api('/api/orchestration/turn-item',{threadId:'thread',itemId:'item-2',revision:'rev-2'});
+    for(let i=0;i<20&&pending.length<5;i++)await new Promise(resolve=>setTimeout(resolve,5));
+    // Dispose cancels remaining unconsumed prefetches (items 3..10).
+    stop();
+    for(const release of pending.splice(0))release();
+    assert.equal(expectRecord(await item2Read).id,'item-2','evicted failed prefetch recovers immediately on read');
+    const callsAfterDispose=calls;
+    // Re-reading item-1 (already consumed) and item-3 (disposed) must hit the server fresh.
+    const retries=[
+      api('/api/orchestration/turn-item',{threadId:'thread',itemId:'item-1',revision:'rev-1'}),
+      api('/api/orchestration/turn-item',{threadId:'thread',itemId:'item-3',revision:'rev-3'}),
+    ];
+    for(let i=0;i<20&&pending.length<2;i++)await new Promise(resolve=>setTimeout(resolve,5));
+    for(const release of pending.splice(0))release();
+    const fresh=await Promise.all(retries);
+    assert.equal(calls,callsAfterDispose+2,'consumed and disposed entries must never be served from cache');
+    assert.equal(expectRecord(fresh[1]).id,'item-3');
   }finally{owner.dispose();}
 });
