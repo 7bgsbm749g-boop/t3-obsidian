@@ -2,6 +2,9 @@ import {scoreQueryMatch,normalizeSearchQuery,insertRankedSearchResult,type Ranke
 import {setIcon} from 'obsidian';
 import type {OutgoingContext} from '../connection/send-contracts';
 import type {ComposerModel} from './composer-models';
+import {clockForDocument,type TimerHandle} from '../shared/clock';
+
+const FILE_SEARCH_DEBOUNCE_MS=150;
 
 interface ComposerTrigger {prefix:'@'|'$'|'/';query:string;start:number;end:number}
 interface ComposerSuggestion {kind:'file'|'skill'|'command'|'action';name:string;description:string;path?:string;displayName?:string;scope?:string}
@@ -33,6 +36,7 @@ function composerSuggestions(trigger:ComposerTrigger,text:string,model:ComposerM
 export class ComposerSuggestions {
   private menu:HTMLElement;private sequence=0;private index=0;private items:ComposerSuggestion[]=[];private trigger?:ComposerTrigger;
   private records:Record<string,unknown>[];private listId:string;private suppressed=false;
+  private fileTimer?:TimerHandle;private renderedPrefix?:ComposerTrigger['prefix'];private lastFileQuery?:string;
   constructor(private input:HTMLTextAreaElement,parent:HTMLElement,private host:{model():Promise<ComposerModel|undefined>;files(query:string):Promise<string[]>;changed():void;action(name:string):void},context?:OutgoingContext){
     this.records=structuredClone(context?.records??[]);this.listId='t3-composer-menu-'+(++menuId);
     this.menu=parent.createDiv({cls:'t3-send-suggestions',attr:{id:this.listId,role:'listbox','aria-label':'Prompt suggestions'}});this.menu.hidden=true;
@@ -40,21 +44,56 @@ export class ComposerSuggestions {
     input.addEventListener('input',this.refresh);input.addEventListener('click',this.refresh);input.addEventListener('keydown',this.keydown);input.addEventListener('blur',this.blur);
   }
   setSuppressed(value:boolean){this.suppressed=value;if(value)this.hide();}
+  private cancelFileTimer(){
+    if(this.fileTimer!==undefined){clockForDocument(this.input.ownerDocument).clearTimeout(this.fileTimer);this.fileTimer=undefined;}
+  }
   private blur=()=>this.hide();
-  private refresh=()=>{if(this.suppressed){this.hide();return;}void this.search();};
-  private async search(){
+  private refresh=()=>{if(this.suppressed){this.hide();return;}this.search();};
+  private search(){
     if(this.suppressed){this.hide();return;}
     const trigger=composerTrigger(this.input.value,this.input.selectionStart??this.input.value.length);this.trigger=trigger;
     if(!trigger){this.hide();return;}
     this.menu.setAttribute('aria-label',trigger.prefix==='@'?'Files and folders':trigger.prefix==='$'?'Skills':'Commands');
-    const sequence=++this.sequence;this.showMessage(trigger.prefix==='@'?'Searching workspace files...':'Searching workspace skills...');
-    try{
-      const [model,files]=await Promise.all([this.host.model(),trigger.prefix==='@'?this.host.files(trigger.query):Promise.resolve([])]);
-      if(sequence!==this.sequence)return;
-      this.items=composerSuggestions(trigger,this.input.value,model,files);this.index=0;this.draw();
-    }catch(error){if(sequence===this.sequence)this.showMessage(error instanceof Error?error.message:'Suggestions unavailable');}
+    if(trigger.prefix==='@'){
+      if(this.lastFileQuery===trigger.query&&!this.menu.hidden&&(this.renderedPrefix==='@'||this.fileTimer!==undefined))return;
+      this.cancelFileTimer();
+      this.lastFileQuery=trigger.query;
+      const sequence=++this.sequence;
+      if(this.menu.hidden||this.renderedPrefix!=='@'||!this.items.length){
+        this.showMessage('Searching workspace files...');
+      }
+      this.fileTimer=clockForDocument(this.input.ownerDocument).setTimeout(()=>{
+        this.fileTimer=undefined;
+        if(sequence!==this.sequence||this.suppressed)return;
+        void this.host.files(trigger.query).then(files=>{
+          if(sequence!==this.sequence||this.suppressed)return;
+          this.items=composerSuggestions(trigger,this.input.value,undefined,files);
+          this.renderedPrefix='@';
+          this.index=0;
+          this.draw();
+        },error=>{
+          if(sequence===this.sequence&&!this.suppressed){
+            this.lastFileQuery=undefined;
+            this.showMessage(error instanceof Error?error.message:'Suggestions unavailable');
+          }
+        });
+      },FILE_SEARCH_DEBOUNCE_MS);
+      return;
+    }
+    this.cancelFileTimer();
+    this.lastFileQuery=undefined;
+    const sequence=++this.sequence;
+    void this.host.model().then(model=>{
+      if(sequence!==this.sequence||this.suppressed)return;
+      this.items=composerSuggestions(trigger,this.input.value,model,[]);
+      this.renderedPrefix=trigger.prefix;
+      this.index=0;
+      this.draw();
+    },error=>{
+      if(sequence===this.sequence&&!this.suppressed)this.showMessage(error instanceof Error?error.message:'Suggestions unavailable');
+    });
   }
-  private showMessage(message:string){this.items=[];this.menu.empty();this.menu.hidden=false;this.input.setAttribute('aria-expanded','true');this.input.removeAttribute('aria-activedescendant');this.menu.createDiv({cls:'t3-send-suggestions-empty',text:message,attr:{role:'status'}});}
+  private showMessage(message:string){this.items=[];this.renderedPrefix=undefined;this.menu.empty();this.menu.hidden=false;this.input.setAttribute('aria-expanded','true');this.input.removeAttribute('aria-activedescendant');this.menu.createDiv({cls:'t3-send-suggestions-empty',text:message,attr:{role:'status'}});}
   private draw(){
     if(!this.items.length){this.showMessage(this.trigger?.prefix==='$'?'No skills found. Try / to browse provider commands.':this.trigger?.prefix==='@'?'No matching files or folders.':'No matching command.');return;}
     this.menu.empty();this.menu.hidden=false;this.input.setAttribute('aria-expanded','true');
@@ -93,7 +132,7 @@ export class ComposerSuggestions {
     return records.length?{version:1,records:structuredClone(records)}:undefined;
   }
 
-  private hide(){this.sequence++;this.menu.hidden=true;this.items=[];this.input.setAttribute('aria-expanded','false');this.input.removeAttribute('aria-activedescendant');}
+  private hide(){this.cancelFileTimer();this.sequence++;this.menu.hidden=true;this.items=[];this.renderedPrefix=undefined;this.lastFileQuery=undefined;this.input.setAttribute('aria-expanded','false');this.input.removeAttribute('aria-activedescendant');}
   dispose(){this.hide();this.input.removeEventListener('input',this.refresh);this.input.removeEventListener('click',this.refresh);this.input.removeEventListener('keydown',this.keydown);this.input.removeEventListener('blur',this.blur);this.menu.remove();}
 }
 let menuId=0;
