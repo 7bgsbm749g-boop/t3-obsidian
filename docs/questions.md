@@ -17,8 +17,8 @@ keyboards (falling back to Obsidian's native modal without a note view).
 While a question drawer is attached, the composer's shared textarea serves as
 the custom-answer input (saving any unsent composer draft until the question
 finishes, and clearing the saved prompt rather than the custom answer if an
-in-flight send completes). Footer actions provide **Back**, **Next** /
-**Submit**, **Dismiss** for message-mode questions, and **Stop** when a sidebar
+in-flight send completes). Footer actions provide an arrow to the
+previous question, **Next** / **Submit**, **Dismiss** for message-mode questions, and **Stop** when a sidebar
 run is active.
 
 - **Keyboard shortcuts:** Outside editable inputs, bare digits `1`–`9` select the
