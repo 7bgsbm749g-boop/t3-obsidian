@@ -1557,6 +1557,10 @@ test('a send goes past the threads that wait for an answer, and their text stays
   assert.deepEqual(h.state.tabs.map((tab:any)=>tab.text.prompt),['','Compare','']);h.answer('b');assert.equal(h.field().value,'Compare');
   await h.settle();await h.composer.choose();assert.deepEqual(h.sent.slice(2),[['b','Compare']]);h.controller.dispose();
 });
+test('an earlier message that ends does not close the question of a running reply',async()=>{
+  const h=await tabComposer('Draft',['a']);Object.assign(h.composer.host,{steering:true,canSendToSeveral:()=>false});h.ask('a');assert.ok(h.find('.t3-question-drawer'));assert.equal(h.field().value,'');
+  h.composer.refresh();assert.equal(h.composer.opened,true);assert.ok(h.find('.t3-question-drawer'));h.answer('a');assert.equal(h.field().value,'Draft');h.composer.close();h.controller.dispose();
+});
 test('Enter shows a question that waited while the user typed',async()=>{
   const h=await tabComposer();h.field().focus();h.field().value='Compare both';h.field().dispatchEvent(new h.window.Event('input'));h.ask('a');
   assert.deepEqual(h.marks(),[true,false,false]);assert.equal(h.find('.t3-question-drawer'),null);await h.composer.choose();

@@ -114,6 +114,15 @@ test('a late delivery goes to the tab with the project and the options of the me
   h.composers.delivered('Note.md',{text:'Compare',threadId:'b',projectKey:'q',newThread:true,modelSelection:{instanceId:'codex',model:'sol',options:[{id:'effort',value:'high'}]}},thread('b'));
   assert.deepEqual(composer.tabs.map(tab=>[tab.text.prompt,tab.destination?.threadId]),[['Compare',undefined],['Compare',undefined],['','b']]);
 });
+test('a late delivery goes to the tab of its thread, and the texts behind the lock stay',()=>{
+  const h=store(),composer=h.composers.get('Note.md'),text=emptyText('Compare');
+  composer.tabs=[createTab({target:'default',text,kept:emptyText('Private')}),existing('b',text)];composer.tab=composer.tabs[0];
+  h.composers.delivered('Note.md',{text:'Compare',threadId:'b',projectKey:'p',newThread:false},thread('b'));
+  assert.deepEqual(composer.tabs.map(tab=>[tab.text.prompt,tab.kept?.prompt,tab.destination?.threadId]),[['Compare','Private',undefined],['',undefined,'b']]);
+  const one=store(),{tab}=one.composers.get('Note.md'),send={text:'Compare',threadId:'b',newThread:false};Object.assign(tab,{text:emptyText('Compare'),kept:emptyText('Private')});
+  one.composers.delivered('Note.md',send,thread('b'));assert.deepEqual(restoredComposer(one.values[KEY+'Note.md']).tabs.map(tab=>[tab.text.prompt,tab.kept?.prompt]),[['','Private']]);
+  Object.assign(tab,{text:emptyText('Compare'),kept:emptyText('Compare')});one.composers.delivered('Note.md',send,thread('b'));assert.deepEqual(one.values,{},'the same words were sent');
+});
 test('the thread of a new tab never replaces the thread of another one',()=>{
   const h=store(),composer=h.composers.get('Note.md'),text=emptyText('Compare');
   composer.tabs=[{...existing('a',text),chosen:undefined,defaultSelection:{instanceId:'codex',model:'sol'}},createTab({target:'new',chosen:true,text})];composer.tab=composer.tabs[0];

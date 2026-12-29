@@ -9,7 +9,7 @@ import {regionBody,selectionAnchor} from '../conversations/inline-thread';
 import {completedSelectionDraft,type InlineSteering} from '../conversations/inline-steering';
 import {changedEdits,mergeSavedEdits} from './coordinated-merge';
 import {changedInterval} from '../shared/changed-interval';
-import {advanceProjection,projectResponses,savedProjection,savedToDisplay,displayToSaved,displayedHistory,historySource,responseRegion,type LocalResponse,type ResponseProjection} from './native-response-projection';
+import {advanceProjection,editableDisplayRange,projectResponses,savedProjection,savedToDisplay,displayToSaved,displayedHistory,historySource,responseRegion,type LocalResponse,type ResponseProjection} from './native-response-projection';
 import {ResponseScroll,type ResponseScrollState} from './response-scroll';
 import {presentToolGroups,historyToolBody,recoverToolGroups,compactToolGroups,assertCanonicalToolGroups,canonicalToolGroup,toolDisplayOffset,type ToolPresentation} from './response-tool-presentation';
 import {responseFrame} from './response-container';
@@ -23,6 +23,30 @@ interface CaretRegion {from:number;to:number;before?:number;after?:number;edges:
 // A native pane replaces its Markdown view/adapters when navigating. Retain
 // only small runtime control state, keyed by the original vault file identity.
 const scrollStates=new WeakMap<object,Map<TFile,ResponseScrollState>>();
+const unsafeOrdinaryLine=/`{3,}|~{3,}|<!|-->|<\?|\?>|\]\]>|<(?:\/?(?:pre|code|script|style|textarea|details)\b)|:::|t3-inline|t3-response|t3-progress|data-t3-|]:/i;
+const unsafeOrdinaryEdit=/[\n\r\u2028\u2029`~<>\\:[\]]/;
+const unsafeOrdinaryAdjacent=/[`~\\]/;
+const unsafeOrdinaryContentStart=/^[\s#\-*+_=><`~[\\:0-9"'(]/;
+/** Return the offset of the first ordinary content character after any leading
+ * CommonMark block prefix (up to 3 spaces, blockquote/list markers, ATX heading),
+ * or -1 if the line can open, close, or alter a structural Markdown/HTML context. */
+function safeOrdinaryLineStart(text:string):number {
+  if(unsafeOrdinaryLine.test(text))return -1;
+  if(text[0]==='\t'||text.startsWith('    '))return -1;
+  let pos=/^ {0,3}/.exec(text)![0].length;
+  for(;;){
+    const rest=text.slice(pos);
+    const quote=/^> {0,3}/.exec(rest);
+    if(quote){pos+=quote[0].length;continue;}
+    const list=/^(?:[-*+]|\d{1,9}[.)]) {1,4}/.exec(rest);
+    if(list){pos+=list[0].length;continue;}
+    break;
+  }
+  const heading=/^#{1,6} +/.exec(text.slice(pos));
+  if(heading)pos+=heading[0].length;
+  if(pos>=text.length||unsafeOrdinaryContentStart.test(text[pos]))return -1;
+  return pos;
+}
 /** Native rendering with a separate saved projection. */
 export class NativeResponseView {
   private originalGet:MarkdownView['getViewData'];
@@ -209,24 +233,53 @@ export class NativeResponseView {
     }
     return presentation.display;
   }
-  private canonicalOffset(display:string,offset:number){
-    const compact=compactToolGroups(display);let shift=0;
+  private presentationCompactGroups(presentation=this.savedTools):ReturnType<typeof compactToolGroups> {
+    return presentation.groups.map(group=>({from:group.displayFrom,to:group.displayTo,ref:group.ref,text:group.placeholder,complete:true}));
+  }
+  private displayedSavedTools(projection:ResponseProjection):ReturnType<typeof compactToolGroups> {
+    let shift=0,rangeIndex=0;
+    return this.savedTools.groups.map(group=>{
+      while(rangeIndex<projection.ranges.length&&projection.ranges[rangeIndex].savedTo<=group.canonicalFrom){
+        const range=projection.ranges[rangeIndex++];
+        shift+=(range.displayTo-range.displayFrom)-(range.savedTo-range.savedFrom);
+      }
+      return {from:group.displayFrom+shift,to:group.displayTo+shift,ref:group.ref,text:group.placeholder,complete:true};
+    });
+  }
+  private displayCompactGroups(compact:ReturnType<typeof compactToolGroups>,ranges:readonly {savedFrom:number;savedTo:number;displayFrom:number;displayTo:number}[]):ReturnType<typeof compactToolGroups> {
+    if(!compact.length||!ranges.length)return compact;
+    let shift=0,rangeIndex=0;
+    return compact.map(group=>{
+      while(rangeIndex<ranges.length&&ranges[rangeIndex].savedTo<=group.from){
+        const range=ranges[rangeIndex++];
+        shift+=(range.displayTo-range.displayFrom)-(range.savedTo-range.savedFrom);
+      }
+      return shift?{...group,from:group.from+shift,to:group.to+shift}:group;
+    });
+  }
+  private canonicalOffsetFromGroups(compact:ReturnType<typeof compactToolGroups>,offset:number){
+    let shift=0;
     for(const actual of compact){const group=this.savedToolHistory.get(actual.ref);if(!group||actual.text!==group.placeholder)throw Error('The retained tool summary changed.');if(offset<=actual.from)break;if(offset<actual.to)throw Error('The saved offset is inside a tool summary.');shift+=group.canonical.length-(actual.to-actual.from);}
     return offset+shift;
   }
-  private restoreSavedTools(display:string,presentation=this.savedTools){
+  private canonicalOffset(display:string,offset:number){
+    const compact=display===this.savedTools.display?this.presentationCompactGroups(this.savedTools):compactToolGroups(display);
+    return this.canonicalOffsetFromGroups(compact,offset);
+  }
+  private restoreSavedTools(display:string,presentation=this.savedTools,compact?:ReturnType<typeof compactToolGroups>){
     if(display===presentation.display)return presentation.canonical;
     let cursor=0;const parts:string[]=[],counts=new Map<string,number>();
-    for(const actual of compactToolGroups(display)){
+    for(const actual of compact??compactToolGroups(display)){
       const group=this.savedToolHistory.get(actual.ref),count=(counts.get(actual.ref)??0)+1;counts.set(actual.ref,count);
       if(!group||!actual.complete||actual.text!==group.placeholder||count>group.count)throw Error('The retained tool summary changed or was copied.');
       parts.push(display.slice(cursor,actual.from),group.canonical);cursor=actual.to;
     }
     parts.push(display.slice(cursor));return parts.join('');
   }
-  private canonicalProjection(projection:ResponseProjection,presentation=this.savedTools):ResponseProjection {
-    const saved=this.restoreSavedTools(projection.saved,presentation);
-    return {...projection,saved,ranges:projection.ranges.map(range=>({...range,savedFrom:this.canonicalOffset(projection.saved,range.savedFrom),savedTo:this.canonicalOffset(projection.saved,range.savedTo)}))};
+  private canonicalProjection(projection:ResponseProjection,presentation=this.savedTools,compact?:ReturnType<typeof compactToolGroups>):ResponseProjection {
+    const groups=compact??(projection.saved===presentation.display?this.presentationCompactGroups(presentation):compactToolGroups(projection.saved));
+    const saved=this.restoreSavedTools(projection.saved,presentation,groups);
+    return {...projection,saved,ranges:projection.ranges.map(range=>({...range,savedFrom:this.canonicalOffsetFromGroups(groups,range.savedFrom),savedTo:this.canonicalOffsetFromGroups(groups,range.savedTo)}))};
   }
   private buildProjection(saved:string,responses:readonly LocalResponse[]):ResponseProjection {
     assertCanonicalToolGroups(saved);for(const response of responses)assertCanonicalToolGroups(response.body);
@@ -683,31 +736,91 @@ export class NativeResponseView {
     try{
       // A compact shell is presentation, not editable output. Ordinary edits
       // may remove its whole range; partial edits would lose retained bytes.
-      const current=transaction.startState.doc.toString();
-      let groups=this.checkedTools.get(transaction.startState.doc);
-      if(!groups){groups=!this.responses.length&&current===this.savedTools.display?this.savedTools.groups.map(group=>({from:group.displayFrom,to:group.displayTo,ref:group.ref,text:group.placeholder,complete:true})):compactToolGroups(current);this.checkedTools.set(transaction.startState.doc,groups);}
-      transaction.changes.iterChangedRanges((from,to)=>{if(groups.some(group=>from<group.to&&to>group.from&&!(from<=group.from&&to>=group.to)||from===to&&from>group.from&&from<group.to))throw Error('The retained tool summary is only partly edited.');});
+      let current:string|undefined;
+      const currentText=()=>current??(current=transaction.startState.doc.toString());
       let projection=this.checkedDocuments.get(transaction.startState.doc);
-      if(!projection){projection=current===this.projection.display?this.projection:this.buildProjection(this.restoreSaved(current),this.responses);this.checkedDocuments.set(transaction.startState.doc,projection);}
-      // A same-line edit which preserves its initial ASCII letter cannot
-      // create a flow opener. Without code/HTML delimiters it cannot change
-      // the context of any retained shell. Map proven ranges and canonical
-      // bytes directly; structural edits keep the full validation below.
-      let ordinary=!projection.ranges.length;
+      let groups=this.checkedTools.get(transaction.startState.doc);
+      if(!groups){
+        const text=currentText();
+        if(text===this.projection.display){
+          projection??=this.projection;
+          this.checkedDocuments.set(transaction.startState.doc,projection);
+          groups=this.displayedSavedTools(projection);
+        }else{
+          const allGroups=compactToolGroups(text);
+          transaction.changes.iterChangedRanges((from,to)=>{if(allGroups.some(group=>from<group.to&&to>group.from&&!(from<=group.from&&to>=group.to)||from===to&&from>group.from&&from<group.to))throw Error('The retained tool summary is only partly edited.');});
+          if(!projection){projection=this.buildProjection(this.restoreSaved(text),this.responses);this.checkedDocuments.set(transaction.startState.doc,projection);}
+          groups=allGroups.filter(group=>!projection!.ranges.some(range=>group.from>=range.displayFrom&&group.to<=range.displayTo));
+        }
+        this.checkedTools.set(transaction.startState.doc,groups);
+      }
+      if(!projection){
+        const text=currentText();
+        projection=text===this.projection.display?this.projection:this.buildProjection(this.restoreSaved(text),this.responses);
+        this.checkedDocuments.set(transaction.startState.doc,projection);
+      }
+      transaction.changes.iterChangedRanges((from,to)=>{
+        if(!editableDisplayRange(projection,from,to))throw Error('Generated response text is protected.');
+        if(groups.some(group=>from<group.to&&to>group.from&&!(from<=group.from&&to>=group.to)||from===to&&from>group.from&&from<group.to))throw Error('The retained tool summary is only partly edited.');
+      });
+      // A same-line edit strictly after an unchanged safe block prefix, outside
+      // every response range, history block and retained tool summary, without
+      // structural delimiters, cannot alter Markdown flow, code, HTML, response
+      // boundaries or retained shells. Map proven ranges and canonical bytes
+      // directly; structural edits keep the full validation below.
+      const regions=this.protectedCaretRegions(projection);
+      let ordinary=true;
       transaction.changes.iterChanges((from,to,fromB,toB,inserted)=>{
+        if(!ordinary)return;
         const before=transaction.startState.doc.lineAt(from),after=transaction.newDoc.lineAt(fromB);
-        if(to>before.to||toB>after.to||!(/^[a-z]/i.test(before.text)&&/^[a-z]/i.test(after.text))||/[\n\r`~<>\\]/.test(inserted.toString()+transaction.startState.doc.sliceString(from,to)))ordinary=false;
+        if(to>before.to||toB>after.to){ordinary=false;return;}
+        if(regions.some(region=>before.from<=region.to&&before.to>=region.from)||groups.some(group=>before.from<=group.to&&before.to>=group.from)){ordinary=false;return;}
+        const beforeStart=safeOrdinaryLineStart(before.text),afterStart=safeOrdinaryLineStart(after.text);
+        if(beforeStart<0||afterStart!==beforeStart||from<before.from+beforeStart||before.text.slice(0,beforeStart)!==after.text.slice(0,beforeStart)){ordinary=false;return;}
+        if(before.number>1&&transaction.startState.doc.line(before.number-1).text.includes(']:')){ordinary=false;return;}
+        const prevChar=from>before.from?before.text[from-before.from-1]:'',nextChar=to<before.to?before.text[to-before.from]:'';
+        if(unsafeOrdinaryAdjacent.test(prevChar)||unsafeOrdinaryAdjacent.test(nextChar)||unsafeOrdinaryEdit.test(inserted.toString()+transaction.startState.doc.sliceString(from,to)))ordinary=false;
       });
       let next:ResponseProjection;
       if(ordinary){
-        const offset=(position:number)=>{let shift=0;for(const group of groups){if(position<group.to)break;const retained=this.savedToolHistory.get(group.ref);if(!retained)throw Error('The retained tool details are unavailable.');shift+=retained.canonical.length-(group.to-group.from);}return position+shift;};
-        const parts:string[]=[];let cursor=0;
-        transaction.changes.iterChanges((from,to,_from,_to,inserted)=>{const start=offset(from),end=offset(to);parts.push(projection.saved.slice(cursor,start),inserted.toString());cursor=end;});
-        parts.push(projection.saved.slice(cursor));
-        next={saved:parts.join(''),display:transaction.newDoc.toString(),ranges:[]};
-        this.caretRegions.set(next,this.protectedCaretRegions(projection).map(region=>({...region,from:transaction.changes.mapPos(region.from,1),to:transaction.changes.mapPos(region.to,-1),before:region.before===undefined?undefined:transaction.changes.mapPos(region.before,-1),after:region.after===undefined?undefined:transaction.changes.mapPos(region.after,1)})));
+        const savedOffset=(position:number)=>{
+          let shift=0;
+          for(const group of groups){
+            if(position<group.to)break;
+            const retained=this.savedToolHistory.get(group.ref);
+            if(!retained)throw Error('The retained tool details are unavailable.');
+            shift+=retained.canonical.length-(group.to-group.from);
+          }
+          for(const range of projection.ranges){
+            if(position<range.displayTo)break;
+            shift+=(range.savedTo-range.savedFrom)-(range.displayTo-range.displayFrom);
+          }
+          return position+shift;
+        };
+        let saved='',display='',savedCursor=0,displayCursor=0;
+        transaction.changes.iterChanges((from,to,_fromB,_toB,inserted)=>{
+          const text=inserted.toString(),start=savedOffset(from),end=savedOffset(to);
+          saved+=projection.saved.slice(savedCursor,start)+text;savedCursor=end;
+          display+=projection.display.slice(displayCursor,from)+text;displayCursor=to;
+        });
+        saved+=projection.saved.slice(savedCursor);
+        display+=projection.display.slice(displayCursor);
+        const ranges=projection.ranges.map(range=>{
+          const displayFrom=transaction.changes.mapPos(range.displayFrom,1),displayTo=transaction.changes.mapPos(range.displayTo,-1),shift=displayFrom-range.displayFrom;
+          return {...range,displayFrom,displayTo,savedFrom:range.savedFrom+shift,savedTo:range.savedTo+shift};
+        });
+        next={saved,display,ranges};
+        this.caretRegions.set(next,regions.map(region=>{
+          const from=transaction.changes.mapPos(region.from,1),to=transaction.changes.mapPos(region.to,-1);
+          return region.edges?{from,to,before:from>0?from-1:undefined,after:to<display.length?to+1:undefined,edges:true}:{from,to,before:from,after:to,edges:false};
+        }));
         this.checkedTools.set(transaction.newDoc,groups.map(group=>({...group,from:transaction.changes.mapPos(group.from,1),to:transaction.changes.mapPos(group.to,-1)})));
-      }else next=this.canonicalProjection(advanceProjection(transaction,projection));
+      }else {
+        const advanced=advanceProjection(transaction,projection);
+        const compact=advanced.saved===this.savedTools.display?this.presentationCompactGroups(this.savedTools):compactToolGroups(advanced.saved);
+        next=this.canonicalProjection(advanced,this.savedTools,compact);
+        this.checkedTools.set(transaction.newDoc,this.displayCompactGroups(compact,advanced.ranges));
+      }
       this.checkedDocuments.set(transaction.newDoc,next);
       if(this.blocked)this.blocked={...this.blocked,local:next.saved};
       const selection=this.outsideResponseSelection(transaction.newSelection,transaction.startState.selection.map(transaction.changes),next);
