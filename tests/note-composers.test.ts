@@ -128,6 +128,7 @@ test('a tab with other tabs is stored with the usual thread that it showed',()=>
   const tab=(destination:any)=>createTab({target:'default',text:emptyText('Text'),destination}),stored=(tabs:NoteComposer['tabs'])=>storedComposer(composerWith(tabs))!.tabs.map(item=>[item.target,item.thread?.threadId]);
   const steered={...thread('a'),responseId:'reply'},other=createTab({target:'new',chosen:true,text:emptyText('Other')});
   assert.deepEqual(stored([tab(steered),other]),[['existing','a'],['new',undefined]]);assert.deepEqual(stored([tab({...steered,unavailable:true}),other])[0],['default',undefined]);
+  assert.deepEqual(stored([tab({...steered,unavailable:true,waiting:true}),other])[0],['existing','a'],'an open question ends, and the thread stays');
   assert.deepEqual(stored([tab(steered)]),[['default',undefined]],'without other tabs, the note decides');
 });
 test('a composer for one thread names the composer of its note',()=>{
