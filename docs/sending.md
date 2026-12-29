@@ -68,12 +68,12 @@ send. It refuses file and skill references.
 The plus button of the composer adds a tab. Each tab sends its own message to its own
 thread. A new tab copies the open one with **New thread**; its project, model and
 thread buttons change only that tab. So one send can start several threads with other
-models or projects, and can include existing threads. Each tab has a cross; on a phone,
-only the open one. With one thread left, there are no tabs. 1:1 mode has no plus button.
+models or projects, and can include existing threads. Each tab has a cross; on a
+phone or tablet, only the open one. With one thread left, there are no tabs. 1:1 mode has no plus button.
 
 Each note has its own composer. Its tabs, texts and lock stay when it closes, after a
 send and after a restart, on this device. It opens with all tabs in view. It moves with
-a renamed note and ends with a deleted one. A composer without tabs keeps its text and
+a renamed note, also when another device renamed it, and ends with a deleted one. A composer without tabs keeps its text and
 opens with the usual thread, unless you chose another project, thread or model for a
 message that you did not send yet. The command palette has a text of its own.
 

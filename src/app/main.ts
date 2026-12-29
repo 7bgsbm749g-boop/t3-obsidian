@@ -935,11 +935,9 @@ export default class SendToT3 extends Plugin {
       }
       discoverPrompts(file);
     }));
-    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{
-      const move=(file:TAbstractFile,before:string)=>{if(file instanceof TFolder)for(const child of file.children)move(child,`${before}/${child.name}`);else this.composers.move(before,file.path);};
-      move(file,oldPath);
-    }));
-    this.registerEvent(this.app.vault.on('delete',file=>this.composers.delete(file.path)));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(file instanceof TFile)this.composers.move(oldPath,file.path);}));
+    this.registerEvent(this.app.vault.on('delete',file=>{if(file instanceof TFile)this.composers.delete(file.path,file.stat);}));
+    this.registerEvent(this.app.vault.on('create',file=>{if(file instanceof TFile)this.composers.created(file.path,file.stat);}));
     this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{void this.relocateNoteThreads(oldPath,file.path,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
     this.registerEvent(this.app.vault.on('delete',file=>{void this.relocateNoteThreads(file.path,undefined,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
     this.registerEvent(this.app.workspace.on('file-menu',(menu,file,source) => {
@@ -1761,7 +1759,6 @@ export default class SendToT3 extends Plugin {
       if(unused&&!composer.tab.text.prompt)composer.tabs=[tab];
       else{
         if(unused&&usual)composer.tab.target='default';
-        for(const item of composer.tabs)item.chosen=true;
         composer.tabs.push(tab);
       }
     }
@@ -1814,23 +1811,20 @@ export default class SendToT3 extends Plugin {
       sendChat:(text,key,resolve,destination)=>send(text,key,resolve?.(),destination),
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
       canSendToSeveral:()=>this.settings.threadNoteMode!=='one-to-one',
-      sendToSeveral:async(sends,prompts)=>{
-        let results:SendResult[]=[];
-        await host.runDefaultSend!(async()=>{results=await this.sendToSeveral(file,context,group,sends,prompts,(item,several)=>send(item.prompt,item.projectKey,item.options,item.destination,!item.destination,several));});
-        return results;
-      },
+      sendToSeveral:(sends,prompts,settle)=>
+        host.runDefaultSend!(()=>this.sendToSeveral(file,context,group,sends,prompts,(item,several)=>send(item.prompt,item.projectKey,item.options,item.destination,!item.destination,several),settle)),
     });
     // The open panel saves its text before the next one reads the composer.
     this.composerPanel?.close();
     const composer=this.noteComposer(file.path);
-    // An Inline agent run and 1:1 mode have one thread. The tabs wait for the next composer.
-    let tabs=startsInEditorStream&&host.canSendToSeveral!();
+    // An Inline agent run, 1:1 mode and a message about one response have one thread. The tabs wait for the next composer.
+    const response=Boolean(captured?.responseId);let tabs=!response&&startsInEditorStream&&host.canSendToSeveral!();
     if(focusedQuestion)tabs=focusedQuestion.tab=tabs&&this.questionTab(composer,file.path,focusedQuestion.target.threadId,host.steering);
-    this.composerPanel=new SendComposer(this.app,host,tabs?composer:oneTab(composer));this.composerPanel.open();
+    this.composerPanel=new SendComposer(this.app,host,tabs?composer:oneTab(composer,response));this.composerPanel.open();
   }
   /** The messages of several tabs, as one normal send after the other. Every send
    * uses the note text from before the first one, so no reply enters a later message. */
-  private async sendToSeveral(file:TFile,context:EditorChatContext|undefined,group:SendGroup,sends:TabSend[],prompts:string[],send:(item:TabSend,several:GroupedSend)=>Promise<void>):Promise<SendResult[]>{
+  private async sendToSeveral(file:TFile,context:EditorChatContext|undefined,group:SendGroup,sends:TabSend[],prompts:string[],send:(item:TabSend,several:GroupedSend)=>Promise<void>,settle:(result:SendResult)=>void):Promise<void>{
     const startedAt=Date.now(),known=(prompt:string)=>group.notes.has(prompt),notes=new Map(group.notes);
     if(!prompts.every(known)){
       // The earlier replies place the next one without the anchor, so the anchor cannot refuse a changed selection.
@@ -1841,7 +1835,7 @@ export default class SendToT3 extends Plugin {
     if(!sends.some(item=>known(item.prompt)))group.accepted=[];
     const results=await sendToEach(sends,async item=>{
       const {length}=group.accepted;await send(item,{group,noteFile:notes.get(item.prompt),titleSuffix:item.titleSuffix});return group.accepted[length];
-    });
+    },settle);
     // Without a new reply, the next send reads the current note again.
     if(results.some(result=>result.error===undefined||result.unconfirmed))group.notes=notes;
     try{
@@ -1849,7 +1843,6 @@ export default class SendToT3 extends Plugin {
       const first=group.accepted.length>1?this.previousNoteThread(file.path,group.accepted[0].threadId!):undefined;
       if(first){this.rememberNoteThread(first,first.threadId);await this.save();}
     }catch(error){this.recordSendFailure(undefined,error,'several-threads-cleanup',startedAt);}
-    return results;
   }
   /** Keep text that Inline agent typed out of the next Smart Send. */
   private async rememberInlineEdit(path:string,id:string,before:string,after:string){
@@ -3999,7 +3992,7 @@ export default class SendToT3 extends Plugin {
     }
     return true;
   }
-  private lateSend(request:Request){return {text:request.draft!,threadId:request.threadId??commandId(request.id,'thread'),newThread:!request.threadId,modelSelection:request.jobOptions?.modelSelection};}
+  private lateSend(request:Request){return {text:request.draft!,projectKey:projectKey(request.project),threadId:request.threadId??commandId(request.id,'thread'),newThread:!request.threadId,modelSelection:request.jobOptions?.modelSelection};}
   /** A message that ends without delivery gives its text back, but not over a newer one. */
   private async endWaiting(request:Request,error:unknown,stage:string,uncertain=false){
     await this.failRequest(request,error,stage,Date.now(),uncertain);
