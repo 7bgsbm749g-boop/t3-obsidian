@@ -1351,30 +1351,58 @@ export default class SendToT3 extends Plugin {
     }
   }
   refreshFolderIndicators(){this.folderIndicators?.refresh();this.noteInboxView?.refresh();this.codebase?.renderViews();}
+  private lastDiskStat?:string;
+  private lastDiskObject?:SharedSettings;
+  private async settingsFileStat():Promise<string|undefined>{
+    const adapter=this.app?.vault?.adapter,configDir=this.app?.vault?.configDir;
+    if(!configDir||typeof adapter?.stat!=='function')return;
+    try{
+      const stat=await adapter.stat(`${configDir}/plugins/${this.manifest?.id??pluginManifest.id}/data.json`);
+      if(stat?.type==='file'&&typeof stat.mtime==='number'&&Number.isFinite(stat.mtime)&&stat.mtime>0&&typeof stat.size==='number'&&Number.isFinite(stat.size)&&stat.size>0)return `${stat.mtime}:${stat.size}`;
+    }catch{/* Unavailable stat falls back to reading settings. */}
+  }
+  private diskUnchanged(data:StoredSettings|null):boolean {
+    if(this.lastDiskObject!==undefined)return this.sameJsonValue(data,this.lastDiskObject);
+    return JSON.stringify(data)===this.lastDiskSnapshot;
+  }
   private async checkExternalSettings(){
     if(this.stopped||this.checkingExternalSettings)return;
     this.checkingExternalSettings=true;
-    try{await this.saving.catch(()=>{});if(this.smartHistoryRevision>this.smartHistoryPublished)await this.save(true);const data=await this.loadSettings(),serialized=JSON.stringify(data);if(serialized!==this.lastDiskSnapshot)await this.onExternalSettingsChange();}
-    finally{this.checkingExternalSettings=false;}
+    try{
+      await this.saving.catch(()=>{});
+      if(this.smartHistoryRevision>this.smartHistoryPublished)await this.save(true);
+      const stat=await this.settingsFileStat();
+      if(stat!==undefined&&stat===this.lastDiskStat)return;
+      const data=await this.loadSettings();
+      if(this.diskUnchanged(data)){if(stat!==undefined)this.lastDiskStat=stat;return;}
+      await this.applyExternalSettings(data,stat);
+    }finally{this.checkingExternalSettings=false;}
   }
   async onExternalSettingsChange(){
+    await this.applyExternalSettings();
+  }
+  private async applyExternalSettings(prefetched?:StoredSettings|null,prefetchedStat?:string){
     await this.saving.catch(()=>{});
-    const data=await this.loadSettings();if(this.stopped||!data)return;
+    const stat=prefetched===undefined?await this.settingsFileStat():prefetchedStat;
+    const data=prefetched===undefined?await this.loadSettings():prefetched;
+    if(this.stopped||!data)return;
+    this.lastDiskStat=stat;
+    this.lastDiskObject=undefined;
     this.lastDiskSnapshot=JSON.stringify(data);
-    const baseline=parseJson(this.sharedBaseline) as SharedSettings,remote=this.sharedData(data);
+    const baseline=this.readSharedBaseline(),remote=this.sharedData(data);
     const adopted=mergeSharedSettingsExcept(baseline,remote,this.sharedSnapshot(),['noteInbox','smartSend','responseBindings','folderLinks','folderLinkChanges','noteThreads','noteContexts','vaultHost']);
     adopted.vaultHost=mergeVaultHost(baseline.vaultHost,remote.vaultHost,this.settings.vaultHost);
     this.settings.noteInbox=mergeNoteInbox(this.settings.noteInbox,data.noteInbox);
     const restoreNoteInbox=JSON.stringify(mergeNoteInbox(data.noteInbox))!==JSON.stringify(this.settings.noteInbox);
     await deviceState(`note-inbox:${this.deviceId}:${this.settings.vaultId}`,this.settings.noteInbox);
-    const incomingBindings=loadResponseBindingData(data.responseBindings);
-    const previousBindings=JSON.stringify(this.responseBindingReplica),previousSmartSend=JSON.stringify(this.smartReplica);
-    Object.assign(this.smartReplica,mergeSmartSend(this.smartReplica,data.smartSend,this.settings.smartSend));this.settings.smartSend=this.smartReplica;await deviceState(`smart-send:${this.deviceId}:${this.settings.vaultId}`,this.smartReplica);
+    const incomingBindings=remote.responseBindings??{};
+    const previousBindings=this.responseBindingReplica,previousSmartSend=snapshotSmartSend(this.smartReplica);
+    Object.assign(this.smartReplica,mergeSmartSend(this.smartReplica,remote.smartSend,this.settings.smartSend));this.settings.smartSend=this.smartReplica;await deviceState(`smart-send:${this.deviceId}:${this.settings.vaultId}`,this.smartReplica);
     this.responseBindingReplica=mergeResponseBindingData(this.responseBindingReplica,incomingBindings);
     this.settings.responseBindings=this.responseBindingReplica;
     this.settings.noteContexts=mergeNoteContexts(this.settings.noteContexts,data.noteContexts);
     const restoreNoteContexts=JSON.stringify(mergeNoteContexts(data.noteContexts))!==JSON.stringify(this.settings.noteContexts);
-    const restoreResponseBindings=JSON.stringify(incomingBindings)!==JSON.stringify(this.responseBindingReplica);
+    const restoreResponseBindings=!this.sameJsonValue(incomingBindings,this.responseBindingReplica);
     await deviceState(`response-bindings:${this.deviceId}:${this.settings.vaultId}`,this.responseBindingReplica);
     this.settings.threadNoteMode=threadNoteMode(adopted.threadNoteMode);
     const adopt=<K extends keyof SharedSettings>(key:K)=>{const target:SharedSettings=this.settings;target[key]=adopted[key];};
@@ -1401,14 +1429,14 @@ export default class SendToT3 extends Plugin {
     if(connectionsChanged)this.settings.paired=adopted.paired.map(c=>this.settings.paired.find(existing=>JSON.stringify(existing)===JSON.stringify(c))??c);
     this.syncProjectSources();if(connectionsChanged){this.refreshProjectsInBackground(true);void this.syncThreadVisibility();}
     remote.folderLinks=this.settings.folderLinks;remote.folderLinkChanges=this.folderLinkReplica;
-    this.sharedBaseline=JSON.stringify(remote);this.smartPreparationSettingsRevision++;
+    this.setSharedBaseline(this.cloneSharedBaseline(remote));this.smartPreparationSettingsRevision++;
     // Include sends and note moves confirmed while the refresh was awaiting IO.
     const mergedThreads=mergeNoteThreads(remoteThreads,this.settings.noteThreads);
     this.settings.noteThreads=mergedThreads;
     this.refreshDetails?.();
-    if(JSON.stringify(data.smartSend)!==JSON.stringify(this.smartReplica)||restoreNoteInbox||restoreFolderLinks||restoreResponseBindings||restoreNoteContexts||JSON.stringify(mergedThreads)!==JSON.stringify(remoteThreads))await this.save(restoreNoteInbox||restoreFolderLinks||restoreResponseBindings||restoreNoteContexts);
-    if(previousBindings!==JSON.stringify(this.responseBindingReplica))this.deviceInline?.resume();
-    if(previousSmartSend!==JSON.stringify(this.smartReplica))this.deviceInline?.savedResponsesChanged();
+    if(!this.sameJsonValue(data.smartSend,this.smartReplica)||restoreNoteInbox||restoreFolderLinks||restoreResponseBindings||restoreNoteContexts||JSON.stringify(mergedThreads)!==JSON.stringify(remoteThreads))await this.save(restoreNoteInbox||restoreFolderLinks||restoreResponseBindings||restoreNoteContexts);
+    if(!this.sameJsonValue(previousBindings,this.responseBindingReplica))this.deviceInline?.resume();
+    if(!this.sameJsonValue(previousSmartSend,this.smartReplica))this.deviceInline?.savedResponsesChanged();
     this.refreshFolderIndicators();
   }
   private async publishVaultIdentity():Promise<void>{
@@ -3661,11 +3689,79 @@ export default class SendToT3 extends Plugin {
     this.saveDeviceSettings();
     return deviceState(this.deviceId,jsonClone({pending:this.settings.pending,settlementJobs:this.settings.settlementJobs}));
   }
+  private sharedBaselineVersion=0;
+  private sharedBaselineCache?:{raw:string;value:SharedSettings};
+  private queuedSharedBaseline?:SharedSettings;
+  private lastDiskBindingsCache?:{raw:string;value:ResponseBindingData};
+  private sameJsonValue(a:unknown,b:unknown):boolean {
+    if(a===b)return true;
+    if(typeof a!=='object'||typeof b!=='object'||a===null||b===null)return false;
+    if(Array.isArray(a)){
+      if(!Array.isArray(b)||a.length!==b.length)return false;
+      for(let i=0;i<a.length;i++)if(!this.sameJsonValue(a[i]===undefined?null:a[i],b[i]===undefined?null:b[i]))return false;
+      return true;
+    }
+    if(Array.isArray(b))return false;
+    const left=a as Record<string,unknown>,right=b as Record<string,unknown>;
+    let count=0;
+    for(const key in left){
+      if(!Object.hasOwn(left,key)||left[key]===undefined)continue;
+      count++;
+      if(!Object.hasOwn(right,key)||!this.sameJsonValue(left[key],right[key]))return false;
+    }
+    for(const key in right)if(Object.hasOwn(right,key)&&right[key]!==undefined)count--;
+    return count===0;
+  }
+  private readSharedBaseline():SharedSettings {
+    if(this.sharedBaselineCache?.raw===this.sharedBaseline)return this.sharedBaselineCache.value;
+    const value=parseJson(this.sharedBaseline) as SharedSettings;
+    if(this.settings.responseBindings!==undefined&&Object.isFrozen(this.settings.responseBindings)&&this.sameJsonValue(value.responseBindings,this.settings.responseBindings))value.responseBindings=this.settings.responseBindings;
+    this.sharedBaselineCache={raw:this.sharedBaseline,value};
+    return value;
+  }
+  private setSharedBaseline(value:SharedSettings){
+    const token=`#cached:${++this.sharedBaselineVersion}`;
+    this.sharedBaseline=token;
+    this.sharedBaselineCache={raw:token,value};
+  }
+  private snapshotResponseBindings(bindings:ResponseBindingData):ResponseBindingData {
+    if(Object.isFrozen(bindings))return bindings;
+    const copy:ResponseBindingData={};
+    for(const key in bindings){
+      if(!Object.hasOwn(bindings,key))continue;
+      const entry=bindings[key];
+      copy[key]=Object.isFrozen(entry)?entry:jsonClone(entry);
+    }
+    return copy;
+  }
+  private cloneSharedBaseline(source:SharedSettings):SharedSettings {
+    const {smartSend,responseBindings,...small}=source;
+    return {
+      ...jsonClone(small),
+      ...(responseBindings!==undefined?{responseBindings:this.snapshotResponseBindings(responseBindings)}:{}),
+      ...(smartSend?{smartSend:snapshotSmartSend(smartSend)}:{}),
+    };
+  }
+  private sameSharedSettings(baseline:SharedSettings,folderLinkChanges:FolderLinkChange[]):boolean {
+    const s=this.settings;
+    if(s.smartSendEnabled!==baseline.smartSendEnabled||s.autoSettleThreads!==baseline.autoSettleThreads||s.hideObsidianThreads!==baseline.hideObsidianThreads||s.threadTitleGeneration!==baseline.threadTitleGeneration||s.threadNoteMode!==baseline.threadNoteMode||s.vaultId!==baseline.vaultId)return false;
+    if(!this.sameJsonValue(s.inlineStreaming,baseline.inlineStreaming)||!this.sameJsonValue(s.paired,baseline.paired)||!this.sameJsonValue(s.vaultHost,baseline.vaultHost)||!this.sameJsonValue(s.folderLinks,baseline.folderLinks)||!this.sameJsonValue(folderLinkChanges,baseline.folderLinkChanges)||!this.sameJsonValue(s.noteThreads,baseline.noteThreads)||!this.sameJsonValue(s.noteInbox,baseline.noteInbox)||!this.sameJsonValue(s.noteContexts,baseline.noteContexts)||!this.sameJsonValue(s.vaultLocations,baseline.vaultLocations)||!this.sameJsonValue(s.codebase,baseline.codebase)||!this.sameJsonValue(s.projectCreationLocations,baseline.projectCreationLocations))return false;
+    if(!this.sameJsonValue(s.responseBindings,baseline.responseBindings))return false;
+    return this.sameJsonValue(s.smartSend,baseline.smartSend);
+  }
+  private persistedResponseBindings():ResponseBindingData {
+    if(this.lastDiskObject?.responseBindings)return this.lastDiskObject.responseBindings;
+    if(!this.lastDiskSnapshot)return {};
+    if(this.lastDiskBindingsCache?.raw!==this.lastDiskSnapshot){
+      this.lastDiskBindingsCache={raw:this.lastDiskSnapshot,value:loadResponseBindingData(storedSettings(parseJson(this.lastDiskSnapshot))?.responseBindings)};
+    }
+    return this.lastDiskBindingsCache.value;
+  }
   private async saveResponseBinding(request:ResponseRequest){
     if(request.vaultId!==this.settings.vaultId)throw Error('This response belongs to another vault.');
     const next=updateResponseBindingData(this.responseBindingReplica,request,this.deviceId);
-    const persisted=loadResponseBindingData(this.lastDiskSnapshot?storedSettings(parseJson(this.lastDiskSnapshot))?.responseBindings:undefined);
-    if(next===this.responseBindingReplica&&JSON.stringify(persisted[request.id])===JSON.stringify(next[request.id]))return;
+    const persisted=this.persistedResponseBindings();
+    if(next===this.responseBindingReplica&&this.sameJsonValue(persisted[request.id],next[request.id]))return;
     this.responseBindingReplica=next;this.settings.responseBindings=next;
     await this.save(true);
   }
@@ -3673,42 +3769,71 @@ export default class SendToT3 extends Plugin {
     const disk=await this.loadSettings();
     return mergeResponseBindingData({[id]:this.responseBindingReplica[id]},{[id]:disk?.responseBindings?.[id]})[id]?.request;
   }
-  private sharedSnapshot():SharedSettings{const {pending,settlementJobs,directProjects,smartSend,...shared}=this.settings;return {...jsonClone(shared),...(smartSend?{smartSend:snapshotSmartSend(smartSend)}:{})};}
+  private sharedSnapshot():SharedSettings{
+    const {pending,settlementJobs,directProjects,smartSend,responseBindings,...shared}=this.settings;
+    return {
+      ...jsonClone(shared),
+      ...(responseBindings!==undefined?{responseBindings:this.snapshotResponseBindings(responseBindings)}:{}),
+      ...(smartSend?{smartSend:snapshotSmartSend(smartSend)}:{}),
+    };
+  }
   private sharedData(input:unknown):SharedSettings{
     const data=storedSettings(input);
-    return {...this.sharedSnapshot(),...readSharedSettings(data,this.settings.vaultId),responseBindings:loadResponseBindingData(data?.responseBindings),smartSend:loadSmartSend(data?.smartSend)};
+    return {...readSharedSettings(data,this.settings.vaultId),responseBindings:loadResponseBindingData(data?.responseBindings),smartSend:loadSmartSend(data?.smartSend)};
   }
   save(forceShared=false,rewriteBindings?:(bindings:ResponseBindingData)=>ResponseBindingData) {
     this.smartPreparationSettingsRevision++;
     this.rememberProjectViews();
     this.refreshFolderIndicators();
-    const {pending,settlementJobs}=this.settings,intended=this.sharedSnapshot();
+    const {pending,settlementJobs}=this.settings;
     const smartRevision=this.smartHistoryRevision;
-    const baseline=parseJson(this.queuedSharedSnapshot??this.sharedBaseline) as SharedSettings;
-    let snapshot=intended;
-    const changes=changedFolderLinks(loadFolderLinks(baseline),snapshot.folderLinks,mergeFolderLinkChanges(this.folderLinkReplica,snapshot.folderLinkChanges),randomId,Math.max(Date.now(),this.folderLinkClock+1));
+    const baseline=this.queuedSharedBaseline??this.readSharedBaseline();
+    const changes=changedFolderLinks(loadFolderLinks(baseline),this.settings.folderLinks,mergeFolderLinkChanges(this.folderLinkReplica,this.settings.folderLinkChanges),randomId,Math.max(Date.now(),this.folderLinkClock+1));
     if(changes.length)this.folderLinkClock=Date.parse(changes[0].at);
-    snapshot.folderLinkChanges=mergeFolderLinkChanges(snapshot.folderLinkChanges,changes);
-    const writeShared=forceShared||JSON.stringify(snapshot)!==JSON.stringify(baseline);
-    if(writeShared)this.queuedSharedSnapshot=JSON.stringify(snapshot);
+    const nextFolderLinkChanges=mergeFolderLinkChanges(this.settings.folderLinkChanges,changes);
+    const writeShared=forceShared||changes.length>0||!this.sameSharedSettings(baseline,nextFolderLinkChanges);
+    let intended:SharedSettings|undefined;
+    if(writeShared){
+      intended=this.sharedSnapshot();
+      intended.folderLinkChanges=nextFolderLinkChanges;
+      this.queuedSharedBaseline=intended;
+    }
     const state=jsonClone({pending,settlementJobs});
     this.saveDeviceSettings();
     this.saving=this.saving.catch(()=>{}).then(async()=>{
       if(!this.settings.autoSettleThreads){this.settings.settlementJobs=[];state.settlementJobs=[];}
       await deviceState(this.deviceId,state);
-      if(!writeShared)return;
+      if(!writeShared||!intended)return;
       const current=await this.loadSettings();
-      const disk=this.sharedData(current);
-      snapshot=mergeSharedSettingsExcept(baseline,disk,intended,['noteInbox','smartSend','responseBindings','folderLinks','folderLinkChanges','noteThreads','noteContexts','vaultHost']);
+      const disk=readSharedSettings(current,this.settings.vaultId);
+      const snapshot=mergeSharedSettingsExcept(baseline,disk,intended,['noteInbox','smartSend','responseBindings','folderLinks','folderLinkChanges','noteThreads','noteContexts','vaultHost']);
       snapshot.vaultHost=mergeVaultHost(baseline.vaultHost,disk.vaultHost,intended.vaultHost);
       snapshot.folderLinkChanges=mergeFolderLinkChanges(this.folderLinkReplica,loadFolderLinkChanges(current?.folderLinkChanges),intended.folderLinkChanges);
       snapshot.folderLinks=applyFolderLinkChanges(mergeLegacyFolderLinks(loadFolderLinks(baseline),loadFolderLinks(current),intended.folderLinks),snapshot.folderLinkChanges);
       snapshot.noteThreads=mergeNoteThreads(loadNoteThreads(current?.noteThreads),intended.noteThreads);
       snapshot.noteInbox=mergeNoteInbox(current?.noteInbox,intended.noteInbox,this.settings.noteInbox);
       snapshot.noteContexts=mergeNoteContexts(current?.noteContexts,intended.noteContexts,this.settings.noteContexts);
-      snapshot.smartSend=mergeSmartSend(this.smartReplica,current?.smartSend,intended.smartSend);
-      snapshot.responseBindings=mergeResponseBindingData(this.responseBindingReplica,current?.responseBindings,intended.responseBindings);
+      const diskSmart=current?.smartSend!==undefined&&this.lastDiskObject?.smartSend!==undefined&&this.sameJsonValue(current.smartSend,this.lastDiskObject.smartSend)?this.lastDiskObject.smartSend:current?.smartSend;
+      const replicaMatchesIntendedSmart=this.sameJsonValue(this.smartReplica,intended.smartSend);
+      if(diskSmart!==undefined&&diskSmart===this.lastDiskObject?.smartSend&&replicaMatchesIntendedSmart&&this.sameJsonValue(this.smartReplica,diskSmart)){
+        snapshot.smartSend=snapshotSmartSend(this.smartReplica);
+      }else{
+        snapshot.smartSend=replicaMatchesIntendedSmart
+          ?mergeSmartSend(this.smartReplica,diskSmart)
+          :mergeSmartSend(this.smartReplica,diskSmart,intended.smartSend);
+      }
+      const diskBindings=current?.responseBindings!==undefined
+        ?(this.lastDiskObject?.responseBindings!==undefined&&this.sameJsonValue(current.responseBindings,this.lastDiskObject.responseBindings)
+          ?this.lastDiskObject.responseBindings
+          :Object.isFrozen(this.responseBindingReplica)&&this.sameJsonValue(current.responseBindings,this.responseBindingReplica)
+            ?this.responseBindingReplica
+            :current.responseBindings)
+        :undefined;
+      snapshot.responseBindings=mergeResponseBindingData(this.responseBindingReplica,diskBindings,intended.responseBindings);
       if(rewriteBindings)snapshot.responseBindings=rewriteBindings(snapshot.responseBindings);
+      const preWriteSmart=snapshotSmartSend(this.smartReplica);
+      const preWriteBindings=this.responseBindingReplica;
+      const preWriteSettingsBindings=this.settings.responseBindings;
       // Compatible replicas commit together before shared publication. The
       // pending/command checkpoint above remains its own awaited boundary.
       await writeDeviceStates([
@@ -3718,22 +3843,33 @@ export default class SendToT3 extends Plugin {
       ]);
       await this.saveData(snapshot);
       this.smartHistoryPublished=Math.max(this.smartHistoryPublished,smartRevision);
-      Object.assign(this.smartReplica,mergeSmartSend(snapshot.smartSend,this.smartReplica,this.settings.smartSend));this.settings.smartSend=this.smartReplica;
+      if(this.settings.smartSend===this.smartReplica&&this.sameJsonValue(this.smartReplica,preWriteSmart)){
+        Object.assign(this.smartReplica,snapshotSmartSend(snapshot.smartSend));
+      }else{
+        Object.assign(this.smartReplica,mergeSmartSend(snapshot.smartSend,this.smartReplica,this.settings.smartSend));
+      }
+      this.settings.smartSend=this.smartReplica;
       this.settings.noteInbox=mergeNoteInbox(snapshot.noteInbox,this.settings.noteInbox);
       this.settings.noteContexts=mergeNoteContexts(snapshot.noteContexts,this.settings.noteContexts);
-      this.responseBindingReplica=mergeResponseBindingData(snapshot.responseBindings,this.responseBindingReplica);this.settings.responseBindings=this.responseBindingReplica;
+      this.responseBindingReplica=!rewriteBindings&&this.responseBindingReplica===preWriteBindings&&this.settings.responseBindings===preWriteSettingsBindings
+        ?snapshot.responseBindings
+        :mergeResponseBindingData(snapshot.responseBindings,this.responseBindingReplica);
+      this.settings.responseBindings=this.responseBindingReplica;
       this.folderLinkReplica=snapshot.folderLinkChanges;
       await deviceState(`folder-links:${this.deviceId}:${this.settings.vaultId}`,this.folderLinkReplica);
       this.settings.folderLinkChanges=this.folderLinkReplica;
-      this.lastDiskSnapshot=JSON.stringify(snapshot);
-      const adopt=<K extends keyof SharedSettings>(key:K)=>{if(JSON.stringify(this.settings[key])===JSON.stringify(intended[key])){const target:SharedSettings=this.settings;target[key]=snapshot[key];}};
+      this.lastDiskStat=await this.settingsFileStat();
+      const savedBaseline=this.cloneSharedBaseline(snapshot);
+      this.lastDiskObject=savedBaseline;
+      const cloneValue=<T>(value:T):T=>typeof value==='object'&&value!==null?jsonClone(value):value;
+      const adopt=<K extends keyof SharedSettings>(key:K)=>{if(this.sameJsonValue(this.settings[key],intended[key])){const target:SharedSettings=this.settings;target[key]=cloneValue(snapshot[key]);}};
       for(const key of ['folderLinks','noteThreads','smartSendEnabled','inlineStreaming','vaultHost','threadTitleGeneration','autoSettleThreads','hideObsidianThreads','paired','vaultLocations','codebase','projectCreationLocations'] as const)adopt(key);
       this.refreshFolderIndicators();
       if(!this.settings.autoSettleThreads&&this.settings.settlementJobs.length){this.settings.settlementJobs=[];await this.saveDeviceState();}
       this.codebase?.adopt(this.settings.codebase);
-      this.sharedBaseline=JSON.stringify(snapshot);
+      this.setSharedBaseline(savedBaseline);
     });
-    const work=this.saving;void work.then(()=>{this.syncSettlementEvents();void this.syncThreadVisibility();}).catch(()=>{});void work.finally(()=>{if(this.saving===work)this.queuedSharedSnapshot=undefined;}).catch(()=>{});return work;
+    const work=this.saving;void work.then(()=>{this.syncSettlementEvents();void this.syncThreadVisibility();}).catch(()=>{});void work.finally(()=>{if(this.saving===work)this.queuedSharedBaseline=undefined;}).catch(()=>{});return work;
   }
   async send(file:TFile, project:Project, options?:{preparation?:SendPreparation;id?:string;threadId?:string;newThread?:boolean;projectOverrideKey?:string;folderPicker?:boolean;folderLink?:FolderLink;streamReply?:boolean;jobOptions?:ResolvedJobOptions;destinations?:string[];destinationSection?:string;insertion?:CursorInsertion|null;onPrepared?:(request:Request)=>Promise<void>}) {
     if(!this.busy)await this.sendWaitingFirst();

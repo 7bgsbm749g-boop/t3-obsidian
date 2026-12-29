@@ -1,7 +1,8 @@
 import {isRecord,entries} from '../shared/values';
+import {forEachBounded} from '../shared/bounded-work';
 import {Buffer} from 'buffer/';
 import {contentHash} from '../responses/completion';
-import {responseIds,responseFrame} from '../responses/response-container';
+import {containerStart,responseBoundaries,type ResponseBoundary} from '../responses/response-container';
 import {streamBlocks} from '../responses/stream-block';
 import {runImportReceipts} from '../conversations/run-import-receipt';
 import {inRanges,markdownCodeRanges} from '../responses/reply-html';
@@ -37,11 +38,37 @@ function historyIndex(data:SmartSendData){
 }
 function historyChanged(data:SmartSendData){const index=historyIndexes.get(data);if(index){index.responses=undefined;index.edits=undefined;}}
 const decoded=new Map<string,string>();
+let decodedChars=0;
 function cache(hash:string,text:string){
-  decoded.delete(hash);if(text.length>2_000_000)return text;
-  let size=text.length;for(const body of decoded.values())size+=body.length;
-  while(decoded.size&&(decoded.size>=24||size>2_000_000)){const id=decoded.keys().next().value!;size-=decoded.get(id)!.length;decoded.delete(id);}
-  decoded.set(hash,text);return text;
+  const existing=decoded.get(hash);
+  if(existing!==undefined){decoded.delete(hash);decodedChars-=existing.length;}
+  if(text.length>2_000_000)return text;
+  while(decoded.size&&(decoded.size>=512||decodedChars+text.length>2_000_000)){
+    const id=decoded.keys().next().value!;
+    decodedChars-=decoded.get(id)!.length;
+    decoded.delete(id);
+  }
+  decoded.set(hash,text);decodedChars+=text.length;return text;
+}
+function cachedText(hash:string):string|undefined{
+  const cached=decoded.get(hash);
+  if(cached!==undefined){decoded.delete(hash);decoded.set(hash,cached);}
+  return cached;
+}
+async function prefetchPacked(items:readonly PackedText[]):Promise<void>{
+  const uncached:PackedText[]=[],seen=new Set<string>();
+  for(const item of items){
+    if(decoded.has(item.hash)||seen.has(item.hash))continue;
+    seen.add(item.hash);
+    uncached.push(item);
+  }
+  if(uncached.length<=1)return;
+  let prefetchedChars=0;
+  await forEachBounded(uncached,8,async item=>{
+    if(prefetchedChars>=1_800_000)return;
+    const text=await unpackText(item);
+    prefetchedChars+=text.length;
+  });
 }
 const packedTexts=new Map<string,PackedText>();
 function retainPacked(value:PackedText){
@@ -59,7 +86,7 @@ export async function packText(text:string):Promise<PackedText>{
   return retainPacked({hash,encoding:'text',data:text});
 }
 export async function unpackText(packed:PackedText){
-  const cached=decoded.get(packed.hash);if(cached!==undefined)return cached;
+  const cached=cachedText(packed.hash);if(cached!==undefined)return cached;
   let text:string;
   if(packed.encoding==='gzip'){
     if(typeof DecompressionStream==='undefined')throw Error('This client cannot read the Smart Send record. Update Obsidian before sending.');
@@ -111,25 +138,41 @@ function noteIdentities(data:SmartSendData,id:string){
   const note=data.notes[id];return new Set([id,...Object.entries(data.notes).filter(([,n])=>!n.deleted&&n.path===note?.path).map(([id])=>id)]);
 }
 export const smartDestination=(environment:string,project:string,thread:string)=>JSON.stringify([environment,project,thread]);
-function lines(text:string){let offset=0;return text.split('\n').map(value=>{const item={text:value,from:offset,to:offset+value.length};offset+=value.length+1;return item;});}
+type TextLine={text:string;from:number;to:number};
+function lines(text:string):TextLine[]{let offset=0;return text.split('\n').map(value=>{const item={text:value,from:offset,to:offset+value.length};offset+=value.length+1;return item;});}
 /** Hunt–Szymanski line matching, with bounded work for pathological repeated
  * lines. Blank separators carry no delivery information. */
-function matchingLines(before:string,after:string):Array<[number,number]>{
-  const a=lines(before),b=lines(after),positions=new Map<string,number[]>();
-  a.forEach((line,index)=>{if(line.text.trim()){const p=positions.get(line.text)??[];p.push(index);positions.set(line.text,p);}});
+function matchingLines(a:readonly TextLine[],b:readonly TextLine[]):Array<[number,number]>{
+  const positions=new Map<string,number[]>();
+  for(let index=0;index<a.length;index++){const text=a[index].text;if(text.trim()){let p=positions.get(text);if(!p){p=[];positions.set(text,p);}p.push(index);}}
   const tails:number[]=[],nodes:Array<{a:number;b:number;prev?:number}>=[],ends:number[]=[];let work=0;
-  for(let j=0;j<b.length;j++)for(const i of [...(positions.get(b[j].text)??[])].reverse()){
-    if(++work>2_000_000){const result:Array<[number,number]>=[];let previous=-1;b.forEach((line,index)=>{const p=positions.get(line.text)?.find(n=>n>previous);if(p!==undefined){result.push([p,index]);previous=p;}});return result;}
-    let l=0,r=tails.length;while(l<r){const m=(l+r)>>>1;if(tails[m]<i)l=m+1;else r=m;}
-    if(tails[l]===i)continue;const node=nodes.push({a:i,b:j,prev:l?ends[l-1]:undefined})-1;tails[l]=i;ends[l]=node;
+  for(let j=0;j<b.length;j++){
+    const p=positions.get(b[j].text);
+    if(!p)continue;
+    for(let k=p.length-1;k>=0;k--){
+      const i=p[k];
+      if(++work>2_000_000){const result:Array<[number,number]>=[];let previous=-1;for(let bi=0;bi<b.length;bi++){const found=positions.get(b[bi].text)?.find(n=>n>previous);if(found!==undefined){result.push([found,bi]);previous=found;}}return result;}
+      let l=0,r=tails.length;while(l<r){const m=(l+r)>>>1;if(tails[m]<i)l=m+1;else r=m;}
+      if(tails[l]===i)continue;const node=nodes.push({a:i,b:j,prev:l?ends[l-1]:undefined})-1;tails[l]=i;ends[l]=node;
+    }
   }
   const out:Array<[number,number]>=[];let at=ends.at(-1);while(at!==undefined){const node=nodes[at];out.push([node.a,node.b]);at=node.prev;}return out.reverse();
 }
-function textCoverage(before:string,after:string,covered:Span[]){
+function isSortedDisjoint(items:readonly Span[]):boolean{
+  for(let i=0;i<items.length;i++){
+    const [from,to]=items[i];
+    if(to<=from||i>0&&from<items[i-1][1])return false;
+  }
+  return true;
+}
+export function textCoverage(before:string,after:string,covered:Span[]):Span[]{
   if(before===after)return covered;
+  if(!covered.length)return [];
   const a=lines(before),b=lines(after),out:Span[]=[],unchanged:Array<[number,number,number]>=[];
+  const matched=matchingLines(a,b);
   let l=0,r=0;
-  for(const [i,j] of [...matchingLines(before,after),[a.length,b.length]]){
+  for(let m=0;m<=matched.length;m++){
+    const i=m<matched.length?matched[m][0]:a.length,j=m<matched.length?matched[m][1]:b.length;
     const endA=a[i]?.from??before.length,endB=b[j]?.from??after.length;
     let prefix=0;while(l+prefix<endA&&r+prefix<endB&&before[l+prefix]===after[r+prefix])prefix++;
     if(prefix)unchanged.push([l,l+prefix,r]);
@@ -137,7 +180,19 @@ function textCoverage(before:string,after:string,covered:Span[]){
     if(suffix)unchanged.push([endA-suffix,endA,endB-suffix]);
     if(i<a.length&&j<b.length){unchanged.push([a[i].from,a[i].to,b[j].from]);l=a[i].to;r=b[j].to;}
   }
-  for(const [start,end,target] of unchanged)for(const [from,to] of covered){const l=Math.max(start,from),r=Math.min(end,to);if(r>l)out.push([target+l-start,target+r-start]);}
+  if(!unchanged.length)return out;
+  const spans=isSortedDisjoint(covered)?covered:union(covered);
+  let u=0,c=0;
+  while(u<unchanged.length&&c<spans.length){
+    const [start,end,target]=unchanged[u],[from,to]=spans[c];
+    if(to<=start){c++;continue;}
+    if(end<=from){u++;continue;}
+    const left=start>from?start:from,right=end<to?end:to;
+    if(right>left)out.push([target+left-start,target+right-start]);
+    if(end<to)u++;
+    else if(to<end)c++;
+    else{u++;c++;}
+  }
   return out;
 }
 function mappedCoverage(before:string,after:string,covered:Span[]){
@@ -228,16 +283,48 @@ export function sourceProjection(data:SmartSendData,noteId:string,document:strin
   }
   return work;
 }
+function responseFrameRanges(document:string):Span[]{
+  const boundaries=responseBoundaries(document);
+  if(!boundaries.length)return [];
+  const byId=new Map<string,Array<{token:ResponseBoundary;index:number}>>(),seenStarts=new Set<string>(),startOrder:string[]=[];
+  for(let index=0;index<boundaries.length;index++){
+    const token=boundaries[index];
+    let own=byId.get(token.id);
+    if(!own){own=[];byId.set(token.id,own);}
+    own.push({token,index});
+    if(token.kind==='start'&&!seenStarts.has(token.id)){seenStarts.add(token.id);startOrder.push(token.id);}
+  }
+  const ranges:Span[]=[];
+  for(const id of startOrder){
+    const own=byId.get(id)!;
+    if(own.length!==2||own[0].token.kind!=='start'||own[1].token.kind!=='end'||own[0].token.format!==own[1].token.format)throw Error('Missing, duplicate or reversed response boundaries.');
+    const start=own[0].token,end=own[1].token;
+    if(start.format==='container'&&start.text!==containerStart(id))throw Error('Malformed response container boundaries.');
+    if(own[1].index!==own[0].index+1)throw Error('Nested response boundaries.');
+    const padding=start.format==='container'?'\n\n':'\n';
+    const bodyFrom=start.to+(document.slice(start.to,start.to+padding.length)===padding?padding.length:0),bodyTo=end.from-(document.slice(end.from-padding.length,end.from)===padding?padding.length:0);
+    if(bodyTo<bodyFrom)throw Error('Malformed response container spacing.');
+    ranges.push([start.from,end.to]);
+  }
+  return ranges;
+}
 async function computeSourceProjection(data:SmartSendData,document:string,records:ResponseText[],edits:NoteEditText[]){
   const removed:Span[]=[],known:Span[]=[];
   removed.push(...noteIdentityRanges(document).map(({from,to})=>[from,to] as Span));
   let comparison:ReturnType<typeof markdownText>|undefined;
-  for(const edit of edits)removed.push(...mappedCoverage(await unpackText(edit.source),document,edit.added));
+  if(edits.length)await prefetchPacked(edits.map(edit=>edit.source));
+  for(const edit of edits){
+    const source=cachedText(edit.source.hash)??await unpackText(edit.source);
+    removed.push(...mappedCoverage(source,document,edit.added));
+  }
   const receipts=[...runImportReceipts(document)],code=receipts.length?markdownCodeRanges(document):[];
   for(const {from,to} of receipts)if(!code.some(([start,end])=>from<end&&to>start))removed.push([from,to]);
-  for(const id of responseIds(document)){const frame=responseFrame(document,id);if(frame)removed.push([frame.from,frame.to]);}
-  for(const record of records){
-    const body=await unpackText(data.bodies[record.body]??(()=>{throw Error('The saved agent response is missing.');})());
+  removed.push(...responseFrameRanges(document));
+  const recordBodies=records.map(record=>data.bodies[record.body]??(()=>{throw Error('The saved agent response is missing.');})());
+  if(recordBodies.length)await prefetchPacked(recordBodies);
+  for(let i=0;i<records.length;i++){
+    const record=records[i],packedBody=recordBodies[i];
+    const body=cachedText(packedBody.hash)??await unpackText(packedBody);
     const matches:number[]=[];let at=document.indexOf(body);while(at>=0){matches.push(at);at=document.indexOf(body,at+Math.max(1,body.length));}
     if(matches.length){
       const matching=matches.filter(at=>(!record.before||document.slice(0,at).endsWith(record.before))&&(!record.after||document.slice(at+body.length).startsWith(record.after)));
@@ -262,16 +349,114 @@ async function computeSourceProjection(data:SmartSendData,document:string,record
   // Removing generated prose must not leave empty emphasis or callout syntax
   // that a later comparison would interpret as newly typed literal text.
   if(removed.length){
-    const view=comparison??markdownText(document),coverage=view.map(union(removed)),retained=new Map<string,boolean>();
-    for(const mark of view.marks){
-      const scope=mark.container??mark.content,key=scope.join(':');
-      if(!retained.has(key))retained.set(key,subtractSpans(view.map([scope]),coverage).some(([from,to])=>!!view.text.slice(from,to).trim()));
-      if(!retained.get(key))removed.push(...mark.syntax);
+    const merged=union(removed);
+    if(comparison){
+      const coverage=comparison.map(merged),retained=new Map<string,boolean>();
+      for(const mark of comparison.marks){
+        const scope=mark.container??mark.content,key=scope.join(':');
+        if(!retained.has(key))retained.set(key,subtractSpans(comparison.map([scope]),coverage).some(([from,to])=>!!comparison.text.slice(from,to).trim()));
+        if(!retained.get(key))removed.push(...mark.syntax);
+      }
+    }else{
+      removeEmptyMarkSyntax(document,merged,removed);
     }
   }
   const ranges=union(removed),segments:Array<{rawFrom:number;rawTo:number;from:number}>=[];let text='',cursor=0;
   for(const [from,to] of [...ranges,[document.length,document.length] as Span]){if(from>cursor){segments.push({rawFrom:cursor,rawTo:from,from:text.length});text+=document.slice(cursor,from);}cursor=Math.max(cursor,to);}
   return {text,segments};
+}
+/** Remove empty emphasis/callout syntax without reparsing blank-line-isolated
+ * generated blocks whose entire text is already removed. */
+function removeEmptyMarkSyntax(document:string,merged:Span[],removed:Span[]){
+  let hasExternalMarkChar=false,cursor=0;
+  for(const [from,to] of merged){
+    if(from>cursor&&(cursor>0&&document[cursor-1]!=='\n'||/[*_~>]/.test(document.slice(cursor,from)))){hasExternalMarkChar=true;break;}
+    cursor=to;
+  }
+  if(!hasExternalMarkChar&&cursor<document.length&&(cursor>0&&document[cursor-1]!=='\n'||/[*_~>]/.test(document.slice(cursor))))hasExternalMarkChar=true;
+  if(!hasExternalMarkChar)return;
+  // Find blank-line-isolated removed ranges outside any open fenced code or raw HTML block.
+  const isolated:Span[]=[];
+  let openFence='',openHtml:RegExp|undefined,lineStart=0,rangeIndex=0;
+  const stepContainers=(upTo:number)=>{
+    while(lineStart<upTo){
+      const nl=document.indexOf('\n',lineStart),lineEnd=nl<0?document.length:nl;
+      if(lineEnd>upTo)break;
+      const line=document.slice(lineStart,lineEnd);
+      if(openHtml){if(openHtml.test(line))openHtml=undefined;}
+      else if(openFence){
+        const close=/^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+        if(close&&close[1][0]===openFence[0]&&close[1].length>=openFence.length)openFence='';
+      }else{
+        const fence=/^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/.exec(line);
+        if(fence&&(fence[1][0]!=='`'||!fence[2].includes('`')))openFence=fence[1];
+        else if(/^ {0,3}<!--/.test(line)&&!/-->/.test(line))openHtml=/-->/;
+        else if(/^ {0,3}<(pre|script|style|textarea)(?:[\s>]|$)/i.test(line)){
+          const tag=/^ {0,3}<(pre|script|style|textarea)/i.exec(line)![1];
+          const closer=new RegExp(`</${tag}>`,'i');
+          if(!closer.test(line))openHtml=closer;
+        }
+      }
+      lineStart=nl<0?document.length:nl+1;
+    }
+  };
+  while(rangeIndex<merged.length){
+    const [from,to]=merged[rangeIndex++];
+    const leftNl=from>0&&document[from-1]==='\n'?(from>1&&document[from-2]==='\n'?2:1):0;
+    const rightNl=to<document.length&&document[to]==='\n'?(to+1<document.length&&document[to+1]==='\n'?2:1):0;
+    const startsClean=from===0||leftNl===2||leftNl===1&&(from===1||document[from]==='\n');
+    const endsClean=to===document.length||rightNl===2||rightNl===1&&(to+1===document.length||to>from&&document[to-1]==='\n')||to-from>=2&&document[to-1]==='\n'&&document[to-2]==='\n';
+    if(!startsClean||!endsClean||from>0&&to<document.length&&leftNl+rightNl<2)continue;
+    stepContainers(from);
+    if(openFence||openHtml)continue;
+    stepContainers(to);
+    if(!openFence&&!openHtml)isolated.push([from,to]);
+  }
+  if(!isolated.length){
+    const view=markdownText(document),coverage=view.map(merged),retained=new Map<string,boolean>();
+    for(const mark of view.marks){
+      const scope=mark.container??mark.content,key=scope.join(':');
+      if(!retained.has(key))retained.set(key,subtractSpans(view.map([scope]),coverage).some(([from,to])=>!!view.text.slice(from,to).trim()));
+      if(!retained.get(key))removed.push(...mark.syntax);
+    }
+    return;
+  }
+  // Build compact document omitting isolated removed blocks, preserving blank-line boundaries.
+  const chunks:Array<{rawFrom:number;rawTo:number;reducedFrom:number}>=[];
+  const reducedParts:string[]=[],reducedRemoved:Span[]=[];
+  let rawCursor=0,reducedLen=0,mi=0;
+  for(let ii=0;ii<=isolated.length;ii++){
+    const nextFrom=ii<isolated.length?isolated[ii][0]:document.length;
+    if(nextFrom>rawCursor){
+      const chunkFrom=reducedLen;
+      chunks.push({rawFrom:rawCursor,rawTo:nextFrom,reducedFrom:chunkFrom});
+      reducedParts.push(document.slice(rawCursor,nextFrom));
+      reducedLen+=nextFrom-rawCursor;
+      while(mi<merged.length&&merged[mi][1]<=rawCursor)mi++;
+      for(let k=mi;k<merged.length&&merged[k][0]<nextFrom;k++){
+        const l=merged[k][0]>rawCursor?merged[k][0]:rawCursor,r=merged[k][1]<nextFrom?merged[k][1]:nextFrom;
+        if(r>l)reducedRemoved.push([chunkFrom+l-rawCursor,chunkFrom+r-rawCursor]);
+      }
+    }
+    if(ii<isolated.length)rawCursor=isolated[ii][1];
+  }
+  const reduced=reducedParts.join('');
+  if(!reduced.length||!/[*_~>]/.test(reduced)||!reducedRemoved.length&&!reduced.includes('>'))return;
+  const mapBack=(offset:number,end=false):number=>{
+    let low=0,high=chunks.length;
+    while(low<high){
+      const mid=(low+high)>>>1,chunkEnd=chunks[mid].reducedFrom+chunks[mid].rawTo-chunks[mid].rawFrom;
+      if(end?chunkEnd<offset:chunkEnd<=offset)low=mid+1;else high=mid;
+    }
+    if(low<chunks.length)return chunks[low].rawFrom+offset-chunks[low].reducedFrom;
+    return chunks[chunks.length-1].rawTo;
+  };
+  const view=markdownText(reduced),coverage=view.map(reducedRemoved),retained=new Map<string,boolean>();
+  for(const mark of view.marks){
+    const scope=mark.container??mark.content,key=scope.join(':');
+    if(!retained.has(key))retained.set(key,subtractSpans(view.map([scope]),coverage).some(([from,to])=>!!view.text.slice(from,to).trim()));
+    if(!retained.get(key))for(const [a,b] of mark.syntax)removed.push([mapBack(a),mapBack(b,true)]);
+  }
 }
 /** An explicit selection keeps all selected content and formatting. Private
  * tracking comments remain excluded; examples inside code stay literal text.
@@ -315,17 +500,26 @@ export async function prepareSmartSend(data:SmartSendData,path:string,destinatio
 }
 async function computeSmartSend(noteId:string,projection:Projection,heads:Array<[string,SentText]>,scope?:Span){
   const current=projection.text;
-  let covered:Span[]=[];for(const [,head] of heads)covered.push(...mappedCoverage(await unpackText(head.source),current,head.covered));covered=union(covered);
+  if(heads.length>1)await prefetchPacked(heads.map(([,head])=>head.source));
+  let covered:Span[]=[];for(const [,head] of heads){const source=cachedText(head.source.hash)??await unpackText(head.source);covered.push(...mappedCoverage(source,current,head.covered));}covered=union(covered);
   const requested:Span[]=scope?projection.segments.flatMap(segment=>{const from=Math.max(scope[0],segment.rawFrom),to=Math.min(scope[1],segment.rawTo);return to>from?[[segment.from+from-segment.rawFrom,segment.from+to-segment.rawFrom] as Span]:[];}):[[0,current.length]];
   const added=subtractSpans(requested,covered),view=markdownText(current);
   const text=view.render(view.map(added));
   const capture:SmartCapture={noteId,source:await packText(current),covered:union([...covered,...added]),parents:heads.map(([id])=>id)};
   // Retain exact source coordinates before the generated-response projection
   // is discarded. Steering consumes only this newly sent source.
-  const ranges:Span[]=projection.segments.flatMap(segment=>added.flatMap(([from,to])=>{
-    const left=Math.max(from,segment.from),right=Math.min(to,segment.from+segment.rawTo-segment.rawFrom);
-    return right>left&&view.map([[left,right]]).some(range=>view.text.slice(...range).trim())?[[segment.rawFrom+left-segment.from,segment.rawFrom+right-segment.from] as Span]:[];
-  }));
+  const ranges:Span[]=[];
+  let si=0,ai=0;
+  while(si<projection.segments.length&&ai<added.length){
+    const segment=projection.segments[si],segEnd=segment.from+segment.rawTo-segment.rawFrom,[from,to]=added[ai];
+    if(to<=segment.from){ai++;continue;}
+    if(segEnd<=from){si++;continue;}
+    const left=from>segment.from?from:segment.from,right=to<segEnd?to:segEnd;
+    if(right>left&&view.map([[left,right]]).some(range=>view.text.slice(...range).trim()))ranges.push([segment.rawFrom+left-segment.from,segment.rawFrom+right-segment.from]);
+    if(to<segEnd)ai++;
+    else if(segEnd<to)si++;
+    else{si++;ai++;}
+  }
   return {text,capture,ranges};
 }
 export function confirmSmartSend(data:SmartSendData,id:string,destination:string,capture:SmartCapture){

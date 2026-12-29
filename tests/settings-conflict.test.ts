@@ -933,3 +933,91 @@ test('the next Smart Send leaves out text that Inline agent typed and keeps the 
   text+='\nMy new line.\n';
   assert.equal((await prepareSmartSend(p.smartData(),path,destination,text)).text.trim(),'My new line.');
 });
+
+test('device-only save(false) after save(true) skips data.json rewrites even with bindings and smartSend, while shared edits persist',async()=>{
+  const vaultId=randomUUID(),id=randomUUID();
+  const binding={version:1,clock:1,actor:'A',request:{version:4,localOnly:true,nativeProjection:true,responseContainer:true,initialOwner:randomUUID(),id,vaultId,notePath:'Note.md',createdAt:'2026-01-01T00:00:00Z',messageId:randomUUID(),threadEnvironmentId:'env',projectId:randomUUID(),threadId:randomUUID(),initialHash:'a'.repeat(64),host:{environmentId:'env',workspaceRoot:'/vault',directory:'.t3'}}};
+  const h=await harness({vaultId,responseBindings:{[id]:binding}}),p=h.plugin;
+  await rememberResponse(p.smartData(),'Note.md','r1','Saved reply body.','','',0);
+  await p.save(true);
+  const savesAfterShared=h.saves();
+  // Device-only mutations must not trigger shared writes even after save(true) reordered snapshot keys.
+  p.settings.pending.push({id:'device-local-1'});
+  await p.save(false);
+  p.settings.pending.push({id:'device-local-2'});
+  await p.save();
+  assert.equal(h.saves(),savesAfterShared,'device-only saves after save(true) must not rewrite data.json');
+  // An actual shared change still persists cleanly.
+  p.settings.inlineStreaming.keepIntermediate=true;
+  await p.save();
+  assert.equal(h.saves(),savesAfterShared+1);
+  assert.equal(h.current().inlineStreaming.keepIntermediate,true);
+  assert.equal(Object.keys(h.current().responseBindings).length,1);
+  assert.equal(Object.keys(h.current().smartSend.responses).length,1);
+});
+
+test('save(true) preserves concurrent local binding/smartSend updates during saveData and merges external disk changes',async()=>{
+  const vaultId=randomUUID(),idA=randomUUID(),idB=randomUUID(),idRemote=randomUUID();
+  const makeReq=(id:string,notePath:string)=>({version:4 as const,localOnly:true as const,nativeProjection:true as const,responseContainer:true as const,initialOwner:randomUUID(),id,vaultId,notePath,createdAt:'2026-01-01T00:00:00Z',messageId:randomUUID(),threadEnvironmentId:'env',projectId:randomUUID(),threadId:randomUUID(),initialHash:'a'.repeat(64),host:{environmentId:'env',workspaceRoot:'/vault',directory:'.t3'}});
+  const h=await harness({vaultId}),p=h.plugin;
+  const reqA=makeReq(idA,'A.md'),reqB=makeReq(idB,'B.md'),reqRemote=makeReq(idRemote,'Remote.md');
+  p.responseBindingReplica=updateResponseBindingData(p.responseBindingReplica,reqA,'local',10);
+  p.settings.responseBindings=p.responseBindingReplica;
+  // External peer writes idRemote to disk before our save(true) reads disk.
+  h.setCurrent({...h.current(),responseBindings:updateResponseBindingData({},reqRemote,'remote',12)});
+  const origSave=p.saveData.bind(p);
+  let entered!:()=>void,release!:()=>void;
+  const ready=new Promise<void>(resolve=>{entered=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});
+  p.saveData=async(value:any)=>{entered();await gate;await origSave(value);};
+  const firstSave=p.save(true);
+  await ready;
+  // Concurrent local binding mutation while saveData is in flight must not be lost.
+  p.responseBindingReplica=updateResponseBindingData(p.responseBindingReplica,reqB,'local',20);
+  p.settings.responseBindings=p.responseBindingReplica;
+  release();
+  await firstSave;
+  assert.ok(p.settings.responseBindings[idA],'local binding A survives');
+  assert.ok(p.settings.responseBindings[idRemote],'disk binding Remote is merged');
+  assert.ok(p.settings.responseBindings[idB],'concurrent local binding B survives post-save adoption');
+  p.saveData=origSave;
+  await p.save(true);
+  assert.ok(h.current().responseBindings[idA]&&h.current().responseBindings[idB]&&h.current().responseBindings[idRemote]);
+});
+
+test('checkExternalSettings uses adapter.stat to skip idle reads and falls back cleanly when stat is missing, zeroed, or failing',async()=>{
+  const vaultId=randomUUID(),h=await harness({vaultId}),p=h.plugin;
+  p.manifest={id:'t-three-code',version:'0.1.2'};
+  let loadCalls=0,mtime=1_700_000_000_000,size=128;
+  const origLoad=p.loadData.bind(p);
+  p.loadData=async()=>{loadCalls++;return origLoad();};
+  p.app.vault.adapter.stat=async()=>({type:'file',ctime:1_700_000_000_000,mtime,size});
+
+  await p.save(true);
+  loadCalls=0;
+  await p.checkExternalSettings();
+  await p.checkExternalSettings();
+  assert.equal(loadCalls,0,'unchanged mtime/size skips loadData completely while idle');
+
+  // External Sync write bumps mtime/size -> checkExternalSettings loads and adopts it.
+  h.setCurrent({...h.current(),threadTitleGeneration:'always'});
+  mtime+=1000;size+=16;
+  await p.checkExternalSettings();
+  assert.equal(loadCalls,1);
+  assert.equal(p.settings.threadTitleGeneration,'always');
+
+  // Unchanged again after adopting -> 0 reads.
+  await p.checkExternalSettings();
+  assert.equal(loadCalls,1);
+
+  // Zeroed stub stat falls back to loadSettings().
+  p.app.vault.adapter.stat=async()=>({type:'file',ctime:0,mtime:0,size:0});
+  h.setCurrent({...h.current(),threadTitleGeneration:'untitled-only'});
+  await p.checkExternalSettings();
+  assert.equal(p.settings.threadTitleGeneration,'untitled-only');
+
+  // Throwing stat falls back to loadSettings().
+  p.app.vault.adapter.stat=async()=>{throw Error('stat unsupported');};
+  h.setCurrent({...h.current(),smartSendEnabled:true});
+  await p.checkExternalSettings();
+  assert.equal(p.settings.smartSendEnabled,true);
+});

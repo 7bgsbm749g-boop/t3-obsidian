@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {clearSmartSendPreparation,loadSmartSend,mergeSmartSend,prepareSmartSend,explicitSelectionText,confirmSmartSend,rememberResponse,rememberNoteEdits,smartNote,sourceProjection,moveSmartNotes,packText,unpackText,smartRecovery,hasSmartRecovery,rememberSmartRecovery} from '../src/notes/smart-send';
+import {clearSmartSendPreparation,loadSmartSend,mergeSmartSend,prepareSmartSend,explicitSelectionText,confirmSmartSend,rememberResponse,rememberNoteEdits,smartNote,sourceProjection,moveSmartNotes,packText,unpackText,smartRecovery,hasSmartRecovery,rememberSmartRecovery,textCoverage,type Span} from '../src/notes/smart-send';
 import {responseAnchor} from '../src/responses/native-response-projection';
 import {findRunImport,runImportReceipt} from '../src/conversations/run-import-receipt';
 const path='Jobs/Smart.md',destination='machine/project/thread';
@@ -363,4 +363,101 @@ test('newer checked recovery receipts survive old settings and bounded-cache mer
  for(let n=0;n<150;n++){const next=smartRecovery(data,'History.md','Revision '+n,'source');rememberSmartRecovery(data,next,refs);data.recoveries![next.key].checkedAt=100+n;}
  const latest=smartRecovery(data,'History.md','Latest revision','source');rememberSmartRecovery(data,latest,refs);
  assert.ok(mergeSmartSend(data,old).recoveries![latest.key]);
+});
+
+test('notes with 45 gzipped responses hit decoded cache cleanly across edits while enforcing the 2 MB cap and content check',async()=>{
+ const data=fresh(),notePath='Notes/FortyFive.md';
+ const parts:string[]=['User opening.\n'];
+ for(let i=0;i<45;i++){
+  const body=`> [!t3-progress]- **Agent · Completed**\n>\n> Step ${i}.\n\n`+`Detailed generated response ${i} explaining caching and span sweeps.\n\n`.repeat(15);
+  const packed=await packText(body);assert.equal(packed.encoding,'gzip');
+  const before=parts.join('\n');
+  await rememberResponse(data,notePath,`resp-${i}`,body,before,'\n',before.length);
+  parts.push(body,`User note ${i}.\n`);
+ }
+ const baseDoc=parts.join('\n'),noteId=smartNote(data,notePath);
+ const Original=globalThis.DecompressionStream;let reads=0;
+ globalThis.DecompressionStream=class extends Original {constructor(format:CompressionFormat){super(format);reads++;}};
+ try{
+  // First projection may hit already-packed cache; subsequent edited projections must stay at 0 decompressions (no 24-entry LRU thrashing!).
+  const p1=await sourceProjection(data,noteId,baseDoc+'\nFresh user edit 1.');
+  assert.match(p1.text,/Fresh user edit 1\./);assert.doesNotMatch(p1.text,/Detailed generated response/);
+  const readsAfterWarm=reads;
+  for(let k=2;k<=5;k++){
+   const pk=await sourceProjection(data,noteId,baseDoc+`\nFresh user edit ${k}.`);
+   assert.match(pk.text,new RegExp(`Fresh user edit ${k}\\.`));assert.doesNotMatch(pk.text,/Detailed generated response/);
+  }
+  assert.equal(reads,readsAfterWarm,'45 responses under 2 MB must not thrash the decoded cache across edits');
+
+  // A single entry exceeding 2,000,000 chars is never cached.
+  const huge=await packText('H'.repeat(2_000_005));
+  const beforeHuge=reads;
+  assert.equal((await unpackText(huge)).length,2_000_005);
+  assert.equal((await unpackText(huge)).length,2_000_005);
+  assert.equal(reads,beforeHuge+2,'entries over 2,000,000 chars must never be retained in decoded cache');
+
+  // Corrupt gzipped/text payload still fails contentHash before caching.
+  const bad={hash:'0'.repeat(64),encoding:'text' as const,data:'tampered'};
+  await assert.rejects(unpackText(bad),/content check/);
+ }finally{globalThis.DecompressionStream=Original;}
+});
+
+test('single-pass responseBoundaries scan excludes multiple active containers and rejects malformed boundaries',async()=>{
+ const data=fresh(),noteId=smartNote(data,path);
+ const id1='11111111-1111-4111-8111-111111111111',id2='22222222-2222-4222-8222-222222222222',id3='33333333-3333-4333-8333-333333333333';
+ const doc=`User A.\n\n${responseAnchor(id1)}\n\nUser B.\n\n${responseAnchor(id2)}\n\nUser C.\n\n${responseAnchor(id3)}\n\nUser D.`;
+ const proj=await sourceProjection(data,noteId,doc);
+ assert.equal(proj.text.replace(/\n+/g,'\n').trim(),'User A.\nUser B.\nUser C.\nUser D.');
+ // Nested response containers still throw.
+ const nested=`:::send-to-t3-response data-t3-response="${id1}"\n\n${responseAnchor(id2)}\n\n:::/send-to-t3-response`;
+ await assert.rejects(sourceProjection(data,noteId,nested),/Nested response boundaries/);
+ // Unpaired start boundary still throws.
+ const unpaired=`:::send-to-t3-response data-t3-response="${id1}"\n\nUnclosed`;
+ await assert.rejects(sourceProjection(data,noteId,unpaired),/Missing, duplicate or reversed response boundaries/);
+});
+
+test('two-pointer textCoverage matches naive interval intersection across edge cases',()=>{
+ const check=(before:string,after:string,covered:Span[])=>{
+  const actual=textCoverage(before,after,covered);
+  // Oracle: map each covered span individually (single-element covered has no multi-span pointer ambiguity) and merge overlaps.
+  const expected:Span[]=[];
+  for(const span of covered)if(span[1]>span[0])expected.push(...textCoverage(before,after,[span]));
+  const norm=(items:Span[])=>{
+   const out:Span[]=[];
+   for(const [a,b] of items.filter(([x,y])=>y>x).sort((x,y)=>x[0]-y[0])){const last=out.at(-1);if(last&&a<=last[1])last[1]=Math.max(last[1],b);else out.push([a,b]);}
+   return out;
+  };
+  assert.deepEqual(norm(actual),norm(expected));
+ };
+ const before='Line one.\nLine two.\nLine three.\nLine four.\nLine five.';
+ const after='Intro.\nLine one.\nLine two edited.\nLine four.\nOutro.\nLine five.';
+ check(before,after,[]);
+ check(before,after,[[0,0],[5,5]]);
+ check(before,after,[[0,before.length]]);
+ // Adjacent spans touching line boundaries
+ check(before,after,[[0,9],[9,10],[10,19],[19,20],[20,31],[31,before.length]]);
+ // Overlapping and unsorted spans
+ check(before,after,[[25,40],[0,12],[8,28],[38,before.length]]);
+ // Many small interleaved spans across a multi-line edit
+ const manyBefore=Array.from({length:80},(_,i)=>`Row ${i} content here.`).join('\n');
+ const manyAfter=Array.from({length:80},(_,i)=>i%7===0?`Row ${i} CHANGED!`:`Row ${i} content here.`).join('\n');
+ const spans:Span[]=[];
+ for(let pos=0;pos<manyBefore.length;pos+=11)spans.push([pos,Math.min(manyBefore.length,pos+7)]);
+ check(manyBefore,manyAfter,spans);
+ check(manyBefore,manyAfter,[...spans].reverse());
+});
+
+test('isolated-block mark pruning still strips dangling emphasis and preserves responses inside code fences',async()=>{
+ const data=fresh(),body='Generated block text.';
+ await rememberResponse(data,path,'r1',body,'Before\n\n**','**\n\nAfter',10);
+ const wrapped=`Before\n\n**${body}**\n\nAfter`;
+ const plan=await prepareSmartSend(data,path,destination,wrapped);
+ assert.doesNotMatch(plan.text,/\*\*|Generated/);
+ assert.match(plan.text,/Before/);assert.match(plan.text,/After/);
+
+ // Response inside a fenced code block plus bold user prose outside still keeps valid projection.
+ const fenced=`**User bold**\n\n\`\`\`md\n\n${body}\n\n\`\`\`\n\nUser tail.`;
+ const proj=await sourceProjection(data,smartNote(data,path),fenced);
+ assert.match(proj.text,/\*\*User bold\*\*/);
+ assert.match(proj.text,/User tail\./);
 });
