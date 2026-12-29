@@ -9,7 +9,7 @@ import type {ResolvedJobOptions} from './job-options';
 /** One composer tab as a message that is ready to send. */
 export interface TabSend {
   prompt:string;projectKey?:string;options:ResolvedJobOptions;
-  /** The words of the user, without an inserted note, as in the draft. */
+  /** The words of the user, without an inserted note, as in the saved composer. */
   text:string;
   /** Undefined for a new thread. */
   destination?:ChatDestination;
@@ -20,14 +20,8 @@ export interface TabSend {
  * newest one. A saved reply has no markers left, so its ID alone cannot place the next. */
 export interface ReplyGroup {tail?:string;ids:string[]}
 /** What the sends of one composer share. `notes` has the note text of each prompt from before the first reply to it. */
-export interface SendGroup {replies:ReplyGroup;accepted:string[];notes:Map<string,NoteFileAttachment|undefined>}
+export interface SendGroup {replies:ReplyGroup;accepted:ChatDestination[];notes:Map<string,NoteFileAttachment|undefined>}
 export interface GroupedSend {group:SendGroup;noteFile?:NoteFileAttachment;titleSuffix?:string}
-
-/** The unsent text of one tab, or a list with each different text of several tabs. */
-export type Draft=string|string[];
-export function draftOf(tabs:string[]):Draft {
-  const texts=[...new Set(tabs.filter(text=>text.trim()))];return texts.length&&tabs.length>1?texts:texts[0]??'';
-}
 
 export function rememberReply(document:string,id:string,group:ReplyGroup):void {
   const end=responseRegion(document,id)?.to;
@@ -49,11 +43,12 @@ export function nextReplyOffset(document:string,group:ReplyGroup|undefined):numb
   return (group.tail?below(group.ids):undefined)??endInsertionOffset(document);
 }
 
-export interface FailedSend<T=TabSend> {item:T;error:string;unconfirmed:boolean}
-export const failedSend=<T>(item:T,error:unknown):FailedSend<T>=>({item,error:errorText(error),unconfirmed:error instanceof RequestDeliveryError&&error.deliveryUnconfirmed});
+/** `thread` is the thread that has the message. */
+export interface SendResult<T=TabSend> {item:T;thread?:ChatDestination;error?:string;unconfirmed?:boolean}
+export const failedSend=<T>(item:T,error:unknown):SendResult<T>=>({item,error:errorText(error),unconfirmed:error instanceof RequestDeliveryError&&error.deliveryUnconfirmed});
 /** One send at a time, in tab order. A failure does not stop the other threads. */
-export async function sendToEach<T>(items:readonly T[],send:(item:T)=>Promise<void>):Promise<FailedSend<T>[]>{
-  const failures:FailedSend<T>[]=[];
-  for(const item of items)try{await send(item);}catch(error){failures.push(failedSend(item,error));}
-  return failures;
+export async function sendToEach<T>(items:readonly T[],send:(item:T)=>Promise<ChatDestination|undefined>):Promise<SendResult<T>[]>{
+  const results:SendResult<T>[]=[];
+  for(const item of items)try{results.push({item,thread:await send(item)});}catch(error){results.push(failedSend(item,error));}
+  return results;
 }

@@ -615,7 +615,7 @@ body.is-ios.is-phone .t3-send-panel :is(.t3-send-project, .t3-send-model, .t3-se
 /* The open tab has no line to the composer: it covers one pixel of its border. */
 .t3-send-tabs { position: relative; z-index: 2; display: flex; align-items: flex-end; gap: 4px; flex-shrink: 0; min-width: 0; margin: 0 14px -1px; font: 12px/1.5 var(--font-interface); }
 .t3-send-tab-list { display: flex; align-items: flex-end; gap: 2px; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-.t3-send-tab { display: flex; align-items: center; flex: 0 1 auto; min-width: 36px; height: 30px; border: 1px solid var(--background-modifier-border); border-radius: 9px 9px 0 0; background: var(--background-secondary); color: var(--text-muted); }
+.t3-send-tab { position: relative; display: flex; align-items: center; flex: 0 1 auto; min-width: 36px; height: 30px; border: 1px solid var(--background-modifier-border); border-radius: 9px 9px 0 0; background: var(--background-secondary); color: var(--text-muted); }
 .t3-send-tab.is-open { flex-shrink: 0; max-width: 60%; border-bottom-color: transparent; background: var(--background-primary); color: var(--text-normal); }
 .t3-send-panel .modal-content:focus-within .t3-send-tab.is-open { border-color: var(--background-modifier-border-focus) var(--background-modifier-border-focus) transparent; }
 .t3-send-tab-button { flex: 1 1 auto; justify-content: flex-start; gap: 6px; min-width: 0; height: 100%; padding: 0 10px; border: 0; border-radius: 8px 8px 0 0; box-shadow: none; background: transparent; color: inherit; font-size: 12px; }
@@ -627,6 +627,9 @@ body.is-ios.is-phone .t3-send-panel :is(.t3-send-project, .t3-send-model, .t3-se
 .t3-send-tab-failed { flex-shrink: 0; width: 7px; height: 7px; margin: 0 3px; border-radius: 50%; background: var(--text-error); }
 .t3-send-tabs .t3-send-tab-remove { min-width: 20px; height: 20px; margin-inline: -6px 6px; padding: 3px; border-radius: 4px; }
 .t3-send-tabs .t3-send-tab-remove svg { width: 13px; height: 13px; }
+.t3-send-tab:not(.is-open) .t3-send-tab-remove { position: absolute; right: 5px; margin: 0; background: linear-gradient(var(--background-modifier-hover), var(--background-modifier-hover)) var(--background-secondary); box-shadow: none; opacity: 0; }
+.t3-send-tab:not(.is-open):hover .t3-send-tab-remove, .t3-send-tab .t3-send-tab-remove:focus-visible { opacity: 1; }
+body.is-mobile .t3-send-tab:not(.is-open) .t3-send-tab-remove { display: none; }
 .t3-send-tabs .t3-send-tab-tool { min-width: 26px; height: 24px; margin-bottom: 4px; padding: 5px; border-radius: 6px; background: var(--background-secondary); }
 .t3-send-tabs .t3-send-tab-tool svg { width: 14px; height: 14px; }
 .t3-send-tabs .t3-send-tab-tool:hover, .t3-send-tabs .t3-send-tab-tool.is-unlocked { color: var(--text-normal); background: var(--background-modifier-active-hover); }
