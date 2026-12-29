@@ -946,7 +946,21 @@ test('a text from the panel for one response stays when the lock opens, also aft
  };
  keep();h.type('A new question');h.modal.close();assert.deepEqual(await unlock(),['A new question','A new question']);
  const sent=await responseFixture(true);for(const [index,item] of sent.note.tabs.entries())item.kept=sent.exports.emptyText(['First','Two'][index]);
- await sent.modal.choose();assert.deepEqual(sent.sent.map((item:any)=>item.text),['First']);assert.deepEqual(list(sent.note.tabs,(item:any)=>[item.text.prompt,item.kept]),[['',undefined],['',undefined]]);
+ await sent.modal.choose();assert.deepEqual(sent.sent.map((item:any)=>item.text),['First']);assert.deepEqual(list(sent.note.tabs,(item:any)=>[item.text.prompt,item.kept?.prompt]),[['',undefined],['','Two']],'only the sent words are gone');
+});
+test('a text that goes behind the lock while one response is asked about is not lost',async()=>{
+ const h=await responseFixture(),{sendChat}=h.host;let next:any;
+ h.host.sendChat=async(...args:any[])=>{next=new h.exports.SendComposer(h.app,{...h.host,steering:false},h.note);next.open();next.toggleLock();return sendChat(...args);};
+ await h.modal.choose();assert.deepEqual(h.sent.map((item:any)=>item.text),['First']);
+ next.toggleLock();assert.deepEqual(h.state().map(([text]:any)=>text),['','Second']);
+});
+test('the panel for one response of a note without tabs has a plus, also after another choice',async()=>{
+ const h=await responseFixture(),[only]=h.note.tabs;h.modal.close();Object.assign(h.note,{tabs:[only],tab:only,locked:true});
+ const modal:any=new h.exports.SendComposer(h.app,h.host,h.exports.oneTab(h.note,true));modal.open();await new Promise(done=>setImmediate(done));
+ const plus=modal.contentEl.querySelector('[aria-label="Add a thread"]');assert.equal(plus.hidden,false);modal.field.value='About the reply';plus.click();await Promise.all(modal.tabs.map((item:any)=>item.modelReady));
+ assert.deepEqual(h.state().map(([text,target]:any)=>[text,target]),[['About the reply','default'],['About the reply','new']]);assert.equal(h.note.view,modal);
+ await modal.choose();assert.deepEqual(list(h.several[0],(item:any)=>[item.destination?.threadId,item.destination?.responseId]),[['checked','reply'],[undefined,undefined]]);
+ assert.deepEqual(h.state().map(([text,target,thread]:any)=>[text,target,thread]),[['','existing','checked'],['','existing','created-1']]);
 });
 test('a message that comes back for another thread does not enter the panel for one response',async()=>{
  const h=await responseFixture(),{note}=h;h.type('');note.tabs[1].text=h.exports.emptyText('For B');note.tab=note.tabs[1];note.view.refresh();
