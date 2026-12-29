@@ -5,11 +5,46 @@ import {escapedAt,inRanges,markdownCodeRanges} from './reply-html';
 import {reconcileResponseDOM} from './response-dom';
 import {observeDocumentChanges,PROGRESS_FOLD,isProgressFold} from '../ui/dom-changes';
 
-type CachedPresentation={collapsed?:ToolPresentation;expanded?:ToolPresentation;characters:number};
+interface CleanCheckpoint {canonicalEnd:number;displayEnd:number;groupCount:number}
+type StoredPresentation=ToolPresentation&{stablePrefixEnd?:number;displayPrefixEnd?:number;cleanCheckpoints?:CleanCheckpoint[]};
+type CachedPresentation={collapsed?:StoredPresentation;expanded?:StoredPresentation;characters:number};
 const presentationCache=new Map<string,CachedPresentation>();
 const maxPresentationCharacters=8_000_000;
 let presentationCharacters=0;
-const copyPresentation=(value:ToolPresentation):ToolPresentation=>({...value,groups:value.groups.map(group=>({...group}))});
+const copyPresentation=(value:ToolPresentation):ToolPresentation=>({canonical:value.canonical,display:value.display,groups:value.groups.map(group=>({...group}))});
+
+interface CachedGroupEntry {ref:string;placeholder:string}
+const maxGroupCacheEntries=512,maxGroupCacheCharacters=8_000_000;
+function createGroupCache(){
+  const entries=new Map<string,CachedGroupEntry>();
+  let characters=0;
+  return (original:string,buildPlaceholder:(ref:string)=>string):CachedGroupEntry=>{
+    const cached=entries.get(original);
+    if(cached){entries.delete(original);entries.set(original,cached);return cached;}
+    const ref=contentHash(original),placeholder=buildPlaceholder(ref);
+    const entry={ref,placeholder},size=original.length+placeholder.length;
+    if(size<=maxGroupCacheCharacters){
+      entries.set(original,entry);characters+=size;
+      while(entries.size>maxGroupCacheEntries||characters>maxGroupCacheCharacters){
+        const [oldestKey,oldestValue]=entries.entries().next().value!;
+        entries.delete(oldestKey);characters-=oldestKey.length+oldestValue.placeholder.length;
+      }
+    }
+    return entry;
+  };
+}
+const cachedToolGroup=createGroupCache();
+const cachedHistoryGroup=createGroupCache();
+const finishedHistoryHeading=/^ {0,3}> \[!t3-progress\][+-] [^\n]*(?::complete"| · Interrupted\*\*)/m;
+const paragraphBreak=/\r?\n(?: {0,3}>[ \t]*)*[ \t]*\r?\n/;
+function storePresentation(canonical:string,mode:'collapsed'|'expanded',result:StoredPresentation,cached?:CachedPresentation){
+  const entry=cached??{characters:canonical.length};
+  const characters=canonical.length+(mode==='collapsed'?result.display.length:entry.collapsed?.display.length??0)+(mode==='expanded'?result.display.length:entry.expanded?.display.length??0);
+  if(characters<=maxPresentationCharacters){
+    presentationCharacters+=characters-(cached?.characters??0);entry[mode]=result;entry.characters=characters;presentationCache.delete(canonical);presentationCache.set(canonical,entry);
+    while(presentationCharacters>maxPresentationCharacters||presentationCache.size>8){const [source,old]=presentationCache.entries().next().value!;presentationCache.delete(source);presentationCharacters-=old.characters;}
+  }
+}
 
 interface PresentedToolGroup {ref:string;canonicalFrom:number;canonicalTo:number;displayFrom:number;displayTo:number;placeholder:string}
 export interface ToolPresentation {canonical:string;display:string;groups:PresentedToolGroup[]}
@@ -18,11 +53,34 @@ interface Tag {from:number;to:number;name:string;closing:boolean;attrs:Record<st
 const allowedTags=new Set(['details','summary','div','span','p','pre','code','strong','em','a','img','br','hr','blockquote','ul','ol','li','h1','h2','h3','h4','h5','h6']);
 const voidTags=new Set(['img','br','hr']);
 const allowedAttrs=new Set(['class','aria-hidden','aria-label','href','src','alt','title','start','data-t3-thought-at','data-t3-tool-group','data-t3-tool-summary','data-t3-live-tool','data-t3-tool-icon','data-t3-tool-id','data-t3-tool-key','data-t3-tool-status','data-t3-tool-ref']);
+const emptyAttrs:Record<string,string>=Object.freeze({});
 /** Quoted attributes and escaped output cannot create a false closing tag. */
 function tagAt(text:string,from:number,unknownAttributes=false):Tag|undefined{
  if(text[from]!=='<')return;
- let quote='',end=from+1;for(;end<text.length;end++){const c=text[end];if(quote){if(c===quote)quote='';}else if(c==='"'||c==="'")quote=c;else if(c==='>')break;}
+ const second=text.charCodeAt(from+1);
+ // Fast path for closing tags (`</p>`, `</li>`, `</code>`, `</div>`, etc.)
+ // and attribute-less opening tags (`<p>`, `<li>`, `<code>`, `<strong>`, etc.).
+ if(second===47){
+  const end=text.indexOf('>',from+2);if(end<0||end-from>14)return;
+  const name=text.slice(from+2,end);if(!allowedTags.has(name))return;
+  return {from,to:end+1,name,closing:true,attrs:emptyAttrs,raw:text.slice(from,end+1)};
+ }
+ let quote='',end=from+1,hasSpace=false;
+ for(;end<text.length;end++){
+  const c=text[end];
+  if(quote){if(c===quote)quote='';}
+  else if(c==='"'||c==="'")quote=c;
+  else if(c==='>')break;
+  else if(c===' '||c==='\t'||c==='\n'||c==='\r')hasSpace=true;
+ }
  if(end===text.length)return;
+ if(!hasSpace){
+  const raw=text.slice(from,end+1);
+  let name=text.slice(from+1,end);
+  if(name.endsWith('/')&&voidTags.has(name.slice(0,-1)))name=name.slice(0,-1);
+  if(!allowedTags.has(name))return;
+  return {from,to:end+1,name,closing:false,attrs:emptyAttrs,raw};
+ }
  const raw=text.slice(from,end+1),match=/^<(\/)?([a-z][a-z0-9]*)([\s\S]*?)>$/.exec(raw);if(!match||!allowedTags.has(match[2]))return;
  const attrs:Record<string,string>={};let suffix=match[3];if(voidTags.has(match[2]))suffix=suffix.replace(/\/$/,'');
  while(suffix.trim()){
@@ -62,9 +120,20 @@ function groupAt(text:string,from:number,placeholder=false){
 
 /** Parse the generated shell, then exclude literal examples using a compact
  * Markdown analysis. Tool output cannot supply false code-span boundaries. */
-function recognizedGroups(text:string,placeholder:boolean){
+const emptyQuoteLine=/^(?: {0,3}>[ \t]*)*$/;
+const possibleIndentedCode=/[ <]{4}|\t/;
+function candidateAtCleanParagraphStart(analysis:string,offset:number):boolean {
+ const lineStart=offset?analysis.lastIndexOf('\n',offset-1)+1:0;
+ const prefix=analysis.slice(lineStart,offset);
+ if(!emptyQuoteLine.test(prefix))return false;
+ if(lineStart===0)return true;
+ const prevEnd=lineStart-1-(analysis[lineStart-2]==='\r'?1:0);
+ const prevStart=prevEnd>0?analysis.lastIndexOf('\n',prevEnd-1)+1:0;
+ return emptyQuoteLine.test(analysis.slice(prevStart,prevEnd));
+}
+function recognizedGroupsWithContext(text:string,placeholder:boolean){
  const candidates:Array<{from:number;found:NonNullable<ReturnType<typeof groupAt>>;analysisFrom:number}>=[];
- let search=0,analysis='',cursor=0;
+ let search=0,analysis='',cursor=0,unmatchedGenerated=false;
  while(search<text.length){
   const from=text.indexOf('<details',search);if(from<0)break;search=from+8;
   if(escapedAt(text,from))continue;
@@ -72,19 +141,40 @@ function recognizedGroups(text:string,placeholder:boolean){
   // A malformed reserved shell is still unsafe to save. Its end is unknown,
   // so it can be detected but cannot recover output by guessing a range.
   if(!found&&placeholder){const first=tagAt(text,from,true);if(generatedStart(first,true))found={first,to:first.to,summary:'',complete:false};}
-  if(!found)continue;
+  if(!found){const first=tagAt(text,from,true);if(generatedStart(first,false)||generatedStart(first,true))unmatchedGenerated=true;continue;}
   analysis+=text.slice(cursor,from);const analysisFrom=analysis.length;analysis+='T3_TOOL_GROUP';
   if(Object.hasOwn(found.first.attrs,'data-t3-tool-ref')===placeholder)candidates.push({from,found,analysisFrom});cursor=found.to;search=found.to;
  }
- if(!candidates.length)return candidates;
+ if(!candidates.length)return {groups:candidates,excluded:[] as Array<[number,number]>,analysisLength:0,unmatchedGenerated,analysisDelta:(_offset:number)=>0};
  analysis+=text.slice(cursor);
- // Generated groups usually start their own paragraph, including inside a
- // quote. Flow context proves these cannot be inside inline code. Unusual
- // inline examples retain the full code-span grammar.
- const flow=markdownFlowContext(analysis.replace(/</g,' ')),code=candidates.every(candidate=>flow.paragraphStarts.has(candidate.analysisFrom)||inRanges(flow.code,candidate.analysisFrom))?flow.code:markdownCodeRanges(analysis);
+ // When no code fence or indented code precedes the last candidate, and either
+ // no backticks exist or every candidate opens a fresh paragraph, CommonMark
+ // code ranges around the candidates are provably empty without micromark.
+ const lastEnd=candidates[candidates.length-1].analysisFrom+13;
+ const beforeLast=analysis.slice(0,lastEnd);
+ let code:Array<[number,number]>;
+ if(!beforeLast.includes('```')&&!beforeLast.includes('~~~')&&!possibleIndentedCode.test(beforeLast)&&(!analysis.includes('`')||candidates.every(candidate=>candidateAtCleanParagraphStart(analysis,candidate.analysisFrom)))){
+  code=[];
+ }else{
+  // Generated groups usually start their own paragraph, including inside a
+  // quote. Flow context proves these cannot be inside inline code. Unusual
+  // inline examples retain the full code-span grammar.
+  const flow=markdownFlowContext(analysis.replace(/</g,' '));
+  code=candidates.every(candidate=>flow.paragraphStarts.has(candidate.analysisFrom)||inRanges(flow.code,candidate.analysisFrom))?flow.code:markdownCodeRanges(analysis);
+ }
  const excluded=[...code,...literalHtmlRanges(analysis)];
- return candidates.filter(({analysisFrom})=>!inRanges(excluded,analysisFrom));
+ const groups=candidates.filter(({analysisFrom})=>!inRanges(excluded,analysisFrom));
+ const analysisOffset=(canonicalOffset:number)=>{
+  let shift=0;
+  for(const c of candidates){
+   if(canonicalOffset<c.found.to)break;
+   shift+=13-(c.found.to-c.from);
+  }
+  return canonicalOffset+shift;
+ };
+ return {groups,excluded,analysisLength:analysis.length,unmatchedGenerated,analysisDelta:analysisOffset};
 }
+function recognizedGroups(text:string,placeholder:boolean){return recognizedGroupsWithContext(text,placeholder).groups;}
 /** Only reserved generated containers outside literal Markdown/HTML count as
  * compact references. Ordinary attributes and quoted examples stay intact. */
 export function compactToolGroups(text:string):CompactToolGroup[]{
@@ -144,8 +234,79 @@ export function historyToolBody(body:string){
 export function presentToolGroups(canonical:string,collapseHistory=true):ToolPresentation{
  const mode=collapseHistory?'collapsed':'expanded',cached=presentationCache.get(canonical),existing=cached?.[mode];
  if(existing){presentationCache.delete(canonical);presentationCache.set(canonical,cached);return copyPresentation(existing);}
+ const hasFinishedHistory=collapseHistory&&finishedHistoryHeading.test(canonical);
+ if(!hasFinishedHistory&&presentationCache.size){
+  // Streaming replies append prose or a new growing tool group after earlier
+  // completed tool groups and their paragraph breaks.
+  const entries=[...presentationCache.values()];
+  for(let index=entries.length-1;index>=0;index--){
+   const prev=entries[index][mode];
+   if(!prev)continue;
+   if(prev.stablePrefixEnd!==undefined&&prev.displayPrefixEnd!==undefined){
+    const prefixEnd=prev.stablePrefixEnd;
+    if(canonical.length>=prefixEnd&&canonical.charCodeAt(prefixEnd-1)===prev.canonical.charCodeAt(prefixEnd-1)&&canonical.charCodeAt(0)===prev.canonical.charCodeAt(0)&&canonical.startsWith(prev.canonical.slice(0,prefixEnd))){
+     const suffix=canonical.slice(prefixEnd);
+     if(!suffix.includes('<details')&&!suffix.includes('</details>')){
+      const result:StoredPresentation={canonical,display:prev.display.slice(0,prev.displayPrefixEnd)+suffix,groups:prev.groups.map(group=>({...group})),stablePrefixEnd:prefixEnd,displayPrefixEnd:prev.displayPrefixEnd,cleanCheckpoints:prev.cleanCheckpoints};
+      storePresentation(canonical,mode,result,cached);
+      return copyPresentation(result);
+     }
+    }
+   }
+   if(prev.cleanCheckpoints?.length){
+    for(let c=prev.cleanCheckpoints.length-1;c>=0;c--){
+     const cp=prev.cleanCheckpoints[c];
+     if(canonical.length<=cp.canonicalEnd||canonical.charCodeAt(cp.canonicalEnd-1)!==prev.canonical.charCodeAt(cp.canonicalEnd-1)||canonical.charCodeAt(0)!==prev.canonical.charCodeAt(0))continue;
+     if(!canonical.startsWith(prev.canonical.slice(0,cp.canonicalEnd)))continue;
+     const suffix=canonical.slice(cp.canonicalEnd);
+     if(/^(?: {4}|\t)/m.test(suffix))continue;
+     const recognized=recognizedGroupsWithContext(suffix,false);
+     const groups:PresentedToolGroup[]=prev.groups.slice(0,cp.groupCount).map(group=>({...group}));
+     const checkpoints:CleanCheckpoint[]=prev.cleanCheckpoints.slice(0,c+1);
+     const parts:string[]=[prev.display.slice(0,cp.displayEnd)];
+     let tailCursor=0,displayLength=cp.displayEnd;
+     for(const {from,found} of recognized.groups){
+      const original=suffix.slice(from,found.to);
+      const {ref,placeholder}=cachedToolGroup(original,hash=>found.first.raw.slice(0,-1)+` data-t3-tool-ref="${hash}">`+found.summary+'<div class="send-to-t3-tool-group-content"></div></details>');
+      const ordinary=suffix.slice(tailCursor,from);
+      parts.push(ordinary,placeholder);displayLength+=ordinary.length;
+      groups.push({ref,canonicalFrom:cp.canonicalEnd+from,canonicalTo:cp.canonicalEnd+found.to,displayFrom:displayLength,displayTo:displayLength+placeholder.length,placeholder});
+      displayLength+=placeholder.length;tailCursor=found.to;
+     }
+     parts.push(suffix.slice(tailCursor));
+     const result:StoredPresentation={canonical,display:parts.join(''),groups};
+     if(!recognized.unmatchedGenerated){
+      for(let gi=cp.groupCount;gi<groups.length;gi++){
+       const g=groups[gi],nextStart=gi+1<groups.length?groups[gi+1].canonicalFrom:canonical.length;
+       const between=canonical.slice(g.canonicalTo,nextStart);
+       const foundBreak=paragraphBreak.exec(between);
+       if(!foundBreak||/\S/.test(between.slice(0,foundBreak.index)))continue;
+       const breakText=foundBreak[0];
+       if(!/^\r?\n(?:>[ \t]*)?\r?\n$/.test(breakText))continue;
+       const breakEndInSuffix=g.canonicalTo-cp.canonicalEnd+foundBreak.index+breakText.length;
+       const analysisEnd=recognized.analysisDelta(breakEndInSuffix);
+       if(recognized.excluded.some(([exFrom,exTo])=>exFrom<analysisEnd&&exTo>=analysisEnd))continue;
+       checkpoints.push({canonicalEnd:cp.canonicalEnd+breakEndInSuffix,displayEnd:g.displayTo+foundBreak.index+breakText.length,groupCount:gi+1});
+      }
+     }
+     if(checkpoints.length)result.cleanCheckpoints=checkpoints;
+     const last=groups[groups.length-1];
+     if(last&&canonical.indexOf('<details',last.canonicalTo)<0){
+      const afterLast=canonical.slice(last.canonicalTo),foundBreak=paragraphBreak.exec(afterLast);
+      if(foundBreak&&!/\S/.test(afterLast.slice(0,foundBreak.index))){
+       const offset=foundBreak.index+foundBreak[0].length;
+       result.stablePrefixEnd=last.canonicalTo+offset;
+       result.displayPrefixEnd=last.displayTo+offset;
+      }
+     }
+     storePresentation(canonical,mode,result,cached);
+     return copyPresentation(result);
+    }
+   }
+  }
+ }
  const replacements:Array<{from:number;to:number;ref:string;placeholder:string}>=[];
- const flow=collapseHistory?toolFlowProjection(canonical):undefined;
+ const flow=hasFinishedHistory?toolFlowProjection(canonical):undefined;
  if(flow)for(const block of finishedStreamBlocks(flow.text)){
   if(!block.text.startsWith('> [!t3-progress]- '))continue;
   const header=block.text.indexOf('\n');if(header<0)continue;
@@ -154,7 +315,7 @@ export function presentToolGroups(canonical:string,collapseHistory=true):ToolPre
   const from=retained?.from??flow.originalOffset(block.from+header+1+prefix.length),to=flow.originalOffset(block.to);if(retained&&retained.to!==to)continue;
   const original=canonical.slice(from,to);if(!original.trim())continue;
   try{historyToolBody(original);}catch{continue;}
-  const ref=contentHash(original),placeholder='<details class="send-to-t3-response-history" data-t3-tool-group="history" data-t3-tool-summary="History" data-t3-tool-ref="'+ref+'"><summary>History</summary><div class="send-to-t3-tool-group-content"><p>Loading history…</p></div></details>';
+  const {ref,placeholder}=cachedHistoryGroup(original,hash=>'<details class="send-to-t3-response-history" data-t3-tool-group="history" data-t3-tool-summary="History" data-t3-tool-ref="'+hash+'"><summary>History</summary><div class="send-to-t3-tool-group-content"><p>Loading history…</p></div></details>');
   replacements.push({from,to,ref,placeholder});
  }
  // Mask retained histories before looking for individual tools. Their output
@@ -163,9 +324,10 @@ export function presentToolGroups(canonical:string,collapseHistory=true):ToolPre
  for(const item of replacements){intermediate+=canonical.slice(cursor,item.from);const from=intermediate.length;intermediate+=item.placeholder;mapped.push({from,to:intermediate.length,delta:item.to-item.from-item.placeholder.length});cursor=item.to;}
  intermediate+=canonical.slice(cursor);
  const originalOffset=(position:number)=>{let delta=0;for(const item of mapped){if(position<item.to)break;delta+=item.delta;}return position+delta;};
- for(const {from,found} of recognizedGroups(intermediate,false)){
-  const start=originalOffset(from),to=originalOffset(found.to),original=canonical.slice(start,to),ref=contentHash(original);
-  const placeholder=found.first.raw.slice(0,-1)+` data-t3-tool-ref="${ref}">`+found.summary+'<div class="send-to-t3-tool-group-content"></div></details>';
+ const recognized=recognizedGroupsWithContext(intermediate,false);
+ for(const {from,found} of recognized.groups){
+  const start=originalOffset(from),to=originalOffset(found.to),original=canonical.slice(start,to);
+  const {ref,placeholder}=cachedToolGroup(original,hash=>found.first.raw.slice(0,-1)+` data-t3-tool-ref="${hash}">`+found.summary+'<div class="send-to-t3-tool-group-content"></div></details>');
   replacements.push({from:start,to,ref,placeholder});
  }
  if(!replacements.length)return {canonical,display:canonical,groups:[]};
@@ -176,13 +338,35 @@ export function presentToolGroups(canonical:string,collapseHistory=true):ToolPre
   const ordinary=canonical.slice(cursor,item.from);parts.push(ordinary,item.placeholder);displayLength+=ordinary.length;
   groups.push({ref:item.ref,canonicalFrom:item.from,canonicalTo:item.to,displayFrom:displayLength,displayTo:displayLength+item.placeholder.length,placeholder:item.placeholder});displayLength+=item.placeholder.length;cursor=item.to;
  }
- parts.push(canonical.slice(cursor));const result={canonical,display:parts.join(''),groups};
- const entry=cached??{characters:canonical.length};
- const characters=canonical.length+(mode==='collapsed'?result.display.length:entry.collapsed?.display.length??0)+(mode==='expanded'?result.display.length:entry.expanded?.display.length??0);
- if(characters<=maxPresentationCharacters){
-  presentationCharacters+=characters-(cached?.characters??0);entry[mode]=result;entry.characters=characters;presentationCache.delete(canonical);presentationCache.set(canonical,entry);
-  while(presentationCharacters>maxPresentationCharacters||presentationCache.size>8){const [source,old]=presentationCache.entries().next().value!;presentationCache.delete(source);presentationCharacters-=old.characters;}
+ parts.push(canonical.slice(cursor));
+ const result:StoredPresentation={canonical,display:parts.join(''),groups};
+ if(!hasFinishedHistory&&groups.length){
+  if(!recognized.unmatchedGenerated){
+   const checkpoints:CleanCheckpoint[]=[];
+   for(let gi=0;gi<groups.length;gi++){
+    const g=groups[gi],nextStart=gi+1<groups.length?groups[gi+1].canonicalFrom:canonical.length;
+    const between=canonical.slice(g.canonicalTo,nextStart);
+    const foundBreak=paragraphBreak.exec(between);
+    if(!foundBreak||/\S/.test(between.slice(0,foundBreak.index)))continue;
+    if(!/^\r?\n(?:>[ \t]*)?\r?\n$/.test(foundBreak[0]))continue;
+    const breakEnd=g.canonicalTo+foundBreak.index+foundBreak[0].length;
+    const analysisEnd=recognized.analysisDelta(breakEnd);
+    if(recognized.excluded.some(([exFrom,exTo])=>exFrom<analysisEnd&&exTo>=analysisEnd))continue;
+    checkpoints.push({canonicalEnd:breakEnd,displayEnd:g.displayTo+foundBreak.index+foundBreak[0].length,groupCount:gi+1});
+   }
+   if(checkpoints.length)result.cleanCheckpoints=checkpoints;
+  }
+  const last=groups[groups.length-1];
+  if(canonical.indexOf('<details',last.canonicalTo)<0){
+   const afterLast=canonical.slice(last.canonicalTo),foundBreak=paragraphBreak.exec(afterLast);
+   if(foundBreak&&!/\S/.test(afterLast.slice(0,foundBreak.index))){
+    const offset=foundBreak.index+foundBreak[0].length;
+    result.stablePrefixEnd=last.canonicalTo+offset;
+    result.displayPrefixEnd=last.displayTo+offset;
+   }
+  }
  }
+ storePresentation(canonical,mode,result,cached);
  return copyPresentation(result);
 }
 export function canonicalToolGroup(presentation:ToolPresentation,ref:string){
