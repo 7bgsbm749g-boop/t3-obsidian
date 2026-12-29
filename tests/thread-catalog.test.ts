@@ -93,8 +93,37 @@ test('application cancellation aborts a background catalog fetch',async()=>{
 });
 
 test('a real branch label survives the metadata-only catalog without retaining workspace payloads',()=>{
- const cache=new ThreadCatalogCache(()=>0);cache.remember('credential',{threads:[{...shell.threads[0],branch:'feature/import',privateBody:'Do not retain'}]},1_000_000);
- assert.equal(cache.read('credential','project')![0].branch,'feature/import');assert.equal('privateBody' in cache.read('credential','project')![0],false);
+ const cache=new ThreadCatalogCache(()=>0);cache.remember('credential',{threads:[{...shell.threads[0],branch:'feature/import',lineage:{relationshipToParent:'subagent',sideChat:false,prompt:'Do not retain'},privateBody:'Do not retain'}]},1_000_000);
+ const row=cache.read('credential','project')![0];
+ assert.equal(row.branch,'feature/import');assert.deepEqual(row.lineage,{relationshipToParent:'subagent',sideChat:false});assert.equal('privateBody' in row,false);
+ row.lineage!.sideChat=true;assert.equal(cache.read('credential','project')![0].lineage?.sideChat,false,'lineage copies are isolated');
+});
+
+test('prepareRecentCatalog fetches RECENT_THREAD_LIST first and watchProject ignores unrelated project updates',async()=>{
+ const requests:string[]=[],url='https://catalog-recent-first.example',session={token:'synthetic',url,environmentId:'machine',expiresAt:Date.now()+600_000};
+ let otherCount=1;
+ const fetcher=async(target:RequestInfo|URL)=>{
+  const {pathname,search}=new URL(String(target));
+  if(!pathname.endsWith('/environment'))requests.push(pathname+search);
+  return new Response(JSON.stringify(pathname.endsWith('/environment')
+   ? {environmentId:'machine',label:'Fixture',orchestrationProtocolVersion:2,capabilities:{shellThreadFamilies:true,shellOlderSettled:true}}
+   : search
+    ? {threads:[{id:'recent-a',projectId:'project',title:'Recent A',updatedAt:'2026-01-02',activeRunId:'run-1',status:'running'},{id:'other-'+otherCount,projectId:'another',title:'Other '+otherCount,updatedAt:'2026-01-02'}],olderSettled:{counts:[]}}
+    : {threads:[{id:'recent-a',projectId:'project',title:'Recent A',updatedAt:'2026-01-02',activeRunId:'run-1',status:'running'},{id:'older-a',projectId:'project',title:'Older A',updatedAt:'2026-01-01',activeRunId:null,status:'completed'}]}));
+ };
+ const api=await environmentApi({transport:'direct',host:'direct',url,environmentId:'machine'},session,fetcher);
+ let updates=0;const stop=api.watchImportThreads!('project',()=>{updates++;});
+ await api.prepareRecentCatalog!();
+ assert.deepEqual(requests,[RECENT_THREAD_LIST]);
+ assert.deepEqual(api.cachedImportThreads!('project')!.map(({id,status})=>[id,status]),[['recent-a','Active']]);
+ assert.equal(api.missingImportThreads!(),true);
+ assert.equal(updates,1);
+ otherCount=2;await api(RECENT_THREAD_LIST);
+ assert.equal(updates,1,'changes in another project must not notify an unchanged project watcher');
+ await api.prepareImportCatalog!();
+ assert.equal(updates,2);assert.equal(api.missingImportThreads!(),false);
+ assert.deepEqual(api.cachedImportThreads!('project')!.map(({id,status})=>[id,status]),[['recent-a','Active'],['older-a','Idle']]);
+ stop();
 });
 
 test('a recent list updates its rows and keeps older choices as idle',()=>{

@@ -1,7 +1,7 @@
 import {readListWithThread,FULL_THREAD_LIST,RECENT_THREAD_LIST,supportsRecentThreads} from './thread-list';
 import {browserFetch} from './browser-fetch';
 import type {CreateThreadCommand,TurnStartCommand} from './send-contracts';
-import {isRecord,isUuid,parseJson} from '../shared/values';
+import {isRecord,isUuid,parseJson,toError} from '../shared/values';
 import {readWireProjects,readThreadList,readMetadataSnapshot} from './wire-readers';
 import {StreamingJson,omitImportField} from './streaming-json';
 import {Buffer} from 'buffer/';
@@ -10,12 +10,12 @@ import {sha256} from '@noble/hashes/sha2';
 import {proofKey,proof} from './dpop';
 import type {Connection,Project,Request} from '../app/bridge';
 import type {InlineStartRequest} from '../conversations/inline-thread';
-import {existingThreadTurn,responseOwnsActiveTurn} from '../conversations/thread-target';
+import {existingThreadTurn,responseOwnsActiveTurn,type ThreadChoice} from '../conversations/thread-target';
 import {readNewThreadDefaults,type NewThreadDefaults} from '../conversations/model-defaults';
 import {T3ContentError,T3HttpError} from '../conversations/thread-access-cache';
 import {scheduleTimeout,cancelTimeout,type TimerHandle} from '../shared/clock';
 import {trackWait} from './open-waits';
-import {t3Api,abortableRead,requestAborted,type AbortableT3Api,type T3RequestOptions} from './t3-api';
+import {t3Api,abortableRead,cancelledRequest,requestAborted,type AbortableT3Api,type T3RequestOptions} from './t3-api';
 import {T3_PROTOCOL_VERSION,T3_PROTOCOL_HEADER} from './orchestration-v2';
 import type {ThreadAccess} from '../conversations/thread-stream';
 import type {T3UnaryRpcOwner} from './t3-rpc';
@@ -56,10 +56,16 @@ async function refusalReason(response:Response,signal:AbortSignal):Promise<strin
 }
 export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher=browserFetch,compactImport=false,silenceMs?:number):Promise<unknown>{
  const controller=new AbortController(),cancel=()=>controller.abort(options.signal?.reason);
- let silence:TimerHandle|undefined;
+ let silence:TimerHandle|undefined,lastSilenceAt=-Infinity;
  // An upload can still make progress without data from the machine, so only a read ends early.
  const read=!options.method||options.method==='GET'||url.endsWith('/api/auth/websocket-ticket')?trackWait(reason=>controller.abort(reason)):undefined;
- const heard=()=>{read?.heard();if(silenceMs===undefined)return;cancelTimeout(silence);silence=scheduleTimeout(()=>controller.abort(Error('T3 stopped sending its thread list.')),silenceMs);};
+ const heard=()=>{
+  read?.heard();if(silenceMs===undefined)return;
+  const now=Date.now();
+  if(silence!==undefined&&now===lastSilenceAt)return;
+  lastSilenceAt=now;cancelTimeout(silence);
+  silence=scheduleTimeout(()=>controller.abort(Error('T3 stopped sending its thread list.')),silenceMs);
+ };
  if(options.signal?.aborted)cancel();else options.signal?.addEventListener('abort',cancel,{once:true});
  try{
   requestAborted(controller.signal);heard();
@@ -71,10 +77,36 @@ export async function jsonHttp(url:string,options:RequestInit={},fetcher:Fetcher
    finally{if(!complete)void reader.cancel().catch(()=>{});reader.releaseLock();}
   }
   let body='';
-  if(r.body?.getReader){const reader=r.body.getReader();const parts:Uint8Array[]=[];try{for(;;){const {done,value}=await abortableRead(reader.read(),controller.signal);if(done)break;heard();parts.push(value);}}finally{if(controller.signal.aborted)void reader.cancel().catch(()=>{});reader.releaseLock();}
+  if(r.body?.getReader){
+   const reader=r.body.getReader(),parts:Uint8Array[]=[];let total=0;
+   let abortRead:(()=>void)|undefined;
+   const aborted=new Promise<never>((_resolve,reject)=>{
+    abortRead=()=>reject(toError(controller.signal.reason??cancelledRequest()));
+    if(controller.signal.aborted)abortRead();
+    else controller.signal.addEventListener('abort',abortRead,{once:true});
+   });
+   void aborted.catch(()=>{});
+   try{
+    for(;;){
+     requestAborted(controller.signal);
+     const {done,value}=await Promise.race([reader.read(),aborted]);
+     if(done)break;
+     heard();
+     if(value&&value.byteLength){parts.push(value);total+=value.byteLength;}
+    }
+   }finally{
+    if(abortRead)controller.signal.removeEventListener('abort',abortRead);
+    if(controller.signal.aborted)void reader.cancel().catch(()=>{});
+    reader.releaseLock();
+   }
+   let bytes:Uint8Array;
+   if(parts.length===0)bytes=new Uint8Array(0);
+   else if(parts.length===1)bytes=parts[0];
+   else{bytes=new Uint8Array(total);let offset=0;for(let i=0;i<parts.length;i++){const part=parts[i];bytes.set(part,offset);offset+=part.byteLength;}}
    // The platform decoder avoids the browser Buffer polyfill's large temporary
    // code-point arrays. Preserve BOM handling.
-   body=new TextDecoder('utf-8',{ignoreBOM:true}).decode(Buffer.concat(parts));}
+   body=new TextDecoder('utf-8',{ignoreBOM:true}).decode(bytes);
+  }
   else body=await abortableRead(r.text(),controller.signal);
   try{return parseJson(body);}catch{throw new T3ContentError('T3 returned an invalid response; response contents withheld.');}
  }catch(e){requestAborted(options.signal??undefined);if(e instanceof Error&&e.message.startsWith('T3 '))throw e;throw Object.assign(Error('Cannot reach T3 directly. Check its public address, network access, and that T3 is running. Nothing is queued.'),{cause:e});}
@@ -101,6 +133,19 @@ function requireSession(url:string,c:Connection,s:PairedSession|undefined):asser
  if(!s||!s.token||s.url!==url||s.environmentId!==c.environmentId)throw Error('Pair this connection on this device first. Session credentials do not sync.');
  if(s.expiresAt<=Date.now()+5000)throw Error('T3 pairing session expired. Pair this device again using a fresh T3 link.');
 }
+function catalogIdentity(url:string,c:Connection,s:PairedSession){
+ return JSON.stringify([url,c.environmentId,s.token,s.expiresAt,s.dpopKeyId,s.accountId,s.permissions]);
+}
+/** Synchronous credential-scoped peek for instant picker open. Never authorizes
+ * sends or saves and returns nothing once the credential nears expiry. */
+export function cachedThreadCatalog(c:Connection,s:PairedSession|undefined,projectId:string,fetcher:Fetcher=browserFetch):{threads:ThreadChoice[];partial:boolean;age:number}|undefined{
+ let url:string;try{url=endpoint(c.url||'');}catch{return;}
+ if(!s||!s.token||s.url!==url||s.environmentId!==c.environmentId||s.expiresAt<=Date.now()+5000)return;
+ const catalog=threadCatalogs.get(fetcher);if(!catalog)return;
+ const identity=catalogIdentity(url,c,s),threads=catalog.read(identity,projectId);
+ if(!threads)return;
+ return {threads,partial:catalog.partial(identity),age:catalog.age(identity)??0};
+}
 export async function environmentApi(c:Connection,s:PairedSession|undefined,fetcher?:Fetcher,signal?:AbortSignal,unary?:T3UnaryRpcOwner){
  const url=endpoint(c.url||'');
  requireSession(url,c,s);
@@ -108,30 +153,47 @@ export async function environmentApi(c:Connection,s:PairedSession|undefined,fetc
  const d=await descriptor(url,fetcher,signal);if(d.environmentId!==c.environmentId)throw Error('The address now points to a different T3 environment. Nothing was sent; add it as a new connection.');
  const key=s.dpopKeyId?await proofKey(s.dpopKeyId,false):undefined;
  const recentThreads=supportsRecentThreads(d);
- const api=t3Api(async(path:string,payload?:unknown,options?:T3RequestOptions)=>{requestAborted(options?.signal);if(!path.startsWith('/api/')||path.includes('..')||path.includes('\\'))throw Error('Invalid T3 API path.');const target=url+path;const method=payload===undefined?'GET':'POST';const binary=payload instanceof Uint8Array;return jsonHttp(target,{method,signal:options?.signal,headers:{Authorization:(key?'DPoP ':'Bearer ')+s.token,'Content-Type':binary?'application/octet-stream':'application/json',[T3_PROTOCOL_HEADER]:String(T3_PROTOCOL_VERSION),...(key?{DPoP:await proof(key,method,target,s.token)}:{})},...(payload===undefined?{}:{body:binary?payload as Uint8Array<ArrayBuffer>:JSON.stringify(payload)})},fetcher,options?.compactImport===true,payload===undefined&&(path===FULL_THREAD_LIST||path===RECENT_THREAD_LIST)?LIST_SILENCE_MS:undefined);
- },url,undefined,s.expiresAt-5000,unary,recentThreads);
+ const rawApi:AbortableT3Api=async(path,payload,options)=>{requestAborted(options?.signal);if(!path.startsWith('/api/')||path.includes('..')||path.includes('\\'))throw Error('Invalid T3 API path.');const target=url+path;const method=payload===undefined?'GET':'POST';const binary=payload instanceof Uint8Array;return jsonHttp(target,{method,signal:options?.signal,headers:{Authorization:(key?'DPoP ':'Bearer ')+s.token,'Content-Type':binary?'application/octet-stream':'application/json',[T3_PROTOCOL_HEADER]:String(T3_PROTOCOL_VERSION),...(key?{DPoP:await proof(key,method,target,s.token)}:{})},...(payload===undefined?{}:{body:binary?payload as Uint8Array<ArrayBuffer>:JSON.stringify(payload)})},fetcher,options?.compactImport===true,payload===undefined&&(path===FULL_THREAD_LIST||path===RECENT_THREAD_LIST)?LIST_SILENCE_MS:undefined);};
+ const api=t3Api(rawApi,url,undefined,s.expiresAt-5000,unary,recentThreads);
  const transport=fetcher??browserFetch;let catalog=threadCatalogs.get(transport);if(!catalog){catalog=new ThreadCatalogCache();threadCatalogs.set(transport,catalog);}
- const identity=JSON.stringify([url,c.environmentId,s.token,s.expiresAt,s.dpopKeyId,s.accountId,s.permissions]),cache=catalog;
+ const identity=catalogIdentity(url,c,s),cache=catalog;
+ const handleCatalogError=(error:unknown)=>{if(error instanceof T3HttpError&&(error.status===401||error.status===403)){cache.delete(identity);if(!unary)api.disposeUnaryRpc?.();}throw error;};
+ const rememberRawCatalog=async(path:string,signal?:AbortSignal)=>{
+  try{
+   const value=await rawApi(path,undefined,{signal});
+   try{cache.remember(identity,value,s.expiresAt,path===RECENT_THREAD_LIST);}catch(error){cache.delete(identity);throw error;}
+   return value;
+  }catch(error){return handleCatalogError(error);}
+ };
  const routed:import('./t3-rpc').T3Api=async(path,payload,options)=>{
   if(path===RECENT_THREAD_LIST&&!recentThreads)path=FULL_THREAD_LIST;
   try{
    const work=api(path,payload,options).then(value=>{if((path===FULL_THREAD_LIST||path===RECENT_THREAD_LIST)&&payload===undefined){try{cache.remember(identity,value,s.expiresAt,path===RECENT_THREAD_LIST);}catch{cache.delete(identity);}}return value;});
    if(path===FULL_THREAD_LIST&&payload===undefined)cache.observe(identity,work);
+   else if(path===RECENT_THREAD_LIST&&payload===undefined)cache.observeRecent(identity,work);
    return await work;
   }
-  catch(error){if(error instanceof T3HttpError&&(error.status===401||error.status===403)){cache.delete(identity);if(!unary)api.disposeUnaryRpc?.();}throw error;}
+  catch(error){return handleCatalogError(error);}
  };
  routed.capabilities=isRecord(d.capabilities)?d.capabilities:undefined;
  routed.acquireUnaryRpc=api.acquireUnaryRpc;
  routed.disposeUnaryRpc=api.disposeUnaryRpc;
  routed.cachedImportThreads=projectId=>cache.read(identity,projectId);
  routed.importCacheIdentity=cache.scope(identity);
- routed.prepareImportCatalog=signal=>{requestAborted(signal);return cache.prepare(identity,()=>routed(FULL_THREAD_LIST,undefined,{signal}));};
- routed.missingImportThreads=()=>cache.partial(identity);
- routed.watchImportThreads=(projectId,changed)=>{
-  let previous=JSON.stringify(cache.read(identity,projectId));
-  return cache.watch(identity,()=>{const next=JSON.stringify(cache.read(identity,projectId));if(next!==previous){previous=next;changed();}});
+ routed.importCatalogAge=()=>cache.age(identity);
+ routed.prepareRecentCatalog=signal=>{
+  requestAborted(signal);
+  const path=recentThreads?RECENT_THREAD_LIST:FULL_THREAD_LIST;
+  if(path===FULL_THREAD_LIST){
+   const work=cache.prepareRecent(identity,readSignal=>rememberRawCatalog(FULL_THREAD_LIST,readSignal),signal);
+   cache.observe(identity,work);
+   return work;
+  }
+  return cache.prepareRecent(identity,readSignal=>rememberRawCatalog(RECENT_THREAD_LIST,readSignal),signal);
  };
+ routed.prepareImportCatalog=signal=>{requestAborted(signal);return cache.prepare(identity,readSignal=>rememberRawCatalog(FULL_THREAD_LIST,readSignal),signal);};
+ routed.missingImportThreads=()=>cache.partial(identity);
+ routed.watchImportThreads=(projectId,changed)=>cache.watchProject(identity,projectId,changed);
  return routed;
 }
 interface CachedReadApi {work:Promise<AbortableT3Api>;controller:AbortController;users:number;settled:boolean;expires:number}

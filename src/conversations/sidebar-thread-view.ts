@@ -1,7 +1,7 @@
 import type {OutgoingAttachment,OutgoingContext} from '../connection/send-contracts';
 import type {ThreadStreamItem} from '../connection/thread-events';
 import type {ThreadSnapshot} from '../connection/wire-types';
-import {FuzzySuggestModal,ItemView,MarkdownView,Modal,Notice,Platform,Setting,getLanguage,setIcon,type App,type Plugin,type WorkspaceLeaf} from 'obsidian';
+import {FuzzySuggestModal,ItemView,MarkdownView,Modal,Notice,Platform,Setting,getLanguage,setIcon,type App,type FuzzyMatch,type Plugin,type WorkspaceLeaf} from 'obsidian';
 import {ThreadDetailsCard} from './thread-details-card';
 import type {DetailsSource} from './thread-details';
 import {ChatTranscript} from './chat-transcript';
@@ -42,7 +42,12 @@ export interface SidebarHost {
   details?:(target:SidebarTarget)=>DetailsSource;
   noteProject?(path:string):SidebarProject|undefined;
   noteContext?(path:string):Promise<SidebarNote>;
-  threads(project:SidebarProject):Promise<ThreadChoice[]>;
+  warmThreads?():void;
+  threads(project:SidebarProject,signal?:AbortSignal):Promise<ThreadChoice[]>;
+  cachedThreads?(project:SidebarProject):{threads:ThreadChoice[];partial:boolean;age:number}|undefined;
+  watchThreads?(project:SidebarProject,changed:(threads:ThreadChoice[])=>void):()=>void;
+  olderThreads?(project:SidebarProject):Promise<void>|undefined;
+  refreshRecentThreads?(project:SidebarProject,signal?:AbortSignal):Promise<void>|undefined;
   questions?():QuestionController|undefined;
   renderRequests?(element:HTMLElement,target:SidebarTarget,state:InlineThreadState,options?:{includeQuestions?:boolean}):()=>void;
   created?(target:SidebarTarget):void;
@@ -53,8 +58,65 @@ export interface SidebarHost {
 /** The new path of `path` after a file or folder moved, if the move concerns it. */
 const movedPath=(path:unknown,from:string,to:string)=>typeof path==='string'&&(path===from||path.startsWith(from+'/'))?to+path.slice(from.length):undefined;
 class Choice<T> extends FuzzySuggestModal<T>{
-  constructor(app:App,private items:T[],private label:(item:T)=>string,private choose:(item:T)=>void,placeholder:string){super(app);this.setPlaceholder(placeholder);}
-  getItems(){return this.items;}getItemText(item:T){return this.label(item);}onChooseItem(item:T){this.choose(item);}
+  private disposed=false;
+  private opened=false;
+  private statusText='';
+  private statusEl?:HTMLElement;
+  private labels=new WeakMap<object,string>();
+  constructor(app:App,private items:T[],private label:(item:T)=>string,private choose:(item:T)=>void,placeholder:string,private onClosed?:()=>void){super(app);this.setPlaceholder(placeholder);}
+  onOpen(){
+    this.opened=true;
+    void super.onOpen?.();
+    if(typeof this.modalEl?.createDiv==='function'){
+      this.statusEl=this.modalEl.createDiv({cls:'send-to-t3-import-status',attr:{role:'status','aria-live':'polite'}});
+      this.syncStatus();
+    }
+  }
+  onClose(){
+    if(this.disposed)return;
+    this.disposed=true;
+    this.onClosed?.();
+    super.onClose?.();
+  }
+  private syncStatus(){
+    if(!this.statusEl)return;
+    this.statusEl.hidden=!this.statusText;
+    this.statusEl.setText(this.statusText);
+  }
+  setStatus(text=''){
+    if(this.disposed)return;
+    this.statusText=text;
+    this.syncStatus();
+  }
+  setItems(items:T[],status?:string){
+    if(this.disposed)return;
+    this.items=items;
+    if(status!==undefined)this.statusText=status;
+    this.syncStatus();
+    if(this.opened&&typeof this.inputEl?.dispatchEvent==='function'&&typeof Event==='function'){
+      this.inputEl.dispatchEvent(new Event('input'));
+    }
+  }
+  getItems(){return this.items;}
+  getItemText(item:T){
+    if(item&&typeof item==='object'){
+      let text=this.labels.get(item);
+      if(text===undefined){text=this.label(item);this.labels.set(item,text);}
+      return text;
+    }
+    return this.label(item);
+  }
+  getSuggestions(query:string){
+    if(!query){
+      const limit=typeof this.limit==='number'&&this.limit>0?this.limit:100;
+      const count=Math.min(this.items.length,limit);
+      const matches:FuzzyMatch<T>[]=[];
+      for(let i=0;i<count;i++)matches.push({item:this.items[i],match:{score:0,matches:[]}});
+      return matches;
+    }
+    return super.getSuggestions(query);
+  }
+  onChooseItem(item:T){this.choose(item);}
 }
 export class SidebarThreads {
   readonly transport:SidebarThreadTransport;
@@ -180,13 +242,59 @@ export class SidebarThreads {
     if(snapshot.thread.deletedAt)throw Error('This subagent thread is no longer available.');
     await this.open({kind:'subagent',environmentId,threadId,projectId:snapshot.thread.projectId,title:child.title||snapshot.thread.title||'Subagent',parent},snapshot);
   }
-  chooseThread(){new Choice(this.app,this.host.projects(),project=>project.label,project=>{void this.chooseProjectThread(project).catch(error=>this.report(error));},'Choose a T3 project').open();}
+  chooseThread(){this.host.warmThreads?.();new Choice(this.app,this.host.projects(),project=>project.label,project=>{void this.chooseProjectThread(project).catch(error=>this.report(error));},'Choose a T3 project').open();}
   private async chooseProjectThread(project:SidebarProject){
-    const threads=(await this.host.threads(project)).filter(thread=>thread.lineage?.relationshipToParent!=='subagent'&&thread.lineage?.sideChat!==true);
-    new Choice<ThreadChoice|undefined>(this.app,[undefined,...threads],thread=>thread?`${thread.title} · ${thread.status}`:'New thread (no note stream)',thread=>{
+    const regular=(rows:ThreadChoice[])=>rows.filter(thread=>thread.lineage?.relationshipToParent!=='subagent'&&thread.lineage?.sideChat!==true);
+    const openChoice=(thread:ThreadChoice|undefined)=>{
       if(thread)void this.open({kind:'thread',environmentId:project.environmentId,projectId:project.projectId,threadId:thread.id,title:thread.title}).catch(error=>this.report(error));
       else void this.openDraft(project).catch(error=>this.report(error));
-    },'Open a thread without note streaming').open();
+    };
+    const label=(thread:ThreadChoice|undefined)=>thread?`${thread.title} · ${thread.status}`:'New thread (no note stream)';
+    if(!this.host.cachedThreads){
+      const threads=regular(await this.host.threads(project));
+      new Choice<ThreadChoice|undefined>(this.app,[undefined,...threads],label,openChoice,'Open a thread without note streaming').open();
+      return;
+    }
+    const cached=this.host.cachedThreads(project);
+    const controller=new AbortController();
+    let closed=false,stopWatch:(()=>void)|undefined;
+    const cleanup=()=>{closed=true;stopWatch?.();stopWatch=undefined;controller.abort();};
+    const modal=new Choice<ThreadChoice|undefined>(this.app,cached?[undefined,...regular(cached.threads)]:[undefined],label,openChoice,'Open a thread without note streaming',cleanup);
+    const attachBackground=(needsOlder:boolean,refreshRecent:boolean)=>{
+      if(closed)return;
+      stopWatch?.();
+      stopWatch=this.host.watchThreads?.(project,rows=>{if(!closed)modal.setItems([undefined,...regular(rows)]);});
+      if(needsOlder){
+        const work=this.host.olderThreads?.(project);
+        if(work){
+          modal.setStatus('Showing recent threads · loading older threads…');
+          void work.then(()=>{if(!closed)modal.setStatus('');},()=>{if(!closed)modal.setStatus('Older threads could not be loaded.');});
+        }else modal.setStatus('');
+      }else if(refreshRecent){
+        const work=this.host.refreshRecentThreads?.(project,controller.signal);
+        if(work)void work.catch(()=>{});
+      }
+    };
+    if(cached){
+      modal.setStatus(cached.partial?'Showing recent threads · loading older threads…':'');
+      modal.open();
+      if(cached.partial||cached.age>=10_000)attachBackground(cached.partial,!cached.partial&&cached.age>=10_000);
+      return;
+    }
+    modal.setStatus('Loading existing threads…');
+    modal.open();
+    try{
+      const threads=regular(await this.host.threads(project,controller.signal));
+      if(closed)return;
+      const olderWork=this.host.olderThreads?.(project);
+      modal.setItems([undefined,...threads],olderWork?'Showing recent threads · loading older threads…':'');
+      stopWatch=this.host.watchThreads?.(project,rows=>{if(!closed)modal.setItems([undefined,...regular(rows)]);});
+      if(olderWork)void olderWork.then(()=>{if(!closed)modal.setStatus('');},()=>{if(!closed)modal.setStatus('Older threads could not be loaded.');});
+    }catch(error){
+      if(closed)return;
+      modal.close?.();
+      throw error;
+    }
   }
   private async openDraft(project:SidebarProject,notePath?:string){
     const leaf=this.app.workspace.getRightLeaf(false);if(!leaf)throw Error('The right sidebar is unavailable.');

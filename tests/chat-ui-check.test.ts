@@ -5,8 +5,8 @@ import {build} from './build-fixture';
 import {runInNewContext} from './obsidian-context';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
-const compiled=build({stdin:{contents:"export * from './src/conversations/chat-ui'; export {ProjectCreationCancelled} from './src/projects/project-create-ui'; export {RequestDeliveryError} from './src/app/bridge';",resolveDir:process.cwd(),sourcefile:'chat-ui-fixture.ts'},bundle:true,platform:'node',format:'cjs',write:false});
-interface FixtureOptions {automatic?:boolean;remembered?:boolean;steering?:boolean;busy?:boolean;restriction?:string;noteContent?:string|(()=>Promise<string>);drafts?:string[];draft?:string|string[];contextLabel?:string}
+const compiled=build({stdin:{contents:"export * from './src/conversations/chat-ui'; export * from './src/conversations/note-composers'; export {ProjectCreationCancelled} from './src/projects/project-create-ui'; export {RequestDeliveryError} from './src/app/bridge';",resolveDir:process.cwd(),sourcefile:'chat-ui-fixture.ts'},bundle:true,platform:'node',format:'cjs',write:false});
+interface FixtureOptions {automatic?:boolean;remembered?:boolean;steering?:boolean;busy?:boolean;restriction?:string;noteContent?:string|(()=>Promise<string>);drafts?:string[];composer?:unknown;gone?:Record<string,string>;contextLabel?:string}
 async function fixture({automatic=false,remembered=false,steering=false,busy=false,restriction='',noteContent,drafts,contextLabel}:FixtureOptions={}){
  const {document,window}=parseHTML('<html><body></body></html>'),modals:any[]=[],notices:string[]=[],sent:any[]=[],checks:any[]=[],previews:string[]=[],preparing:string[]=[];
  const proto=window.HTMLElement.prototype as any;
@@ -22,7 +22,7 @@ async function fixture({automatic=false,remembered=false,steering=false,busy=fal
  proto.setCssProps=function(props:Record<string,string>){for(const [name,value] of Object.entries(props))this.style.setProperty(name,value);};
  const module={exports:{} as any};runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Modal,FuzzySuggestModal:Modal,Component,Platform:{isMacOS:false},setIcon:(el:any,icon:string)=>{el.setAttribute('data-icon',icon);},Notice:class{constructor(t:string){notices.push(t);}}}:require(id),document,window,HTMLElement:window.HTMLElement,Event:window.Event,setTimeout,clearTimeout,performance,AbortController,DOMException,URL,URLSearchParams,Buffer,structuredClone,crypto:globalThis.crypto});
  const listeners=new Set<()=>void>();let pick:any,fail=false;
- const host:any={steering,...(contextLabel?{contextLabel}:{}),...(drafts?{draftChanged:(text:string)=>{drafts.push(text);}}:{}),...(noteContent!==undefined?{getNoteContent:typeof noteContent==='function'?noteContent:async()=>noteContent}:{}),get busy(){return busy;},onBusyChange:(f:any)=>{listeners.add(f);return ()=>listeners.delete(f);},getThreadChoiceRestriction:()=>restriction||undefined,getNotePath:()=> 'Synthetic.md',getDefaultProjectKey:()=> 'project',getProjectName:(key:string)=>key??'Synthetic',getTargetDescription:()=> 'Synthetic',getProjectChoices:()=>[{key:'other',label:'Other'}],getDefaultThread:()=>remembered?'previous':undefined,getAlternativeProjectKey:()=> 'project',getDefaultDestination:(key:string,signal:AbortSignal)=>new Promise(resolve=>{checks.push({key,signal,resolve});}),beginPreparing:()=>{preparing.push('show');return ()=>preparing.push('clear');},beginSend:()=>{previews.push('show');return ()=>previews.push('clear');},getInlineDefaults:()=>({enabled:true}),composerActivity:()=>undefined,chooseExisting:async(_key:any,choose:any,back:any)=>{pick={choose,back};},getModels:async()=>({selection:{instanceId:'provider',model:'model'},models:[{selection:{instanceId:'provider',model:'model'},label:'Model',provider:'Provider',driver:'codex',options:[{id:'reasoning',label:'Reasoning',type:'select',options:[{id:'low',label:'Low',isDefault:true},{id:'high',label:'High'}]}],commands:[{name:'compact',description:'Compact context'}],skills:[{name:'review',path:'/skills/review/SKILL.md',description:'Review the changes'}]}]}),sendChat:async(text:string,key:string,resolve:any,destination:any)=>{sent.push({text,key,destination,options:resolve(),target:'existing'});if(fail)throw Error('Synthetic failure');},sendToNew:async(text:string,key:string,resolve:any)=>{sent.push({text,key,options:resolve(),target:'new'});if(fail)throw Error('Synthetic failure');}};
+ const host:any={steering,...(contextLabel?{contextLabel}:{}),...(drafts?{saveComposer:()=>{drafts.push(module.exports.inlineNoteState(modals.at(-1).tab.text).draft);}}:{}),...(noteContent!==undefined?{getNoteContent:typeof noteContent==='function'?noteContent:async()=>noteContent}:{}),get busy(){return busy;},onBusyChange:(f:any)=>{listeners.add(f);return ()=>listeners.delete(f);},getThreadChoiceRestriction:()=>restriction||undefined,getNotePath:()=> 'Synthetic.md',getDefaultProjectKey:()=> 'project',getProjectName:(key:string)=>key??'Synthetic',getTargetDescription:()=> 'Synthetic',getProjectChoices:()=>[{key:'other',label:'Other'}],getDefaultThread:()=>remembered?'previous':undefined,getAlternativeProjectKey:()=> 'project',getDefaultDestination:(key:string,signal:AbortSignal)=>new Promise(resolve=>{checks.push({key,signal,resolve});}),beginPreparing:()=>{preparing.push('show');return ()=>preparing.push('clear');},beginSend:()=>{previews.push('show');return ()=>previews.push('clear');},getInlineDefaults:()=>({enabled:true}),composerActivity:()=>undefined,chooseExisting:async(_key:any,choose:any,back:any)=>{pick={choose,back};},getModels:async()=>({selection:{instanceId:'provider',model:'model'},models:[{selection:{instanceId:'provider',model:'model'},label:'Model',provider:'Provider',driver:'codex',options:[{id:'reasoning',label:'Reasoning',type:'select',options:[{id:'low',label:'Low',isDefault:true},{id:'high',label:'High'}]}],commands:[{name:'compact',description:'Compact context'}],skills:[{name:'review',path:'/skills/review/SKILL.md',description:'Review the changes'}]}]}),sendChat:async(text:string,key:string,resolve:any,destination:any)=>{sent.push({text,key,destination,options:resolve(),target:'existing'});if(fail)throw Error('Synthetic failure');},sendToNew:async(text:string,key:string,resolve:any)=>{sent.push({text,key,options:resolve(),target:'new'});if(fail)throw Error('Synthetic failure');}};
  window.SVGElement.prototype.createSvg=proto.createSvg;
  const app={workspace:{getLeavesOfType:()=>[],getActiveViewOfType:()=>undefined}};
  const opening=automatic?module.exports.openNoteSendFlow(app,host):Promise.resolve(new module.exports.SendComposer(app,host).open());await Promise.resolve();
@@ -386,10 +386,10 @@ test('switching back from inline-note mode restores intact drafts silently and k
   if(initial)h.type(initial);
   h.button('Insert Synthetic.md contents into composer').click();await new Promise(resolve=>setImmediate(resolve));
   h.type(edited);
-  assert.equal(drafts.at(-1),expected,`draftChanged failed for: ${label}`);
+  assert.equal(drafts.at(-1),expected,`saved text failed for: ${label}`);
   h.button('Send note as attachment (Synthetic.md)').click();
   assert.equal(h.modal.field.value,expected,`toggle back failed for: ${label}`);
-  assert.equal(drafts.at(-1),expected,`toggle back draftChanged failed for: ${label}`);
+  assert.equal(drafts.at(-1),expected,`toggle back saved text failed for: ${label}`);
   if(expectNotice){
    assert.equal(h.notices.length,1,`expected notice for: ${label}`);
    assert.match(h.notices[0],/Kept your edited text/);
@@ -443,7 +443,7 @@ test('inline-note mode normalizes CRLF and CR note content so toggle back keeps 
  }
 });
 
-test('sending in inline-note mode sets inlineNote true, treats leading slash text as text, and leaves shared draft cleanup to dispatch',async()=>{
+test('sending in inline-note mode sets inlineNote true, treats leading slash text as text, and clears the composer',async()=>{
  const drafts:string[]=[];
  const h=await fixture({noteContent:'/compact is documented here.',drafts});
  await h.modal.tab.modelReady;
@@ -462,7 +462,7 @@ test('sending in inline-note mode sets inlineNote true, treats leading slash tex
  assert.equal(h.sent[1].options.inlineNote,true);
  assert.equal(h.sent[1].options.inlineUserPrompt,'Explain this note');
  assert.equal(h.sent[1].options.providerCommand,undefined);
- assert.equal(drafts.at(-1),'Explain this note');
+ assert.equal(drafts.at(-1),'');
 
  // Any leading-slash prompt in inline-note mode receives the visible label; normal notes stay unchanged.
  assert.equal(h.exports.inlineNoteDispatchPrompt('  \n/compact note\n\n'),'Note contents:\n\n  \n/compact note\n\n');
@@ -719,23 +719,29 @@ const catalog:Record<string,{model:string;label:string;driver:string}>={project:
 const list=(items:any,map:(item:any)=>unknown)=>Array.from(items as any[],map);
 /** `results` has, for each send, the failures by position. Without one, every thread accepts. */
 async function tabsFixture(results:Array<Record<number,{error:string;unconfirmed?:boolean}>|Error>=[],options:FixtureOptions={}){
- const drafts:any[]=[],h=await fixture({...options,drafts}),several:any[][]=[];let allowed=true;
+ const h=await fixture(options),several:any[][]=[],gone=new Map(Object.entries(options.gone??{})),stored:any[]=[];let allowed=true,created=0;
  h.modal.close();
  Object.assign(h.host,{
   canSendToSeveral:()=>allowed,
-  sendToSeveral:async(sends:any[])=>{several.push(sends);const result=results.shift()??{};if(result instanceof Error)throw result;return Object.entries(result).map(([index,failure])=>({item:sends[Number(index)],unconfirmed:false,...failure}));},
+  sendToSeveral:async(sends:any[])=>{
+   several.push(sends);const result=results.shift()??{};if(result instanceof Error)throw result;
+   return sends.map((item,index)=>result[index]?{item,unconfirmed:false,...result[index]}:{item,thread:item.destination??{threadId:`created-${++created}`,projectKey:item.projectKey,label:`Synthetic ${created}`}});
+  },
+  getDefaultDestination:async()=>continuation,
+  getDestination:async(destination:any)=>{const reason=gone.get(destination.threadId);if(reason)throw Error(reason);return {...destination,unavailable:undefined,detail:undefined,status:'Idle'};},
   getModels:async(key:string,destination?:any)=>{
    const model=(name:string)=>({selection:{instanceId:catalog[name].driver,model:catalog[name].model},label:catalog[name].label,driver:catalog[name].driver,options:[],commands:name==='other'?[{name:'compact'}]:[],skills:[{name:'review',path:`/${name}/review`}],plan:name==='project'});
    return {models:[model('project'),model('other')],selection:model(destination?'other':key==='other'?'other':'project').selection};
   }});
- const modal:any=new h.exports.SendComposer(h.app,h.host,options.draft??'');modal.open();
+ const composer=options.composer??h.exports.noteComposer();h.host.saveComposer=()=>{stored.push(JSON.parse(JSON.stringify(h.exports.storedComposer(composer)??null)));};
+ const modal:any=new h.exports.SendComposer(h.app,h.host,composer);modal.open();
  const settle=async()=>{await Promise.all(modal.tabs.map((tab:any)=>tab.modelReady));await new Promise(done=>setImmediate(done));};await settle();
  const button=(label:string)=>Array.from(modal.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>el.getAttribute('aria-label')===label)!;
  const strip=()=>modal.contentEl.querySelector('.t3-send-tabs'),names=()=>Array.from(strip().querySelectorAll('.t3-send-tab-name'),(el:any)=>el.textContent);
  const type=(text:string)=>{modal.field.value=text;modal.field.dispatchEvent(new h.window.Event('input'));};
  const use=async(projectKey:string)=>{await modal.changeProject(projectKey);await settle();};
- return {...h,modal,several,drafts,settle,button,strip,names,type,use,
-  add:async()=>{button('Add a thread').click();await settle();},open:(index:number)=>strip().querySelectorAll('[role="tab"]')[index].click(),
+ return {...h,modal,several,composer,gone,stored:()=>stored.at(-1),settle,button,strip,names,type,use,
+  add:async()=>{button('Add a thread').click();await settle();},threads:()=>list(modal.tabs,(tab:any)=>[tab.target,tab.destination?.threadId]),texts:()=>list(modal.tabs,(tab:any)=>tab.text.prompt),open:(index:number)=>strip().querySelectorAll('[role="tab"]')[index].click(),
   existing:async(label:string,extra={})=>{await modal.pickExisting();h.pick().choose({threadId:label,projectKey:'project',label,...extra});await settle();},
   detail:()=>modal.contentEl.querySelector('.t3-send-detail'),setAllowed:(value:boolean)=>{allowed=value;}};
 }
@@ -761,6 +767,42 @@ test('plus copies the open tab, and each tab sends to its own project, model and
   ['Compare','project','Harbour docs','sol',undefined],['Compare','project',undefined,'sol','Sol'],['Compare','other',undefined,'sol','Sol · other'],['Compare','other',undefined,'opus','Opus · other']]);
  assert.ok(h.several[0].every((item:any)=>item.options.inline.enabled));assert.equal(h.several[0][1].options.interactionMode,'plan','the mode belongs to the copy');
  assert.equal(h.modal.opened,false);assert.equal(h.notices.at(-1),'Sent to 4 threads.');assert.deepEqual(h.preparing,['show','clear']);
+});
+test('after a send the tabs stay for the next message, and each one continues its thread',async()=>{
+ const h=await tabsFixture();h.type('Compare');await h.existing('Harbour docs');await h.add();await h.add();await h.use('other');h.modal.tab.overrides.interactionMode='plan';h.button('Hide tabs').click();
+ await h.modal.choose();assert.equal(h.modal.opened,false);
+ const saved=h.stored(),thread=(tab:any)=>[tab.text,tab.target,tab.thread.threadId,tab.name];
+ assert.deepEqual(saved.tabs.map(thread),[['','existing','Harbour docs',undefined],['','existing','created-1','Sol'],['','existing','created-2','Sol']]);assert.equal(saved.open,2);assert.equal(saved.tabs[2].interactionMode,undefined,'the mode is a setting of the thread now');
+ // The next composer of the note, also after a restart.
+ for(const composer of [h.composer,h.exports.restoredComposer(saved)]){
+  const next=await tabsFixture([],{composer});assert.deepEqual(next.names(),['Harbour docs','Sol','Sol · other'],'the tabs are in view');assert.equal(next.modal.field.value,'');assert.equal(next.button('Send message').disabled,true);
+  assert.match(next.button('Choose thread').textContent!,/Synthetic 2/);assert.ok(next.button('Sol: Synthetic 1'),'the thread title is in the tooltip');
+  next.type('And now');assert.deepEqual(next.texts(),['And now','And now','And now']);await next.modal.choose();
+  assert.deepEqual(list(next.several[0],(item:any)=>[item.prompt,item.destination.threadId,item.titleSuffix]),[['And now','Harbour docs',undefined],['And now','created-1',undefined],['And now','created-2',undefined]]);
+ }
+});
+test('a closed composer keeps its tabs, their texts and the lock, but not an inserted note',async()=>{
+ const h=await tabsFixture([],{noteContent:'Note body.'});h.type('Shared');await h.add();await h.use('other');h.button('Hide tabs').click();h.modal.close();
+ assert.deepEqual(h.stored().tabs.map((tab:any)=>[tab.text,tab.target,tab.projectKey]),[['Shared','new','project'],['Shared','new','other']]);assert.equal(h.stored().locked,true);
+ const next=await tabsFixture([],{composer:h.exports.restoredComposer(h.stored()),noteContent:'Note body.'});assert.deepEqual(next.names(),['Opus','Sol · other']);
+ next.type('Both');assert.deepEqual(next.texts(),['Both','Both'],'the lock is still closed');
+ next.button('Same text in all tabs').click();next.type('Second');next.button('Insert Synthetic.md contents into composer').click();await next.settle();assert.match(next.modal.field.value,/Note body\./);next.modal.close();
+ assert.deepEqual(next.stored().tabs.map((tab:any)=>tab.text),['Both','Second']);assert.equal(next.stored().locked,false);
+ const last=await tabsFixture([],{composer:next.composer});assert.deepEqual(last.texts(),['Both','Second']);assert.equal(last.modal.field.value,'Second');assert.ok(last.button('Own text in each tab'));
+});
+test('one thread keeps its text, and its choices only until they are used',async()=>{
+ const h=await tabsFixture();h.type('Later');h.modal.close();assert.deepEqual(h.stored(),{tabs:[{text:'Later',target:'new',projectKey:'project',name:'Opus'}],open:0,locked:true});
+ let next=await tabsFixture([],{composer:h.exports.restoredComposer(h.stored()),remembered:true});assert.equal(next.modal.field.value,'Later');assert.equal(next.modal.tab.target,'default','a thread that was not chosen is the usual one');
+ next.modal.select('new');await next.use('other');next.modal.close();
+ next=await tabsFixture([],{composer:next.exports.restoredComposer(next.stored()),remembered:true});assert.equal(next.modal.tab.target,'new');assert.equal(next.modal.tab.projectKey,'other');
+ await next.modal.choose();assert.equal(next.sent[0].key,'other');assert.equal(next.stored(),null,'nothing stays after the send');
+ next=await tabsFixture([],{composer:next.composer,remembered:true});assert.equal(next.modal.tab.target,'default');
+});
+test('a tab whose thread cannot be read now keeps its thread and is read again for the send',async()=>{
+ const h=await tabsFixture();h.type('Ask');await h.existing('A');await h.add();h.modal.close();
+ const next=await tabsFixture([],{composer:h.composer,gone:{A:'Offline.'}});next.open(0);await next.settle();
+ assert.equal(next.detail().textContent,'Offline.');assert.deepEqual(next.threads()[0],['existing','A']);assert.equal(next.names()[0],'A');
+ next.gone.clear();await next.modal.choose();assert.deepEqual(list(next.several[0],(item:any)=>item.destination?.threadId),['A',undefined]);
 });
 test('plus turns Inline agent off, because each thread needs its own reply',async()=>{
  const h=await tabsFixture();h.modal.tab.overrides.inline={enabled:false};h.modal.refreshAvailability();h.type('Ask');await h.add();
@@ -793,36 +835,36 @@ test('collapsed tabs name what the text goes to',async()=>{
  h.type('For this tab');h.button('Show 1 more').click();assert.deepEqual(list(h.modal.tabs,(tab:any)=>tab.text.prompt),['Still for both','For this tab']);
  h.button('Hide tabs').click();await h.add();assert.equal(h.names().length,3,'a new tab is shown');
 });
-test('removing tabs keeps the text and returns to one normal thread',async()=>{
+test('each tab has its own cross, and the last thread is a normal send',async()=>{
  const h=await tabsFixture();h.type('Keep');await h.add();await h.use('other');await h.add();
- h.button('Remove this tab').click();assert.equal(h.names().length,2);assert.match(h.button('Change project').textContent!,/other/i,'the tab before it opens');
- h.open(0);h.button('Remove this tab').click();assert.equal(h.strip().hidden,true);assert.equal(h.modal.field.value,'Keep');
+ h.button('Close Opus').click();assert.deepEqual(h.names(),['Sol 1','Sol 2']);assert.equal(h.modal.tabs.indexOf(h.modal.tab),1,'the open tab stays open');
+ h.button('Close this tab').click();assert.equal(h.strip().hidden,true);assert.equal(h.modal.field.value,'Keep');assert.match(h.button('Change project').textContent!,/other/i);
  await h.modal.choose();assert.equal(h.several.length,0);assert.equal(h.sent[0].key,'other');
 });
-test('only refused tabs stay, with their reason; an unconfirmed one is not offered again',async()=>{
+test('refused tabs keep their text and reason; the others continue their threads without a text',async()=>{
  const h=await tabsFixture([{1:{error:'Usage limit reached.'},2:{error:'T3 did not confirm delivery.',unconfirmed:true},3:{error:'Offline.'}},{1:{error:'Offline.'}},{}]);
  h.type('Compare');await h.existing('A');await h.add();await h.existing('B');await h.add();await h.existing('C');await h.add();await h.existing('D');h.button('Hide tabs').click();
- await h.modal.choose();assert.equal(h.modal.opened,true);assert.deepEqual(h.names(),['B','D']);assert.equal(h.modal.field.value,'Compare');
- assert.equal(h.strip().querySelectorAll('.t3-send-tab-failed').length,2);assert.equal(h.detail().textContent,'Offline.');h.open(0);assert.equal(h.detail().textContent,'Usage limit reached.');
- assert.equal(h.notices.at(-1),'Sent to 1 of 4 threads.\nC: T3 did not confirm delivery.');
- await h.modal.choose();assert.deepEqual(list(h.several[1],(item:any)=>item.destination.threadId),['B','D']);
- assert.equal(h.strip().hidden,true);assert.match(h.button('Choose thread').textContent!,/D/);assert.equal(h.detail().textContent,'Offline.');
- await h.modal.choose();assert.deepEqual(list(h.several[2],(item:any)=>item.destination.threadId),['D'],'the last one belongs to the same group of replies');
+ await h.modal.choose();assert.equal(h.modal.opened,true);assert.deepEqual(h.names(),['A','B','C','D']);assert.deepEqual(h.texts(),['','Compare','','Compare']);assert.equal(h.modal.field.value,'Compare');
+ assert.equal(h.strip().querySelectorAll('.t3-send-tab-failed').length,3);assert.equal(h.detail().textContent,'Offline.');h.open(1);assert.equal(h.detail().textContent,'Usage limit reached.');h.open(2);assert.equal(h.detail().textContent,'T3 did not confirm delivery.');h.open(3);
+ assert.equal(h.notices.at(-1),'Sent to 1 of 4 threads.\nC: T3 did not confirm delivery.');assert.ok(h.button('Send to 2 threads'));
+ await h.modal.choose();assert.deepEqual(list(h.several[1],(item:any)=>item.destination.threadId),['B','D'],'an unconfirmed message is not sent again');
+ assert.deepEqual(h.texts(),['','','','Compare']);await h.modal.choose();assert.deepEqual(list(h.several[2],(item:any)=>item.destination.threadId),['D']);
  assert.equal(h.sent.length,0);assert.equal(h.modal.opened,false);
+ h.modal.open();h.open(0);h.type('Next');assert.deepEqual(h.texts(),['Next','Next','Next','Next'],'all tabs have the same text again');
 });
 test('a thread that is not available does not stop the other tabs',async()=>{
- const h=await tabsFixture();h.type('Compare');await h.add();await h.existing('Gone',{unavailable:true,detail:'This thread was deleted.'});
- await h.modal.choose();assert.equal(h.several[0].length,1);assert.equal(h.detail().textContent,'This thread was deleted.');assert.equal(h.notices.at(-1),'Sent to 1 of 2 threads.');
+ const h=await tabsFixture();h.type('Compare');await h.add();h.gone.set('Gone','This thread was deleted.');await h.existing('Gone',{unavailable:true,detail:'This thread was deleted.'});
+ await h.modal.choose();assert.equal(h.several[0].length,1);assert.equal(h.detail().textContent,'This thread was deleted.');assert.equal(h.notices.at(-1),'Sent to 1 of 2 threads.');assert.deepEqual(h.texts(),['','Compare']);
  h.button('Choose thread');h.modal.select('new');assert.equal(h.detail().hidden,true,'another choice removes the reason');
 });
 test('a refused group keeps all tabs and texts',async()=>{
  const h=await tabsFixture([Error('Another send is in progress.')]);h.type('One');await h.add();h.button('Same text in all tabs').click();h.type('Two');
  await h.modal.choose();assert.match(h.notices.at(-1)!,/Another send is in progress/);assert.equal(h.modal.opened,true);assert.deepEqual(list(h.modal.tabs,(tab:any)=>tab.text.prompt),['One','Two']);
 });
-test('a tab without text stops the send and is marked until it has one',async()=>{
- const h=await tabsFixture();h.type('One');await h.add();h.button('Same text in all tabs').click();h.type('');h.open(0);
- await h.modal.choose();assert.equal(h.several.length,0);assert.equal(h.modal.field.value,'');assert.equal(h.detail().textContent,'This tab has no message.');assert.equal(h.strip().querySelectorAll('.t3-send-tab-failed').length,1);
- h.type('Two');assert.equal(h.strip().querySelectorAll('.t3-send-tab-failed').length,0);await h.modal.choose();assert.deepEqual(list(h.several[0],(item:any)=>item.prompt),['One','Two']);
+test('Enter sends the tabs that have a text',async()=>{
+ const h=await tabsFixture();h.type('One');await h.add();h.button('Same text in all tabs').click();h.type('');assert.ok(h.button('Send to 1 thread'));
+ await h.modal.choose();assert.deepEqual(list(h.several[0],(item:any)=>[item.prompt,item.titleSuffix]),[['One','Opus 1']]);assert.equal(h.notices.at(-1),'Sent to 1 thread.');assert.deepEqual(h.threads(),[['existing','created-1'],['new',undefined]]);
+ h.modal.open();assert.equal(h.button('Send message').disabled,true);await h.modal.choose();assert.equal(h.several.length,1,'nothing to send');
 });
 test('an existing thread keeps its own model in a new tab',async()=>{
  const h=await tabsFixture();h.type('Ask');await h.add();const label=()=>h.button('Choose model').textContent;assert.match(label()!,/Opus/);
@@ -834,22 +876,8 @@ test('an existing thread keeps its own model in a new tab',async()=>{
 test('two tabs cannot send to the same thread',async()=>{
  const h=await tabsFixture();h.type('Ask');await h.existing('A');await h.add();await h.existing('B');await h.add();await h.existing('A');h.open(1);
  await h.modal.choose();assert.equal(h.several.length,0,'nothing is sent');assert.equal(h.modal.tabs.indexOf(h.modal.tab),2);assert.equal(h.detail().textContent,'An earlier tab already sends to this thread.');
- h.open(0);h.button('Remove this tab').click();assert.equal(h.strip().querySelectorAll('.t3-send-tab-failed').length,0,'the other tab is gone');
+ h.button('Close A 1').click();assert.equal(h.strip().querySelectorAll('.t3-send-tab-failed').length,0,'the other tab is gone');
  await h.modal.choose();assert.deepEqual(list(h.several[0],(item:any)=>item.destination.threadId),['B','A']);
-});
-test('the draft has each different text of the tabs, without an inserted note',async()=>{
- const h=await tabsFixture([{1:{error:'Offline.'}}],{noteContent:'Note body.'});h.type('Shared');await h.add();h.modal.close();assert.deepEqual(list(h.drafts.at(-1),text=>text),['Shared'],'equal texts are one text');
- h.modal.open();h.button('Same text in all tabs').click();h.type('Second');h.modal.close();assert.deepEqual(list(h.drafts.at(-1),text=>text),['Shared','Second']);
- h.modal.open();h.button('Insert Synthetic.md contents into composer').click();await h.settle();assert.match(h.modal.field.value,/Note body\./);
- h.open(0);h.modal.close();assert.deepEqual(list(h.drafts.at(-1),text=>text),['Shared','Second']);
- h.modal.open();await h.settle();await h.modal.choose();assert.equal(h.several[0].length,2);assert.equal(h.drafts.at(-1),'Second','only the refused text stays');
-});
-test('each text of the draft gets a tab, and only the first one is sent before the user chooses a thread',async()=>{
- const h=await tabsFixture([],{draft:['One','Two','Three']});assert.deepEqual(h.names(),['Opus','Choose a thread 1','Choose a thread 2']);assert.ok(h.button('Own text in each tab'),'each tab has its own text');
- h.type('One, edited');await h.modal.choose();assert.deepEqual(list(h.several[0],(item:any)=>item.prompt),['One, edited']);
- assert.deepEqual(list(h.modal.tabs,(tab:any)=>[tab.text.prompt,tab.failure]),[['Two','Choose a thread for this text.'],['Three','Choose a thread for this text.']]);assert.deepEqual(list(h.drafts.at(-1),text=>text),['Two','Three']);
- h.modal.select('new');await h.settle();h.open(1);await h.existing('A');await h.modal.choose();
- assert.deepEqual(list(h.several[1],(item:any)=>[item.prompt,item.destination?.threadId]),[['Two',undefined],['Three','A']]);assert.equal(h.modal.opened,false);
 });
 test('files, skills and commands go only to the tabs that have them',async()=>{
  const h=await tabsFixture();h.host.searchFiles=async()=>['README.md'];const select=async(text:string)=>{h.type(text);await new Promise(done=>setImmediate(done));const event=new h.window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});h.modal.field.dispatchEvent(event);};
