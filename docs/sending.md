@@ -128,7 +128,9 @@ and reply block. Stop, steering and recovery work for each reply.
 - **Ask T3 in this response** always has one thread, so the message goes only to that
   response. It has no tabs and no plus. Use **Ask agent…** for more threads. If an
   earlier message comes back while this panel is empty, the panel closes, so nothing goes
-  to another thread. The next composer shows that message; so does this panel.
+  to another thread. The next composer shows that message. This panel shows it too when
+  it opens again, and Enter then sends that text to the response. In 1:1 mode, an empty
+  composer for a running reply closes in the same way.
 
 ## Send feedback
 
