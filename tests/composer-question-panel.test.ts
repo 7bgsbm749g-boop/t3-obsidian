@@ -1527,7 +1527,7 @@ async function tabComposer(text='Compare',ids=['a','b','c']){
   const host:any={getNotePath:()=>'Note.md',getProjectName:()=>'Project',getTargetDescription:()=>'',getProjectChoices:()=>[],getDefaultThread:()=>undefined,getInlineDefaults:()=>({enabled:true}),canSendToSeveral:()=>true,
     getDestination:async({threadId,projectKey,label}:any)=>{reads.push(threadId);return {threadId,projectKey,label,status:'Idle',...(waiting.has(threadId)?{unavailable:true,waiting:true,detail:'Waiting for an answer.'}:{})};},
     pendingQuestion:(id?:string)=>{const open=id?controller.openQuestions(id)[0]:undefined;return open&&{controller,target:open,closeOnFinish};},onQuestionChange:(fn:()=>void)=>controller.subscribe(fn),
-    sendToSeveral:async(sends:any[])=>{sent.push(...sends.map(item=>[item.destination?.threadId??'new',item.prompt]));return sends.map(item=>({item,thread:item.destination}));},sendChat:async()=>{},sendToNew:async()=>{}};
+    sendToSeveral:async(sends:any[],_prompts:string[],settle:(result:any)=>void)=>{for(const item of sends){sent.push([item.destination?.threadId??'new',item.prompt]);settle({item,thread:item.destination});}},sendChat:async()=>{},sendToNew:async()=>{}};
   const composer=new SendComposer(env.app,host,state);composer.open();const settle=()=>new Promise(resolve=>setTimeout(resolve,0));await settle();
   const find=(selector:string)=>composer.contentEl.querySelector(selector) as any;
   return {...env,controller,composer,state,sent,reads,waiting,ask,answer,settle,find,field:()=>find('textarea.t3-send-input'),closeAfter:()=>{closeOnFinish=true;},
