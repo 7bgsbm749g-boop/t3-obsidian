@@ -163,3 +163,194 @@ test('automatic machine choices persist ambiguity and preserve explicit native c
  const bridge=new CodebaseBridge(app,{}, {},()=>links,'choices',storage),first=bridge.register(scope,'report.md'),second=bridge.register(b,'report.md');bridge.pin(first,'Linked/Note.md');bridge.pin(second,'Linked/Note.md');bridge.automaticChoice('Linked/Note.md','/outside/report.md',first.file.path);await bridge.persist();
  const restored=new CodebaseBridge(app,{}, {},()=>links,'restored',storage);restored.adopt(saved);restored.observeSource({id:'b',notePath:'Linked/Note.md',threadEnvironmentId:'other',projectId:'project'});restored.automaticChoice('Linked/Note.md','/outside/report.md',second.file.path);assert.equal(restored.pathRoute('/outside/report.md','Linked/Note.md').items.length,2);assert.equal(await restored.choose([first,second],'/outside/report.md','Linked/Note.md'),second);restored.automaticChoice('Linked/Note.md','/outside/report.md',first.file.path);assert.equal(restored.pathRoute('/outside/report.md','Linked/Note.md').items[0].scope.environmentId,'other');restored.dispose();bridge.dispose();
 });
+test('replyAll batches 40 project file links into one thread-list request, matches reply state, and falls back on catalog failure',async()=>{
+ const {CodebaseBridge}=await load();
+ const makeHarness=async(id:string)=>{
+  const app:any={loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},vault:{configDir:'.obsidian',adapter:{read:async()=>{throw Error('missing');}}},metadataCache:{getFirstLinkpathDest:()=>null},workspace:{openLinkText:async()=>{},on:()=>({}),onLayoutReady:()=>{},getLeavesOfType:()=>[]}};
+  const plugin={registerView:()=>{},registerInterval:()=>{},registerEvent:()=>{},addCommand:()=>{}};
+  const bridge=new CodebaseBridge(app,plugin,{resource:async()=>({url:'https://signed.invalid/asset',expiresAt:Date.now()+60000})},()=>[{folderPath:'Linked',...scope,workspaceRoot:scope.root,projectTitle:scope.title}],id,{environments:()=>['env'],load:()=>undefined,save:async()=>{}});
+  await bridge.install();
+  return {app,bridge};
+ };
+ const batched=await makeHarness('batched'),single=await makeHarness('single'),fallback=await makeHarness('fallback');
+ try{
+  const references=Array.from({length:40},(_,i)=>{
+   const source=i===0?'/worktree/src/a/index.ts':i===1?'/worktree/src/b/index.ts':i<25?`/worktree/src/file-${i}.ts`:i<35?`/outside/docs/doc-${i}.md`:`lib/util-${i}.ts`;
+   return {source,original:`[f${i}](${source})`,label:`f${i}`,image:false,offset:i*20};
+  });
+  const request={id:'job-40',projectId:'project',threadId:'thread',threadEnvironmentId:'env',notePath:'Linked/Note.md'};
+  const shell={projects:[{id:'project',title:'Project',workspaceRoot:'/outside'}],threads:[{id:'thread',projectId:'project',worktreePath:'/worktree'}]};
+  let batchedRequests=0,batchedAccess=0,singleRequests=0;
+  await batched.bridge.replyAll(references,request,async()=>{batchedAccess++;return {api:async(path:string)=>{assert.equal(path,RECENT_THREAD_LIST);batchedRequests++;return shell;}};});
+  for(const ref of references)await single.bridge.reply(ref,request,{api:async(path:string)=>{assert.equal(path,RECENT_THREAD_LIST);singleRequests++;return shell;}});
+  assert.equal(batchedAccess,1);assert.equal(batchedRequests,1);assert.equal(singleRequests,40);
+  assert.deepEqual([...batched.bridge.files.keys()],[...single.bridge.files.keys()]);
+  assert.deepEqual(batched.bridge.choices,single.bridge.choices);
+  assert.equal(batched.bridge.choices[JSON.stringify([request.notePath,'index.ts'])],undefined,'Colliding basenames must preserve ambiguity identically');
+  for(const ref of references){
+   const actual=batched.app.metadataCache.getFirstLinkpathDest(ref.source,request.notePath)?.path;
+   const expected=single.app.metadataCache.getFirstLinkpathDest(ref.source,request.notePath)?.path;
+   assert.equal(actual,expected);
+  }
+  let failedRequests=0;
+  const fallbackRefs=[
+   {source:'/srv/reports/a.md',original:'[a](/srv/reports/a.md)',label:'a',image:false,offset:0},
+   {source:'file:///srv/reports/b.md',original:'[b](file:///srv/reports/b.md)',label:'b',image:false,offset:30},
+   {source:'relative/skipped.md',original:'[r](relative/skipped.md)',label:'r',image:false,offset:70},
+  ];
+  await fallback.bridge.replyAll(fallbackRefs,request,{api:async()=>{failedRequests++;throw Error('catalog unavailable');}});
+  assert.equal(failedRequests,1);
+  assert.equal(fallback.app.metadataCache.getFirstLinkpathDest('/srv/reports/a.md',request.notePath)?.path,virtualPath({environmentId:'env',projectId:'',title:'/srv/reports',root:'/srv/reports',filesystem:true},'a.md'));
+  assert.equal(fallback.app.metadataCache.getFirstLinkpathDest('file:///srv/reports/b.md',request.notePath)?.path,virtualPath({environmentId:'env',projectId:'',title:'/srv/reports',root:'/srv/reports',filesystem:true},'b.md'));
+  assert.equal(fallback.app.metadataCache.getFirstLinkpathDest('relative/skipped.md',request.notePath),null);
+ }finally{batched.bridge.dispose();single.bridge.dispose();fallback.bridge.dispose();}
+});
+test('replyAll skips network access for empty or non-project references while still observing the source',async()=>{
+ const {CodebaseBridge}=await load();
+ const app:any={loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},vault:{configDir:'.obsidian',adapter:{read:async()=>{throw Error('missing');}}},metadataCache:{getFirstLinkpathDest:()=>null},workspace:{openLinkText:async()=>{},on:()=>({}),onLayoutReady:()=>{},getLeavesOfType:()=>[]}};
+ const plugin={registerView:()=>{},registerInterval:()=>{},registerEvent:()=>{},addCommand:()=>{}};
+ const bridge=new CodebaseBridge(app,plugin,{},()=>[],'non-project',{environments:()=>['env'],load:()=>undefined,save:async()=>{}});await bridge.install();
+ try{
+  let accessCalls=0,apiCalls=0;
+  const lazyAccess=async()=>{accessCalls++;return {api:async()=>{apiCalls++;return {projects:[],threads:[]};}};};
+  const emptyReq={id:'empty-job',projectId:'project',threadId:'thread',threadEnvironmentId:'env',notePath:'Note.md'};
+  await bridge.replyAll([],emptyReq,lazyAccess);
+  assert.equal(accessCalls,0);assert.equal(apiCalls,0);
+  const emptyOrigin=bridge.sourceOrigins.get('Note.md')?.get('empty-job');
+  assert.equal(emptyOrigin?.environmentId,'env');assert.equal(emptyOrigin?.projectId,'project');
+  const nonProjectRefs=['#heading','#section-2','https://example.com/file.ts','http://localhost:8080/a.md','mailto:user@example.invalid','obsidian://open?vault=test','//cdn.example.invalid/a.png','../escape.md','./local.md'].map((source,i)=>({source,original:`[x](${source})`,label:'x',image:false,offset:i*20}));
+  const nonProjReq={id:'non-project-job',projectId:'project',threadId:'thread',threadEnvironmentId:'env',notePath:'Other.md'};
+  await bridge.replyAll(nonProjectRefs,nonProjReq,lazyAccess);
+  assert.equal(accessCalls,0);assert.equal(apiCalls,0);
+  const nonProjOrigin=bridge.sourceOrigins.get('Other.md')?.get('non-project-job');
+  assert.equal(nonProjOrigin?.environmentId,'env');assert.equal(nonProjOrigin?.projectId,'project');
+ }finally{bridge.dispose();}
+});
+test('replyAll prepares multiple media references concurrently with bounded concurrency and isolated failure handling',async()=>{
+ const {CodebaseBridge}=await load();
+ let active=0,maxActive=0,calls=0;
+ const release:Array<()=>void>=[];
+ const io={resource:async(_scope:any,path:string)=>{
+  calls++;active++;maxActive=Math.max(maxActive,active);
+  try{
+   await new Promise<void>(resolve=>{release.push(resolve);if(release.length===6)while(release.length)release.shift()!();setTimeout(resolve,15);});
+   if(path==='img-2.png')throw Error('media unavailable');
+   return {url:`https://signed.invalid/${path}`,expiresAt:Date.now()+60000};
+  }finally{active--;}
+ }};
+ const app:any={loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},vault:{configDir:'.obsidian',adapter:{read:async()=>{throw Error('missing');}}},metadataCache:{getFirstLinkpathDest:()=>null},workspace:{openLinkText:async()=>{},on:()=>({}),onLayoutReady:()=>{},getLeavesOfType:()=>[]}};
+ const plugin={registerView:()=>{},registerInterval:()=>{},registerEvent:()=>{},addCommand:()=>{}};
+ const bridge=new CodebaseBridge(app,plugin,io,()=>[{folderPath:'Linked',...scope,workspaceRoot:scope.root,projectTitle:scope.title}],'reply-media',{environments:()=>['env'],load:()=>undefined,save:async()=>{}});await bridge.install();
+ try{
+  const refs=[...Array.from({length:8},(_,i)=>({source:`/worktree/img-${i}.png`,original:`![](img-${i}.png)`,label:`img-${i}`,image:true,offset:i*20})),{source:'/worktree/img-0.png',original:'![](img-0.png)',label:'dup',image:true,offset:999}];
+  const request={id:'media-job',projectId:'project',threadId:'thread',threadEnvironmentId:'env',notePath:'Linked/Note.md'};
+  let listCalls=0;
+  await bridge.replyAll(refs,request,{api:async()=>{listCalls++;return {projects:[{id:'project',title:'Project',workspaceRoot:'/outside'}],threads:[{id:'thread',projectId:'project',worktreePath:'/worktree'}]};}});
+  assert.equal(listCalls,1);assert.equal(calls,8,'Duplicate media links in one reply must prepare only once');
+  assert.equal(maxActive,6,'Media preparation must run concurrently up to the concurrency bound of 6');
+  const worktreeScope={...scope,root:'/worktree',threadId:'thread'};
+  for(let i=0;i<8;i++){
+   const item=bridge.files.get(virtualPath(worktreeScope,`img-${i}.png`));
+   assert.ok(item);
+   if(i===2)assert.equal(item.resource,undefined);
+   else assert.equal(item.resource?.url,`https://signed.invalid/img-${i}.png`);
+  }
+ }finally{bridge.dispose();}
+});
+test('discoverWorkspaces queries multiple machines concurrently and tolerates a failing machine',async()=>{
+ const {CodebaseBridge}=await load();
+ let active=0,maxActive=0,failEnv2=true;
+ const started:string[]=[],release:Array<()=>void>=[];
+ const io={catalog:async(environmentId:string)=>{
+  started.push(environmentId);active++;maxActive=Math.max(maxActive,active);
+  try{
+   await new Promise<void>(resolve=>{release.push(resolve);if(release.length===4)while(release.length)release.shift()!();setTimeout(resolve,30);});
+   if(failEnv2&&environmentId==='env-2')throw Error('machine offline');
+   return [{environmentId,projectId:`proj-${environmentId}`,title:`Proj ${environmentId}`,root:`/${environmentId}/repo`}];
+  }finally{active--;}
+ }};
+ const app:any={loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},vault:{configDir:'.obsidian'},workspace:{}};
+ const bridge=new CodebaseBridge(app,{},io,()=>[],'discover',{environments:()=>['env-1','env-2','env-3','env-4'],load:()=>undefined,save:async()=>{}});
+ try{
+  const complete=await bridge.discoverWorkspaces();
+  assert.equal(complete,false);
+  assert.equal(maxActive,4,'All 4 environments must be discovered concurrently');
+  assert.deepEqual(started.sort(),['env-1','env-2','env-3','env-4']);
+  for(const id of ['env-1','env-3','env-4']){
+   const route=bridge.pathRoute(`/${id}/repo/a.ts`,'Note.md',true);
+   const match=route.items.find((item:any)=>item.scope.environmentId===id);
+   assert.equal(route.owned,true);assert.equal(match?.scope.projectId,`proj-${id}`);assert.equal(match?.path,'a.ts');
+  }
+  assert.equal(bridge.workspaceScopes.get('environment:env-2')?.error,true);
+  assert.equal(bridge.pathRoute('/env-2/repo/a.ts','Note.md',true).items.find((item:any)=>item.scope.environmentId==='env-2')?.scope.filesystem,true);
+  failEnv2=false;bridge.workspaceScopes.clear();active=0;maxActive=0;started.length=0;
+  assert.equal(await bridge.discoverWorkspaces(),true);
+  assert.equal(maxActive,4);
+  assert.equal(bridge.pathRoute('/env-2/repo/a.ts','Note.md',true).items.find((item:any)=>item.scope.environmentId==='env-2')?.scope.projectId,'proj-env-2');
+ }finally{bridge.dispose();}
+});
+test('renderMedia hydrates multiple images concurrently while preserving DOM staleness guards and error isolation',async()=>{
+ const {CodebaseBridge}=await load();
+ let active=0,maxActive=0;
+ const release:Array<()=>void>=[];
+ let mutateRecycled:(()=>void)|undefined;
+ const io={resource:async(_scope:any,path:string)=>{
+  active++;maxActive=Math.max(maxActive,active);
+  try{
+   await new Promise<void>(resolve=>{
+    release.push(resolve);
+    if(release.length===6){mutateRecycled?.();while(release.length)release.shift()!();}
+    setTimeout(resolve,30);
+   });
+   if(path==='img-1.png')throw Error('broken image');
+   return {url:`https://signed.invalid/${path}`,expiresAt:Date.now()+60000};
+  }finally{active--;}
+ }};
+ const app:any={loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},vault:{configDir:'.obsidian',adapter:{getResourcePath:()=>''}},metadataCache:{getFirstLinkpathDest:()=>null},workspace:{}};
+ const bridge=new CodebaseBridge(app,{},io,()=>[{folderPath:'Linked',...scope,workspaceRoot:scope.root,projectTitle:scope.title}],'render-media',{environments:()=>['env'],load:()=>undefined,save:async()=>{}});
+ try{
+  const images=Array.from({length:6},(_,i)=>{
+   const attrs:Record<string,string>={src:`file:///outside/img-${i}.png`};
+   return {attrs,getAttribute:(k:string)=>attrs[k]??null,setAttribute:(k:string,v:string)=>{attrs[k]=v;},removeAttribute:(k:string)=>{delete attrs[k];},closest:()=>null};
+  });
+  mutateRecycled=()=>{images[2].attrs.src='https://ordinary.invalid/recycled.png';};
+  await bridge.renderMedia({querySelectorAll:(selector:string)=>selector==='img'?images:[]},'Linked/Note.md');
+  assert.equal(maxActive,6,'Images must prepare concurrently up to concurrency bound');
+  assert.equal(images[0].attrs.src,'https://signed.invalid/img-0.png');
+  assert.equal(images[1].attrs.src,'file:///outside/img-1.png','A failing image retains its source without blocking others');
+  assert.equal(images[2].attrs.src,'https://ordinary.invalid/recycled.png','A recycled DOM node must not be overwritten');
+  for(const i of [3,4,5])assert.equal(images[i].attrs.src,`https://signed.invalid/img-${i}.png`);
+ }finally{bridge.dispose();}
+});
+test('searchUncached searches scopes concurrently with deterministic order, error tolerance, and preferred early exit',async()=>{
+ const {CodebaseBridge}=await load();
+ const scopes=[
+  {environmentId:'env-1',projectId:'p1',root:'/r1',title:'P1'},
+  {environmentId:'env-2',projectId:'p2',root:'/r2',title:'P2'},
+  {environmentId:'env-3',projectId:'p3',root:'/r3',title:'P3'},
+ ];
+ const links=scopes.map((s,i)=>({folderPath:`Folder-${i}`,environmentId:s.environmentId,projectId:s.projectId,workspaceRoot:s.root,projectTitle:s.title}));
+ let active=0,maxActive=0;const searched:string[]=[];
+ const release:Array<()=>void>=[];
+ const io={search:async(s:any)=>{
+  searched.push(s.projectId);active++;maxActive=Math.max(maxActive,active);
+  try{
+   if(s.projectId==='p1'){await new Promise<void>(resolve=>{release.push(resolve);setTimeout(resolve,25);});return [{path:'from-p1/target.md',kind:'file'}];}
+   if(s.projectId==='p2'){await new Promise<void>(resolve=>setTimeout(resolve,5));throw Error('offline');}
+   await new Promise<void>(resolve=>setTimeout(resolve,1));
+   return [{path:'from-p3/target.md',kind:'file'}];
+  }finally{active--;}
+ }};
+ const app:any={loadLocalStorage:()=>undefined,saveLocalStorage:()=>{},vault:{configDir:'.obsidian'},workspace:{}};
+ const bridge=new CodebaseBridge(app,{},io,()=>links,'search-concurrent',{environments:()=>['env-1','env-2','env-3'],load:()=>undefined,save:async()=>{}});
+ try{
+  await bridge.search('target.md','Unlinked/Note.md');
+  assert.equal(maxActive,3,'Unlinked search must query scopes concurrently');
+  assert.deepEqual([...bridge.files.keys()],[virtualPath(scopes[0],'from-p1/target.md'),virtualPath(scopes[2],'from-p3/target.md')],'Results must register in deterministic scope order even when later scopes resolve faster');
+  // Preferred linked folder must exit early without querying unrelated scopes.
+  searched.length=0;bridge.files.clear();bridge.searchAt.clear();
+  await bridge.search('target.md','Folder-0/Note.md');
+  assert.deepEqual(searched,['p1']);
+  assert.deepEqual([...bridge.files.keys()],[virtualPath(scopes[0],'from-p1/target.md')]);
+ }finally{bridge.dispose();}
+});

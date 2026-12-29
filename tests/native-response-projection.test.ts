@@ -6,6 +6,7 @@ import {containerBody,containerEnd,containerNeedsParse} from '../src/responses/r
 import {renderInlineTurn,selectionAnchor,insertionOffset} from '../src/conversations/inline-thread';
 import {NativeResponseView} from '../src/responses/native-response-view';
 import {EditorState,EditorSelection,StateEffect,Transaction} from '@codemirror/state';
+import {history,undo,redo} from '@codemirror/commands';
 import {renderResponseToolGroup,type ResponseToolGroup} from '../src/responses/response-tools';
 import {presentToolGroups} from '../src/responses/response-tool-presentation';
 import {heightFixture} from './fixtures/response-height';
@@ -607,4 +608,162 @@ test('the toolbar reads history without live replies only while the editor shows
   (adapter as any).checkedDocuments.set(h.cm.state.doc,{...(adapter as any).projection,display:shown});(adapter as any).projection={...(adapter as any).projection,display:'Before the edit'};
   assert.equal(adapter.historySource(shown).includes('> Live'),false);
   adapter.dispose();
+});
+
+test('ordinary fast path with active streams and Markdown lines matches full slow projection byte-for-byte',()=>{
+  const tools=largeTools(),hist=historyFixture().body;
+  const document=[
+    'Plain paragraph line with `Map<string, T>` inline code.',
+    '- Bullet item line for editing',
+    '  - Indented bullet item',
+    '1. Numbered list item',
+    '## Heading line for editing',
+    '> Quoted prose line',
+    '> - Quoted bullet line',
+    '日本語の段落テキストで入力テスト。',
+    '',
+    tools,
+    '',
+    responseAnchor(id),
+    '',
+    'Between two active streams.',
+    '',
+    hist,
+    '',
+    responseAnchor(other),
+    '',
+    'Trailing line after both streams.',
+  ].join('\n');
+  const responses=[{id,body:'> Live stream one\n>\n> '+tools},{id:other,body:'> Live stream two'}];
+  const h=fakeView(document);
+  h.view.getMode=()=> 'source';h.view.getState=()=>({source:false});
+  h.adapter.setResponses(responses);
+  let state=EditorState.create({doc:h.read(),extensions:[history(),responseExtension(h.adapter)]});
+  const cm={get state(){return state;},dispatch:(spec:any)=>{state=state.update(spec).state;h.edit(state.doc.toString());}};
+  h.view.editor={cm};
+  const verifyAgainstFresh=(expectedSaved:string)=>{
+    const actual=h.adapter.currentProjection();
+    assert.equal(actual.saved,expectedSaved);
+    assert.equal(h.adapter.saved(),expectedSaved);
+    const fresh=fakeView(expectedSaved);
+    fresh.view.getMode=()=> 'source';fresh.view.getState=()=>({source:false});
+    fresh.adapter.setResponses(responses);
+    const expected=fresh.adapter.currentProjection();
+    assert.equal(actual.display,expected.display);
+    assert.deepEqual(actual.ranges,expected.ranges);
+    assert.deepEqual((h.adapter as any).protectedCaretRegions(actual),(fresh.adapter as any).protectedCaretRegions(expected));
+    const trailingDisplay=actual.display.indexOf('Trailing line');
+    assert.deepEqual(h.adapter.mapSelection(trailingDisplay,trailingDisplay+8),fresh.adapter.mapSelection(trailingDisplay,trailingDisplay+8));
+    fresh.adapter.dispose();
+  };
+  let expectedSaved=document;
+  // Prime caret regions once (in real Obsidian, render/correctCaret runs before typing).
+  (h.adapter as any).protectedCaretRegions(h.adapter.currentProjection());
+  let editCodeParses=0,editStreamParses=0;
+  const targets:[string,string][]=[
+    ['Plain paragraph ','typed '],
+    ['Bullet item ','bullet '],
+    ['Indented bullet ','indent '],
+    ['Numbered list ','num '],
+    ['Heading line ','head '],
+    ['Quoted prose ','quote '],
+    ['Quoted bullet ','qbullet '],
+    ['日本語の段落','追加'],
+    ['Between two ','mid '],
+    ['Trailing line ','tail '],
+  ];
+  for(const [anchor,insert] of targets){
+    const displayAt=state.doc.toString().indexOf(anchor)+anchor.length;
+    const savedAt=expectedSaved.indexOf(anchor)+anchor.length;
+    const c0=markdownCodeCacheStatus().sourceParses,s0=streamBlockCacheStatus().sourceParses;
+    state=state.update({changes:{from:displayAt,insert}}).state;
+    editCodeParses+=markdownCodeCacheStatus().sourceParses-c0;
+    editStreamParses+=streamBlockCacheStatus().sourceParses-s0;
+    h.edit(state.doc.toString());
+    expectedSaved=expectedSaved.slice(0,savedAt)+insert+expectedSaved.slice(savedAt);
+    verifyAgainstFresh(expectedSaved);
+  }
+  // Multi-change transaction touching two safe lines (before and after active streams) at once.
+  const firstAt=state.doc.toString().indexOf('Plain paragraph ')+'Plain paragraph '.length;
+  const secondAt=state.doc.toString().indexOf('Trailing line ')+'Trailing line '.length;
+  const savedFirstAt=expectedSaved.indexOf('Plain paragraph ')+'Plain paragraph '.length;
+  const savedSecondAt=expectedSaved.indexOf('Trailing line ')+'Trailing line '.length;
+  const c0=markdownCodeCacheStatus().sourceParses,s0=streamBlockCacheStatus().sourceParses;
+  state=state.update({changes:[{from:firstAt,insert:'MULTI '},{from:secondAt,insert:'END '}]}).state;
+  editCodeParses+=markdownCodeCacheStatus().sourceParses-c0;
+  editStreamParses+=streamBlockCacheStatus().sourceParses-s0;
+  h.edit(state.doc.toString());
+  expectedSaved=expectedSaved.slice(0,savedFirstAt)+'MULTI '+expectedSaved.slice(savedFirstAt,savedSecondAt)+'END '+expectedSaved.slice(savedSecondAt);
+  verifyAgainstFresh(expectedSaved);
+  // Zero full-document Markdown or stream-block parses across all ordinary edits!
+  assert.equal(editCodeParses,0);
+  assert.equal(editStreamParses,0);
+  // Undo and redo through the fast path remain byte-for-byte identical.
+  assert.equal(undo({state,dispatch:tr=>{state=tr.state;h.edit(state.doc.toString());}}),true);
+  assert.notEqual(h.adapter.saved(),expectedSaved);
+  assert.equal(redo({state,dispatch:tr=>{state=tr.state;h.edit(state.doc.toString());}}),true);
+  verifyAgainstFresh(expectedSaved);
+  h.adapter.dispose();
+});
+
+test('structural, delimiter, boundary and history-adjacent edits fall back safely and preserve invariants',()=>{
+  const tools=largeTools(),hist=historyFixture().body;
+  const document=[
+    'Line before history',
+    hist,
+    '',
+    'Inline `a` backtick and \\` escaped tick',
+    '[ref]:',
+    'destination',
+    '',
+    tools,
+    '',
+    responseAnchor(id),
+    '',
+    'After stream.',
+  ].join('\n');
+  const responses=[{id,body:'> Active reply'}];
+  const h=fakeView(document);
+  h.view.getMode=()=> 'source';h.view.getState=()=>({source:false});
+  h.adapter.setResponses(responses);
+  let state=EditorState.create({doc:h.read(),extensions:[history(),responseExtension(h.adapter)]});
+  const cm={get state(){return state;},dispatch:(spec:any)=>{state=state.update(spec).state;h.edit(state.doc.toString());}};
+  h.view.editor={cm};
+  const apply=(from:number,to:number,insert:string)=>{state=state.update({changes:{from,to,insert}}).state;h.edit(state.doc.toString());};
+  // Typing at the exact end of the line immediately before a finished history block must keep caretRegion.before accurate.
+  const endOfFirst=state.doc.toString().indexOf('\n');
+  apply(endOfFirst,endOfFirst,'x');
+  const projAfterFirst=h.adapter.currentProjection();
+  const regions=(h.adapter as any).protectedCaretRegions(projAfterFirst);
+  const histRegion=regions.find((r:any)=>r.edges);
+  assert.ok(histRegion);
+  assert.equal(histRegion.before,histRegion.from-1);
+  // Deleting `a` between two backticks turns `a` into `` (slow path must validate).
+  const tickA=state.doc.toString().indexOf('`a`')+1;
+  apply(tickA,tickA+1,'');
+  assert.equal(h.adapter.saved(),document.replace('Line before history','Line before historyx').replace('`a`','``'));
+  // Opening an unclosed fence before an active response must still be rejected.
+  const beforeFence=state.doc.toString();
+  apply(0,0,'```\n');
+  assert.equal(state.doc.toString(),beforeFence);
+  // Inserting a duplicate response marker or HTML comment hiding the response must still be rejected.
+  apply(0,0,responseAnchor(id)+'\n');
+  assert.equal(state.doc.toString(),beforeFence);
+  // Inserting a valid closed HTML comment and undoing it works identically.
+  apply(0,0,'<!-- note -->\n');
+  assert.ok(h.adapter.saved().startsWith('<!-- note -->\n'));
+  assert.equal(undo({state,dispatch:tr=>{state=tr.state;h.edit(state.doc.toString());}}),true);
+  assert.equal(state.doc.toString(),beforeFence);
+  // Full deletion of a compact tool summary succeeds on slow path and undo restores canonical backing.
+  const toolStart=state.doc.toString().indexOf('<details class="send-to-t3-tool-group"');
+  const toolEnd=state.doc.toString().indexOf('</details>',toolStart)+'</details>'.length;
+  apply(toolStart,toolEnd,'');
+  assert.ok(!h.adapter.saved().includes(tools));
+  assert.equal(undo({state,dispatch:tr=>{state=tr.state;h.edit(state.doc.toString());}}),true);
+  assert.ok(h.adapter.saved().includes(tools));
+  // Editing line after [ref]: falls back safely.
+  const destAt=state.doc.toString().indexOf('destination')+4;
+  apply(destAt,destAt,' ');
+  assert.ok(h.adapter.saved().includes('dest ination'));
+  h.adapter.dispose();
 });

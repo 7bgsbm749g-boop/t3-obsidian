@@ -287,3 +287,63 @@ test('widget replacement remounts a retained open tool group, patches new rows, 
   assert.equal(details.getAttribute('data-t3-tool-settled'),after.groups[0].ref);
  }finally{stopWatch();stopPresentation();globalThis.MutationObserver=savedObserver;}
 });
+
+test('streaming prefix and checkpoint fast paths match cold presentation across fences, HTML, backticks and multi-group growth',()=>{
+ const g0=html('g0','first output',2),g1=html('g1','second output',3),g2=html('g2','third output',1);
+ const compareCold=(warmInput:string,collapseHistory=true)=>{
+  const warm=presentToolGroups(warmInput,collapseHistory);
+  // Bust presentationCache prefix matching with a distinct inert prefix line, then compare shifted results.
+  const pad=`<!-- pad-${Math.random().toString(36).slice(2)} -->\n\n`;
+  const cold=presentToolGroups(pad+warmInput,collapseHistory);
+  assert.equal(warm.display,cold.display.slice(pad.length),`display mismatch for ${warmInput.slice(0,120)}`);
+  assert.equal(warm.groups.length,cold.groups.length,`group count mismatch for ${warmInput.slice(0,120)}`);
+  for(let i=0;i<warm.groups.length;i++){
+   assert.equal(warm.groups[i].ref,cold.groups[i].ref);
+   assert.equal(warm.groups[i].placeholder,cold.groups[i].placeholder);
+   assert.equal(warm.groups[i].canonicalFrom,cold.groups[i].canonicalFrom-pad.length);
+   assert.equal(warm.groups[i].canonicalTo,cold.groups[i].canonicalTo-pad.length);
+   assert.equal(warm.groups[i].displayFrom,cold.groups[i].displayFrom-pad.length);
+   assert.equal(warm.groups[i].displayTo,cold.groups[i].displayTo-pad.length);
+  }
+ };
+
+ // 1. Multi-group streaming inside a quoted progress callout + trailing prose with fences, backticks, and HTML tags.
+ const header='> [!t3-progress]+ **Bench · Working for** 0s <span class="send-to-t3-fold-key" data-t3-fold="t:active"></span>';
+ const steps=[
+  `${header}\n>\n> ${g0}\n>\n> <button class="send-to-t3-response-activity"><span>Working</span></button>`,
+  `${header}\n>\n> ${g0}\n>\n> Phase 1 \`a < b\` done.\n>\n> ${g1}\n>\n> <button class="send-to-t3-response-activity"><span>Working</span></button>`,
+  `${header}\n>\n> ${g0}\n>\n> Phase 1 \`a < b\` done.\n>\n> ${g1}\n>\n> ${g2}\n>\n> Streaming <span class="send-to-t3-stream-tail">Map&lt;K, V&gt;</span>`,
+  `${header}\n>\n> ${g0}\n>\n> Phase 1 \`a < b\` done.\n>\n> ${g1}\n>\n> ${g2}\n>\n> \`\`\`ts\n> const a = 1;\n> \`\`\`\n>\n> More prose.`,
+  `${header}\n>\n> ${g0}\n>\n> Phase 1 \`a < b\` done.\n>\n> ${g1}\n>\n> ${g2}\n>\n> ~~~\n> tilde fence\n> ~~~\n>\n> Tail.`,
+ ];
+ for(const step of steps)compareCold(step);
+
+ // 2. Adversarial fence/HTML/backtick/setext transitions appended after a prior cached presentation.
+ const adversarialPairs:[string,string][]=[
+  [`${g0}\n\`\`\`md\n\ntext`,`${g0}\n\`\`\`md\n\ntext\n\n${g1}`],
+  [`\`\`\`md\n${g0}\n\nopen`,`\`\`\`md\n${g0}\n\nopen\n\`\`\`\n\n${g1}`],
+  [`~~~\n${g0}\n\nopen`,`~~~\n${g0}\n\nopen\n~~~\n\n${g1}`],
+  [`${g0}\n\n\`\`\`md\n${g1}`,`${g0}\n\n\`\`\`md\n${g1}\n\`\`\`\n\n${g2}`],
+  [`<pre>\n${g0}\n\nopen`,`<pre>\n${g0}\n\nopen\n</pre>\n\n${g1}`],
+  [`<!--\n${g0}\n\nopen`,`<!--\n${g0}\n\nopen\n-->\n\n${g1}`],
+  [`\`open\n${g0}\nAfter`,`\`open\n${g0}\nAfter\``],
+  [`\`open\n${g0}\n\nAfter`,`\`open\n${g0}\n\nAfter\``],
+  [`${g0}\nAfter`,`${g0}\nAfter\n===`],
+  [`- ${g0}\n\nitem`,`- ${g0}\n\n    ${g1}`],
+ ];
+ for(const [first,second] of adversarialPairs){
+  presentToolGroups(first);
+  compareCold(second);
+ }
+
+ // 3. History block wrapping a tool group of identical inner text must never collide in placeholder cache.
+ const rawTool=renderResponseToolGroup(group('same-body',1));
+ const wrappedHistory=`> [!t3-progress]- **Done · Worked for** 1s <span class="send-to-t3-fold-key" data-t3-fold="same:complete"></span>\n>\n> ${rawTool}`;
+ const asTool=presentToolGroups(rawTool);
+ const asHistory=presentToolGroups(wrappedHistory);
+ assert.equal(asTool.groups.length,1);
+ assert.equal(asHistory.groups.length,1);
+ assert.match(asTool.display,/class="send-to-t3-tool-group"/);
+ assert.match(asHistory.display,/class="send-to-t3-response-history"/);
+ assert.equal(presentToolGroups(rawTool).display,asTool.display);
+});

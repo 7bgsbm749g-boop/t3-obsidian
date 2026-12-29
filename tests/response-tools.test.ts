@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {commandProgram,responseTools,renderResponseTool,responseToolGroups,currentResponseToolGroup,summarizeResponseTools} from '../src/responses/response-tools';
+import {commandProgram,responseTools,renderResponseTool,responseToolGroups,renderResponseToolGroup,currentResponseToolGroup,summarizeResponseTools} from '../src/responses/response-tools';
 import {responseActivityRow,responseActivityLabel} from '../src/responses/response-activity';
 import {stoppedResponseBody} from '../src/responses/response-stop';
 import {renderInlineTurn,type InlineThreadState,type InlineActivity} from '../src/conversations/inline-thread';
@@ -214,4 +214,31 @@ test('a tool of another displayed turn does not change the live label',()=>{
  assert.equal(responseToolGroups(state,['turn','earlier']).length,3);
  const body=renderInlineTurn(state,'turn','thread','running','collapse',undefined,{messages:[prose],steering:[]});
  assert.match(body,/class="send-to-t3-response-activity"[^\n]+<span>Checking the index\.<\/span>/);
+});
+
+test('memoized activity fields, merged tools, and rendered groups reflect in-place mutations and output changes',()=>{
+ const act=a('mut',1,'tool.updated',{toolCallId:'mut',status:'inProgress',itemType:'file_change',data:{toolName:'edit_file',input:'{"query":"initial"}',files:['src/a.ts'],output:JSON.stringify({thread:{title:'First Title',link:'t3-thread://v2/env/1'}})}});
+ const state:InlineThreadState={messages:[],activities:[act]};
+ const first=responseTools(state,['turn'])[0];
+ assert.equal(first.status,'inProgress');assert.deepEqual(first.files,['src/a.ts']);assert.equal(first.threadUrl,'t3-thread://v2/env/1');
+ // Calling again without mutation returns identical shape without leaking shared mutable arrays.
+ const second=responseTools(state,['turn'])[0];
+ assert.deepEqual(second,first);
+ second.files!.push('mutated-by-caller.ts');
+ assert.deepEqual(responseTools(state,['turn'])[0].files,['src/a.ts']);
+ // In-place mutations to payload/data/files/output invalidate the memoized entry immediately.
+ (act.payload as any).status='completed';
+ ((act.payload as any).data.files as string[]).push('src/b.ts');
+ (act.payload as any).data.output=JSON.stringify({thread:{title:'Second Title',link:'t3-thread://v2/env/2'}});
+ const updated=responseTools(state,['turn'])[0];
+ assert.equal(updated.status,'completed');assert.deepEqual(updated.files,['src/a.ts','src/b.ts']);assert.equal(updated.threadUrl,'t3-thread://v2/env/2');
+
+ // Rendered tool groups and cached thought Markdown reflect thought and tool edits immediately.
+ const thought={id:'th',turnId:'turn',role:'reasoning' as const,text:'**Heading**\n\nBody with **bold** and `code`.',streaming:false,createdAt:'2026-10-30T01:00:00Z',sequence:2};
+ const g1={id:'g',turnId:'turn',tools:[first],thoughts:[thought]};
+ const html1=renderResponseToolGroup(g1);
+ assert.equal(renderResponseToolGroup({...g1,tools:[{...first}],thoughts:[{...thought}]}),html1);
+ const html2=renderResponseToolGroup({...g1,tools:[updated],thoughts:[{...thought,text:'**Heading**\n\nUpdated *italic* body.'}]});
+ assert.notEqual(html2,html1);
+ assert.match(html2,/<em>italic<\/em>/);assert.match(html2,/Changed 2 files/);
 });

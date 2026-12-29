@@ -79,13 +79,15 @@ phone or tablet, only the open one. With one thread left, there are no tabs. 1:1
 
 Each note has its own composer. Its tabs, texts and lock stay when it closes, after a
 send and after a restart, on this device. It opens with all tabs in view. It moves with
-a renamed note, also when another device renamed it, and ends with a deleted one. A composer without tabs keeps its text and
-opens with the usual thread, unless you chose another project, thread or model for a
-message that you did not send yet. The command palette has a text of its own.
+a renamed note and ends with a deleted one. When another device renamed the note, it
+moves only if that device did not also change the note. A composer without tabs keeps
+its text and opens with the usual thread, unless you chose another project, thread or
+model for a message that you did not send yet. The command palette has a text of its own.
 
 - **Lock.** With the lock closed, all tabs have the same text. With the lock open, each
   tab has its own. Closing it gives all tabs the text of the open tab; opening it
-  again returns the other texts until the shared text changes.
+  again returns the other texts until the shared text changes. A send from the only
+  tab does not remove such a text.
 - **Collapse.** The chevron folds the tabs. With the lock closed, the composer then
   writes to all threads and hides the buttons that belong to one tab. With the lock
   open, the open tab stays visible and the others become a number.
@@ -127,9 +129,12 @@ and reply block. Stop, steering and recovery work for each reply.
 - The next normal send continues the thread of the first tab that sent.
 - Where only one thread is possible, as in 1:1 mode, the composer has the text of the
   open tab, but no tabs and no plus. The tabs come back with the next composer that can
-  use several threads. **Ask T3 in this response** does the same for a note with tabs, so
-  the message goes only to that response. A text that changed there replaces the text in
-  all tabs that share it.
+  use several threads. A text that changed there replaces the text in all tabs that
+  share it.
+- **Ask T3 in this response** always has one thread, so the message goes only to that
+  response. It has no tabs and no plus. Use **Ask agent…** for more threads. If an
+  earlier message comes back while this panel is empty, the panel closes, so nothing goes
+  to another thread. The next composer shows that message; so does this panel.
 
 ## Send feedback
 
