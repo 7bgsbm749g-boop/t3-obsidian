@@ -139,6 +139,7 @@ class Choice<T> extends FuzzySuggestModal<T>{
 export class SidebarThreads {
   readonly transport:SidebarThreadTransport;
   private forking=new Set<string>();
+  private closingSettled=false;
   /** The plugin or the app closes the views now, not the user. */
   ending=false;
   readonly selectionBars:SelectionBars=new Set();
@@ -168,23 +169,27 @@ export class SidebarThreads {
   }
   /** Obsidian does not load a tab in the background after a start, so it does not follow its thread. */
   async closeSettledInBackground(){
-    if(!this.host.closeSettled?.()||!this.host.threadRows||!this.host.ready())return;
+    if(this.closingSettled||!this.host.closeSettled?.()||!this.host.threadRows||!this.host.ready())return;
     const machines=new Map<string,{leaf:WorkspaceLeaf;target:SidebarTarget}[]>();
     for(const leaf of (Object.keys(TYPES) as SidebarKind[]).flatMap(kind=>this.app.workspace.getLeavesOfType(TYPES[kind]))){
       const target=closableTab(leaf)?.target;
       if(target)machines.set(target.environmentId,[...machines.get(target.environmentId)??[],{leaf,target}]);
     }
-    await Promise.all([...machines].map(async([environmentId,tabs])=>{
-      const ids=[...new Set(tabs.flatMap(({target})=>target.kind==='side-chat'&&target.parent?[target.threadId,target.parent.threadId]:[target.threadId]))];
-      const rows=new Map((await this.host.threadRows!(environmentId,ids)).map(row=>[row.id,row]));
-      for(const {leaf,target} of tabs){
-        // The tab can be loaded, changed or closed while T3 answers.
-        const seen=closableTab(leaf)?.seen,own=rows.get(target.threadId);
-        if(!seen||!this.host.closeSettled?.()||own&&isRemoteThreadBusy(own))continue;
-        const original=target.kind==='side-chat'&&target.parent?rows.get(target.parent.threadId):undefined;
-        if(becameSettled(seen.own,own?.settledOverride==='settled')||becameSettled(seen.original,original?.settledOverride==='settled'))leaf.detach();
-      }
-    }));
+    if(!machines.size)return;
+    this.closingSettled=true;
+    try{
+      await Promise.allSettled([...machines].map(async([environmentId,tabs])=>{
+        const ids=[...new Set(tabs.flatMap(({target})=>target.kind==='side-chat'&&target.parent?[target.threadId,target.parent.threadId]:[target.threadId]))];
+        const rows=new Map((await this.host.threadRows!(environmentId,ids)).map(row=>[row.id,row]));
+        for(const {leaf,target} of tabs){
+          // The tab can be loaded, changed or closed while T3 answers.
+          const seen=closableTab(leaf)?.seen,own=rows.get(target.threadId);
+          if(!seen||!this.host.closeSettled?.()||own&&isRemoteThreadBusy(own))continue;
+          const original=target.kind==='side-chat'&&target.parent?rows.get(target.parent.threadId):undefined;
+          if(becameSettled(seen.own,own?.settledOverride==='settled')||becameSettled(seen.original,original?.settledOverride==='settled'))leaf.detach();
+        }
+      }));
+    }finally{this.closingSettled=false;}
   }
   refreshSelectionBars(){for(const place of [...this.selectionBars])place();}
   report(error:unknown){new Notice(errorText(error),10000);}
@@ -405,7 +410,7 @@ let logs=0;
 export class SidebarThreadView extends ItemView implements SelectionChat {
   target?:SidebarTarget;
   private project?:SidebarProject;private notePath?:string;private state:InlineThreadState={messages:[],activities:[]};
-  private monitor?:{stop():void};private parentMonitor?:{stop():void};private parentBusy=false;private epoch=0;private closed=true;private sending=false;private online=false;private gone=false;private nested=false;private sideChats=false;private worktreePath?:string|null;private offered='';
+  private monitor?:{stop():void};private parentMonitor?:{stop():void};private ownBusy=false;private parentBusy=false;private epoch=0;private closed=true;private sending=false;private online=false;private gone=false;private nested=false;private sideChats=false;private worktreePath?:string|null;private offered='';
   private draftContext?:OutgoingContext;private draftAttachments:OutgoingAttachment[]=[];private draft='';private sequence=-1;private settings:ComposerSettings={};private root?:string;
   private pending?:{text:string;commandId:string;messageId:string;threadId:string;options:SidebarSendOptions;note?:SidebarNote};
   private transcript?:ChatTranscript;private composer?:ChatComposer;private status?:HTMLElement;private title?:HTMLElement;private useReplyButton?:HTMLButtonElement;private branchButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;private sourceNote?:HTMLElement;
@@ -563,7 +568,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     if(override===undefined)return;
     const settled=override==='settled',before=this.settledSeen[thread];if(before===settled)return;
     // Work that still runs or waits for an answer keeps the tab. The next snapshot looks again.
-    if(settled&&(sidebarRunning(this.state)||pendingQuestions(this.state.activities).length))return;
+    if(settled&&(this.ownBusy||sidebarRunning(this.state)||pendingQuestions(this.state.activities).length))return;
     this.settledSeen={...this.settledSeen,[thread]:settled};this.app.workspace.requestSaveLayout();
     if(!becameSettled(before,settled)||!this.owner.host.closeSettled?.()||this.leaf.getViewState().pinned)return;
     if(this.draft.trim()||this.draftAttachments.length||contextRecords(this.draftContext)||this.pending||this.sending)return;
@@ -580,6 +585,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
     if(item.kind==='snapshot'){
       const thread=item.snapshot.thread;if(thread.id!==target.threadId||thread.projectId!==target.projectId||thread.archivedAt||thread.deletedAt){this.unavailable();return;}
       const metadata=thread as typeof thread&{worktreePath?:string|null};
+      this.ownBusy=Boolean(thread.hasPendingApprovals||thread.hasPendingUserInput||thread.backgroundLiveness);
       this.nested=nestedThread(thread);this.worktreePath=metadata.worktreePath;
       this.settings={...this.settings,...readComposerSettings(metadata)};
       this.root=metadata.worktreePath??this.owner.host.projects().find(project=>project.projectId===target.projectId&&project.environmentId===target.environmentId)?.workspaceRoot;
@@ -626,7 +632,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   /** Another try for a thread that was not available, for example because it was in the archive. */
   reconnect(){if(this.gone&&!this.closed)this.connect();}
   private connect(){
-    this.cancelPendingRender();this.lastRenderAt=0;this.lastActivities=undefined;this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.parentBusy=this.kind==='side-chat'&&!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;this.gone=false;
+    this.cancelPendingRender();this.lastRenderAt=0;this.lastActivities=undefined;this.monitor?.stop();this.monitor=undefined;this.parentMonitor?.stop();this.parentMonitor=undefined;this.ownBusy=false;this.parentBusy=this.kind==='side-chat'&&!!this.target?.parent;const epoch=++this.epoch;const observed=readChatObservations(this.observations,this.observationSource());this.state={messages:[],activities:[],inputTurns:observed.inputTurns,inputBoundaries:observed.inputBoundaries};this.sequence=-1;this.online=false;this.gone=false;
     if(!this.target){
       this.root=this.project?.workspaceRoot;
       this.setStatus(!this.project?'Choose a connected T3 project.':this.notePath?'Remove the @ reference to leave the note out of your message.':undefined);

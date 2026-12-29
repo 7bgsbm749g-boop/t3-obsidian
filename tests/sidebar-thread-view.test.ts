@@ -431,11 +431,21 @@ test('a settled chat keeps its tab while it is pinned, has unsent text or still 
  const running=await settling();await running.snapshot();
  await running.snapshot({settledOverride:'settled',session:{status:'running',activeTurnId:'run'},latestTurn:{turnId:'run',state:'running'}});assert.equal(running.closed(),0);
  await running.snapshot({settledOverride:'settled',session:{status:'ready',activeTurnId:null},latestTurn:{turnId:'run',state:'completed'}});assert.equal(running.closed(),1,'it closes when the work ends');
+ const approval=await settling();await approval.snapshot();
+ await approval.snapshot({settledOverride:'settled',hasPendingApprovals:true});assert.equal(approval.closed(),0,'pending approval keeps loaded tab open');
+ await approval.snapshot({settledOverride:'settled',hasPendingApprovals:false});assert.equal(approval.closed(),1,'it closes after approval clears');
+ const background=await settling();await background.snapshot();
+ await background.snapshot({settledOverride:'settled',backgroundLiveness:true});assert.equal(background.closed(),0,'background work keeps loaded tab open');
+ await background.snapshot({settledOverride:'settled',backgroundLiveness:false});assert.equal(background.closed(),1,'it closes after background work ends');
 });
 test('a side chat closes with its original chat',async()=>{
  const f=await settling('side-chat');await f.snapshot();
  const original=(settledOverride:string|null=null)=>f.watch('parent').callbacks.item({kind:'snapshot',snapshot:{thread:{id:'parent',projectId:'project',messages:[],activities:[],settledOverride}}});
  original();assert.equal(f.closed(),0);original('settled');assert.equal(f.closed(),1);
+ const busy=await settling('side-chat');await busy.snapshot({backgroundLiveness:true});
+ const parent=(settledOverride:string|null=null)=>busy.watch('parent').callbacks.item({kind:'snapshot',snapshot:{thread:{id:'parent',projectId:'project',messages:[],activities:[],settledOverride}}});
+ parent();parent('settled');assert.equal(busy.closed(),0,'side chat background work keeps its tab open when original settles');
+ await busy.snapshot({backgroundLiveness:false});parent('settled');assert.equal(busy.closed(),1,'side chat closes once its background work ends');
 });
 test('tabs that Obsidian has not loaded are checked with one read per machine',async()=>{
  const f=await fixture(),closed:string[]=[],reads:any[]=[];let on=true,during=()=>{};
