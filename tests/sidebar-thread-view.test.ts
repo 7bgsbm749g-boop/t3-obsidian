@@ -630,6 +630,19 @@ test('the command to branch a thread is there only when the active chat can be b
  const side=await fixture('side-chat');await side.snapshot();active=Object.setPrototypeOf(side.view,f.exports.SidebarThreadView.prototype);assert.equal(offered(),false,'side chats do not nest');
  active=f.view;commands['sidebar-side-chat'].checkCallback(false);assert.deepEqual(started,['thread']);assert.equal(offered(),false,'one side chat is on its way');
 });
+test('the model command toggles the picker of the active chat, and is there only for a chat that can use it',async()=>{
+ const f=await fixture(),commands:any={};let active:any;
+ Object.assign(f.app.workspace,{getActiveViewOfType:()=>active});
+ f.owner.transport.catalog=async()=>[{selection:{instanceId:'codex',model:'gpt-5'},label:'GPT-5',provider:'Codex',driver:'codex',options:[],runtimeModes:['full-access'],plan:false,commands:[],skills:[]}];
+ new f.exports.SidebarThreads(f.app,{register(){},registerView(){},addCommand(command:any){commands[command.id]=command;},registerEvent(){},registerEditorExtension(){}},f.owner.host).install();
+ const command=commands['sidebar-model'],offered=()=>command.checkCallback(true),press=async()=>{command.checkCallback(false);await settle();},picker=()=>f.window.document.querySelector('.t3-model-picker');
+ assert.equal(offered(),false,'no active chat');active=f.view;assert.equal(offered(),false,'the active chat is not connected');
+ await f.snapshot({session:{status:'ready',activeTurnId:null}});await settle();
+ assert.equal(offered(),true);assert.equal(picker(),null,'a check opens nothing');
+ await press();assert.ok(picker());assert.equal(offered(),true,'the same key closes it');
+ await press();assert.equal(picker(),null);assert.equal(f.window.document.activeElement,f.contentEl.querySelector('textarea'),'the cursor is back in the message box');
+ const page=await fixture('subagent');await page.snapshot();active=page.view;assert.equal(offered(),false,'a subagent page has no composer');
+});
 test('a side chat keeps the title of its original chat for the next start',async()=>{
  const f=await fixture('side-chat');await settle();assert.equal(f.view.getState().target.parent.title,'Source conversation');assert.ok(f.saves()>0);
 });

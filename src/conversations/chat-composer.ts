@@ -41,7 +41,7 @@ export class ChatComposer extends Component {
   this.input=surface.createEl('textarea',{cls:'t3-composer-input',attr:{'aria-label':'Message T3',placeholder:'Ask anything. @ files, $ skills, / commands',rows:'2'}});this.input.value=draft;
   const controls=surface.createDiv({cls:'t3-composer-controls'});this.attach=this.icon(controls,'paperclip','Attach images',()=>this.fileInput.click());
   const spacer=controls.createSpan({cls:'t3-composer-spacer'});spacer.setAttribute('aria-hidden','true');
-  this.modelButton=controls.createEl('button',{cls:'clickable-icon t3-composer-model',attr:{type:'button','aria-label':'Choose model and permissions'}});this.modelButton.addEventListener('click',()=>{void this.openSettings();});
+  this.modelButton=controls.createEl('button',{cls:'clickable-icon t3-composer-model',attr:{type:'button','aria-label':'Choose model and permissions'}});this.modelButton.addEventListener('click',()=>{void this.toggleModelPicker();});
   this.discard=this.icon(controls,'x','Discard recording',()=>{
    if(!this.voice)return;
    // The button hides itself, and the focus would go with it.
@@ -100,12 +100,13 @@ export class ChatComposer extends Component {
  }
  private closePicker(){this.picker?.close();this.picker=undefined;}
  private openPicker(){
-  if(this.dead||this.locked||this.busy||!this.available||this.questionPanel.isActive||this.picker)return;
+  if(!this.canChooseModel||this.picker)return;
   if(!this.catalog.length)throw Error('No models are available on this machine. Check T3 provider settings.');
   this.picker=new ComposerModelPicker(this.modelButton,this.catalog,this.settings,async value=>{await this.host.configure(value);if(this.dead)return;this.settings=value;this.controls();},()=>{this.picker=undefined;this.returnCursor();});this.picker.open();
  }
- private async openSettings(){
-  if(this.picker){this.closePicker();return;}if(this.opening||this.dead||this.locked||this.busy||!this.available||this.questionPanel.isActive)return;
+ get canChooseModel(){return !this.dead&&!this.locked&&!this.busy&&this.available&&!this.questionPanel.isActive;}
+ async toggleModelPicker(){
+  if(this.picker){this.closePicker();return;}if(this.opening||!this.canChooseModel)return;
   if(this.catalog.length){
    this.openPicker();
    void this.refreshModels(true).catch(()=>{/* Keep the usable cached catalog if background refresh fails. */});
