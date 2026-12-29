@@ -84,25 +84,26 @@ export async function readImportRuns(access:ThreadAccess,threadId:string,project
 export async function readImportRun(access:ThreadAccess,threadId:string,projectId:string,runId:string,options:{preview?:boolean;signal?:AbortSignal;firstPageOnly?:boolean;selected?:ImportRun}={}){
  const {preview=false,signal,firstPageOnly=false,selected}=options;
  requestAborted(signal);
- const cached=getRunHistory(selected);
+ const cached=selected?getRunHistory(selected):undefined;
  // Paint the canonical answer read for this exact selection. Checked saving
  // still waits for a fresh authoritative read of the incomplete registration.
- const reusable=cached&&firstPageOnly&&selected.turnId===runId&&cached.snapshot.thread.id===threadId&&cached.snapshot.thread.projectId===projectId;
- const answerIds=reusable?new Set(inlineTurnMessages(cached.state,runId).map(message=>message.id)):undefined;
+ const reusable=selected&&cached&&firstPageOnly&&selected.turnId===runId&&cached.snapshot.thread.id===threadId&&cached.snapshot.thread.projectId===projectId
+  ? {selected,cached,answerIds:new Set(inlineTurnMessages(cached.state,runId).map(message=>message.id))}
+  : undefined;
  let snapshot=reusable
-  ? {...cached.snapshot,page:{hasMore:true},thread:{...cached.snapshot.thread,
+  ? {...reusable.cached.snapshot,page:{hasMore:true},thread:{...reusable.cached.snapshot.thread,
     // Initial presentation needs the exact selected root and final prose.
     // Earlier progress arrives with the fresh selected history; it must not
     // make the native editor parse hundreds of paragraphs before first paint.
-    messages:cached.snapshot.thread.messages.filter(message=>message.id===selected.messageId||answerIds!.has(message.id)),
-    activities:cached.snapshot.thread.activities.filter(activity=>activity.turnId===runId)}}
+    messages:reusable.cached.snapshot.thread.messages.filter(message=>message.id===reusable.selected.messageId||reusable.answerIds.has(message.id)),
+    activities:reusable.cached.snapshot.thread.activities.filter(activity=>activity.turnId===runId)}}
   : await readHistory(access,threadId,projectId,signal,preview||firstPageOnly,preview||firstPageOnly?undefined:runId);
  let state=snapshotState(snapshot);
  // Older pages carry exact message/run bindings but may omit the recent-run
  // table entry. Preserve the lifecycle proved by the complete conversation;
  // the deliberately partial registration still cannot authorize a save.
  if(!state.turns?.[runId]){
-  const proof=importRuns(reusable?cached.state:state).find(run=>run.turnId===runId&&availableImportRun(run));
+  const proof=importRuns(reusable?reusable.cached.state:state).find(run=>run.turnId===runId&&availableImportRun(run));
   if(proof?.turn){state={...state,turns:{...state.turns,[runId]:proof.turn}};snapshot={...snapshot,thread:{...snapshot.thread,turns:state.turns}};}
  }
  if(!state.messages.some(message=>message.turnId===runId)&&!state.turns?.[runId])throw Error('T3 did not return the selected response.');
