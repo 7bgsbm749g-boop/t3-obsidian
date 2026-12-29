@@ -46,9 +46,14 @@ export function nextReplyOffset(document:string,group:ReplyGroup|undefined):numb
 /** `thread` is the thread that has the message. */
 export interface SendResult<T=TabSend> {item:T;thread?:ChatDestination;error?:string;unconfirmed?:boolean}
 export const failedSend=<T>(item:T,error:unknown):SendResult<T>=>({item,error:errorText(error),unconfirmed:error instanceof RequestDeliveryError&&error.deliveryUnconfirmed});
-/** One send at a time, in tab order. A failure does not stop the other threads. */
-export async function sendToEach<T>(items:readonly T[],send:(item:T)=>Promise<ChatDestination|undefined>):Promise<SendResult<T>[]>{
+/** One send at a time, in tab order. A failure does not stop the other threads.
+ * `settle` gets each result at once, because the app can end before the last one. */
+export async function sendToEach<T>(items:readonly T[],send:(item:T)=>Promise<ChatDestination|undefined>,settle?:(result:SendResult<T>)=>void):Promise<SendResult<T>[]>{
   const results:SendResult<T>[]=[];
-  for(const item of items)try{results.push({item,thread:await send(item)});}catch(error){results.push(failedSend(item,error));}
+  for(const item of items){
+    let result:SendResult<T>;
+    try{result={item,thread:await send(item)};}catch(error){result=failedSend(item,error);}
+    results.push(result);settle?.(result);
+  }
   return results;
 }

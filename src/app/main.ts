@@ -135,7 +135,7 @@ import {NoteSendDestination,SendComposer,openChatFlow,openNoteSendFlow,type Chat
 import {ExistingThreadModal} from '../conversations/existing-thread-modal';
 import {assertThreadNoteMode,filterAvailableModeThreads,oneToOneNoteThreads,threadNoteMode,type ThreadNoteMode,type ModeThread} from '../conversations/thread-note-mode';
 import {lastUsedNoteThread,loadNoteThreads,mergeNoteThreads,mutateNoteThreads,previousNoteThreads,bindNoteThreadIds,resolveNoteThreadPaths,type NoteThread} from '../notes/note-threads';
-import {noteIndicators,type NoteIndicator} from '../responses/explorer-responses';
+import {noteIndicators,type ExplorerResponse,type NoteIndicator} from '../responses/explorer-responses';
 import {changeNoteInbox,inboxNotes,mergeNoteInbox,type NoteInboxData,type InboxAction,type InboxNote} from '../notes/note-inbox';
 import {NoteInboxController,loadInboxViewState,type InboxViewState} from '../notes/note-inbox-view';
 import {changeInboxThreads,dispatchSequence,inboxThreadTargets,type InboxThreadChangeResult} from '../notes/note-inbox-threads';
@@ -323,6 +323,17 @@ export default class SendToT3 extends Plugin {
   private inboxOptimistic=new Map<string,OptimisticInboxAction[]>();
   private inboxDispatchedSettle=new Set<string>();
   private inboxIndicators=new Map<string,NoteIndicator>();
+  private vaultFilesVersion=0;
+  private inboxNotesCache=new Map<boolean,{
+    bindings:readonly ResponseRequest[];
+    data:NoteInboxData|undefined;
+    vaultId:string;
+    vaultFilesVersion:number;
+    responses:ExplorerResponse[];
+    indicators:Map<string,NoteIndicator>;
+    nextSnoozeUntil:number;
+    notes:InboxNote[];
+  }>();
   private inboxViewState:InboxViewState=loadInboxViewState(undefined);
   private completionGlow?:CompletionGlow;
   private inboxSettleSync?:NoteInboxSettleSync;
@@ -684,7 +695,12 @@ export default class SendToT3 extends Plugin {
       localEditSaved:async request=>{await this.markEditSaved(request);},
       localCompleted:(id,path)=>{this.settlementEvents?.wake(id);nativeResponses(this.app).localCompleted(id,path);void deviceState(`local-final:${this.deviceId}:${this.settings.vaultId}:${id}`,null).catch(()=>{});this.inlineChat?.flushAvailable();},
       localConnection:(id,issue)=>nativeResponses(this.app).connection(id,issue),
-      localFinalBody:async update=>{for(const reference of replyReferences(update.body))try{await this.codebase?.reply(reference,update.request,await this.inlineThreadAccess(update.request.threadEnvironmentId));}catch{/* An unavailable reference keeps its original link. */}return update.body;},
+      localFinalBody:async update=>{
+        const references=replyReferences(update.body);
+        if(references.length&&this.codebase)try{await this.codebase.replyAll(references,update.request,()=>this.inlineThreadAccess(update.request.threadEnvironmentId));}catch{/* An unavailable reference keeps its original link. */}
+        else this.codebase?.observeSource(update.request);
+        return update.body;
+      },
       completionFailed:error=>new Notice(`T3 Code: ${message(error)}`,10000),
       loadStops:()=>{const value:unknown=this.app.loadLocalStorage(`t3-stopped-responses:${this.settings.vaultId}`);return Array.isArray(value)?value.filter((id:unknown):id is string=>typeof id==='string'):[];},
       saveStops:ids=>this.app.saveLocalStorage(`t3-stopped-responses:${this.settings.vaultId}`,ids),
@@ -844,8 +860,13 @@ export default class SendToT3 extends Plugin {
         for(const root of indicatorRoots)decorateMobileActivityTabs(root,mobileTabs.map(activityLeafPath),mobileTabs.indexOf(mobile?.activeTab?.(mobileTabs) as typeof mobileTabs[number]),!!mobile?.settings?.wrap,notes);
       });
       // Explorer, tab and focus changes redraw through their events. The
-      // interval only detects response state changes and acknowledgements.
-      this.registerInterval(window.setInterval(()=>{if(!this.folderIndicators?.poll())this.noteInboxView?.refresh();},1000));
+      // interval only detects response state changes and acknowledgements;
+      // NoteInboxView schedules its own wake timer for snoozed notes.
+      this.vaultFilesVersion++;
+      this.registerEvent(this.app.vault.on('create',file=>{this.vaultFilesVersion++;if(file instanceof TFile&&file.extension.toLowerCase()==='md')this.noteInboxView?.refresh();}));
+      this.registerEvent(this.app.vault.on('delete',()=>{this.vaultFilesVersion++;}));
+      this.registerEvent(this.app.vault.on('rename',()=>{this.vaultFilesVersion++;}));
+      this.registerInterval(window.setInterval(()=>{this.folderIndicators?.poll();},1000));
       this.registerEvent(this.app.workspace.on('layout-change',()=>this.folderIndicators?.refresh()));
       this.registerEvent(this.app.workspace.on('file-open',()=>this.folderIndicators?.refresh()));
       this.registerEvent(this.app.workspace.on('active-leaf-change',()=>this.folderIndicators?.refresh()));
@@ -933,11 +954,9 @@ export default class SendToT3 extends Plugin {
       }
       discoverPrompts(file);
     }));
-    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{
-      const move=(file:TAbstractFile,before:string)=>{if(file instanceof TFolder)for(const child of file.children)move(child,`${before}/${child.name}`);else this.composers.move(before,file.path);};
-      move(file,oldPath);
-    }));
-    this.registerEvent(this.app.vault.on('delete',file=>this.composers.delete(file.path)));
+    this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(!(file instanceof TFile))return;this.composers.move(oldPath,file.path);this.moveMessages(oldPath,file.path);}));
+    this.registerEvent(this.app.vault.on('delete',file=>{if(file instanceof TFile)this.composers.delete(file.path,file.stat);}));
+    this.registerEvent(this.app.vault.on('create',file=>{const before=file instanceof TFile?this.composers.created(file.path,file.stat):undefined;if(before)this.moveMessages(before,file.path);}));
     this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{void this.relocateNoteThreads(oldPath,file.path,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
     this.registerEvent(this.app.vault.on('delete',file=>{void this.relocateNoteThreads(file.path,undefined,file instanceof TFolder).catch(error=>new Notice(`T3 thread history: ${message(error)}`,10000));}));
     this.registerEvent(this.app.workspace.on('file-menu',(menu,file,source) => {
@@ -1275,7 +1294,43 @@ export default class SendToT3 extends Plugin {
     const responses=this.explorerResponses();
     const exists=(path:string)=>this.app.vault.getAbstractFileByPath(path) instanceof TFile;
     const indicators=freshIndicators?noteIndicators(responses,exists):this.inboxIndicators;
-    return inboxNotes(responseBindingRequests(this.settings.responseBindings??{}),responses,indicators,optimistic?this.optimisticNoteInbox():this.settings.noteInbox??{},this.settings.vaultId,exists);
+    const bindings=this.settings.responseBindings?responseBindingRequests(this.settings.responseBindings):[];
+    const hasOptimistic=optimistic&&this.inboxOptimistic.size>0;
+    const data=hasOptimistic?this.optimisticNoteInbox():this.settings.noteInbox;
+    const now=Date.now();
+    if(!hasOptimistic){
+      const cached=this.inboxNotesCache.get(freshIndicators);
+      if(
+        cached
+        &&now<cached.nextSnoozeUntil
+        &&((cached.bindings.length===0&&bindings.length===0)||cached.bindings===bindings)
+        &&cached.data===data
+        &&cached.vaultId===this.settings.vaultId
+        &&cached.vaultFilesVersion===this.vaultFilesVersion
+        &&cached.responses.length===responses.length
+        &&cached.indicators.size===indicators.size
+      ){
+        let same=true;
+        for(let i=0;i<responses.length;i++){
+          const prev=cached.responses[i],next=responses[i];
+          if(prev.id!==next.id||prev.notePath!==next.notePath||prev.active!==next.active||prev.input!==next.input||prev.complete!==next.complete||prev.completionId!==next.completionId){same=false;break;}
+        }
+        if(same&&cached.indicators!==indicators){
+          for(const [path,next] of indicators){
+            const prev=cached.indicators.get(path);
+            if(!prev||prev.active!==next.active||prev.input!==next.input||prev.complete!==next.complete||prev.total!==next.total||(prev.unread??0)!==(next.unread??0)){same=false;break;}
+          }
+        }
+        if(same)return cached.notes;
+      }
+    }
+    const notes=inboxNotes(bindings,responses,indicators,data??{},this.settings.vaultId,exists,now);
+    if(!hasOptimistic){
+      let nextSnoozeUntil=Infinity;
+      for(const note of notes)if(note.until!==undefined&&note.until<nextSnoozeUntil)nextSnoozeUntil=note.until;
+      this.inboxNotesCache.set(freshIndicators,{bindings,data,vaultId:this.settings.vaultId,vaultFilesVersion:this.vaultFilesVersion,responses,indicators,nextSnoozeUntil,notes});
+    }
+    return notes;
   }
   private async applyRemoteInboxSettlement(changes:readonly InboxSettleChange[]){
     if(this.stopped||!changes.length)return;
@@ -1803,22 +1858,19 @@ export default class SendToT3 extends Plugin {
       acceptedDestination:()=>{const run=this.agentEdits.get(file)?.target,previous=run&&this.previousNoteThread(file.path,run.threadId);return run&&previous?{threadId:run.threadId,projectKey:projectKey(this.projectForNoteThread(previous)),label:run.title}:undefined;},
       sendChat:(text,key,resolve,destination)=>send(text,key,resolve?.(),destination),
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
-      canSendToSeveral:()=>this.settings.threadNoteMode!=='one-to-one',
-      sendToSeveral:async(sends,prompts)=>{
-        let results:SendResult[]=[];
-        await host.runDefaultSend!(async()=>{results=await this.sendToSeveral(file,context,group,sends,prompts,(item,several)=>send(item.prompt,item.projectKey,item.options,item.destination,!item.destination,several));});
-        return results;
-      },
+      canSendToSeveral:()=>this.settings.threadNoteMode!=='one-to-one'&&!captured?.responseId,
+      sendToSeveral:(sends,prompts,settle)=>
+        host.runDefaultSend!(()=>this.sendToSeveral(file,context,group,sends,prompts,(item,several)=>send(item.prompt,item.projectKey,item.options,item.destination,!item.destination,several),settle)),
     });
     // The open panel saves its text before the next one reads the composer.
     this.composerPanel?.close();
     const composer=this.noteComposer(file.path);
-    // An open question, an Inline agent run and 1:1 mode have one thread. The tabs wait for the next composer.
-    this.composerPanel=new SendComposer(this.app,host,focusedQuestion||!startsInEditorStream||!host.canSendToSeveral!()?oneTab(composer):composer);this.composerPanel.open();
+    // An open question, one chosen response, an Inline agent run and 1:1 mode have one thread. The tabs wait for the next composer.
+    this.composerPanel=new SendComposer(this.app,host,focusedQuestion||!startsInEditorStream||!host.canSendToSeveral!()?oneTab(composer,Boolean(captured?.responseId)):composer);this.composerPanel.open();
   }
   /** The messages of several tabs, as one normal send after the other. Every send
    * uses the note text from before the first one, so no reply enters a later message. */
-  private async sendToSeveral(file:TFile,context:EditorChatContext|undefined,group:SendGroup,sends:TabSend[],prompts:string[],send:(item:TabSend,several:GroupedSend)=>Promise<void>):Promise<SendResult[]>{
+  private async sendToSeveral(file:TFile,context:EditorChatContext|undefined,group:SendGroup,sends:TabSend[],prompts:string[],send:(item:TabSend,several:GroupedSend)=>Promise<void>,settle:(result:SendResult)=>void):Promise<void>{
     const startedAt=Date.now(),known=(prompt:string)=>group.notes.has(prompt),notes=new Map(group.notes);
     if(!prompts.every(known)){
       // The earlier replies place the next one without the anchor, so the anchor cannot refuse a changed selection.
@@ -1829,7 +1881,7 @@ export default class SendToT3 extends Plugin {
     if(!sends.some(item=>known(item.prompt)))group.accepted=[];
     const results=await sendToEach(sends,async item=>{
       const {length}=group.accepted;await send(item,{group,noteFile:notes.get(item.prompt),titleSuffix:item.titleSuffix});return group.accepted[length];
-    });
+    },settle);
     // Without a new reply, the next send reads the current note again.
     if(results.some(result=>result.error===undefined||result.unconfirmed))group.notes=notes;
     try{
@@ -1837,7 +1889,6 @@ export default class SendToT3 extends Plugin {
       const first=group.accepted.length>1?this.previousNoteThread(file.path,group.accepted[0].threadId!):undefined;
       if(first){this.rememberNoteThread(first,first.threadId);await this.save();}
     }catch(error){this.recordSendFailure(undefined,error,'several-threads-cleanup',startedAt);}
-    return results;
   }
   /** Keep text that Inline agent typed out of the next Smart Send. */
   private async rememberInlineEdit(path:string,id:string,before:string,after:string){
@@ -4016,7 +4067,13 @@ export default class SendToT3 extends Plugin {
     }
     return true;
   }
-  private lateSend(request:Request){return {text:request.draft!,threadId:request.threadId??commandId(request.id,'thread'),newThread:!request.threadId,modelSelection:request.jobOptions?.modelSelection};}
+  /** A message that waits for T3 follows its note. A later note can have the old path. */
+  private moveMessages(before:string,after:string){
+    const moved=[...new Set([...this.settings.pending,...this.waitingSends.items])].filter(request=>request.noteThread?.notePath===before);
+    for(const request of moved)request.noteThread!.notePath=after;
+    if(moved.length&&before!==after)void this.saveDeviceState();
+  }
+  private lateSend(request:Request){return {text:request.draft!,projectKey:projectKey(request.project),threadId:request.threadId??commandId(request.id,'thread'),newThread:!request.threadId,modelSelection:request.jobOptions?.modelSelection};}
   /** A message that ends without delivery gives its text back, but not over a newer one. */
   private async endWaiting(request:Request,error:unknown,stage:string,uncertain=false){
     await this.failRequest(request,error,stage,Date.now(),uncertain);
