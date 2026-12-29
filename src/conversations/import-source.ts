@@ -23,10 +23,11 @@ async function readHistory(access:ThreadAccess,threadId:string,projectId:string,
 export async function readImportThreads(access:ThreadAccess,projectId:string,signal?:AbortSignal):Promise<ThreadChoice[]>{
  requestAborted(signal);
  const cached=access.api.cachedImportThreads?.(projectId);if(cached)return cached;
- if(access.api.prepareImportCatalog){
-  // Join project discovery or the app-owned warm-up. Closing one picker only
-  // cancels its wait; it cannot cancel another consumer's background read.
-  await abortableRead(access.api.prepareImportCatalog(),signal);requestAborted(signal);
+ const prepare=access.api.prepareRecentCatalog??access.api.prepareImportCatalog;
+ if(prepare){
+  // Reference-counted catalog reads share one fetch across concurrent callers
+  // and abort only when the last waiter cancels.
+  await abortableRead(prepare(signal),signal);requestAborted(signal);
   const prepared=access.api.cachedImportThreads?.(projectId);if(prepared)return prepared;
  }
  const shell=await abortableRead(access.api('/api/orchestration/shell',undefined,{signal}),signal);

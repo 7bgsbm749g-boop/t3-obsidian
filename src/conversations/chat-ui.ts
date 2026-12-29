@@ -53,6 +53,7 @@ export interface ChatHost {
   getNoteContent?():Promise<string>;
   contextLabel?:string;
   chooseProject?(key:string):Promise<string>;
+  warmExisting?(projectKey?:string):void;
   chooseExisting?(projectKey:string|undefined,choose:(destination:ChatDestination)=>void,back:()=>void,signal?:AbortSignal):Promise<void>;
   searchFiles?(query:string,projectKey?:string,destination?:ChatDestination):Promise<string[]>;
   getModels?(projectKey?:string,destination?:ChatDestination):Promise<{models:ComposerModel[];selection?:ModelSelection}>;
@@ -111,6 +112,7 @@ export class NoteSendDestination extends NoteTabPanel {
       this.key=await this.host.chooseProject?.(key)??key;this.destination=undefined;this.onOpen();
     }).open()).disabled=Boolean(restriction);
     button(this.destination?.label??'New thread',()=>{
+      this.host.warmExisting?.(this.key);
       const menu=new Menu();
       menu.addItem(item=>item.setTitle('New thread').onClick(()=>{this.destination=undefined;this.onOpen();}));
       menu.addItem(item=>item.setTitle('Existing thread').onClick(()=>void this.pickExisting().catch(error=>new Notice(String(error)))));
@@ -480,6 +482,7 @@ export class SendComposer extends NoteTabPanel {
     const model=this.button(actions,'Choose model','bot',()=>{void this.chooseModel(model);},'t3-send-model');
     model.empty();const providerIcon=model.createSpan({cls:'t3-send-provider'}),modelLabel=model.createSpan();setIcon(model.createSpan(),'chevron-down');
     const thread=this.button(actions,'Choose thread','message-circle',()=>{
+      this.host.warmExisting?.(tab.projectKey);
       const menu=new Menu();
       menu.addItem(item=>item.setTitle('New thread').setIcon('plus').setChecked(tab.target==='new').onClick(()=>this.select('new')));
       if(this.host.getDefaultThread(tab.projectKey)||this.host.steering)menu.addItem(item=>item.setTitle('Previous thread').setIcon('history').setChecked(tab.target==='default').onClick(()=>this.select('default')));

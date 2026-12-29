@@ -63,6 +63,12 @@ Use synthetic fixtures in a separate test vault. Preserve installed `data.json`.
 Desktop checks do not prove native mobile behavior. Clean up temporary test
 notes, threads, apps, and helpers after retaining evidence.
 
+Before a check creates T3 threads, turn on **Hide Obsidian threads in T3** in the
+settings of the test vault, so that the threads stay out of the T3 sidebar. Leave it
+on after the check. It applies only to new threads. When the check ends, also after a
+failure, settle every thread that it created, and confirm that none of them still runs
+or waits for an answer.
+
 ## Documentation and skills
 
 Documentation and skill-instruction changes use the same commit-and-PR flow,

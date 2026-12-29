@@ -55,9 +55,9 @@ export function restoreCompactSnapshot(snapshot:WireSnapshot):WireSnapshot {
   const items=[...new Map([...local,...array(p.turnItems)].map(item=>[item.id,item])).values()];
   return {...snapshot,turnItemsOmitLocalVisible:undefined,projection:{...p,turnItems:items}};
 }
-const active=(status:string)=>['preparing','starting','running','waiting'].includes(status);
-export const terminal=(status:string)=>['completed','failed','interrupted','cancelled','rolled_back','expired'].includes(status);
-const runState=(status:string)=>status==='failed'?'error':['cancelled','rolled_back'].includes(status)?'interrupted':active(status)?'running':status;
+const active=(status:string)=>status==='preparing'||status==='starting'||status==='running'||status==='waiting';
+export const terminal=(status:string)=>status==='completed'||status==='failed'||status==='interrupted'||status==='cancelled'||status==='rolled_back'||status==='expired';
+const runState=(status:string)=>status==='failed'?'error':status==='cancelled'||status==='rolled_back'?'interrupted':active(status)?'running':status;
 
 /** The response model's `turnId` field holds a T3 app run ID.
  * Provider turns and child nodes must never settle an app run. */
@@ -77,8 +77,9 @@ function responseSubagent(item:InlineSubagent):InlineSubagent {
 const itemSubagent=(item:WireTurnItem)=>responseSubagent({...item,id:item.subagentId??item.id,runId:item.runId??''});
 const reasoningMessage=(item:WireTurnItem):InlineMessage=>({id:`reasoning:${item.id}`,role:'reasoning',turnId:item.runId??null,text:item.text??'',streaming:item.streaming===true,sequence:item.ordinal,createdAt:item.startedAt??item.updatedAt});
 function sessionFor(run:Pick<WireRun,'id'|'status'>|null|undefined,runtimeMode?:string,lastError?:string){
-  return {status:!run?'ready':active(run.status)?'running':run.status==='failed'?'error':['interrupted','cancelled','rolled_back'].includes(run.status)?'stopped':'ready',
-    activeTurnId:run&&active(run.status)?run.id:null,runtimeMode,lastError:lastError??null};
+  const isActive=!!run&&active(run.status);
+  return {status:!run?'ready':isActive?'running':run.status==='failed'?'error':run.status==='interrupted'||run.status==='cancelled'||run.status==='rolled_back'?'stopped':'ready',
+    activeTurnId:isActive?run.id:null,runtimeMode,lastError:lastError??null};
 }
 export function normalizeV2ShellThread(thread:WireThread){
   if(!Object.hasOwn(thread,'activeRunId'))return thread; // Internal fixtures / persisted display data.

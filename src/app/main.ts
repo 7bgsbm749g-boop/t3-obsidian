@@ -87,7 +87,7 @@ import {installActivityShine} from '../ui/activity-shine';
 import {activityLeafPath,decorateActivityTabs,decorateMobileActivityTabs,type ActivityLeaf} from '../ui/activity-titles';
 import {readInlineSnapshot,watchThread,type ThreadAccess} from '../conversations/thread-stream';
 import {isRecoveryCommand} from '../responses/recovery-command';
-import {abortableRead,requestAborted} from '../connection/t3-api';
+import {abortableRead,cancelledRequest,requestAborted} from '../connection/t3-api';
 import {installToolGroupMounting,mountToolGroups} from '../responses/response-tool-presentation';
 import {attachAllImportRuns,importRuns,importBindingId,importFollowId,runImportResultMessage,type RunImportResult,type ImportRun} from '../conversations/run-import';
 import {renderRunImportPreview} from '../conversations/run-import-preview';
@@ -106,7 +106,8 @@ import {DiagnosticArchive} from './diagnostic-archive';
 import {streamMemory} from './stream-memory-diagnostics';
 import {refreshAccount,discoverMachines,connectMachine,type CloudAccount,type CloudMachine} from '../connection/cloud';
 import {beginEmailLogin,verifyEmailLogin,nativeRelayAccount,revokeNativeAccount,SignInRateLimitError,type NativeAccount,type EmailLogin} from '../connection/native-account';
-import {pair,readDirect,commandId,environmentApi,endpoint,type PairedConnection,type PairedSession} from '../connection/direct';
+import {RECENT_THREAD_LIST} from '../connection/thread-list';
+import {pair,readDirect,commandId,environmentApi,endpoint,cachedThreadCatalog,type PairedConnection,type PairedSession} from '../connection/direct';
 import {RouteAuthorizationCache,verifyOrchestrationRead} from '../connection/route-authorization';
 import {environmentAccess} from '../connection/environment-access';
 import {connectionDeadline,setupFetcher,ConnectionPreparation,ConnectionSetupTimeout,type SessionSetupStage} from '../connection/connection-setup';
@@ -131,7 +132,8 @@ import {SendGesture} from '../responses/send-gesture';
 import {createTab,emptyText,NoteComposers,oneTab,type NoteComposer} from '../conversations/note-composers';
 import {nextReplyOffset,rememberReply,sendToEach,type GroupedSend,type ReplyGroup,type SendGroup,type SendResult,type TabSend} from '../conversations/several-threads';
 import {NoteSendDestination,SendComposer,openChatFlow,openNoteSendFlow,type ChatHost,type ChatDestination,type PendingComposerQuestion,type SendPreparation} from '../conversations/chat-ui';
-import {assertThreadNoteMode,oneToOneNoteThreads,threadNoteMode,type ThreadNoteMode,type ModeThread} from '../conversations/thread-note-mode';
+import {ExistingThreadModal} from '../conversations/existing-thread-modal';
+import {assertThreadNoteMode,filterAvailableModeThreads,oneToOneNoteThreads,threadNoteMode,type ThreadNoteMode,type ModeThread} from '../conversations/thread-note-mode';
 import {lastUsedNoteThread,loadNoteThreads,mergeNoteThreads,mutateNoteThreads,previousNoteThreads,bindNoteThreadIds,resolveNoteThreadPaths,type NoteThread} from '../notes/note-threads';
 import {noteIndicators,type NoteIndicator} from '../responses/explorer-responses';
 import {changeNoteInbox,inboxNotes,mergeNoteInbox,type NoteInboxData,type InboxAction,type InboxNote} from '../notes/note-inbox';
@@ -330,6 +332,7 @@ export default class SendToT3 extends Plugin {
   private vaultSetup?:Promise<VaultHost>;
   private noProjectProjects=new Map<string,Project>();
   private noProjectIdentities=new Map<string,string>();
+  private noProjectOpening=new Map<string,Promise<Project>>();
   private vaultSetupModal?:VaultSetupModal;
   private vaultRegistrations:Record<string,VaultRegistration>={};
   private inlineChat?:InlineChatManager;
@@ -588,6 +591,8 @@ export default class SendToT3 extends Plugin {
     try{await nativeResponses(this.app).configureStoppedStore(nativeStoppedStore(this.deviceId,this.settings.vaultId));}catch{new Notice('T3 Code: Frozen response recovery is waiting for device storage. Saved recovery text is retained.',10000);}
     this.codebase=new CodebaseBridge(this.app,this,codebaseTransport((environmentId,rejected)=>this.inlineThreadAccess(environmentId,rejected)),()=>this.settings.folderLinks.map(link=>({...link,environmentId:link.environmentId??this.pairedEnvironment(link.connectionId)??this.eventLocalEnvironmentId})),this.settings.vaultId,{environments:()=>[...new Set([...this.settings.paired.map(c=>c.environmentId),...(this.eventLocalEnvironmentId?[this.eventLocalEnvironmentId]:[])])],load:()=>this.settings.codebase,save:async state=>{this.settings.codebase=state;await this.save();},projectChanged:async(scope,change)=>{await this.updateCodebaseProjectLinks(scope,change);}});
     await this.codebase.install();
+    const sidebarThreadSources=new Map<string,ThreadAccess['api']>();
+    const sidebarProject=(choice:SidebarProject)=>this.projects().find(project=>projectKey(project)===choice.key);
     this.sidebarThreads=new SidebarThreads(this.app,this,{
       access:environmentId=>this.inlineThreadAccess(environmentId),uuid:randomId,
       watch:(target,callbacks)=>{const key=threadTargetKey(target);return this.conversationSources.forSource(key,false,()=>3)(target.threadId,()=>this.conversationSources.access(()=>this.inlineThreadAccess(target.environmentId),key),callbacks);},
@@ -596,7 +601,45 @@ export default class SendToT3 extends Plugin {
       details:target=>this.detailsSource(target),
       noteProject:path=>this.sidebarNoteProject(path),
       noteContext:async path=>({path,footer:this.messageFooter(path,true),file:await this.noteAttachment(path)}),
-      threads:async choice=>{const project=this.projects().find(project=>projectKey(project)===choice.key);if(!project)throw Error('This project is no longer available.');return projectThreads(await runBridge(this.connection(project),['threads','--project',project.id]),project.id);},
+      warmThreads:()=>this.prepareImportAccess(),
+      cachedThreads:choice=>{const project=sidebarProject(choice);return project?this.peekCachedProjectThreads(project):undefined;},
+      threads:async(choice,signal)=>{
+        const project=sidebarProject(choice);if(!project)throw Error('This project is no longer available.');
+        return readImportAccess(()=>this.inlineThreadAccess(this.connection(project).environmentId),async access=>{
+          sidebarThreadSources.set(projectKey(project),access.api);
+          return readImportThreads(access,project.id,signal);
+        },signal);
+      },
+      watchThreads:(choice,changed)=>{
+        const project=sidebarProject(choice);if(!project)return ()=>{};
+        const api=sidebarThreadSources.get(projectKey(project));
+        if(api?.watchImportThreads)return api.watchImportThreads(project.id,()=>{const rows=api.cachedImportThreads?.(project.id);if(rows)changed(rows);});
+        let stopped=false,stop:(()=>void)|undefined;
+        void this.inlineThreadAccess(this.connection(project).environmentId).then(access=>{
+          if(stopped)return;
+          sidebarThreadSources.set(projectKey(project),access.api);
+          const rows=access.api.cachedImportThreads?.(project.id);
+          if(rows)changed(rows);
+          stop=access.api.watchImportThreads?.(project.id,()=>{const latest=access.api.cachedImportThreads?.(project.id);if(latest)changed(latest);});
+        }).catch(()=>{});
+        return ()=>{stopped=true;stop?.();};
+      },
+      olderThreads:choice=>{
+        const project=sidebarProject(choice);if(!project)return;
+        const api=sidebarThreadSources.get(projectKey(project));
+        if(api)return api.missingImportThreads?.()?api.prepareImportCatalog?.(this.connectionSetupOwner.signal):undefined;
+        return this.inlineThreadAccess(this.connection(project).environmentId).then(access=>{
+          sidebarThreadSources.set(projectKey(project),access.api);
+          return access.api.missingImportThreads?.()?access.api.prepareImportCatalog?.(this.connectionSetupOwner.signal):undefined;
+        });
+      },
+      refreshRecentThreads:(choice,signal)=>{
+        const project=sidebarProject(choice);if(!project)return;
+        return readImportAccess(()=>this.inlineThreadAccess(this.connection(project).environmentId),async access=>{
+          sidebarThreadSources.set(projectKey(project),access.api);
+          await access.api(RECENT_THREAD_LIST,undefined,{signal});
+        },signal);
+      },
       created:target=>{if(this.settings.hideObsidianThreads===true){this.threadVisibility?.queue({id:randomId(),threadId:target.threadId,projectId:target.projectId,environmentId:target.environmentId});void this.syncThreadVisibility(true);}},
       source:()=>this.sidebarNoteSource(),
       questions:()=>this.questions,
@@ -1457,10 +1500,30 @@ export default class SendToT3 extends Plugin {
     ])];
     await this.assertNoteMode(request.noteThread?.notePath,{...request.connection,projectId:request.project.id,threadId:request.threadId},destinations);
   }
+  private filterModeThreads(path:string|undefined,project:Project,threads:readonly ThreadChoice[]):ThreadChoice[]{
+    if(this.settings.threadNoteMode!=='one-to-one')return [...threads];
+    return filterAvailableModeThreads(this.modeRelations(),path,{...this.connection(project),projectId:project.id},threads);
+  }
   private async availableModeThreads(path:string|undefined,project:Project,threads:ThreadChoice[]){
-    if(this.settings.threadNoteMode!=='one-to-one')return threads;
-    const connection=this.connection(project);
-    return threads.filter(thread=>{try{assertThreadNoteMode(this.modeRelations(),path,{...connection,projectId:project.id,threadId:thread.id});return true;}catch{return false;}});
+    return this.filterModeThreads(path,project,threads);
+  }
+  /** Synchronous credential-bound peek of cached picker threads for a project. */
+  private peekCachedProjectThreads(project:Project):{threads:ThreadChoice[];partial:boolean;age:number}|undefined{
+    let connection:Connection&{connectionId:string;environmentId:string};
+    try{connection=this.connection(project);}catch{return;}
+    const ordered=this.orderedPaired().filter(route=>route.environmentId===connection.environmentId);
+    const exact=ordered.find(route=>route.id===connection.connectionId);
+    const routes=exact?[exact,...ordered.filter(route=>route!==exact)]:ordered;
+    for(const route of routes){
+      const session=this.pairedSessions[route.id];
+      if(!session)continue;
+      if(route.managed&&!this.nativeAccount)continue;
+      if(session.accountId&&session.accountId!==this.nativeAccount?.userId)continue;
+      if(route.managed&&!hasPluginPermissions(session))continue;
+      const hit=cachedThreadCatalog(directConnection(route),session,project.id);
+      if(hit)return hit;
+    }
+    return;
   }
   /** Retain provenance before native note IO. Publish it with the completion
    * receipt, or on the existing settings tick if that final write is refused. */
@@ -1889,7 +1952,10 @@ export default class SendToT3 extends Plugin {
     const environments=[...new Set(this.settings.paired.map(connection=>connection.environmentId))].slice(0,4);
     const controller=new AbortController();this.importPreparation.add(controller);
     void forEachBounded(environments,2,async environmentId=>{
-      try{const access=await this.inlineThreadAccess(environmentId);await access.api.prepareImportCatalog?.(controller.signal);}catch{/* Selection reports a current route failure. */}
+      try{
+        const access=await this.inlineThreadAccess(environmentId);
+        await (access.api.prepareRecentCatalog??access.api.prepareImportCatalog)?.(controller.signal);
+      }catch{/* Selection reports a current route failure. */}
     }).finally(()=>{this.importPreparation.delete(controller);});
   }
   openRunImport(file:TFile){
@@ -1906,7 +1972,7 @@ export default class SendToT3 extends Plugin {
       machineKey:project=>this.connection(project).environmentId,
       threads:(project,signal)=>read(project,async access=>{threadSources.set(projectKey(project),access.api);return this.availableModeThreads(file.path,project,await readImportThreads(access,project.id,signal));},signal),
       watchThreads:(project,changed)=>{const api=threadSources.get(projectKey(project));return api?.watchImportThreads?.(project.id,()=>{const threads=api.cachedImportThreads?.(project.id);if(threads)void this.availableModeThreads(file.path,project,threads).then(changed).catch(()=>{});})??(()=>{});},
-      olderThreads:project=>{const api=threadSources.get(projectKey(project));return api?.missingImportThreads?.()?api.prepareImportCatalog?.():undefined;},
+      olderThreads:project=>{const api=threadSources.get(projectKey(project));return api?.missingImportThreads?.()?api.prepareImportCatalog?.(this.connectionSetupOwner.signal):undefined;},
       runs:async(project,thread,signal,progress)=>{const remember=(runs:ImportRun[])=>{for(const run of runs)catalogs.set(run,runs);return runs;};return remember(await read(project,access=>readImportRuns(access,thread.id,project.id,signal,runs=>progress?.(remember(runs))),signal));},
       prepareSelection:async(project,thread,run)=>{
         if(!this.htmlResults||!run.turnId)return;
@@ -2269,14 +2335,111 @@ export default class SendToT3 extends Plugin {
         if(!this.settings.paired.some(connection=>connection.id===id))throw Error('Reconnect the selected T3 machine.');
         return newProjectKey(id);
       },
+      warmExisting:key=>{
+        if(this.stopped||isNewProjectKey(key))return;
+        void this.existingTarget(note.path,key).then(target=>{
+          if(!target||this.stopped)return;
+          if(this.peekCachedProjectThreads(target.project))return;
+          const environmentId=this.connection(target.project).environmentId;
+          return this.inlineThreadAccess(environmentId).then(access=>access.api.prepareRecentCatalog?.(this.connectionSetupOwner.signal));
+        }).catch(()=>{});
+      },
       chooseExisting:async(key,choose,back,signal)=>{
-        const target=await this.existingTarget(note.path,key);
-        if(signal?.aborted)return;
-        if(!target){new ExistingThreadModal(this.app,[],async()=>{},'Create the project with New thread first, or choose an existing project.',back).open();return;}
-        const {project}=target,readiness=this.projectReadinessError(project);if(readiness)throw Error(readiness);
-        const threads=await this.availableModeThreads(note.path,project,projectThreads(await runBridge(this.connection(project),['threads','--project',project.id],{signal}),project.id));
         if(this.stopped||signal?.aborted)return;
-        new ExistingThreadModal(this.app,threads,async thread=>choose({threadId:thread.id,projectKey:projectKey(project),label:thread.title,status:thread.status,detail:`${thread.title} · ${thread.status}`}),'No existing threads in this project. Choose New thread.',back).open();
+        if(isNewProjectKey(key)){
+          new ExistingThreadModal(this.app,[],async()=>{},{emptyText:'Create the project with New thread first, or choose an existing project.',back}).open();
+          return;
+        }
+        const target=await this.existingTarget(note.path,key);
+        if(this.stopped||signal?.aborted)return;
+        if(!target){new ExistingThreadModal(this.app,[],async()=>{},{emptyText:'Create the project with New thread first, or choose an existing project.',back}).open();return;}
+        const {project}=target,readiness=this.projectReadinessError(project);if(readiness)throw Error(readiness);
+        const connection=this.connection(project),emptyText='No existing threads in this project. Choose New thread.';
+        const selectThread=async(thread:ThreadChoice)=>choose({threadId:thread.id,projectKey:projectKey(project),label:thread.title,status:thread.status,detail:`${thread.title} · ${thread.status}`});
+        const cached=this.peekCachedProjectThreads(project);
+        const modalAbort=new AbortController();
+        let closedByUser=false,stopWatch:(()=>void)|undefined,modal!:ExistingThreadModal;
+        const onParentAbort=()=>{modal.dismiss();cleanup();};
+        const cleanup=()=>{
+          if(closedByUser)return;
+          closedByUser=true;
+          stopWatch?.();stopWatch=undefined;
+          modalAbort.abort(cancelledRequest('Existing thread picker closed.'));
+          signal?.removeEventListener('abort',onParentAbort);
+        };
+        signal?.addEventListener('abort',onParentAbort,{once:true});
+        const attachUpdates=async(api:ThreadAccess['api'],needsFull:boolean,refreshRecent:boolean)=>{
+          if(closedByUser||this.stopped||signal?.aborted)return;
+          stopWatch?.();
+          stopWatch=api.watchImportThreads?.(project.id,()=>{
+            if(closedByUser||this.stopped||signal?.aborted)return;
+            const latest=api.cachedImportThreads?.(project.id);
+            if(latest)modal.setThreads(this.filterModeThreads(note.path,project,latest),{loading:false});
+          });
+          if(needsFull&&api.prepareImportCatalog){
+            try{
+              await api.prepareImportCatalog(this.connectionSetupOwner.signal);
+              if(closedByUser||this.stopped||signal?.aborted)return;
+              const latest=api.cachedImportThreads?.(project.id);
+              if(latest)modal.setThreads(this.filterModeThreads(note.path,project,latest),{loading:false,loadingOlder:false});
+              else modal.setStatus(false);
+            }catch{
+              if(!closedByUser&&!this.stopped&&!signal?.aborted)modal.setStatus(false,'Older threads could not be loaded.');
+            }
+          }else if(refreshRecent){
+            try{
+              await api(RECENT_THREAD_LIST,undefined,{signal:modalAbort.signal});
+              if(closedByUser||this.stopped||signal?.aborted)return;
+              const latest=api.cachedImportThreads?.(project.id);
+              if(latest)modal.setThreads(this.filterModeThreads(note.path,project,latest),{loading:false,loadingOlder:false});
+            }catch{/* Keep the displayed cached list when background refresh fails. */}
+          }
+        };
+        if(cached){
+          const initial=this.filterModeThreads(note.path,project,cached.threads);
+          const needsFull=cached.partial,refreshRecent=!needsFull&&cached.age>=10_000;
+          modal=new ExistingThreadModal(this.app,initial,selectThread,{emptyText,loading:false,loadingOlder:needsFull,back,onClose:cleanup});
+          modal.open();
+          if(needsFull||refreshRecent){
+            void readImportAccess(()=>this.inlineThreadAccess(connection.environmentId),async access=>{
+              if(closedByUser||this.stopped||signal?.aborted)return;
+              const latest=access.api.cachedImportThreads?.(project.id);
+              const partial=access.api.missingImportThreads?.()??false;
+              if(latest)modal.setThreads(this.filterModeThreads(note.path,project,latest),{loading:false,loadingOlder:needsFull&&partial});
+              await attachUpdates(access.api,needsFull&&partial,refreshRecent);
+            },modalAbort.signal).catch(()=>{
+              if(!closedByUser&&!this.stopped&&!signal?.aborted&&needsFull)modal.setStatus(false,'Older threads could not be loaded.');
+            });
+          }
+          return;
+        }
+        modal=new ExistingThreadModal(this.app,[],selectThread,{emptyText,loading:true,loadingOlder:false,back,onClose:cleanup});
+        modal.open();
+        try{
+          const access=await readImportAccess(()=>this.inlineThreadAccess(connection.environmentId),async ready=>{
+            if(!ready.api.cachedImportThreads?.(project.id)){
+              const prepare=ready.api.prepareRecentCatalog??ready.api.prepareImportCatalog;
+              if(prepare)await abortableRead(prepare(modalAbort.signal),modalAbort.signal);
+              else{
+                const shell=await abortableRead(ready.api('/api/orchestration/shell',undefined,{signal:modalAbort.signal}),modalAbort.signal);
+                if(!closedByUser&&!this.stopped&&!signal?.aborted){
+                  modal.setThreads(this.filterModeThreads(note.path,project,projectThreads({threads:readThreadList(shell)},project.id)),{loading:false,loadingOlder:false});
+                }
+                return undefined;
+              }
+            }
+            return ready;
+          },modalAbort.signal);
+          if(closedByUser||this.stopped||signal?.aborted||!access)return;
+          const rows=this.filterModeThreads(note.path,project,access.api.cachedImportThreads?.(project.id)??[]);
+          const partial=access.api.missingImportThreads?.()??false;
+          modal.setThreads(rows,{loading:false,loadingOlder:partial});
+          void attachUpdates(access.api,partial,false);
+        }catch(error){
+          if(closedByUser||this.stopped||signal?.aborted)return;
+          modal.dismiss();cleanup();
+          throw error;
+        }
       },
       searchFiles:async(query,key,destination)=>{
         if(isNewProjectKey(key))throw Error('Choose an existing project to search its workspace files.');
@@ -2612,7 +2775,9 @@ export default class SendToT3 extends Plugin {
     routed.trackConnection=connection=>this.routeStatus.track(paired.id,connection);
     routed.cachedImportThreads=projectId=>authorized.api.cachedImportThreads?.(projectId);
     for(const name of ['importCacheIdentity','capabilities'] as const)Object.defineProperty(routed,name,{get:()=>authorized.api[name]});
+    routed.importCatalogAge=()=>authorized.api.importCatalogAge?.();
     routed.missingImportThreads=()=>authorized.api.missingImportThreads?.()??false;
+    routed.prepareRecentCatalog=async signal=>{await current(signal);await authorized.api.prepareRecentCatalog?.(signal);};
     routed.prepareImportCatalog=async signal=>{await current(signal);await authorized.api.prepareImportCatalog?.(signal);};
     routed.watchImportThreads=(projectId,changed)=>authorized.api.watchImportThreads?.(projectId,changed)??(()=>{});
     return {origin:endpoint(paired.url),diagnosticRoute:{routeId:paired.id,environmentId,routeKind:localRoute(paired)?'local':'remote'},get expiresAt(){return session?.expiresAt;},api:routed};
@@ -2871,7 +3036,15 @@ export default class SendToT3 extends Plugin {
     const identity=this.noProjectIdentity(paired);
     let project=this.noProjectProjects.get(paired.id);
     if(!project){
-      const found=await this.returnRetry.run(()=>this.readNoProjectProject(directConnection(paired)));
+      const openKey=JSON.stringify([paired.id,identity]);
+      let pending=this.noProjectOpening.get(openKey);
+      if(!pending){
+        pending=this.returnRetry.run(()=>this.readNoProjectProject(directConnection(paired))).finally(()=>{
+          if(this.noProjectOpening.get(openKey)===pending)this.noProjectOpening.delete(openKey);
+        });
+        this.noProjectOpening.set(openKey,pending);
+      }
+      const found=await pending;
       const current=this.settings.paired.find(item=>item.id===paired.id);
       if(this.stopped||!current||this.noProjectIdentity(current)!==identity)throw Error('The selected T3 connection changed. Choose a machine again.');
       project={...found,connectionId:paired.id,connectionName:paired.name};
@@ -4085,14 +4258,6 @@ export default class SendToT3 extends Plugin {
       await this.save();
     }catch{/* The next thread event checks this job again. */}
   }
-}
-class ExistingThreadModal extends FuzzySuggestModal<ThreadChoice>{
-  constructor(app:App,private threads:ThreadChoice[],private choose:(thread:ThreadChoice)=>Promise<void>,empty:string,private back:()=>void){super(app);this.setPlaceholder('Choose an existing thread');this.emptyStateText=empty;}
-  private selected=false;
-  onClose(){super.onClose();setTimeout(()=>{if(!this.selected)this.back();},0);}
-  getItems(){return this.threads;}
-  getItemText(thread:ThreadChoice){return `${thread.title} · ${thread.status} · ${thread.id.slice(0,8)}`;}
-  onChooseItem(thread:ThreadChoice){this.selected=true;void this.choose(thread).catch(error=>{new Notice(`T3 Code: ${message(error)}`,10000);this.back();});}
 }
 type FolderLinkChoice=Project|{create:true;title:string};
 class FolderLinkProjectModal extends FuzzySuggestModal<FolderLinkChoice>{
