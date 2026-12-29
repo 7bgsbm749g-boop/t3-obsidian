@@ -951,7 +951,12 @@ export default class SendToT3 extends Plugin {
       }
       if (!(file instanceof TFile) || file.extension.toLowerCase() !== 'md' || (!Platform.isMobile && source !== 'file-explorer-context-menu')) return;
       this.addSidebarNewChat(menu,file.path);
+      menu.addItem(item => {
+        item.setTitle('Send to agent').setIcon('send');
+        item.setDisabled(this.busy||this.defaultSending).onClick(event=>this.openNoteSend(file,Boolean(event?.ctrlKey)));
+      });
       menu.addItem(item=>item.setTitle('Ask agent…').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(()=>this.openAsk(file)));
+      if(Platform.isMobile)menu.addItem(item=>item.setTitle('Send to agent: choose destination…').setIcon('send').setDisabled(this.busy||this.defaultSending).onClick(()=>this.openNoteSend(file,true)));
     }));
     this.registerEvent(this.app.workspace.on('editor-menu',(menu,editor,view)=>{
       const selection=editor.getSelection();
@@ -986,6 +991,9 @@ export default class SendToT3 extends Plugin {
         menu.addItem(item=>item.setTitle('Stop T3 response'+suffix).setIcon('square').onClick(()=>{void this.inlineChat!.stopAt(id,editor,view).catch(error=>new Notice(`T3: ${message(error)}`,10000));}));
       }
       menu.addItem(item=>item.setTitle('Ask agent…').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(()=>this.openAsk(file,selection,{editor,view,...captured})));
+      if(!captured)return;
+      menu.addItem(item=>item.setTitle('Send to agent').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(event=>void this.openManualAction(file,'',selection,{editor,view,...captured},Boolean(event?.ctrlKey))));
+      if(Platform.isMobile)menu.addItem(item=>item.setTitle('Send to agent: choose destination…').setIcon('message-circle').setDisabled(this.busy||this.defaultSending).onClick(()=>void this.openManualAction(file,'',selection,{editor,view,...captured},true)));
     }));
   }
   private async renameLinkedFolder(before:string,after:string){
@@ -1920,9 +1928,9 @@ export default class SendToT3 extends Plugin {
       sendToNew:(text,key,resolve)=>send(text,key,resolve?.(),undefined,true),
     });
   }
-  async openNoteSend(file:TFile,insertion?:CursorInsertion|null){
+  async openNoteSend(file:TFile,showSelector=false,insertion?:CursorInsertion|null){
     try{
-    const showSelector=await this.noteNeedsRelink(file.path);
+    showSelector ||= await this.noteNeedsRelink(file.path);
     const host=this.noteComposerHost(file,'',undefined,insertion);
     return await openNoteSendFlow(this.app,host,showSelector);
     }catch(error){new Notice(`T3 Code: ${message(error)}`,10000);}
@@ -2144,7 +2152,7 @@ export default class SendToT3 extends Plugin {
   private async openManualAction(file:TFile,prompt:string,selection:string,captured?:EditorChatContext,showSelector=false,route?:{key?:string;options?:ResolvedJobOptions;destination?:ChatDestination;newThread:boolean}){
     if(showSelector){new NoteSendDestination(this.app,this.noteComposerHost(file,selection,captured),prompt).open();return;}
     if(!prompt.trim()&&!selection.trim()){
-      return this.openNoteSend(file,captured?.insertion);
+      return this.openNoteSend(file,false,captured?.insertion);
     }
     const active=this.app.workspace.getActiveViewOfType(MarkdownView);
     const view=captured?.view??(active?.file?.path===file.path?active:undefined);
@@ -4387,7 +4395,7 @@ export class T3Settings extends PluginSettingTab {
   }
 
   private replyPageDefinitions():SettingDefinitionItem[]{const fields=this.replyDefinitions();return [...fields.slice(0,-1),{type:'page',name:'Beta',desc:'Optional thread and note behavior.',items:[fields.at(-1)!,
-      {name:'Smart Send',desc:'Send only new note content to the selected thread, and send at once from the T3 Code command. When off, the command opens the composer, and a note is sent in full.',render:setting=>{setting.addToggle(toggle=>toggle.setValue(this.plugin.settings.smartSendEnabled).onChange(async enabled=>{this.plugin.settings.smartSendEnabled=enabled;await this.plugin.save();}));}},
+      {name:'Smart Send',desc:'Send only new note content to the selected thread, and send at once from the T3 Code command. When off, the command opens the composer and Send to agent sends the full note.',render:setting=>{setting.addToggle(toggle=>toggle.setValue(this.plugin.settings.smartSendEnabled).onChange(async enabled=>{this.plugin.settings.smartSendEnabled=enabled;await this.plugin.save();}));}},
     ]}];}
   private replyDefinitions():SettingDefinition[]{
     return [
