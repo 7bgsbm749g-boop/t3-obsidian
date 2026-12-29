@@ -26,6 +26,8 @@ const TYPES:Record<SidebarKind,string>={thread:'t3-thread','side-chat':'t3-side-
 const LABELS:Record<SidebarKind,string>={thread:'T3 thread','side-chat':'Side chat',subagent:'Subagent'};
 const STREAM_RENDER_INTERVAL_MS=56;
 const MAX_BACKGROUND_IDS=64;
+const ABSENT_BACKOFF_MS=300_000;
+const monotonicNow=()=>typeof performance!=='undefined'&&typeof performance.now==='function'?performance.now():Date.now();
 const isSidebarRemoteBusy=(row:Record<string,unknown>)=>isRemoteThreadBusy(row)||row.handoffBlocked===true||row.status==='queued'||row.activityRunStatus==='queued'||(isRecord(row.latestTurn)&&row.latestTurn.state==='queued');
 function draftImages(value:unknown):OutgoingAttachment[]{
   if(!Array.isArray(value)||value.length>4)return [];
@@ -41,13 +43,16 @@ function draftImages(value:unknown):OutgoingAttachment[]{
 }
 /** What the tab last saw of its thread, and for a side chat of the original thread. */
 type SettledSeen={own?:boolean;original?:boolean};
+type RememberedSeen=SettledSeen&{key:string};
 const settledSeen=(value:unknown):SettledSeen=>isRecord(value)?{...(typeof value.own==='boolean'?{own:value.own}:{}),...(typeof value.original==='boolean'?{original:value.original}:{})}:{};
+const backgroundTargetKey=(target:SidebarTarget)=>JSON.stringify([target.environmentId,target.threadId,target.parent?.threadId??'']);
 const contextRecords=(context:unknown)=>isRecord(context)&&Array.isArray(context.records)?context.records.length:0;
 /** The saved state of an unloaded tab that a settled thread may close. */
-function closableTab(leaf:WorkspaceLeaf,remembered?:SettledSeen){
+function closableTab(leaf:WorkspaceLeaf,remembered?:RememberedSeen){
   const view=leaf.isDeferred&&leaf.parent?leaf.getViewState():undefined,state=view?.state,target=sidebarTarget(state?.target);
-  const saved=settledSeen(state?.settledSeen),seen:SettledSeen={own:remembered?.own??saved.own,original:remembered?.original??saved.original};
   if(!state||!target||view?.pinned)return;
+  const saved=settledSeen(state?.settledSeen),match=remembered?.key===backgroundTargetKey(target)?remembered:undefined;
+  const seen:SettledSeen={own:match?.own??saved.own,original:match?.original??saved.original};
   if(seen.own===true&&(target.kind!=='side-chat'||seen.original===true))return;
   if(typeof state.draft==='string'&&state.draft.trim()||state.pending||Array.isArray(state.attachments)&&state.attachments.length||contextRecords(state.context))return;
   return {target,seen};
@@ -57,7 +62,7 @@ const becameSettled=(before:boolean|undefined,settled:boolean)=>settled&&before=
 export interface SidebarHost {
   /** The user wants the tab of a chat to close when its thread is settled. */
   closeSettled?():boolean;
-  threadRows?(environmentId:string,ids:string[],refused?:(id:string)=>void):Promise<Record<string,unknown>[]|undefined>;
+  threadRows?(environmentId:string,ids:string[],refused?:(id:string)=>void,allIds?:readonly string[],onUncapped?:()=>void):Promise<Record<string,unknown>[]|undefined>;
   watch(target:SidebarTarget,callbacks:ThreadStreamCallbacks):{stop():void};
   access(environmentId:string):Promise<ThreadAccess>;
   projects():SidebarProject[];
@@ -144,8 +149,10 @@ export class SidebarThreads {
   readonly transport:SidebarThreadTransport;
   private forking=new Set<string>();
   private closingSettled=false;
-  private backgroundSeen=new WeakMap<WorkspaceLeaf,SettledSeen>();
+  private closeSettledAgain=false;
+  private backgroundSeen=new WeakMap<WorkspaceLeaf,RememberedSeen>();
   private backgroundCheckedAt=new WeakMap<WorkspaceLeaf,number>();
+  private backgroundAbsentUntil=new WeakMap<WorkspaceLeaf,{key:string;until:number}>();
   private backgroundTick=0;
   /** The plugin or the app closes the views now, not the user. */
   ending=false;
@@ -176,30 +183,42 @@ export class SidebarThreads {
   }
   /** Obsidian does not load a tab in the background after a start, so it does not follow its thread. */
   async closeSettledInBackground(){
-    if(this.closingSettled||!this.host.closeSettled?.()||!this.host.threadRows||!this.host.ready())return;
-    const machines=new Map<string,{leaf:WorkspaceLeaf;target:SidebarTarget}[]>();
+    if(this.ending||!this.host.closeSettled?.()||!this.host.threadRows||!this.host.ready())return;
+    if(this.closingSettled){this.closeSettledAgain=true;return;}
+    const now=monotonicNow(),machines=new Map<string,{leaf:WorkspaceLeaf;target:SidebarTarget}[]>();
     for(const leaf of (Object.keys(TYPES) as SidebarKind[]).flatMap(kind=>this.app.workspace.getLeavesOfType(TYPES[kind]))){
+      if(!leaf.isDeferred){this.backgroundSeen.delete(leaf);this.backgroundAbsentUntil.delete(leaf);continue;}
       const target=closableTab(leaf,this.backgroundSeen.get(leaf))?.target;
-      if(target)machines.set(target.environmentId,[...machines.get(target.environmentId)??[],{leaf,target}]);
+      if(!target)continue;
+      const absent=this.backgroundAbsentUntil.get(leaf);
+      if(absent&&absent.key===backgroundTargetKey(target)&&now<absent.until)continue;
+      machines.set(target.environmentId,[...machines.get(target.environmentId)??[],{leaf,target}]);
     }
     if(!machines.size)return;
     this.closingSettled=true;
     try{
       await Promise.allSettled([...machines].map(async([environmentId,allTabs])=>{
         allTabs.sort((a,b)=>(this.backgroundCheckedAt.get(a.leaf)??0)-(this.backgroundCheckedAt.get(b.leaf)??0));
-        const ids=new Set<string>(),tabs:typeof allTabs=[];
+        const ids=new Set<string>(),allIds=new Set<string>(),cappedTabs:typeof allTabs=[];
+        let cappedFull=false;
         for(const entry of allTabs){
           const need=entry.target.kind==='side-chat'&&entry.target.parent?[entry.target.threadId,entry.target.parent.threadId]:[entry.target.threadId];
-          const added=need.filter(id=>!ids.has(id)).length;
-          if(tabs.length&&ids.size+added>MAX_BACKGROUND_IDS)break;
-          for(const id of need)ids.add(id);
-          tabs.push(entry);
+          for(const id of need)allIds.add(id);
+          if(!cappedFull){
+            const added=need.filter(id=>!ids.has(id)).length;
+            if(cappedTabs.length&&ids.size+added>MAX_BACKGROUND_IDS)cappedFull=true;
+            else{for(const id of need)ids.add(id);cappedTabs.push(entry);}
+          }
         }
-        const failed=new Set<string>();
-        const list=await this.host.threadRows!(environmentId,[...ids],id=>failed.add(id));
+        let uncapped=false;
+        const failed=new Set<string>(),tick=++this.backgroundTick;
+        const list=await this.host.threadRows!(environmentId,[...ids],id=>failed.add(id),[...allIds],()=>{uncapped=true;}).catch(()=>{
+          for(const {leaf} of (uncapped?allTabs:cappedTabs))this.backgroundCheckedAt.set(leaf,tick);
+          return undefined;
+        });
         if(!list)return;
-        const tick=++this.backgroundTick,rows=new Map(list.map(row=>[row.id,row]));
-        for(const {leaf,target} of tabs){
+        const rows=new Map(list.map(row=>[row.id,row])),checkedAt=monotonicNow();
+        for(const {leaf,target} of (uncapped?allTabs:cappedTabs)){
           this.backgroundCheckedAt.set(leaf,tick);
           // The tab can be loaded, changed or closed while T3 answers.
           const seen=closableTab(leaf,this.backgroundSeen.get(leaf))?.seen;
@@ -213,15 +232,23 @@ export class SidebarThreads {
           const nextOrig=busy?(origSettled===false?false:seen.original):origSettled??seen.original;
           if(nextOwn!==seen.own||nextOrig!==seen.original){
             this.backgroundSeen.set(leaf,{
+              key:backgroundTargetKey(target),
               ...(nextOwn!==undefined?{own:nextOwn}:{}),
               ...(nextOrig!==undefined?{original:nextOrig}:{}),
             });
           }
           if(busy)continue;
-          if(becameSettled(seen.own,ownSettled===true)||becameSettled(seen.original,origSettled===true))leaf.detach();
+          if(becameSettled(seen.own,ownSettled===true)||becameSettled(seen.original,origSettled===true)){leaf.detach();continue;}
+          const ownAbsent=!own&&!failed.has(target.threadId);
+          const origAbsent=target.kind==='side-chat'&&!!target.parent&&!original&&!failed.has(target.parent.threadId);
+          if(target.kind==='side-chat'?origAbsent&&(nextOwn===true||ownAbsent):ownAbsent)this.backgroundAbsentUntil.set(leaf,{key:backgroundTargetKey(target),until:checkedAt+ABSENT_BACKOFF_MS});
+          else this.backgroundAbsentUntil.delete(leaf);
         }
       }));
-    }finally{this.closingSettled=false;}
+    }finally{
+      this.closingSettled=false;
+      if(!this.ending&&this.closeSettledAgain){this.closeSettledAgain=false;void this.closeSettledInBackground().catch(()=>{});}
+    }
   }
   refreshSelectionBars(){for(const place of [...this.selectionBars])place();}
   report(error:unknown){new Notice(errorText(error),10000);}

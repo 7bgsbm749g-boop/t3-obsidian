@@ -98,6 +98,36 @@ test('closing settled chats requires an explicit saved opt-in and follows Sync',
     assert.equal(h.plugin.settings.closeSettledChats,value===true);
   }
 });
+test('legacy server background close retries after a failed read and throttles after success, and startup retries after connecting',async()=>{
+  const h=await harness({vaultId:'vault',closeSettledChats:true}),p=h.plugin;
+  let calls=0,shouldFail=true;
+  p.inlineThreadAccess=async()=>({origin:'https://legacy',api:Object.assign(async(path:string)=>{
+    calls++;
+    if(shouldFail)throw Error('temporary failure');
+    assert.equal(path,'/api/orchestration/shell');
+    return {threads:[{id:'t1',settledOverride:'settled'}]};
+  },{capabilities:{}})});
+  const host=p.sidebarThreads.host;
+  let uncapped=0;
+  await assert.rejects(host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),/temporary failure/);
+  assert.equal(uncapped,1,'legacy server switches to uncapped on the first round');
+  shouldFail=false;
+  const rows=await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;});
+  assert.equal(rows?.length,1,'failed read does not burn the 5-minute slot');
+  assert.equal(uncapped,2,'retry still reads uncapped');
+  assert.equal(await host.threadRows('legacy-env',['t1'],undefined,['t1','t2'],()=>{uncapped++;}),undefined,'successful read throttles subsequent legacy checks');
+  assert.equal(calls,2);
+  // Startup retry when refreshMachines finishes while startupCloseSettledPending is set.
+  let bgRuns=0;
+  p.sidebarThreads.closeSettledInBackground=async()=>{bgRuns++;};
+  p.chatReadinessError=()=>undefined;
+  p.startupCloseSettledPending=true;
+  p.initializeProjectCatalog=async()=>{};
+  p.syncProjectSources=()=>{};
+  await p.refreshMachines(true);
+  assert.equal(bgRuns,1,'refreshMachines runs deferred startup closeSettled check');
+  assert.equal(p.startupCloseSettledPending,false);
+});
 test('automatic thread settlement requires an explicit saved opt-in on startup and Sync refresh',async()=>{
   for(const value of [undefined,false,'true',1,true]){
     const initial=value===undefined?{vaultId:'vault'}:{vaultId:'vault',autoSettleThreads:value};

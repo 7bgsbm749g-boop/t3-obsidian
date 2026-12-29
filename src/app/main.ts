@@ -218,6 +218,7 @@ export default class SendToT3 extends Plugin {
   connectionSyncComplete=false;
   private startupCloseSettledPending=false;
   private legacyCloseSettledAt=new Map<string,number>();
+  private legacyEnvironments=new Set<string>();
   machineErrors:Record<string,string>={};
   private nativeToken:CloudAccount|undefined;
   private nativeRefreshing:Promise<CloudAccount>|undefined;
@@ -613,15 +614,20 @@ export default class SendToT3 extends Plugin {
       projects:()=>this.sidebarProjects(),
       details:target=>this.detailsSource(target),
       closeSettled:()=>this.settings.closeSettledChats,
-      threadRows:async(environmentId,ids,refused)=>{
+      threadRows:async(environmentId,ids,refused,allIds,onUncapped)=>{
+        const started=typeof performance!=='undefined'&&typeof performance.now==='function'?performance.now():Date.now();
+        if(this.legacyEnvironments.has(environmentId)&&started<(this.legacyCloseSettledAt.get(environmentId)??0))return;
         const access=await this.inlineThreadAccess(environmentId);
         const exact=access.api.capabilities?.shellThreadFamilies===true;
-        if(!exact){
-          const now=Date.now();
-          if(now<(this.legacyCloseSettledAt.get(environmentId)??0))return;
-          this.legacyCloseSettledAt.set(environmentId,now+300_000);
+        if(exact){this.legacyEnvironments.delete(environmentId);this.legacyCloseSettledAt.delete(environmentId);}
+        else{
+          this.legacyEnvironments.add(environmentId);
+          if(started<(this.legacyCloseSettledAt.get(environmentId)??0))return;
+          onUncapped?.();
         }
-        return readThreadRows(access,ids,undefined,refused??(()=>{/* The other threads still count. */}),exact);
+        const rows=await readThreadRows(access,exact?ids:(allIds??ids),undefined,refused??(()=>{/* The other threads still count. */}),exact);
+        if(!exact)this.legacyCloseSettledAt.set(environmentId,started+295_000);
+        return rows;
       },
       noteProject:path=>this.sidebarNoteProject(path),
       noteContext:async path=>({path,footer:this.messageFooter(path,true),file:await this.noteAttachment(path)}),
@@ -671,7 +677,7 @@ export default class SendToT3 extends Plugin {
     } satisfies SidebarHost);
     this.sidebarThreads.install();
     const closeSettled=()=>{if(!this.stopped)void this.sidebarThreads?.closeSettledInBackground().catch(()=>{/* The next round asks again. */});};
-    this.app.workspace.onLayoutReady(()=>{if(this.stopped)return;if(this.chatReadinessError()){this.startupCloseSettledPending=true;return;}closeSettled();});
+    this.app.workspace.onLayoutReady(()=>{if(this.stopped)return;if(this.connecting||this.chatReadinessError())this.startupCloseSettledPending=true;if(!this.chatReadinessError())closeSettled();});
     this.registerInterval(window.setInterval(closeSettled,60_000));
     this.addCommand({id:'choose-model',name:'Choose model',checkCallback:checking=>{
       if(this.stopped)return false;

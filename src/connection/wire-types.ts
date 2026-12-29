@@ -25,7 +25,7 @@ export interface WireTurnItem {
   senderThreadId?:string|null;delegatedCompletion?:InlineMessage['delegatedCompletion'];
   subagentId?:string;childThreadId?:string|null;remoteChild?:unknown;driver?:string;providerInstanceId?:string;progress?:string;result?:string|null;source?:unknown;outcome?:string;detail?:string;secretStatus?:string;linkStatus?:string;
 }
-export interface WireMessage extends Omit<InlineMessage,'turnId'> {runId:string|null;threadId?:string;nodeId?:string;attachments?:unknown[]}
+export interface WireMessage extends Omit<InlineMessage,'turnId'> {runId:string|null;threadId?:string;nodeId?:string;attachments?:unknown[];scheduledTaskId?:string|null;idleCompaction?:unknown}
 export interface WireThread {
   id:string;projectId:string;title?:string;status?:string;deletedAt?:string|null;archivedAt?:string|null;
   runtimeMode?:string;lastError?:string;historyOrigin?:string;protocolVersion?:2;activeProviderThreadId?:string|null;
