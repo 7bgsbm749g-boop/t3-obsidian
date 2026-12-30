@@ -1,4 +1,4 @@
-import {Component,Notice,Platform,setIcon} from 'obsidian';
+import {Component,Notice,Platform,Scope,setIcon,type App} from 'obsidian';
 import {composerModel,isReasoning,type ComposerModel,type ComposerOption,type ComposerSettings} from './composer-models';
 import type {ModelSelection,RuntimeMode} from './model-defaults';
 import {renderProviderIcon} from './provider-icons';
@@ -14,12 +14,13 @@ function composerOptionValue(model:ComposerModel,settings:ComposerSettings,optio
  const saved=settings.modelSelection?.instanceId===model.selection.instanceId&&settings.modelSelection.model===model.selection.model?settings.modelSelection.options?.find(value=>value.id===option.id)?.value:undefined;
  return typeof saved==='string'||typeof saved==='boolean'?saved:option.currentValue??(option.type==='boolean'?false:option.options.find(choice=>choice.isDefault)?.id??option.options[0]?.id);
 }
+const shortcut=(number:number)=>`${Platform.isMacOS?'⌘':'Ctrl+'}${number}`;
 const isSpeed=(option:ComposerOption)=>['serviceTier','fastMode','ultracode'].includes(option.id);
 export class ComposerModelPicker extends Component {
  readonly el:HTMLElement;
  private settings:ComposerSettings;private tab:string;private query='';private expanded=new Set<string>();private pending=false;private closed=false;private modelsDirty=false;
  private list!:HTMLElement;private column!:HTMLElement;private footer!:HTMLElement;private rail!:HTMLElement;private search!:HTMLInputElement;private menu?:HTMLElement;private menuTrigger?:HTMLButtonElement;
- constructor(private anchor:HTMLButtonElement,private models:ComposerModel[],settings:ComposerSettings,private apply:(settings:ComposerSettings)=>Promise<void>,private dismissed:()=>void,private noteSend?:{defaultSelection?:ModelSelection}){
+ constructor(private app:App,private anchor:HTMLButtonElement,private models:ComposerModel[],settings:ComposerSettings,private apply:(settings:ComposerSettings)=>Promise<void>,private dismissed:()=>void,private noteSend?:{defaultSelection?:ModelSelection}){
   super();this.settings=copy(settings);this.tab=models.some(model=>model.isFavorite)?'favorites':settings.modelSelection?.instanceId??models[0]?.selection.instanceId??'';
   this.el=anchor.ownerDocument.win.createDiv();this.el.className='t3-model-picker';this.el.setAttribute('role','dialog');this.el.setAttribute('aria-label',noteSend?'Model for this send':'Model and permissions');
  }
@@ -32,6 +33,11 @@ export class ComposerModelPicker extends Component {
   this.registerDomEvent(this.anchor.ownerDocument,'pointerdown',event=>{const target=event.target as Node|null;if(target&&!this.el.contains(target)&&!this.anchor.contains(target))this.close(false);});
   this.registerDomEvent(this.el,'pointerdown',event=>{if(this.menu&&!this.menu.contains(event.target as Node)&&!this.menuTrigger?.contains(event.target as Node))this.closeMenu();});
   this.registerDomEvent(this.el,'keydown',event=>this.keydown(event));
+  // The hints for Mod and a number stand beside the list in which it chooses.
+  this.registerDomEvent(this.el,'focusin',event=>this.el.classList.toggle('is-choosing-effort',this.column.contains(event.target as Node)));
+  // Obsidian handles Mod+1 to Mod+8 (go to tab) before an element hears of the key, so the numbers need a scope of their own.
+  const scope=new Scope(this.app.scope);scope.register(null,null,event=>this.pressNumber(event)?false:undefined);
+  this.app.keymap.pushScope(scope);this.register(()=>this.app.keymap.popScope(scope));
   const owner=this.anchor.ownerDocument.defaultView;if(owner){this.registerDomEvent(owner,'resize',()=>this.position());this.registerDomEvent(owner,'scroll',()=>this.position(),true);}
   this.render();this.position();this.search.focus();
  }
@@ -66,31 +72,36 @@ export class ComposerModelPicker extends Component {
   const favorites=this.button(this.rail,'Favorites',()=>{this.tab='favorites';this.query='';this.search.value='';this.render();this.search.focus();},'t3-model-picker-provider');this.icon(favorites,'star');favorites.setAttribute('aria-pressed',String(this.tab==='favorites'));
   this.rail.createDiv({cls:'t3-model-picker-divider'});
   const providers=[...new Map(this.models.map(model=>[model.selection.instanceId,model])).values()];
-  for(const provider of providers){const id=provider.selection.instanceId,button=this.button(this.rail,provider.provider,()=>{this.tab=id;this.query='';this.search.value='';this.render();this.search.focus();},'t3-model-picker-provider');renderProviderIcon(button,provider.driver,provider.provider);button.title=provider.provider;button.setAttribute('aria-pressed',String(this.tab===id));button.disabled=this.pending||this.models.filter(model=>model.selection.instanceId===id).every(model=>model.disabled);}
+  for(const [index,provider] of providers.entries()){const id=provider.selection.instanceId,button=this.button(this.rail,provider.provider,()=>{this.tab=id;this.query='';this.search.value='';this.render();this.search.focus();},'t3-model-picker-provider');renderProviderIcon(button,provider.driver,provider.provider);if(index<9)button.createEl('kbd',{text:String(index+1),attr:{'aria-hidden':'true'}});button.title=provider.provider;button.setAttribute('aria-pressed',String(this.tab===id));button.disabled=this.pending||this.models.filter(model=>model.selection.instanceId===id).every(model=>model.disabled);}
   this.renderModels();this.renderOptions();this.renderFooter();this.search.disabled=this.pending;
  }
+ private matchingModels(){
+  const query=this.query.trim().toLowerCase();
+  return this.models.filter(model=>query?`${model.provider} ${model.label} ${model.selection.model}`.toLowerCase().includes(query):this.tab==='favorites'?model.isFavorite:model.selection.instanceId===this.tab);
+ }
+ private visibleModels(){
+  return this.matchingModels().filter(model=>this.query.trim()||this.tab==='favorites'||!model.isLegacy||model.isFavorite||this.expanded.has(model.selection.instanceId)||this.selected()===model);
+ }
  private renderModels(){
-  this.list.empty();const query=this.query.trim().toLowerCase();
-  const models=this.models.filter(model=>query?`${model.provider} ${model.label} ${model.selection.model}`.toLowerCase().includes(query):this.tab==='favorites'?model.isFavorite:model.selection.instanceId===this.tab);
-  const visible=models.filter(model=>query||this.tab==='favorites'||!model.isLegacy||model.isFavorite||this.expanded.has(model.selection.instanceId)||this.selected()===model);
+  this.list.empty();const query=this.query.trim(),models=this.matchingModels(),visible=this.visibleModels();
   for(const [index,model] of visible.entries()){
    const selected=this.selected()===model,button=this.button(this.list,model.label,()=>{void this.pickModel(model,button);},'t3-model-picker-row t3-model-picker-model');button.setAttribute('aria-pressed',String(selected));button.disabled=this.pending||model.disabled===true;
    renderProviderIcon(button,model.driver,model.provider);button.createSpan({cls:'t3-model-picker-label',text:model.label});if(selected)this.icon(button,'check');
-   if(index<9)button.createEl('kbd',{text:`${Platform.isMacOS?'⌘':'Ctrl+'}${index+1}`});
+   if(index<9)button.createEl('kbd',{text:shortcut(index+1)});
   }
   if(!visible.length)this.list.createDiv({cls:'t3-model-picker-empty',text:this.tab==='favorites'&&!query?'No favorites yet':'No models found'});
   if(!query&&this.tab!=='favorites'&&models.some(model=>model.isLegacy&&!model.isFavorite))this.button(this.list,this.expanded.has(this.tab)?'Show less':'Show more',()=>{if(this.expanded.has(this.tab))this.expanded.delete(this.tab);else this.expanded.add(this.tab);this.renderModels();}).setText(this.expanded.has(this.tab)?'Show less':'Show more');
  }
- private async pickModel(model:ComposerModel,trigger:HTMLButtonElement){
+ private async pickModel(model:ComposerModel,trigger:HTMLButtonElement,done=true){
   const next=copy(this.settings),same=next.modelSelection?.instanceId===model.selection.instanceId;
   next.modelSelection={...model.selection,...(same?{options:next.modelSelection?.options?.filter(saved=>model.options.some(option=>option.id===saved.id&&(option.type==='boolean'?typeof saved.value==='boolean':option.options.some(choice=>choice.id===saved.value))))}:{})};
   const mode=next.runtimeMode??'full-access';
   if(!this.noteSend&&!model.runtimeModes.includes(mode)){
    new Notice(`${model.label} does not support ${permissions[mode]}. Choose permissions explicitly to switch models.`);
-   if(model.runtimeModes.length){trigger.setAttribute('aria-haspopup','menu');this.showMenu(trigger,model.runtimeModes.map(value=>({label:permissions[value],selected:false,pick:()=>{void this.commit({...next,runtimeMode:value},true);}})),'right');}
+   if(model.runtimeModes.length){trigger.setAttribute('aria-haspopup','menu');this.showMenu(trigger,model.runtimeModes.map(value=>({label:permissions[value],selected:false,pick:()=>{void this.commit({...next,runtimeMode:value},done);}})),'right');}
    return;
   }
-  await this.commit(next,true);
+  await this.commit(next,done);
  }
  private async changeOption(model:ComposerModel,option:ComposerOption,value?:string|boolean,done=false){
   const next=copy(this.settings),options=(next.modelSelection?.options??[]).filter(saved=>saved.id!==option.id);
@@ -108,7 +119,7 @@ export class ComposerModelPicker extends Component {
  private async commit(next:ComposerSettings,done=false){
   if(this.pending||this.closed)return;const active=this.menuTrigger?.getAttribute('aria-label')??this.anchor.ownerDocument.activeElement?.getAttribute('aria-label');this.pending=true;this.render();
   let saved=false;try{await this.apply(next);this.settings=copy({...next,modelSelection:next.modelSelection??this.noteSend?.defaultSelection});saved=true;}catch(error){new Notice(errorText(error));}
-  finally{this.pending=false;if(done&&saved)this.close(false);if(!this.closed){this.modelsDirty=false;this.render();this.position();if(active)Array.from(this.el.querySelectorAll<HTMLButtonElement>('button')).find(button=>button.getAttribute('aria-label')===active&&!button.disabled)?.focus();}}
+  finally{this.pending=false;if(done&&saved)this.close(false);if(!this.closed){this.modelsDirty=false;this.render();this.position();if(active)Array.from(this.el.querySelectorAll<HTMLButtonElement|HTMLInputElement>('button,input')).find(control=>control.getAttribute('aria-label')===active&&!control.disabled)?.focus();}}
  }
  private renderOptions(){
   this.column.empty();const model=this.selected(),options=model?.options.filter(option=>!isSpeed(option))??[],effort=options.find(isReasoning);
@@ -118,7 +129,7 @@ export class ComposerModelPicker extends Component {
   if(effort){
    const group=content.createDiv({attr:{role:'radiogroup','aria-label':effort.label}}),value=composerOptionValue(model,this.settings,effort);
    const choices=effort.type==='boolean'?[{id:true,label:'On'},{id:false,label:'Off'}]:effort.options;
-   for(const choice of choices){const button=this.button(group,choice.label,()=>{void this.changeOption(model,effort,choice.id,true);});this.optionReset(button,model,effort);button.setAttribute('role','radio');button.setAttribute('aria-checked',String(choice.id===value));button.disabled=this.pending||model.disabled===true;button.createSpan({text:choice.label});if(choice.id===value)this.icon(button,'check');else if('isDefault' in choice&&choice.isDefault)button.createSpan({cls:'t3-model-picker-default',text:'Default'});}
+   for(const [index,choice] of choices.entries()){const button=this.button(group,choice.label,()=>{void this.changeOption(model,effort,choice.id,true);});this.optionReset(button,model,effort);button.setAttribute('role','radio');button.setAttribute('aria-checked',String(choice.id===value));button.disabled=this.pending||model.disabled===true;button.createSpan({text:choice.label});if(choice.id===value)this.icon(button,'check');else if('isDefault' in choice&&choice.isDefault)button.createSpan({cls:'t3-model-picker-default',text:'Default'});if(index<9)button.createEl('kbd',{text:shortcut(index+1),attr:{'aria-hidden':'true'}});}
   }
   const others=options.filter(option=>option!==effort);if(effort&&others.length)content.createDiv({cls:'t3-model-picker-divider'});
   for(const option of others){const value=composerOptionValue(model,this.settings,option),button=this.button(content,option.label,()=>{
@@ -167,10 +178,28 @@ export class ComposerModelPicker extends Component {
   }
   trigger?.focus();
  }
+ /** 1-9 shows a provider and 0 the favorites. With Mod, 1-9 chooses a model, or an effort while the focus is among the efforts.
+  * A model chosen this way leaves the picker open, so that an effort can follow. */
+ private pressNumber(event:KeyboardEvent):boolean{
+  const target=event.target as Node|null,mod=event.ctrlKey||event.metaKey;
+  if(event.isComposing||event.altKey||event.shiftKey||!/^[0-9]$/.test(event.key)||!target||!this.el.contains(target))return false;
+  if(this.menu)return mod;
+  const number=Number(event.key);
+  if(!mod){
+   // In a search that has begun, a number is part of a model's name.
+   if(target===this.search&&this.search.value)return false;
+   const provider=this.rail.querySelectorAll<HTMLButtonElement>('.t3-model-picker-provider')[number];if(provider&&!provider.disabled)provider.click();
+   return true;
+  }
+  if(!number)return false;
+  if(this.column.contains(target)){const effort=this.column.querySelectorAll<HTMLButtonElement>('[role="radio"]')[number-1];if(effort&&!effort.disabled)effort.click();return true;}
+  const button=this.list.querySelectorAll<HTMLButtonElement>('.t3-model-picker-model')[number-1],model=this.visibleModels()[number-1];
+  if(button&&model&&!button.disabled)void this.pickModel(model,button,false);
+  return true;
+ }
  private keydown(event:KeyboardEvent){
   if(event.isComposing)return;
   if(event.key==='Escape'){event.preventDefault();event.stopPropagation();if(this.menu)this.closeMenu();else this.close();return;}
-  if((event.ctrlKey||event.metaKey)&&/^[1-9]$/.test(event.key)){const button=this.list.querySelectorAll<HTMLButtonElement>('.t3-model-picker-model')[Number(event.key)-1];if(button&&!button.disabled){event.preventDefault();button.click();}return;}
   if(event.key==='ArrowRight'&&event.target===this.search&&!this.search.value&&!event.shiftKey&&!event.ctrlKey&&!event.altKey&&!event.metaKey){event.preventDefault();(this.column.querySelector<HTMLButtonElement>('[aria-checked="true"]')??this.column.querySelector('button'))?.focus();return;}
   if(event.key==='ArrowRight'&&this.rail.contains(event.target as Node)){event.preventDefault();this.search.focus();return;}
   if(event.key==='ArrowLeft'&&this.column.contains(event.target as Node)){event.preventDefault();this.search.focus();return;}

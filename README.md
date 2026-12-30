@@ -117,6 +117,10 @@ To do this with a key, assign one in Obsidian's **Hotkeys** settings, for exampl
 **Cmd+M** (**Ctrl+M** on Windows and Linux) as in T3 Code. The key acts only while
 a T3 composer is active, so it keeps its usual effect while editing notes.
 
+In the picker, **1** to **9** show a provider and **0** the favorites. **Cmd+1** to
+**Cmd+9** (**Ctrl** on Windows and Linux) choose a model and leave the picker open.
+Press **→** to move to the efforts, where the same keys choose an effort.
+
 Use **Branch this thread** for a related question that needs a separate chat
 based on the current conversation. The branch starts from the latest stable
 point. **Original chat · title** identifies and opens the conversation it came

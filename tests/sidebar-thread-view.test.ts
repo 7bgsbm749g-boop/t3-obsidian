@@ -9,6 +9,7 @@ import {runInNewContext} from './obsidian-context';
 import {installDomFactories,installElementHelpers} from './dom-factories';
 import {t3Api} from '../src/connection/t3-api';
 import {normalizeV2Snapshot} from '../src/connection/orchestration-v2';
+import {glyphs,renderProviderIcon} from '../src/conversations/provider-icons';
 import {noteFileAttachment} from '../src/connection/note-attachment';
 const editorInfoField=StateField.define({create:()=>({file:{path:'Synthetic.md',extension:'md',vault:{getName:()=>'Synthetic vault'}}}),update:info=>info});
 const compiled=build({stdin:{contents:"export * from './src/conversations/sidebar-thread-view';export * from './src/connection/speech';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'browser',format:'cjs',write:false,external:['./thread-stream']});
@@ -34,7 +35,8 @@ async function fixture(kind='thread',parentRunning=false){
  class FuzzySuggestModal{placeholder='';setPlaceholder(value:string){this.placeholder=value;}open(){choices.push(this);}}
  const Platform={isMobile:false,isDesktopApp:true};
  let saves=0;
- const app:any={vault:{on(){},getFileByPath:(path:string)=>({path})},workspace:{on(){},requestSaveLayout(){saves++;},getActiveViewOfType(){},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[],opened:any[]=[];
+ const scopes:any[]=[];class Scope{handlers:any[]=[];register(_modifiers:any,_key:any,run:any){this.handlers.push(run);}}
+ const app:any={scope:new Scope(),keymap:{pushScope:(scope:any)=>scopes.push(scope),popScope:(scope:any)=>scopes.splice(scopes.indexOf(scope),1)},vault:{on(){},getFileByPath:(path:string)=>({path})},workspace:{on(){},requestSaveLayout(){saves++;},getActiveViewOfType(){},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[],opened:any[]=[];
  let answer=()=>'Cancel',dialogs=0;
  class DialogModal {titleEl=document.createElement('div');contentEl=document.createElement('div');open(){dialogs++;(this as any).onOpen();const label=answer();Array.from(this.contentEl.querySelectorAll('button')).find(button=>button.textContent===label)?.click();}close(){dialogs--;(this as any).onClose?.();}}
  class DialogSetting {constructor(private el:any){}addButton(build:(button:any)=>void){const el=document.createElement('button');this.el.appendChild(el);const button={setButtonText:(text:string)=>{el.textContent=text;return button;},setCta:()=>button,setDestructive:()=>button,setDisabled:()=>button,onClick:(run:()=>void)=>{el.addEventListener('click',run);return button;}};build(button);return this;}}
@@ -42,7 +44,7 @@ async function fixture(kind='thread',parentRunning=false){
  let renderMarkdown:((app:any,text:string,el:any)=>Promise<void>)|undefined;
  let clock=1_000;
  const mdRenders:string[]=[];
- const context:any={module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,editorInfoField,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>'de',setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(appArg:any,text:string,el:any)=>{mdRenders.push(text);if(renderMarkdown)return renderMarkdown(appArg,text,el);if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob,setTimeout,clearTimeout,performance:{now:()=>clock}};
+ const context:any={module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,Scope,FuzzySuggestModal,editorInfoField,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>'de',setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(appArg:any,text:string,el:any)=>{mdRenders.push(text);if(renderMarkdown)return renderMarkdown(appArg,text,el);if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob,setTimeout,clearTimeout,performance:{now:()=>clock}};
  runInNewContext((await compiled).outputFiles[0].text,context);
  const contentEl=document.createElement('div');document.body.appendChild(contentEl);
  let serial=0,fail=false;
@@ -51,7 +53,7 @@ async function fixture(kind='thread',parentRunning=false){
  const target={kind,threadId:'thread',projectId:'project',environmentId:'env',title:'Synthetic',...(kind==='thread'?{}:{parent:{threadId:'parent',projectId:'project',environmentId:'env'}})};
  await view.setState({target},{});
  const snapshot=async(extra:any={})=>{[...watches].reverse().find(watch=>watch.id==='thread').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[{id:'user',role:'user',text:'Question',turnId:'run',streaming:false},{id:'reply',role:'assistant',text:'Answer',turnId:'run',streaming:true}],activities:[],...extra}}});await Promise.resolve();await Promise.resolve();};
- return {frames:0,dialogs:()=>dialogs,advance:(ms:number)=>{clock+=ms;},context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,mdRenders,setMarkdownRender:(fn?:(app:any,text:string,el:any)=>Promise<void>)=>{renderMarkdown=fn;},setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
+ return {scopes,frames:0,dialogs:()=>dialogs,advance:(ms:number)=>{clock+=ms;},context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,mdRenders,setMarkdownRender:(fn?:(app:any,text:string,el:any)=>Promise<void>)=>{renderMarkdown=fn;},setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
 }
 test('native pages share transcript, preserve composer during updates, reject stale/wrong-source data and stop on close',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retained draft');const field=f.contentEl.querySelector('textarea');assert.match(f.contentEl.textContent!,/Question.*Answer/s);
@@ -902,6 +904,46 @@ test('sidebar model toggling opens and closes the picker of the active chat only
  await press();assert.ok(picker());assert.equal(offered(),true,'the same key closes it');
  await press();assert.equal(picker(),null);assert.equal(f.window.document.activeElement,f.contentEl.querySelector('textarea'),'the cursor is back in the message box');
  const page=await fixture('subagent');await page.snapshot();active=page.view;assert.equal(offered(),false,'a subagent page has no composer');
+});
+test('numbers in the model picker choose a provider, a model and an effort before Obsidian sees the keys',async()=>{
+ const f=await fixture(),configured:any[]=[];
+ const effort={id:'reasoningEffort',type:'select',label:'Effort',options:[{id:'low',label:'Low'},{id:'medium',label:'Medium',isDefault:true},{id:'high',label:'High'}]};
+ const model=(instanceId:string,name:string,isFavorite=false)=>({selection:{instanceId,model:name},label:name,provider:instanceId,driver:instanceId,isFavorite,options:[effort],runtimeModes:['full-access'],plan:false,commands:[],skills:[]});
+ f.owner.transport.catalog=async()=>[model('codex','GPT'),model('codex','GPT mini',true),model('antigravity','Flash'),model('antigravity','Pro')];
+ f.owner.transport.configure=async(_target:any,settings:any)=>{configured.push(settings.modelSelection);};
+ await f.snapshot({modelSelection:{instanceId:'codex',model:'GPT'},session:{status:'ready',activeTurnId:null}});await settle();
+ const document=f.window.document,picker=()=>document.querySelector('.t3-model-picker'),search=()=>picker()!.querySelector<HTMLInputElement>('input')!;
+ const open=async()=>{f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Choose model and permissions"]')!.click();await settle();};
+ /** Presses a key as Obsidian does: the scope on top decides first. True if the picker used it. */
+ const press=async(key:string,more:any={})=>{const used=f.scopes.at(-1).handlers[0]({key,target:document.activeElement,...more})===false;await settle();return used;};
+ const provider=()=>picker()!.querySelector('.t3-model-picker-provider[aria-pressed="true"]')!.getAttribute('aria-label');
+ await open();assert.equal(f.scopes.length,1);assert.equal(document.activeElement,search());
+ assert.deepEqual(Array.from(picker()!.querySelectorAll('.t3-model-picker-provider kbd')).map(hint=>hint.textContent),['1','2']);
+ assert.equal(await press('1'),true);assert.equal(provider(),'codex');
+ assert.equal(await press('2'),true);assert.equal(provider(),'antigravity');
+ assert.equal(await press('9'),true);assert.equal(provider(),'antigravity','no ninth provider');
+ assert.equal(await press('0'),true);assert.equal(provider(),'Favorites');
+ search().value='GPT';assert.equal(await press('5'),false,'a number in a search is text');search().value='';
+ assert.equal(await press('a',{metaKey:true}),false);assert.equal(await press('1',{metaKey:true,shiftKey:true}),false);
+
+ await press('2');assert.equal(await press('2',{metaKey:true}),true);
+ assert.equal(configured.at(-1).model,'Pro');assert.ok(picker(),'the picker stays for an effort');assert.equal(document.activeElement,search(),'the cursor is back in the search');
+ picker()!.querySelector<HTMLButtonElement>('[role="radio"]')!.focus();
+ assert.equal(await press('3',{ctrlKey:true}),true);
+ assert.equal(JSON.stringify(configured.at(-1)),JSON.stringify({instanceId:'antigravity',model:'Pro',options:[{id:'reasoningEffort',value:'high'}]}));
+ assert.equal(picker(),null,'an effort closes the picker');assert.equal(f.scopes.length,0,'the numbers belong to Obsidian again');
+
+ await open();picker()!.querySelector<HTMLButtonElement>('.t3-model-picker-permissions')!.click();
+ const before=configured.length;assert.equal(await press('1',{metaKey:true}),true,'no tab change behind an open menu');assert.equal(configured.length,before);
+ await f.view.onClose();
+});
+test('every provider icon takes the text color',()=>{
+ const {document}=parseHTML('<html><body></body></html>');installDomFactories(document);installElementHelpers(document.defaultView as any);
+ for(const driver of Object.keys(glyphs)){
+  renderProviderIcon(document.body as any,driver,driver);
+  const icon=document.querySelector(`[data-provider-icon="${driver}"] svg`)!;
+  assert.equal(icon.getAttribute('fill'),'currentColor',driver);assert.ok(icon.querySelector('path'),driver);assert.equal(icon.querySelector('image'),null,driver);
+ }
 });
 test('a side chat keeps the title of its original chat for the next start',async()=>{
  const f=await fixture('side-chat');await settle();assert.equal(f.view.getState().target.parent.title,'Source conversation');assert.ok(f.saves()>0);

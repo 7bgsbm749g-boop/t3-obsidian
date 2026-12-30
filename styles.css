@@ -846,6 +846,8 @@ a.send-to-t3-subagent:focus-visible { outline:2px solid var(--interactive-accent
 .t3-model-picker-row[aria-pressed="true"], .t3-model-picker-row[aria-checked="true"] { font-weight: var(--font-semibold); }
 .t3-model-picker-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t3-model-picker-row kbd { margin-left: auto; white-space: nowrap; font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.t3-model-picker-provider kbd { position: absolute; right: 5px; bottom: 1px; padding: 0; background: none; font-family: inherit; font-size: 10px; line-height: 1.2; color: var(--text-muted); }
+.t3-model-picker:not(.is-choosing-effort) .t3-model-picker-options kbd, .t3-model-picker.is-choosing-effort .t3-model-picker-model kbd { visibility: hidden; }
 .t3-model-picker-icon { display: inline-flex; width: 14px; height: 14px; flex-shrink: 0; }
 .t3-model-picker-icon svg { width: 100%; height: 100%; }
 .t3-model-picker-options { width: 192px; flex-shrink: 0; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--background-modifier-border); }

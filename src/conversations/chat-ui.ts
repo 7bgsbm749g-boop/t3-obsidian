@@ -713,7 +713,7 @@ export class SendComposer extends NoteTabPanel {
       await tab.modelReady;
       if(!this.opened||revision!==this.revision||!anchor.isConnected||anchor.disabled)return;
       if(!tab.models.length)throw Error(tab.modelError??'No models are available on this T3 machine.');
-      this.modelPicker=new ComposerModelPicker(anchor,tab.models,{modelSelection:this.tabSelection(tab)},async settings=>{
+      this.modelPicker=new ComposerModelPicker(this.app,anchor,tab.models,{modelSelection:this.tabSelection(tab)},async settings=>{
         tab.overrides.modelSelection=settings.modelSelection;tab.chosen=true;tab.failure=undefined;
         this.save();this.refreshAvailability?.();
       },()=>{this.modelPicker=undefined;this.returnCursor();},{defaultSelection:tab.defaultSelection});
