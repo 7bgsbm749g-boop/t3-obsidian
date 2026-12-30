@@ -15,21 +15,24 @@ async function fixture({automatic=false,remembered=false,steering=false,busy=fal
  class Modal{selection:unknown=null;titleEl=document.createElement('h2');contentEl=document.createElement('div');modalEl=document.createElement('div');constructor(public app:any){this.modalEl.className='modal';this.contentEl.className='modal-content';this.modalEl.append(this.titleEl,this.contentEl);}open(){modals.push(this);document.body.append(this.modalEl);(this as any).onOpen?.();}close(){this.modalEl.remove();(this as any).onClose?.();}onOpen(){}onClose(){}setPlaceholder(){}}
  const menus:any[]=[];
  class Menu{items:any[]=[];constructor(){menus.push(this);}addItem(build:(item:any)=>void){const item:any={};for(const name of ['Title','Icon','Checked'])item[`set${name}`]=(value:unknown)=>{item[name.toLowerCase()]=value;return item;};item.onClick=(run:()=>void)=>{item.run=run;return item;};build(item);this.items.push(item);return this;}showAtPosition(){}}
- class Component{register(){}
+ const scopes:any[]=[];
+ class Scope{handlers:any[]=[];register(_modifiers:any,_key:any,run:any){this.handlers.push(run);}}
+ class Component{
   private listeners:Array<()=>void>=[];
   load(){}
   unload(){for(const dispose of this.listeners)dispose();}
+  register(dispose:()=>void){this.listeners.push(dispose);}
   registerDomEvent(target:EventTarget,event:string,listener:EventListener){target.addEventListener(event,listener);this.listeners.push(()=>target.removeEventListener(event,listener));}
  }
  proto.setCssProps=function(props:Record<string,string>){for(const [name,value] of Object.entries(props))this.style.setProperty(name,value);};
- const module={exports:{} as any};runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Modal,FuzzySuggestModal:Modal,Menu,Component,Scope:class{register(){}},Platform:{isMacOS:false},setIcon:(el:any,icon:string)=>{el.setAttribute('data-icon',icon);},Notice:class{constructor(t:string){notices.push(t);}}}:require(id),document,window,HTMLElement:window.HTMLElement,Event:window.Event,setTimeout,clearTimeout,performance,AbortController,DOMException,URL,URLSearchParams,Buffer,structuredClone,crypto:globalThis.crypto});
+ const module={exports:{} as any};runInNewContext((await compiled).outputFiles[0].text,{module,exports:module.exports,require:(id:string)=>id==='obsidian'?{Modal,FuzzySuggestModal:Modal,Menu,Component,Scope,Platform:{isMacOS:false},setIcon:(el:any,icon:string)=>{el.setAttribute('data-icon',icon);},Notice:class{constructor(t:string){notices.push(t);}}}:require(id),document,window,HTMLElement:window.HTMLElement,Event:window.Event,setTimeout,clearTimeout,performance,AbortController,DOMException,URL,URLSearchParams,Buffer,structuredClone,crypto:globalThis.crypto});
  const listeners=new Set<()=>void>();let pick:any,fail=false;
  const host:any={steering,...(contextLabel?{contextLabel}:{}),...(drafts?{saveComposer:()=>{drafts.push(module.exports.inlineNoteState(modals.at(-1).tab.text).draft);}}:{}),...(noteContent!==undefined?{getNoteContent:typeof noteContent==='function'?noteContent:async()=>noteContent}:{}),get busy(){return busy;},onBusyChange:(f:any)=>{listeners.add(f);return ()=>listeners.delete(f);},getThreadChoiceRestriction:()=>restriction||undefined,getNotePath:()=> 'Synthetic.md',getDefaultProjectKey:()=> 'project',getProjectName:(key:string)=>key??'Synthetic',getTargetDescription:()=> 'Synthetic',getProjectChoices:()=>[{key:'other',label:'Other'}],getDefaultThread:()=>remembered?'previous':undefined,getAlternativeProjectKey:()=> 'project',getDefaultDestination:(key:string,signal:AbortSignal)=>new Promise(resolve=>{checks.push({key,signal,resolve});}),beginPreparing:()=>{preparing.push('show');return ()=>preparing.push('clear');},beginSend:()=>{previews.push('show');return ()=>previews.push('clear');},getInlineDefaults:()=>({enabled:true}),composerActivity:()=>undefined,chooseExisting:async(_key:any,choose:any,back:any)=>{pick={choose,back};},getModels:async()=>({selection:{instanceId:'provider',model:'model'},models:[{selection:{instanceId:'provider',model:'model'},label:'Model',provider:'Provider',driver:'codex',options:[{id:'reasoning',label:'Reasoning',type:'select',options:[{id:'low',label:'Low',isDefault:true},{id:'high',label:'High'}]}],commands:[{name:'compact',description:'Compact context'}],skills:[{name:'review',path:'/skills/review/SKILL.md',description:'Review the changes'}]}]}),sendChat:async(text:string,key:string,resolve:any,destination:any)=>{sent.push({text,key,destination,options:resolve(),target:'existing'});if(fail)throw Error('Synthetic failure');},sendToNew:async(text:string,key:string,resolve:any)=>{sent.push({text,key,options:resolve(),target:'new'});if(fail)throw Error('Synthetic failure');}};
  window.SVGElement.prototype.createSvg=proto.createSvg;
- const app={keymap:{pushScope(){},popScope(){}},workspace:{getLeavesOfType:()=>[],getActiveViewOfType:()=>undefined}};
+ const app={scope:new Scope(),keymap:{pushScope:(scope:any)=>scopes.push(scope),popScope:(scope:any)=>scopes.splice(scopes.indexOf(scope),1)},workspace:{getLeavesOfType:()=>[],getActiveViewOfType:()=>undefined}};
  const opening=automatic?module.exports.openNoteSendFlow(app,host):Promise.resolve(new module.exports.SendComposer(app,host).open());await Promise.resolve();
  const modal=modals.at(-1);const button=(label:string)=>Array.from(modal.contentEl.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(el=>(el.getAttribute('aria-label')??document.getElementById(el.getAttribute('aria-labelledby')??'')?.textContent)===label)!;
- return {app,exports:module.exports,host,opening,modal,modals,menus,document,window,checks,sent,notices,previews,preparing,listeners,button,pick:()=>pick,setFail:(v:boolean)=>{fail=v;},setBusy:(v:boolean)=>{busy=v;for(const f of listeners)f();},type:(text:string)=>{modal.field.value=text;modal.field.dispatchEvent(new window.Event('input'));},enter:()=>{const event=new window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});modal.field.dispatchEvent(event);return event;}};
+ return {app,scopes,exports:module.exports,host,opening,modal,modals,menus,document,window,checks,sent,notices,previews,preparing,listeners,button,pick:()=>pick,setFail:(v:boolean)=>{fail=v;},setBusy:(v:boolean)=>{busy=v;for(const f of listeners)f();},type:(text:string)=>{modal.field.value=text;modal.field.dispatchEvent(new window.Event('input'));},enter:()=>{const event=new window.Event('keydown',{cancelable:true});Object.assign(event,{key:'Enter'});modal.field.dispatchEvent(event);return event;}};
 }
 const continuation={label:'Previous title',threadId:'checked',projectKey:'project',detail:'Previous title · Idle'};
 const fileSearchTick=()=>new Promise(done=>setTimeout(done,175));
@@ -157,7 +160,18 @@ test('a model override can be cleared when the destination model is unknown',asy
  await h.modal.chooseModel(h.button('Choose model'));
  const picker=h.document.querySelector('[aria-label="Model for this send"]')!;
  picker.querySelector<HTMLButtonElement>('.t3-model-picker-model')!.click();await Promise.resolve();
- assert.equal(h.modal.tab.overrides.modelSelection.model,'model');assert.equal(picker.isConnected,false);
+ assert.equal(h.modal.tab.overrides.modelSelection.model,'model');assert.equal(picker.isConnected,true,'picking a model with effort keeps the note composer picker open');
+ // Selecting the same model a second time closes the note composer picker (and pops its key scope).
+ picker.querySelector<HTMLButtonElement>('.t3-model-picker-model')!.click();await Promise.resolve();
+ assert.equal(picker.isConnected,false);assert.equal(h.scopes.length,0);
+ await h.modal.chooseModel(h.button('Choose model'));
+ assert.equal(h.scopes.length,1);
+ // Alt+2 picks High effort via the note composer picker scope and closes it.
+ const notePicker=h.document.querySelector('[aria-label="Model for this send"]')!;
+ const search=notePicker.querySelector<HTMLInputElement>('input')!;
+ assert.equal(h.scopes.at(-1).handlers[0]({key:'2',code:'Digit2',altKey:true,target:search})===false,true);await Promise.resolve();
+ assert.equal(notePicker.isConnected,false);assert.equal(h.scopes.length,0);
+ assert.equal(h.modal.tab.overrides.modelSelection.options[0].value,'high');
  await h.modal.chooseModel(h.button('Choose model'));
  h.document.querySelector('[aria-label="Model for this send"]')!.querySelector<HTMLButtonElement>('[aria-label="Use destination default"]')!.click();await Promise.resolve();
  assert.equal(h.modal.tab.overrides.modelSelection,undefined);

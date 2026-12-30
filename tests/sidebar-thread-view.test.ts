@@ -908,9 +908,13 @@ test('sidebar model toggling opens and closes the picker of the active chat only
 test('numbers in the model picker choose a provider, a model and an effort before Obsidian sees the keys',async()=>{
  const f=await fixture(),configured:any[]=[];
  const effort={id:'reasoningEffort',type:'select',label:'Effort',options:[{id:'low',label:'Low'},{id:'medium',label:'Medium',isDefault:true},{id:'high',label:'High'}]};
- const model=(instanceId:string,name:string,isFavorite=false)=>({selection:{instanceId,model:name},label:name,provider:instanceId,driver:instanceId,isFavorite,options:[effort],runtimeModes:['full-access'],plan:false,commands:[],skills:[]});
- f.owner.transport.catalog=async()=>[model('codex','GPT'),model('codex','GPT mini',true),model('antigravity','Flash'),model('antigravity','Pro')];
- f.owner.transport.configure=async(_target:any,settings:any)=>{configured.push(settings.modelSelection);};
+ const model=(instanceId:string,name:string,isFavorite=false,withEffort=true)=>({selection:{instanceId,model:name},label:name,provider:instanceId,driver:instanceId,isFavorite,options:withEffort?[effort]:[],runtimeModes:['full-access'],plan:false,commands:[],skills:[]});
+ f.owner.transport.catalog=async()=>[model('codex','GPT'),model('codex','GPT mini',true,false),model('antigravity','Flash'),model('antigravity','Pro')];
+ let releaseConfigure:(()=>void)|undefined;
+ f.owner.transport.configure=async(_target:any,settings:any)=>{
+  configured.push(settings.modelSelection);
+  if(releaseConfigure){const wait=releaseConfigure;releaseConfigure=undefined;await new Promise<void>(resolve=>{releaseConfigure=resolve;wait();});}
+ };
  await f.snapshot({modelSelection:{instanceId:'codex',model:'GPT'},session:{status:'ready',activeTurnId:null}});await settle();
  const document=f.window.document,picker=()=>document.querySelector('.t3-model-picker'),search=()=>picker()!.querySelector<HTMLInputElement>('input')!;
  const open=async()=>{f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Choose model and permissions"]')!.click();await settle();};
@@ -918,23 +922,58 @@ test('numbers in the model picker choose a provider, a model and an effort befor
  const press=async(key:string,more:any={})=>{const used=f.scopes.at(-1).handlers[0]({key,target:document.activeElement,...more})===false;await settle();return used;};
  const provider=()=>picker()!.querySelector('.t3-model-picker-provider[aria-pressed="true"]')!.getAttribute('aria-label');
  await open();assert.equal(f.scopes.length,1);assert.equal(document.activeElement,search());
- assert.deepEqual(Array.from(picker()!.querySelectorAll('.t3-model-picker-provider kbd')).map(hint=>hint.textContent),['1','2']);
- assert.equal(await press('1'),true);assert.equal(provider(),'codex');
- assert.equal(await press('2'),true);assert.equal(provider(),'antigravity');
- assert.equal(await press('9'),true);assert.equal(provider(),'antigravity','no ninth provider');
- assert.equal(await press('0'),true);assert.equal(provider(),'Favorites');
- search().value='GPT';assert.equal(await press('5'),false,'a number in a search is text');search().value='';
+ assert.deepEqual(Array.from(picker()!.querySelectorAll('.t3-model-picker-provider kbd')).map(hint=>hint.textContent),['0','1','2']);
+ // Plain digits never hijack search (even when the search box is empty, e.g. typing "5.6").
+ assert.equal(await press('5'),false,'plain digits stay search text in an empty search box');
+ assert.equal(await press('0'),false,'plain zero stays search text');
+ // Mod+Alt+0..9 switches providers (including macOS Option-modified key values via event.code).
+ assert.equal(await press('¡',{code:'Digit1',metaKey:true,altKey:true}),true);assert.equal(provider(),'codex');
+ assert.equal(await press('™',{code:'Digit2',metaKey:true,altKey:true}),true);assert.equal(provider(),'antigravity');
+ assert.equal(await press('9',{code:'Digit9',ctrlKey:true,altKey:true}),true);assert.equal(provider(),'antigravity','no ninth provider');
+ assert.equal(await press('º',{code:'Digit0',metaKey:true,altKey:true}),true);assert.equal(provider(),'Favorites');
  assert.equal(await press('a',{metaKey:true}),false);assert.equal(await press('1',{metaKey:true,shiftKey:true}),false);
+ assert.equal(await press('0',{metaKey:true}),false,'Mod+0 is not swallowed');
+ assert.equal(await press('0',{altKey:true}),false,'Alt+0 is not swallowed');
+ assert.equal(f.scopes.at(-1).handlers[0]({key:'@',code:'Digit2',ctrlKey:true,altKey:true,getModifierState:(name:string)=>name==='AltGraph',target:search()}),undefined,'AltGr characters pass through to search');
+ assert.equal(f.scopes.at(-1).handlers[0]({key:'1',code:'Digit1',metaKey:true,target:{ownerDocument:{}}}),undefined,'keys from another window are ignored');
 
- await press('2');assert.equal(await press('2',{metaKey:true}),true);
- assert.equal(configured.at(-1).model,'Pro');assert.ok(picker(),'the picker stays for an effort');assert.equal(document.activeElement,search(),'the cursor is back in the search');
- picker()!.querySelector<HTMLButtonElement>('[role="radio"]')!.focus();
- assert.equal(await press('3',{ctrlKey:true}),true);
+ // Mod+1..9 chooses a model with effort and keeps the picker open; Alt+1..9 chooses an effort from anywhere and closes.
+ await press('2',{code:'Digit2',metaKey:true,altKey:true});
+ assert.equal(await press('2',{code:'Digit2',metaKey:true}),true);
+ assert.equal(configured.at(-1).model,'Pro');assert.ok(picker(),'picking a model with effort keeps the picker open');
+ assert.equal(document.activeElement,search(),'the cursor returns to the search input');
+ assert.equal(await press('£',{code:'Digit3',altKey:true}),true,'Alt+number chooses effort directly without moving focus');
  assert.equal(JSON.stringify(configured.at(-1)),JSON.stringify({instanceId:'antigravity',model:'Pro',options:[{id:'reasoningEffort',value:'high'}]}));
- assert.equal(picker(),null,'an effort closes the picker');assert.equal(f.scopes.length,0,'the numbers belong to Obsidian again');
+ assert.equal(picker(),null,'an effort closes the picker');assert.equal(f.scopes.length,0,'the scope is popped on close');
 
- await open();picker()!.querySelector<HTMLButtonElement>('.t3-model-picker-permissions')!.click();
- const before=configured.length;assert.equal(await press('1',{metaKey:true}),true,'no tab change behind an open menu');assert.equal(configured.length,before);
+ // Clicking a different model with effort stays open; clicking the same model a second time closes it.
+ await open();await press('2',{code:'Digit2',metaKey:true,altKey:true});
+ picker()!.querySelectorAll<HTMLButtonElement>('.t3-model-picker-model')[0]!.click();await settle();
+ assert.equal(configured.at(-1).model,'Flash');assert.ok(picker(),'clicking a different model with effort keeps the picker open');
+ picker()!.querySelectorAll<HTMLButtonElement>('.t3-model-picker-model')[0]!.click();await settle();
+ assert.equal(picker(),null,'clicking the already-selected model closes the picker');
+
+ // Selecting a model twice via Mod+number also closes it; selecting a model with no effort closes immediately.
+ await open();await press('2',{code:'Digit2',metaKey:true,altKey:true});
+ assert.equal(await press('2',{code:'Digit2',metaKey:true}),true);assert.ok(picker());
+ assert.equal(await press('2',{code:'Digit2',metaKey:true}),true);assert.equal(picker(),null,'pressing Mod+number twice on the same model closes the picker');
+ await open();
+ assert.equal(await press('1',{code:'Digit1',metaKey:true}),true);
+ assert.equal(configured.at(-1).model,'GPT mini');assert.equal(picker(),null,'a model without effort options closes immediately');
+
+ // While a save is pending (search disabled/blurred) or a menu is open, Mod/Alt numbers still do not leak to Obsidian tabs.
+ await open();await press('2',{code:'Digit2',metaKey:true,altKey:true});
+ let pendingStarted!:()=>void;const started=new Promise<void>(r=>{pendingStarted=r;});
+ releaseConfigure=pendingStarted;
+ const pendingPick=press('1',{code:'Digit1',metaKey:true});await started;
+ const beforePending=configured.length;
+ assert.equal(f.scopes.at(-1).handlers[0]({key:'2',code:'Digit2',metaKey:true,target:document.body})===false,true,'no tab change while save is pending and focus blurred');
+ assert.equal(configured.length,beforePending);
+ releaseConfigure!();await pendingPick;assert.ok(picker());
+ picker()!.querySelector<HTMLButtonElement>('.t3-model-picker-permissions')!.click();
+ const beforeMenu=configured.length;assert.equal(await press('1',{code:'Digit1',metaKey:true}),true,'no tab change behind an open menu');assert.equal(configured.length,beforeMenu);
+ assert.equal(await press('Escape'),true,'Escape in scope closes menu first');assert.ok(picker());
+ assert.equal(await press('Escape'),true,'second Escape in scope closes picker');assert.equal(picker(),null);
  await f.view.onClose();
 });
 test('every provider icon takes the text color',()=>{

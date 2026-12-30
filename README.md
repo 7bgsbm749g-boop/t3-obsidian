@@ -117,9 +117,13 @@ To do this with a key, assign one in Obsidian's **Hotkeys** settings, for exampl
 **Cmd+M** (**Ctrl+M** on Windows and Linux) as in T3 Code. The key acts only while
 a T3 composer is active, so it keeps its usual effect while editing notes.
 
-In the picker, **1** to **9** show a provider and **0** the favorites. **Cmd+1** to
-**Cmd+9** (**Ctrl** on Windows and Linux) choose a model and leave the picker open.
-Press **→** to move to the efforts, where the same keys choose an effort.
+In the picker, **Cmd+1** to **Cmd+9** (**Ctrl+1** to **Ctrl+9** on Windows and
+Linux) choose a model, **Option+1** to **Option+9** (**Alt+1** to **Alt+9** on
+Windows and Linux) choose an effort and close the picker, and **Cmd+Option+1**
+to **Cmd+Option+9** (**Ctrl+Alt** on Windows and Linux) switch providers
+(**Cmd+Option+0** / **Ctrl+Alt+0** for favorites). Selecting a model with effort
+options keeps the picker open so you can choose an effort; selecting the same
+model a second time (or selecting a model with no effort options) closes it.
 
 Use **Branch this thread** for a related question that needs a separate chat
 based on the current conversation. The branch starts from the latest stable

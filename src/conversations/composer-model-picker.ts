@@ -14,8 +14,17 @@ function composerOptionValue(model:ComposerModel,settings:ComposerSettings,optio
  const saved=settings.modelSelection?.instanceId===model.selection.instanceId&&settings.modelSelection.model===model.selection.model?settings.modelSelection.options?.find(value=>value.id===option.id)?.value:undefined;
  return typeof saved==='string'||typeof saved==='boolean'?saved:option.currentValue??(option.type==='boolean'?false:option.options.find(choice=>choice.isDefault)?.id??option.options[0]?.id);
 }
-const shortcut=(number:number)=>`${Platform.isMacOS?'⌘':'Ctrl+'}${number}`;
+const modShortcut=(number:number)=>`${Platform.isMacOS?'⌘':'Ctrl+'}${number}`;
+const altShortcut=(number:number)=>`${Platform.isMacOS?'⌥':'Alt+'}${number}`;
+const providerShortcut=(number:number)=>`${Platform.isMacOS?'⌘⌥':'Ctrl+Alt+'}${number}`;
+const digitFromKey=(event:KeyboardEvent):number|undefined=>{
+ const fromCode=typeof event.code==='string'?/^Digit([0-9])$/.exec(event.code)?.[1]:undefined;
+ const raw=fromCode??(/^[0-9]$/.test(event.key)?event.key:undefined);
+ return raw===undefined?undefined:Number(raw);
+};
 const isSpeed=(option:ComposerOption)=>['serviceTier','fastMode','ultracode'].includes(option.id);
+const effortChoices=(option:ComposerOption)=>option.type==='boolean'?[{id:true,label:'On'},{id:false,label:'Off'}]:option.options;
+const hasEffort=(model:ComposerModel)=>{const effort=model.options.find(option=>!isSpeed(option)&&isReasoning(option));return !!effort&&effortChoices(effort).length>0;};
 export class ComposerModelPicker extends Component {
  readonly el:HTMLElement;
  private settings:ComposerSettings;private tab:string;private query='';private expanded=new Set<string>();private pending=false;private closed=false;private modelsDirty=false;
@@ -33,10 +42,14 @@ export class ComposerModelPicker extends Component {
   this.registerDomEvent(this.anchor.ownerDocument,'pointerdown',event=>{const target=event.target as Node|null;if(target&&!this.el.contains(target)&&!this.anchor.contains(target))this.close(false);});
   this.registerDomEvent(this.el,'pointerdown',event=>{if(this.menu&&!this.menu.contains(event.target as Node)&&!this.menuTrigger?.contains(event.target as Node))this.closeMenu();});
   this.registerDomEvent(this.el,'keydown',event=>this.keydown(event));
-  // The hints for Mod and a number stand beside the list in which it chooses.
-  this.registerDomEvent(this.el,'focusin',event=>this.el.classList.toggle('is-choosing-effort',this.column.contains(event.target as Node)));
-  // Obsidian handles Mod+1 to Mod+8 (go to tab) before an element hears of the key, so the numbers need a scope of their own.
-  const scope=new Scope(this.app.scope);scope.register(null,null,event=>this.pressNumber(event)?false:undefined);
+  // Obsidian handles Mod+1 to Mod+8 (go to tab) before an element hears of the key, so picker shortcuts need a scope of their own.
+  const scope=new Scope(this.app.scope);
+  scope.register(null,null,event=>{
+   const target=event.target as Node|null;
+   if(target&&target.ownerDocument&&target.ownerDocument!==this.el.ownerDocument)return undefined;
+   if(!event.isComposing&&event.key==='Escape'&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&!event.shiftKey){if(this.menu)this.closeMenu();else this.close();return false;}
+   return this.pressNumber(event)?false:undefined;
+  });
   this.app.keymap.pushScope(scope);this.register(()=>this.app.keymap.popScope(scope));
   const owner=this.anchor.ownerDocument.defaultView;if(owner){this.registerDomEvent(owner,'resize',()=>this.position());this.registerDomEvent(owner,'scroll',()=>this.position(),true);}
   this.render();this.position();this.search.focus();
@@ -53,7 +66,7 @@ export class ComposerModelPicker extends Component {
   const focused=this.anchor.ownerDocument.activeElement;
   const focusedLabel=focused&&focused!==this.search&&this.el.contains(focused)?focused.getAttribute('aria-label'):null;
   this.render();this.position();
-  if(focusedLabel)Array.from(this.el.querySelectorAll<HTMLButtonElement>('button')).find(button=>button.getAttribute('aria-label')===focusedLabel&&!button.disabled)?.focus();
+  if(focusedLabel)(Array.from(this.el.querySelectorAll<HTMLButtonElement>('button')).find(button=>button.getAttribute('aria-label')===focusedLabel&&!button.disabled)??this.search).focus();
  }
  close(focus=true){if(this.closed)return;this.closed=true;this.el.remove();this.unload();this.anchor.setAttribute('aria-expanded','false');if(focus&&this.anchor.isConnected)this.anchor.focus();this.dismissed();}
  private selected(){return composerModel(this.models,this.settings.modelSelection);}
@@ -69,10 +82,10 @@ export class ComposerModelPicker extends Component {
  private icon(parent:HTMLElement,name:string){const icon=parent.createSpan({cls:'t3-model-picker-icon',attr:{'aria-hidden':'true'}});setIcon(icon,name);}
  private render(){
   this.menu?.remove();this.menu=undefined;this.menuTrigger=undefined;this.rail.empty();
-  const favorites=this.button(this.rail,'Favorites',()=>{this.tab='favorites';this.query='';this.search.value='';this.render();this.search.focus();},'t3-model-picker-provider');this.icon(favorites,'star');favorites.setAttribute('aria-pressed',String(this.tab==='favorites'));
+  const favorites=this.button(this.rail,'Favorites',()=>{this.tab='favorites';this.query='';this.search.value='';this.render();this.search.focus();},'t3-model-picker-provider');this.icon(favorites,'star');favorites.createEl('kbd',{text:'0',attr:{'aria-hidden':'true'}});favorites.title=`Favorites (${providerShortcut(0)})`;favorites.setAttribute('aria-pressed',String(this.tab==='favorites'));
   this.rail.createDiv({cls:'t3-model-picker-divider'});
   const providers=[...new Map(this.models.map(model=>[model.selection.instanceId,model])).values()];
-  for(const [index,provider] of providers.entries()){const id=provider.selection.instanceId,button=this.button(this.rail,provider.provider,()=>{this.tab=id;this.query='';this.search.value='';this.render();this.search.focus();},'t3-model-picker-provider');renderProviderIcon(button,provider.driver,provider.provider);if(index<9)button.createEl('kbd',{text:String(index+1),attr:{'aria-hidden':'true'}});button.title=provider.provider;button.setAttribute('aria-pressed',String(this.tab===id));button.disabled=this.pending||this.models.filter(model=>model.selection.instanceId===id).every(model=>model.disabled);}
+  for(const [index,provider] of providers.entries()){const id=provider.selection.instanceId,button=this.button(this.rail,provider.provider,()=>{this.tab=id;this.query='';this.search.value='';this.render();this.search.focus();},'t3-model-picker-provider');renderProviderIcon(button,provider.driver,provider.provider);if(index<9)button.createEl('kbd',{text:String(index+1),attr:{'aria-hidden':'true'}});button.title=index<9?`${provider.provider} (${providerShortcut(index+1)})`:provider.provider;button.setAttribute('aria-pressed',String(this.tab===id));button.disabled=this.pending||this.models.filter(model=>model.selection.instanceId===id).every(model=>model.disabled);}
   this.renderModels();this.renderOptions();this.renderFooter();this.search.disabled=this.pending;
  }
  private matchingModels(){
@@ -87,12 +100,13 @@ export class ComposerModelPicker extends Component {
   for(const [index,model] of visible.entries()){
    const selected=this.selected()===model,button=this.button(this.list,model.label,()=>{void this.pickModel(model,button);},'t3-model-picker-row t3-model-picker-model');button.setAttribute('aria-pressed',String(selected));button.disabled=this.pending||model.disabled===true;
    renderProviderIcon(button,model.driver,model.provider);button.createSpan({cls:'t3-model-picker-label',text:model.label});if(selected)this.icon(button,'check');
-   if(index<9)button.createEl('kbd',{text:shortcut(index+1)});
+   if(index<9)button.createEl('kbd',{text:modShortcut(index+1),attr:{'aria-hidden':'true'}});
   }
   if(!visible.length)this.list.createDiv({cls:'t3-model-picker-empty',text:this.tab==='favorites'&&!query?'No favorites yet':'No models found'});
   if(!query&&this.tab!=='favorites'&&models.some(model=>model.isLegacy&&!model.isFavorite))this.button(this.list,this.expanded.has(this.tab)?'Show less':'Show more',()=>{if(this.expanded.has(this.tab))this.expanded.delete(this.tab);else this.expanded.add(this.tab);this.renderModels();}).setText(this.expanded.has(this.tab)?'Show less':'Show more');
  }
- private async pickModel(model:ComposerModel,trigger:HTMLButtonElement,done=true){
+ private async pickModel(model:ComposerModel,trigger:HTMLButtonElement){
+  const alreadySelected=this.selected()===model,done=alreadySelected||!hasEffort(model);
   const next=copy(this.settings),same=next.modelSelection?.instanceId===model.selection.instanceId;
   next.modelSelection={...model.selection,...(same?{options:next.modelSelection?.options?.filter(saved=>model.options.some(option=>option.id===saved.id&&(option.type==='boolean'?typeof saved.value==='boolean':option.options.some(choice=>choice.id===saved.value))))}:{})};
   const mode=next.runtimeMode??'full-access';
@@ -119,7 +133,7 @@ export class ComposerModelPicker extends Component {
  private async commit(next:ComposerSettings,done=false){
   if(this.pending||this.closed)return;const active=this.menuTrigger?.getAttribute('aria-label')??this.anchor.ownerDocument.activeElement?.getAttribute('aria-label');this.pending=true;this.render();
   let saved=false;try{await this.apply(next);this.settings=copy({...next,modelSelection:next.modelSelection??this.noteSend?.defaultSelection});saved=true;}catch(error){new Notice(errorText(error));}
-  finally{this.pending=false;if(done&&saved)this.close(false);if(!this.closed){this.modelsDirty=false;this.render();this.position();if(active)Array.from(this.el.querySelectorAll<HTMLButtonElement|HTMLInputElement>('button,input')).find(control=>control.getAttribute('aria-label')===active&&!control.disabled)?.focus();}}
+  finally{this.pending=false;if(done&&saved)this.close(false);if(!this.closed){this.modelsDirty=false;this.render();this.position();const focusTarget=active?Array.from(this.el.querySelectorAll<HTMLButtonElement|HTMLInputElement>('button,input')).find(control=>control.getAttribute('aria-label')===active&&!control.disabled):undefined;(focusTarget??this.search).focus();}}
  }
  private renderOptions(){
   this.column.empty();const model=this.selected(),options=model?.options.filter(option=>!isSpeed(option))??[],effort=options.find(isReasoning);
@@ -128,8 +142,8 @@ export class ComposerModelPicker extends Component {
   if(!model||!options.length){content.createDiv({cls:'t3-model-picker-empty',text:'No options available'});return;}
   if(effort){
    const group=content.createDiv({attr:{role:'radiogroup','aria-label':effort.label}}),value=composerOptionValue(model,this.settings,effort);
-   const choices=effort.type==='boolean'?[{id:true,label:'On'},{id:false,label:'Off'}]:effort.options;
-   for(const [index,choice] of choices.entries()){const button=this.button(group,choice.label,()=>{void this.changeOption(model,effort,choice.id,true);});this.optionReset(button,model,effort);button.setAttribute('role','radio');button.setAttribute('aria-checked',String(choice.id===value));button.disabled=this.pending||model.disabled===true;button.createSpan({text:choice.label});if(choice.id===value)this.icon(button,'check');else if('isDefault' in choice&&choice.isDefault)button.createSpan({cls:'t3-model-picker-default',text:'Default'});if(index<9)button.createEl('kbd',{text:shortcut(index+1),attr:{'aria-hidden':'true'}});}
+   const choices=effortChoices(effort);
+   for(const [index,choice] of choices.entries()){const button=this.button(group,choice.label,()=>{void this.changeOption(model,effort,choice.id,true);});this.optionReset(button,model,effort);button.setAttribute('role','radio');button.setAttribute('aria-checked',String(choice.id===value));button.disabled=this.pending||model.disabled===true;button.createSpan({cls:'t3-model-picker-label',text:choice.label});if(choice.id===value)this.icon(button,'check');else if('isDefault' in choice&&choice.isDefault)button.createSpan({cls:'t3-model-picker-default',text:'Default'});if(index<9)button.createEl('kbd',{text:altShortcut(index+1),attr:{'aria-hidden':'true'}});}
   }
   const others=options.filter(option=>option!==effort);if(effort&&others.length)content.createDiv({cls:'t3-model-picker-divider'});
   for(const option of others){const value=composerOptionValue(model,this.settings,option),button=this.button(content,option.label,()=>{
@@ -178,23 +192,25 @@ export class ComposerModelPicker extends Component {
   }
   trigger?.focus();
  }
- /** 1-9 shows a provider and 0 the favorites. With Mod, 1-9 chooses a model, or an effort while the focus is among the efforts.
-  * A model chosen this way leaves the picker open, so that an effort can follow. */
+ /** Mod+1-9 chooses a model (staying open when efforts exist; picking the selected model again closes).
+  * Alt+1-9 chooses an effort and closes. Mod+Alt+1-9 shows a provider and Mod+Alt+0 shows favorites. */
  private pressNumber(event:KeyboardEvent):boolean{
-  const target=event.target as Node|null,mod=event.ctrlKey||event.metaKey;
-  if(event.isComposing||event.altKey||event.shiftKey||!/^[0-9]$/.test(event.key)||!target||!this.el.contains(target))return false;
-  if(this.menu)return mod;
-  const number=Number(event.key);
-  if(!mod){
-   // In a search that has begun, a number is part of a model's name.
-   if(target===this.search&&this.search.value)return false;
+  const target=event.target as Node|null,mod=event.ctrlKey||event.metaKey,alt=event.altKey,number=digitFromKey(event);
+  if(event.isComposing||event.shiftKey||event.getModifierState?.('AltGraph')||(!mod&&!alt)||number===undefined)return false;
+  if(target&&target.ownerDocument&&target.ownerDocument!==this.el.ownerDocument)return false;
+  if(mod&&!alt&&!number)return false;
+  if(!mod&&alt&&!number)return false;
+  if(this.menu||this.pending)return true;
+  if(mod&&alt){
    const provider=this.rail.querySelectorAll<HTMLButtonElement>('.t3-model-picker-provider')[number];if(provider&&!provider.disabled)provider.click();
    return true;
   }
-  if(!number)return false;
-  if(this.column.contains(target)){const effort=this.column.querySelectorAll<HTMLButtonElement>('[role="radio"]')[number-1];if(effort&&!effort.disabled)effort.click();return true;}
+  if(alt){
+   const effort=this.column.querySelectorAll<HTMLButtonElement>('[role="radio"]')[number-1];if(effort&&!effort.disabled)effort.click();
+   return true;
+  }
   const button=this.list.querySelectorAll<HTMLButtonElement>('.t3-model-picker-model')[number-1],model=this.visibleModels()[number-1];
-  if(button&&model&&!button.disabled)void this.pickModel(model,button,false);
+  if(button&&model&&!button.disabled)void this.pickModel(model,button);
   return true;
  }
  private keydown(event:KeyboardEvent){
