@@ -1018,6 +1018,7 @@ test('model picker keeps OpenCode/Pi efforts, legacy row order, and duplicate-la
   {selection:{instanceId:'codex-b',model:'shared'},label:'Shared Model',provider:'Codex Personal',driver:'codex',isFavorite:true,options:[{id:'reasoningEffort',label:'Effort',type:'select',options:[{id:'low',label:'Low'},{id:'high',label:'High'}]}],runtimeModes:['full-access'],plan:false,commands:[],skills:[]},
   {selection:{instanceId:'opencode',model:'oc-1'},label:'OpenCode Reasoner',provider:'OpenCode',driver:'opencode',isFavorite:false,options:[{id:'variant',label:'Reasoning',type:'select',options:[{id:'low',label:'Low'},{id:'high',label:'High'}]}],runtimeModes:['full-access'],plan:false,commands:[],skills:[]},
   {selection:{instanceId:'pi',model:'pi-1'},label:'Pi Thinker',provider:'Pi',driver:'pi',isFavorite:false,options:[{id:'thinking',label:'Thinking',type:'select',options:[{id:'minimal',label:'Minimal'},{id:'high',label:'High'}]}],runtimeModes:['full-access'],plan:false,commands:[],skills:[]},
+  {selection:{instanceId:'claude',model:'custom-claude'},label:'Custom Claude',provider:'Claude',driver:'claudeAgent',isFavorite:false,options:[{id:'thinking',label:'Thinking',type:'boolean',currentValue:true,options:[]},{id:'effort',label:'Reasoning',type:'select',options:[{id:'low',label:'Low'},{id:'medium',label:'Medium',isDefault:true},{id:'high',label:'High'}]}],runtimeModes:['full-access'],plan:false,commands:[],skills:[]},
  ];
  f.owner.transport.catalog=async()=>models;
  f.owner.transport.configure=async(_t:any,next:any)=>{current=next.modelSelection;configured.push(next.modelSelection);};
@@ -1063,6 +1064,16 @@ test('model picker keeps OpenCode/Pi efforts, legacy row order, and duplicate-la
  assert.equal(configured.at(-1).model,'pi-1');assert.ok(picker(),'Pi model with thinking stays open for effort');
  await press('2',{code:'Digit2',altKey:true});
  assert.equal(JSON.stringify(configured.at(-1)),JSON.stringify({instanceId:'pi',model:'pi-1',options:[{id:'thinking',value:'high'}]}));
+ assert.equal(picker(),null);
+
+ // 4. A boolean Thinking toggle listed before a Reasoning select must not steal the effort radios or Alt+number shortcuts.
+ await open();await press('5',{code:'Digit5',metaKey:true,altKey:true});
+ await press('1',{code:'Digit1',metaKey:true});
+ assert.equal(configured.at(-1).model,'custom-claude');assert.ok(picker());
+ assert.deepEqual(Array.from(picker()!.querySelectorAll('.t3-model-picker-options [role="radio"]')).map(el=>el.getAttribute('aria-label')),['Low','Medium','High']);
+ assert.equal(picker()!.querySelectorAll('.t3-model-picker-options [role="switch"]').length,1,'boolean Thinking remains a switch below the effort radios');
+ await press('2',{code:'Digit2',altKey:true});
+ assert.equal(JSON.stringify(configured.at(-1)),JSON.stringify({instanceId:'claude',model:'custom-claude',options:[{id:'effort',value:'medium'}]}));
  assert.equal(picker(),null);
  await f.view.onClose();
 });

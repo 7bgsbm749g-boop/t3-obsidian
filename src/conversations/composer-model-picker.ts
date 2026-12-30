@@ -25,7 +25,7 @@ const digitFromKey=(event:KeyboardEvent):number|undefined=>{
 const isSpeed=(option:ComposerOption)=>['serviceTier','fastMode','ultracode'].includes(option.id);
 const modelKey=(selection:ModelSelection)=>`${selection.instanceId}\0${selection.model}`;
 const effortChoices=(option:ComposerOption)=>option.type==='boolean'?[{id:true,label:'On'},{id:false,label:'Off'}]:option.options;
-const hasEffort=(model:ComposerModel)=>{const effort=model.options.find(option=>!isSpeed(option)&&isReasoning(option));return !!effort&&effortChoices(effort).length>0;};
+const effortOption=(options:ComposerOption[])=>{const reasoning=options.filter(option=>!isSpeed(option)&&isReasoning(option));return reasoning.find(option=>option.type==='select'&&option.options.length>0)??reasoning.find(option=>option.type==='boolean');};
 export class ComposerModelPicker extends Component {
  readonly el:HTMLElement;
  private settings:ComposerSettings;private tab:string;private query='';private expanded=new Set<string>();private pinnedLegacy=new Set<string>();private altLeft=false;private pending=false;private closed=false;private modelsDirty=false;
@@ -125,7 +125,7 @@ export class ComposerModelPicker extends Component {
   if(!query&&this.tab!=='favorites'&&models.some(model=>model.isLegacy&&!model.isFavorite))this.button(this.list,this.expanded.has(this.tab)?'Show less':'Show more',()=>{if(this.expanded.has(this.tab)){this.expanded.delete(this.tab);this.pinnedLegacy.clear();this.pinSelectedLegacy();}else this.expanded.add(this.tab);this.renderModels();}).setText(this.expanded.has(this.tab)?'Show less':'Show more');
  }
  private async pickModel(model:ComposerModel,trigger:HTMLButtonElement){
-  const alreadySelected=this.selected()===model,done=alreadySelected||!hasEffort(model);
+  const alreadySelected=this.selected()===model,done=alreadySelected||!effortOption(model.options);
   const next=copy(this.settings),same=next.modelSelection?.instanceId===model.selection.instanceId;
   next.modelSelection={...model.selection,...(same?{options:next.modelSelection?.options?.filter(saved=>model.options.some(option=>option.id===saved.id&&(option.type==='boolean'?typeof saved.value==='boolean':option.options.some(choice=>choice.id===saved.value))))}:{})};
   const mode=next.runtimeMode??'full-access';
@@ -155,7 +155,7 @@ export class ComposerModelPicker extends Component {
   finally{this.pending=false;if(done&&saved)this.close(false);if(!this.closed){this.modelsDirty=false;this.render();this.position();this.restoreFocus(active,true);}}
  }
  private renderOptions(){
-  this.column.empty();const model=this.selected(),options=model?.options.filter(option=>!isSpeed(option))??[],effort=options.find(isReasoning);
+  this.column.empty();const model=this.selected(),options=model?.options.filter(option=>!isSpeed(option))??[],effort=effortOption(options);
   const header=this.column.createDiv({cls:'t3-model-picker-option-header'});header.createSpan({text:effort?.label??(options.length?'Options':'Effort')});header.createSpan({cls:'t3-model-picker-label',text:model?.label??this.settings.modelSelection?.model??''});
   const content=this.column.createDiv({cls:'t3-model-picker-option-content'});
   if(!model||!options.length){content.createDiv({cls:'t3-model-picker-empty',text:'No options available'});return;}
