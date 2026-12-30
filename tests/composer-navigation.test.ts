@@ -176,6 +176,7 @@ test('the iPhone sidebar composer adds no bottom space to the room Obsidian keep
 test('without the native interface, the iPhone sidebar ends at the keyboard while its composer has focus',()=>{
   const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
   const rules=css.split('\n').filter(line=>line.startsWith('body.is-ios.is-phone:not(.has-native-chrome) .workspace-drawer'));
+  assert.ok(rules.some(rule=>rule.endsWith('.workspace-drawer .t3-chat-composer { margin-bottom: var(--size-4-2); }')));
   assert.ok(rules.some(rule=>/\.t3-composer-focused:not\(\.is-collapsed\) \.workspace-drawer-inner:focus-within \{ padding-bottom: max\(var\(--keyboard-height, 0px\),/.test(rule)));
   assert.ok(rules.some(rule=>/\.t3-composer-focused \.workspace-drawer-inner:focus-within :is\(\.workspace-drawer-header, \.workspace-drawer-tab-bar\) \{ display: none; \}/.test(rule)));
 });

@@ -59,6 +59,13 @@ test('native pages share transcript, preserve composer during updates, reject st
  [...f.watches].reverse().find(watch=>watch.id==='thread').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:4,thread:{id:'thread',projectId:'project',messages:[],activities:[]}}});assert.match(f.contentEl.textContent!,/Updated/);
  await f.view.onClose();assert.equal(f.watches.at(-1).stopped,true);await f.snapshot({title:'Late'});assert.doesNotMatch(f.contentEl.textContent!,/Late/);
 });
+test('on mobile, the sidebar is marked while the message box has focus, until the chat closes',async()=>{
+ const f=await fixture(),drawer=f.window.document.createElement('div');drawer.className='workspace-drawer';f.window.document.body.appendChild(drawer);drawer.appendChild(f.contentEl);
+ const focus=()=>messageBox(f).dispatchEvent(new f.window.Event('focusin',{bubbles:true})),marked=()=>drawer.classList.contains('t3-composer-focused');
+ focus();assert.equal(marked(),false,'desktop');
+ f.Platform.isMobile=true;await f.view.onOpen();focus();assert.equal(marked(),true);
+ await f.view.onClose();assert.equal(marked(),false);
+});
 test('failed send retains draft and exact command IDs; successful retry clears it',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retry me');f.setFail(true);await f.view.send();assert.equal(f.view.getState().draft,'Retry me');assert.match(f.notices[0],/Unconfirmed/);f.setFail(false);await f.view.send();assert.deepEqual(f.sent[0],f.sent[1]);assert.equal(f.view.getState().draft,'');
 });
