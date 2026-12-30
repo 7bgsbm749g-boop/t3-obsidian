@@ -765,6 +765,15 @@ body.is-mobile .t3-send-tab:not(.is-open) .t3-send-tab-remove { display: none; }
 @container t3-sidebar-chat (min-width: 640px) {
   .t3-chat-composer { --t3-composer-gutter: calc(3 * var(--size-4-4)); --t3-composer-inset-top: var(--size-4-2); --t3-composer-inset-bottom: var(--size-4-5); --t3-composer-prompt-top: var(--size-4-4); }
 }
+/* Obsidian's iPhone sidebar already leaves room for its toolbar, or for the
+   keyboard and its dismiss button. The composer adds no second bottom space. */
+body.is-sidebar-web-view.has-native-chrome.is-phone:not(.is-android) .workspace-drawer .t3-chat-composer,
+body.has-native-chrome.is-phone:not(.is-android) .workspace-drawer.is-docking .t3-chat-composer { margin-bottom: 0; }
+/* With Obsidian's native interface off, the sidebar stays full height behind the
+   keyboard. End it at the keyboard and hide its bars while the composer has focus. */
+body.is-ios.is-phone:not(.has-native-chrome) .workspace-drawer .t3-chat-composer { margin-bottom: var(--size-4-2); }
+body.is-ios.is-phone:not(.has-native-chrome) .workspace-drawer.t3-composer-focused:not(.is-collapsed) .workspace-drawer-inner:focus-within { padding-bottom: max(var(--keyboard-height, 0px), var(--safe-area-inset-bottom, 0px), var(--size-4-4)); }
+body.is-ios.is-phone:not(.has-native-chrome) .workspace-drawer.t3-composer-focused .workspace-drawer-inner:focus-within :is(.workspace-drawer-header, .workspace-drawer-tab-bar) { display: none; }
 .t3-chat-composer-surface:focus-within { border-color: var(--background-modifier-border-focus); }
 .t3-chat-composer textarea.t3-composer-input { width: 100%; height: var(--t3-composer-height, auto); min-height: 96px; max-height: 30vh; padding: var(--t3-composer-prompt-top) var(--size-4-4) var(--size-4-2); resize: none; border: 0; border-radius: inherit; box-shadow: none; background: transparent; font: inherit; }
 .t3-chat-composer.t3-has-question-drawer textarea.t3-composer-input { min-height: 56px; }

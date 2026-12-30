@@ -6,6 +6,7 @@ import {ThreadDetailsCard} from './thread-details-card';
 import type {DetailsSource} from './thread-details';
 import {ChatTranscript} from './chat-transcript';
 import {ChatComposer,type Transcriber} from './chat-composer';
+import {markDrawerFocus} from './drawer-focus';
 import {noteSelectionActions,replySelectionActions,type SelectionBars,type SelectionChat} from './selection-actions';
 import {readChatObservations,type ChatObservations} from './chat-observations';
 import {readComposerSettings,type ComposerSettings} from './composer-models';
@@ -472,7 +473,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
   private monitor?:{stop():void};private parentMonitor?:{stop():void};private ownBusy=false;private parentBusy=false;private epoch=0;private closed=true;private sending=false;private online=false;private gone=false;private nested=false;private sideChats=false;private worktreePath?:string|null;private offered='';
   private draftContext?:OutgoingContext;private draftAttachments:OutgoingAttachment[]=[];private draft='';private sequence=-1;private settings:ComposerSettings={};private root?:string;
   private pending?:{text:string;commandId:string;messageId:string;threadId:string;options:SidebarSendOptions;note?:SidebarNote};
-  private transcript?:ChatTranscript;private composer?:ChatComposer;private status?:HTMLElement;private title?:HTMLElement;private useReplyButton?:HTMLButtonElement;private branchButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;private sourceNote?:HTMLElement;
+  private transcript?:ChatTranscript;private composer?:ChatComposer;private unwatchDrawer?:()=>void;private status?:HTMLElement;private title?:HTMLElement;private useReplyButton?:HTMLButtonElement;private branchButton?:HTMLButtonElement;private breadcrumb?:HTMLElement;private sourceNote?:HTMLElement;
   private requests?:HTMLElement;private requestKey='';private disposeRequests?:()=>void;private unwatchQuestions?:()=>void;private unwatchWindow?:()=>void;private unwatchSelection?:()=>void;
   private observations?:ChatObservations;private settledSeen:SettledSeen={};private parentSettledOverride?:string|null;
   private renderTimer?:TimerHandle;private renderClock?:ReturnType<typeof clockForDocument>;private pendingRender?:{target:SidebarTarget;epoch:number};private lastRenderAt=0;private lastActivities?:InlineThreadState['activities'];
@@ -531,7 +532,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
       this.flushRender(pending.target,true);
     },delay);
   }
-  private clearComponents(){this.cancelPendingRender();this.details?.close();this.details=undefined;this.unwatchSelection?.();this.unwatchSelection=undefined;this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';this.lastActivities=undefined;}
+  private clearComponents(){this.cancelPendingRender();this.details?.close();this.details=undefined;this.unwatchSelection?.();this.unwatchSelection=undefined;this.unwatchDrawer?.();this.unwatchDrawer=undefined;this.unwatchWindow?.();this.unwatchWindow=undefined;this.unwatchQuestions?.();this.unwatchQuestions=undefined;this.disposeRequests?.();this.disposeRequests=undefined;if(this.transcript)this.removeChild(this.transcript);if(this.composer)this.removeChild(this.composer);this.transcript=undefined;this.composer=undefined;this.requestKey='';this.lastActivities=undefined;}
   private action(parent:HTMLElement,label:string,icon:string|undefined,run:()=>void|Promise<void>){const button=parent.createEl('button',{cls:icon?'clickable-icon t3-chat-icon':'clickable-icon t3-chat-text-action',attr:{type:'button','aria-label':label,title:label}});if(icon)setIcon(button,icon);else button.setText(label);button.addEventListener('click',()=>{void Promise.resolve().then(run).catch(error=>this.owner.report(error));});return button;}
   private layout(){
     this.clearComponents();this.contentEl.empty();this.contentEl.addClass('t3-sidebar-chat');
@@ -584,6 +585,7 @@ export class SidebarThreadView extends ItemView implements SelectionChat {
         // Electron ships browser speech recognition without the service behind it, so it always fails there.
         ...(Platform.isDesktopApp?{transcriber:(signal:AbortSignal)=>this.transcriber(signal)}:{}),
       },this.draft);this.addChild(this.composer);this.composer.restoreContext(this.pending?.options?.context??this.draftContext);this.composer.restoreAttachments(this.pending?.options?.attachments??this.draftAttachments);
+      if(Platform.isMobile)this.unwatchDrawer=markDrawerFocus(this.composer.el);
       this.unwatchWindow=this.contentEl.onWindowMigrated?.(()=>{this.composer?.rebindDocument();});
       const questions=this.owner.host.questions?.();
       if(questions)this.unwatchQuestions=questions.subscribe(()=>this.syncComposerQuestion());
