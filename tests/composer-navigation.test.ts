@@ -163,6 +163,16 @@ test('the native iPhone composer clears the dismiss button above the keyboard an
   assert.doesNotMatch(rule,/inset-inline|width:/,'keep the normal composer margins');
 });
 
+test('the iPhone sidebar composer adds no bottom space to the room Obsidian keeps for its toolbar and keyboard',()=>{
+  const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+  const rule=css.match(/(body\.is-sidebar-web-view[^{]*)\{\s*margin-bottom:\s*0;?\s*\}/);
+  assert.ok(rule,'drop the composer margin in the native phone sidebar');
+  for(const selector of rule[1].split(',')){
+    assert.match(selector,/\.has-native-chrome\.is-phone:not\(\.is-android\) \.workspace-drawer(?:\.is-docking)? \.t3-chat-composer/,'only where Obsidian pads the view itself');
+  }
+  assert.match(css,/^\.t3-chat-composer\s*\{[^}]*margin:[^;]*env\(safe-area-inset-bottom, 0px\)/m,'every other layout still clears the safe area');
+});
+
 test('narrow iPhones keep the menu arrows and the full footer width',()=>{
   const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
   assert.doesNotMatch(css,/\.t3-send-controls\s*\{[^}]*--t3-keyboard-up/);
