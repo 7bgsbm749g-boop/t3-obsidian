@@ -16,7 +16,7 @@ import {VoiceRecorder} from './voice-recorder';
 import {VoiceOrb} from './voice-orb';
 
 export type Transcriber=(samples:Float32Array,signal:AbortSignal)=>Promise<string>;
-interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>;app?:App;isActive?(target:EventTarget|null):boolean;/** Undefined when the user declines the service. */transcriber?(signal:AbortSignal):Promise<Transcriber|undefined>}
+interface ComposerHost {uuid():string;changed(text:string):void;send():Promise<void>;stop():Promise<void>;models(refresh?:boolean):Promise<ComposerModel[]>;configure(settings:ComposerSettings):Promise<void>;files(query:string):Promise<string[]>;app:App;isActive?(target:EventTarget|null):boolean;/** Undefined when the user declines the service. */transcriber?(signal:AbortSignal):Promise<Transcriber|undefined>}
 interface SpeechResult {results:ArrayLike<ArrayLike<{transcript:string}>>}
 interface Speech {interimResults:boolean;onresult:((event:SpeechResult)=>void)|null;onend:(()=>void)|null;onerror:(()=>void)|null;start():void;abort():void}
 /** A `kept` recording has no text yet, and nothing works on it. */
@@ -102,7 +102,7 @@ export class ChatComposer extends Component {
  private openPicker(){
   if(!this.canChooseModel||this.picker)return;
   if(!this.catalog.length)throw Error('No models are available on this machine. Check T3 provider settings.');
-  this.picker=new ComposerModelPicker(this.modelButton,this.catalog,this.settings,async value=>{await this.host.configure(value);if(this.dead)return;this.settings=value;this.controls();},()=>{this.picker=undefined;this.returnCursor();});this.picker.open();
+  this.picker=new ComposerModelPicker(this.host.app,this.modelButton,this.catalog,this.settings,async value=>{await this.host.configure(value);if(this.dead)return;this.settings=value;this.controls();},()=>{this.picker=undefined;this.returnCursor();});this.picker.open();
  }
  get canChooseModel(){return !this.dead&&!this.locked&&!this.busy&&this.available&&!this.questionPanel.isActive;}
  async toggleModelPicker(){

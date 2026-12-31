@@ -37,12 +37,12 @@ export function composerModels(config:unknown,cwd?:string):ComposerModel[]{
  });
 }
 export const composerModel=(models:ComposerModel[],selection?:ModelSelection)=>models.find(model=>model.selection.instanceId===selection?.instanceId&&model.selection.model===selection?.model);
-export const isReasoning=(option:ComposerOption)=>option.role==='reasoning'||/effort|reasoning|thought/i.test(option.id);
+export const isReasoning=(option:ComposerOption)=>option.role==='reasoning'||/effort|reasoning|thought|thinking/i.test(option.id)||option.id==='variant';
 export function composerModelLabel(selection:ModelSelection|undefined,models:ComposerModel[]):string {
  if(!selection)return 'Choose model';const model=composerModel(models,selection);
- const reasoning=model?.options.filter(isReasoning)??[];
+ const reasoning=model?.options.filter(option=>option.type==='select'&&isReasoning(option))??[];
  const labels=reasoning.flatMap(option=>{const raw=selection.options?.find(value=>value.id===option.id)?.value;const value=(typeof raw==='string'||typeof raw==='boolean'?raw:undefined)??option.currentValue??option.options.find(choice=>choice.isDefault)?.id;return value===undefined?[]:[option.options.find(choice=>choice.id===value)?.label??String(value)];});
- if(!model)for(const value of selection.options??[])if(/effort|reasoning|thought/i.test(value.id))labels.push(String(value.value));
+ if(!model)for(const value of selection.options??[])if(typeof value.value==='string'&&(/effort|reasoning|thought|thinking/i.test(value.id)||value.id==='variant'))labels.push(value.value);
  return [model?.label??selection.model,...labels].join(' ');
 }
 

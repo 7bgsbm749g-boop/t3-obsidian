@@ -9,6 +9,7 @@ import {runInNewContext} from './obsidian-context';
 import {installDomFactories,installElementHelpers} from './dom-factories';
 import {t3Api} from '../src/connection/t3-api';
 import {normalizeV2Snapshot} from '../src/connection/orchestration-v2';
+import {glyphs,renderProviderIcon} from '../src/conversations/provider-icons';
 import {noteFileAttachment} from '../src/connection/note-attachment';
 const editorInfoField=StateField.define({create:()=>({file:{path:'Synthetic.md',extension:'md',vault:{getName:()=>'Synthetic vault'}}}),update:info=>info});
 const compiled=build({stdin:{contents:"export * from './src/conversations/sidebar-thread-view';export * from './src/connection/speech';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'browser',format:'cjs',write:false,external:['./thread-stream']});
@@ -27,14 +28,15 @@ async function fixture(kind='thread',parentRunning=false){
   addChild(){}removeChild(){}
   load(){}unload(){for(const stop of this.listeners.splice(0))stop();}
   register(stop:()=>void){this.listeners.push(stop);}
-  registerDomEvent(target:EventTarget,event:string,listener:EventListener){target.addEventListener(event,listener);this.listeners.push(()=>target.removeEventListener(event,listener));}
+  registerDomEvent(target:EventTarget,event:string,listener:EventListener,options?:boolean|AddEventListenerOptions){target.addEventListener(event,listener,options);this.listeners.push(()=>target.removeEventListener(event,listener,options));}
  }
  class ItemView extends Component{app:any;contentEl:any;constructor(readonly leaf:any){super();this.app=app;this.contentEl=leaf.contentEl;}async setState(){}setEphemeralState(){}}
  const choices:any[]=[];
  class FuzzySuggestModal{placeholder='';setPlaceholder(value:string){this.placeholder=value;}open(){choices.push(this);}}
  const Platform={isMobile:false,isDesktopApp:true};
  let saves=0;
- const app:any={vault:{on(){},getFileByPath:(path:string)=>({path})},workspace:{on(){},requestSaveLayout(){saves++;},getActiveViewOfType(){},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[],opened:any[]=[];
+ const scopes:any[]=[];class Scope{handlers:any[]=[];register(_modifiers:any,_key:any,run:any){this.handlers.push(run);}}
+ const app:any={scope:new Scope(),keymap:{pushScope:(scope:any)=>scopes.push(scope),popScope:(scope:any)=>scopes.splice(scopes.indexOf(scope),1)},vault:{on(){},getFileByPath:(path:string)=>({path})},workspace:{on(){},requestSaveLayout(){saves++;},getActiveViewOfType(){},getLeavesOfType(){return [];}}},module={exports:{} as any},notices:string[]=[],watches:any[]=[],sent:any[]=[],opened:any[]=[];
  let answer=()=>'Cancel',dialogs=0;
  class DialogModal {titleEl=document.createElement('div');contentEl=document.createElement('div');open(){dialogs++;(this as any).onOpen();const label=answer();Array.from(this.contentEl.querySelectorAll('button')).find(button=>button.textContent===label)?.click();}close(){dialogs--;(this as any).onClose?.();}}
  class DialogSetting {constructor(private el:any){}addButton(build:(button:any)=>void){const el=document.createElement('button');this.el.appendChild(el);const button={setButtonText:(text:string)=>{el.textContent=text;return button;},setCta:()=>button,setDestructive:()=>button,setDisabled:()=>button,onClick:(run:()=>void)=>{el.addEventListener('click',run);return button;}};build(button);return this;}}
@@ -42,7 +44,7 @@ async function fixture(kind='thread',parentRunning=false){
  let renderMarkdown:((app:any,text:string,el:any)=>Promise<void>)|undefined;
  let clock=1_000;
  const mdRenders:string[]=[];
- const context:any={module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,FuzzySuggestModal,editorInfoField,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>'de',setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(appArg:any,text:string,el:any)=>{mdRenders.push(text);if(renderMarkdown)return renderMarkdown(appArg,text,el);if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob,setTimeout,clearTimeout,performance:{now:()=>clock}};
+ const context:any={module,exports:module.exports,require:(id:string)=>id==='./thread-stream'?threadStream:({ItemView,Component,Scope,FuzzySuggestModal,editorInfoField,Modal:DialogModal,Setting:DialogSetting,Platform,getLanguage:()=>'de',setIcon:()=>{},Notice:class{constructor(text:string){notices.push(text);}},MarkdownRenderer:{render:async(appArg:any,text:string,el:any)=>{mdRenders.push(text);if(renderMarkdown)return renderMarkdown(appArg,text,el);if(text.startsWith('<'))el.innerHTML=text;else el.textContent=text;}}}),document,FileReader,AbortController,Blob,setTimeout,clearTimeout,performance:{now:()=>clock}};
  runInNewContext((await compiled).outputFiles[0].text,context);
  const contentEl=document.createElement('div');document.body.appendChild(contentEl);
  let serial=0,fail=false;
@@ -51,7 +53,7 @@ async function fixture(kind='thread',parentRunning=false){
  const target={kind,threadId:'thread',projectId:'project',environmentId:'env',title:'Synthetic',...(kind==='thread'?{}:{parent:{threadId:'parent',projectId:'project',environmentId:'env'}})};
  await view.setState({target},{});
  const snapshot=async(extra:any={})=>{[...watches].reverse().find(watch=>watch.id==='thread').callbacks.item({kind:'snapshot',snapshot:{snapshotSequence:5,thread:{id:'thread',projectId:'project',messages:[{id:'user',role:'user',text:'Question',turnId:'run',streaming:false},{id:'reply',role:'assistant',text:'Answer',turnId:'run',streaming:true}],activities:[],...extra}}});await Promise.resolve();await Promise.resolve();};
- return {frames:0,dialogs:()=>dialogs,advance:(ms:number)=>{clock+=ms;},context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,mdRenders,setMarkdownRender:(fn?:(app:any,text:string,el:any)=>Promise<void>)=>{renderMarkdown=fn;},setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
+ return {scopes,frames:0,dialogs:()=>dialogs,advance:(ms:number)=>{clock+=ms;},context,exports:module.exports,app,window,view,contentEl,watches,snapshot,sent,notices,opened,choices,Platform,saves:()=>saves,owner,mdRenders,setMarkdownRender:(fn?:(app:any,text:string,el:any)=>Promise<void>)=>{renderMarkdown=fn;},setFail:(value:boolean)=>{fail=value;},setModal:(value:()=>string)=>{answer=value;},input:(text:string)=>{const field=contentEl.querySelector('textarea')!;field.value=text;field.dispatchEvent(new window.Event('input'));}};
 }
 test('native pages share transcript, preserve composer during updates, reject stale/wrong-source data and stop on close',async()=>{
  const f=await fixture();await f.snapshot();f.input('Retained draft');const field=f.contentEl.querySelector('textarea');assert.match(f.contentEl.textContent!,/Question.*Answer/s);
@@ -902,6 +904,186 @@ test('sidebar model toggling opens and closes the picker of the active chat only
  await press();assert.ok(picker());assert.equal(offered(),true,'the same key closes it');
  await press();assert.equal(picker(),null);assert.equal(f.window.document.activeElement,f.contentEl.querySelector('textarea'),'the cursor is back in the message box');
  const page=await fixture('subagent');await page.snapshot();active=page.view;assert.equal(offered(),false,'a subagent page has no composer');
+});
+test('numbers in the model picker choose a provider, a model and an effort before Obsidian sees the keys',async()=>{
+ const f=await fixture(),configured:any[]=[];
+ const effort={id:'reasoningEffort',type:'select',label:'Effort',options:[{id:'low',label:'Low'},{id:'medium',label:'Medium',isDefault:true},{id:'high',label:'High'}]};
+ const model=(instanceId:string,name:string,isFavorite=false,withEffort=true)=>({selection:{instanceId,model:name},label:name,provider:instanceId,driver:instanceId,isFavorite,options:withEffort?[effort]:[],runtimeModes:['full-access'],plan:false,commands:[],skills:[]});
+ f.owner.transport.catalog=async()=>[model('codex','GPT'),model('codex','GPT mini',true,false),model('antigravity','Flash'),model('antigravity','Pro')];
+ let releaseConfigure:(()=>void)|undefined;
+ f.owner.transport.configure=async(_target:any,settings:any)=>{
+  configured.push(settings.modelSelection);
+  if(releaseConfigure){const wait=releaseConfigure;releaseConfigure=undefined;await new Promise<void>(resolve=>{releaseConfigure=resolve;wait();});}
+ };
+ await f.snapshot({modelSelection:{instanceId:'codex',model:'GPT'},session:{status:'ready',activeTurnId:null}});await settle();
+ const document=f.window.document,picker=()=>document.querySelector('.t3-model-picker'),search=()=>picker()!.querySelector<HTMLInputElement>('input')!;
+ const open=async()=>{f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Choose model and permissions"]')!.click();await settle();};
+ /** Presses a key as Obsidian's documented Keymap contract does (return false calls preventDefault; DOM keydown still reaches this.el unless propagation was stopped). */
+ const press=async(key:string,more:any={})=>{
+  const target=document.activeElement??picker();
+  let prevented=false,stopped=false;
+  const event:any={key,target,isComposing:false,get defaultPrevented(){return prevented;},preventDefault(){prevented=true;},stopPropagation(){stopped=true;},...more};
+  const used=f.scopes.at(-1).handlers[0](event)===false;
+  if(used)prevented=true;
+  if(!stopped&&picker()&&target&&picker()!.contains(target as Node)){
+   const domEvent=Object.assign(new f.window.Event('keydown',{bubbles:true,cancelable:true}),{key});
+   if(prevented)domEvent.preventDefault();
+   (target as HTMLElement).dispatchEvent(domEvent);
+  }
+  await settle();return used;
+ };
+ const provider=()=>picker()!.querySelector('.t3-model-picker-provider[aria-pressed="true"]')!.getAttribute('aria-label');
+ await open();assert.equal(f.scopes.length,1);assert.equal(document.activeElement,search());
+ assert.deepEqual(Array.from(picker()!.querySelectorAll('.t3-model-picker-provider kbd')).map(hint=>hint.textContent),['0','1','2']);
+ // Plain digits never hijack search (even when the search box is empty, e.g. typing "5.6").
+ assert.equal(await press('5'),false,'plain digits stay search text in an empty search box');
+ assert.equal(await press('0'),false,'plain zero stays search text');
+ // Mod+Alt+0..9 switches providers (including macOS Option-modified key values via event.code).
+ assert.equal(await press('¡',{code:'Digit1',metaKey:true,altKey:true}),true);assert.equal(provider(),'codex');
+ assert.equal(await press('™',{code:'Digit2',metaKey:true,altKey:true}),true);assert.equal(provider(),'antigravity');
+ assert.equal(await press('9',{code:'Digit9',ctrlKey:true,altKey:true}),true);assert.equal(provider(),'antigravity','no ninth provider');
+ assert.equal(await press('º',{code:'Digit0',metaKey:true,altKey:true}),true);assert.equal(provider(),'Favorites');
+ assert.equal(await press('a',{metaKey:true}),false);assert.equal(await press('1',{metaKey:true,shiftKey:true}),false);
+ assert.equal(await press('0',{metaKey:true}),false,'Mod+0 is not swallowed');
+ assert.equal(await press('0',{altKey:true}),false,'Alt+0 is not swallowed');
+ assert.equal(f.scopes.at(-1).handlers[0]({key:'}',code:'Digit0',ctrlKey:false,altKey:false,getModifierState:(name:string)=>name==='AltGraph',target:search()}),undefined,'physical AltGr (without AltLeft) passes through to search');
+ assert.equal(f.scopes.at(-1).handlers[0]({key:'1',code:'Digit1',metaKey:true,target:{nodeType:9,ownerDocument:null}}),undefined,'keys from another window Document are ignored');
+
+ // Windows German/international layouts normalize Left Ctrl + Left Alt + Digit to AltGraph (ctrlKey=false, altKey=false).
+ document.dispatchEvent(Object.assign(new f.window.Event('keydown',{bubbles:true}),{key:'Alt',code:'AltLeft',altKey:true}));
+ assert.equal(await press('²',{code:'Digit2',ctrlKey:false,altKey:false,getModifierState:(name:string)=>name==='AltGraph'}),true,'Windows Ctrl+LeftAlt+2 switches provider despite AltGraph normalization');
+ assert.equal(provider(),'antigravity');
+ assert.equal(await press('}',{code:'Digit0',ctrlKey:false,altKey:false,getModifierState:(name:string)=>name==='AltGraph'}),true,'Windows Ctrl+LeftAlt+0 switches to Favorites despite AltGraph normalization');
+ assert.equal(provider(),'Favorites');
+ document.dispatchEvent(Object.assign(new f.window.Event('keyup',{bubbles:true}),{key:'Alt',code:'AltLeft',altKey:false}));
+ assert.equal(await press('²',{code:'Digit2',ctrlKey:false,altKey:false,getModifierState:(name:string)=>name==='AltGraph'}),false,'after AltLeft release, AltGr+2 passes through again');
+
+ // Mod+1..9 chooses a model with effort and keeps the picker open; Alt+1..9 chooses an effort from anywhere and closes.
+ await press('2',{code:'Digit2',metaKey:true,altKey:true});
+ assert.equal(await press('2',{code:'Digit2',metaKey:true}),true);
+ assert.equal(configured.at(-1).model,'Pro');assert.ok(picker(),'picking a model with effort keeps the picker open');
+ assert.equal(document.activeElement,search(),'the cursor returns to the search input');
+ assert.equal(await press('£',{code:'Digit3',altKey:true}),true,'Alt+number chooses effort directly without moving focus');
+ assert.equal(JSON.stringify(configured.at(-1)),JSON.stringify({instanceId:'antigravity',model:'Pro',options:[{id:'reasoningEffort',value:'high'}]}));
+ assert.equal(picker(),null,'an effort closes the picker');assert.equal(f.scopes.length,0,'the scope is popped on close');
+
+ // Clicking a different model with effort stays open; clicking the same model a second time closes it.
+ await open();await press('2',{code:'Digit2',metaKey:true,altKey:true});
+ picker()!.querySelectorAll<HTMLButtonElement>('.t3-model-picker-model')[0]!.click();await settle();
+ assert.equal(configured.at(-1).model,'Flash');assert.ok(picker(),'clicking a different model with effort keeps the picker open');
+ picker()!.querySelectorAll<HTMLButtonElement>('.t3-model-picker-model')[0]!.click();await settle();
+ assert.equal(picker(),null,'clicking the already-selected model closes the picker');
+
+ // Selecting a model twice via Mod+number also closes it, while held auto-repeat does not close prematurely; selecting a model with no effort closes immediately.
+ await open();await press('2',{code:'Digit2',metaKey:true,altKey:true});
+ assert.equal(await press('2',{code:'Digit2',metaKey:true}),true);assert.ok(picker());
+ assert.equal(await press('2',{code:'Digit2',metaKey:true,repeat:true}),true,'held repeat is swallowed');assert.ok(picker(),'held auto-repeat must not close the picker');
+ assert.equal(await press('2',{code:'Digit2',metaKey:true}),true);assert.equal(picker(),null,'pressing Mod+number twice on the same model closes the picker');
+ await open();
+ assert.equal(await press('1',{code:'Digit1',metaKey:true}),true);
+ assert.equal(configured.at(-1).model,'GPT mini');assert.equal(picker(),null,'a model without effort options closes immediately');
+
+ // On mobile, tapping a model with effort does not force focus back into the search box (which would reopen the software keyboard).
+ f.Platform.isMobile=true;
+ await open();await press('2',{code:'Digit2',metaKey:true,altKey:true});
+ document.body.focus();assert.notEqual(document.activeElement,search());
+ picker()!.querySelectorAll<HTMLButtonElement>('.t3-model-picker-model')[1]!.click();await settle();
+ assert.ok(picker(),'mobile tap on model with effort keeps picker open');
+ assert.notEqual(document.activeElement,search(),'mobile tap does not reopen keyboard by focusing search');
+ f.Platform.isMobile=false;
+ await press('Escape');assert.equal(picker(),null);
+
+ // While a save is pending (search disabled/blurred) or a menu is open, Mod/Alt numbers still do not leak to Obsidian tabs.
+ await open();await press('2',{code:'Digit2',metaKey:true,altKey:true});
+ let pendingStarted!:()=>void;const started=new Promise<void>(r=>{pendingStarted=r;});
+ releaseConfigure=pendingStarted;
+ const pendingPick=press('1',{code:'Digit1',metaKey:true});await started;
+ const beforePending=configured.length;
+ assert.equal(f.scopes.at(-1).handlers[0]({key:'2',code:'Digit2',metaKey:true,target:document.body})===false,true,'no tab change while save is pending and focus blurred');
+ assert.equal(configured.length,beforePending);
+ releaseConfigure!();await pendingPick;assert.ok(picker());
+ picker()!.querySelector<HTMLButtonElement>('.t3-model-picker-permissions')!.click();
+ const beforeMenu=configured.length;assert.equal(await press('1',{code:'Digit1',metaKey:true}),true,'no tab change behind an open menu');assert.equal(configured.length,beforeMenu);
+ assert.equal(await press('Escape'),true,'Escape in scope closes menu first');assert.ok(picker());
+ assert.equal(await press('Escape'),true,'second Escape in scope closes picker');assert.equal(picker(),null);
+ await f.view.onClose();
+});
+test('model picker keeps OpenCode/Pi efforts, legacy row order, and duplicate-label account focus intact',async()=>{
+ const f=await fixture(),configured:any[]=[];
+ let current:any={instanceId:'codex-a',model:'legacy-old'};
+ const models=[
+  {selection:{instanceId:'codex-a',model:'legacy-old'},label:'Legacy Old',provider:'Codex Work',driver:'codex',isLegacy:true,isFavorite:false,options:[{id:'reasoningEffort',label:'Effort',type:'select',options:[{id:'low',label:'Low'},{id:'high',label:'High'}]}],runtimeModes:['full-access'],plan:false,commands:[],skills:[]},
+  {selection:{instanceId:'codex-a',model:'shared'},label:'Shared Model',provider:'Codex Work',driver:'codex',isFavorite:true,options:[{id:'reasoningEffort',label:'Effort',type:'select',options:[{id:'low',label:'Low'},{id:'high',label:'High'}]}],runtimeModes:['full-access'],plan:false,commands:[],skills:[]},
+  {selection:{instanceId:'codex-a',model:'second'},label:'Second Model',provider:'Codex Work',driver:'codex',isFavorite:false,options:[{id:'reasoningEffort',label:'Effort',type:'select',options:[{id:'low',label:'Low'},{id:'high',label:'High'}]}],runtimeModes:['full-access'],plan:false,commands:[],skills:[]},
+  {selection:{instanceId:'codex-b',model:'shared'},label:'Shared Model',provider:'Codex Personal',driver:'codex',isFavorite:true,options:[{id:'reasoningEffort',label:'Effort',type:'select',options:[{id:'low',label:'Low'},{id:'high',label:'High'}]}],runtimeModes:['full-access'],plan:false,commands:[],skills:[]},
+  {selection:{instanceId:'opencode',model:'oc-1'},label:'OpenCode Reasoner',provider:'OpenCode',driver:'opencode',isFavorite:false,options:[{id:'variant',label:'Reasoning',type:'select',options:[{id:'low',label:'Low'},{id:'high',label:'High'}]}],runtimeModes:['full-access'],plan:false,commands:[],skills:[]},
+  {selection:{instanceId:'pi',model:'pi-1'},label:'Pi Thinker',provider:'Pi',driver:'pi',isFavorite:false,options:[{id:'thinking',label:'Thinking',type:'select',options:[{id:'minimal',label:'Minimal'},{id:'high',label:'High'}]}],runtimeModes:['full-access'],plan:false,commands:[],skills:[]},
+  {selection:{instanceId:'claude',model:'custom-claude'},label:'Custom Claude',provider:'Claude',driver:'claudeAgent',isFavorite:false,options:[{id:'thinking',label:'Thinking',type:'boolean',currentValue:true,options:[]},{id:'effort',label:'Reasoning',type:'select',options:[{id:'low',label:'Low'},{id:'medium',label:'Medium',isDefault:true},{id:'high',label:'High'}]}],runtimeModes:['full-access'],plan:false,commands:[],skills:[]},
+ ];
+ f.owner.transport.catalog=async()=>models;
+ f.owner.transport.configure=async(_t:any,next:any)=>{current=next.modelSelection;configured.push(next.modelSelection);};
+ await f.snapshot({modelSelection:current,session:{status:'ready',activeTurnId:null}});await settle();
+ const document=f.window.document,picker=()=>document.querySelector('.t3-model-picker');
+ const open=async()=>{f.contentEl.querySelector<HTMLButtonElement>('[aria-label="Choose model and permissions"]')!.click();await settle();};
+ const press=async(key:string,more:any={})=>{
+  const target=document.activeElement??picker();
+  const handled=f.scopes.at(-1).handlers[0]({key,target,isComposing:false,preventDefault(){},stopPropagation(){},...more})===false;
+  await settle();return handled;
+ };
+
+ // 1. Selected non-favorite legacy model stays in place while picker stays open, so 2nd Mod+N closes instead of selecting the next row.
+ await open();await press('1',{code:'Digit1',metaKey:true,altKey:true});
+ assert.deepEqual(Array.from(picker()!.querySelectorAll('.t3-model-picker-model .t3-model-picker-label')).map(el=>el.textContent),['Legacy Old','Shared Model','Second Model']);
+ await press('2',{code:'Digit2',metaKey:true});
+ assert.equal(configured.at(-1).model,'shared');assert.ok(picker());
+ assert.deepEqual(Array.from(picker()!.querySelectorAll('.t3-model-picker-model .t3-model-picker-label')).map(el=>el.textContent),['Legacy Old','Shared Model','Second Model'],'legacy row remains pinned until tab change or close');
+ await press('2',{code:'Digit2',metaKey:true});
+ assert.equal(configured.at(-1).model,'shared');assert.equal(picker(),null,'second Mod+2 closes instead of picking shifted row');
+
+ // 2. Two provider instances sharing a model label restore focus to the activated instance, not the first matching aria-label.
+ await open();
+ const favRows=()=>Array.from(picker()!.querySelectorAll<HTMLButtonElement>('.t3-model-picker-model'));
+ assert.equal(favRows().length,2);
+ favRows()[1]!.focus();favRows()[1]!.click();await settle();
+ assert.equal(configured.at(-1).instanceId,'codex-b');assert.ok(picker());
+ assert.equal(document.activeElement,favRows()[1],'focus stays on second provider account row');
+ (document.activeElement as HTMLButtonElement).click();await settle();
+ assert.equal(configured.at(-1).instanceId,'codex-b');assert.equal(picker(),null,'re-activating focused row closes instead of switching to first account');
+
+ // 3. OpenCode (variant) and Pi (thinking) effort descriptors keep the picker open and support Alt+number.
+ await open();await press('3',{code:'Digit3',metaKey:true,altKey:true});
+ await press('1',{code:'Digit1',metaKey:true});
+ assert.equal(configured.at(-1).model,'oc-1');assert.ok(picker(),'OpenCode model with variant stays open for effort');
+ assert.equal(picker()!.querySelectorAll('.t3-model-picker-options [role="radio"]').length,2);
+ await press('2',{code:'Digit2',altKey:true});
+ assert.equal(JSON.stringify(configured.at(-1)),JSON.stringify({instanceId:'opencode',model:'oc-1',options:[{id:'variant',value:'high'}]}));
+ assert.equal(picker(),null);
+
+ await open();await press('4',{code:'Digit4',metaKey:true,altKey:true});
+ await press('1',{code:'Digit1',metaKey:true});
+ assert.equal(configured.at(-1).model,'pi-1');assert.ok(picker(),'Pi model with thinking stays open for effort');
+ await press('2',{code:'Digit2',altKey:true});
+ assert.equal(JSON.stringify(configured.at(-1)),JSON.stringify({instanceId:'pi',model:'pi-1',options:[{id:'thinking',value:'high'}]}));
+ assert.equal(picker(),null);
+
+ // 4. A boolean Thinking toggle listed before a Reasoning select must not steal the effort radios or Alt+number shortcuts.
+ await open();await press('5',{code:'Digit5',metaKey:true,altKey:true});
+ await press('1',{code:'Digit1',metaKey:true});
+ assert.equal(configured.at(-1).model,'custom-claude');assert.ok(picker());
+ assert.deepEqual(Array.from(picker()!.querySelectorAll('.t3-model-picker-options [role="radio"]')).map(el=>el.getAttribute('aria-label')),['Low','Medium','High']);
+ assert.equal(picker()!.querySelectorAll('.t3-model-picker-options [role="switch"]').length,1,'boolean Thinking remains a switch below the effort radios');
+ await press('2',{code:'Digit2',altKey:true});
+ assert.equal(JSON.stringify(configured.at(-1)),JSON.stringify({instanceId:'claude',model:'custom-claude',options:[{id:'effort',value:'medium'}]}));
+ assert.equal(picker(),null);
+ await f.view.onClose();
+});
+test('every provider icon takes the text color',()=>{
+ const {document}=parseHTML('<html><body></body></html>');installDomFactories(document);installElementHelpers(document.defaultView as any);
+ for(const driver of Object.keys(glyphs)){
+  renderProviderIcon(document.body as any,driver,driver);
+  const icon=document.querySelector(`[data-provider-icon="${driver}"] svg`)!;
+  assert.equal(icon.getAttribute('fill'),'currentColor',driver);assert.ok(icon.querySelector('path'),driver);assert.equal(icon.querySelector('image'),null,driver);
+ }
 });
 test('a side chat keeps the title of its original chat for the next start',async()=>{
  const f=await fixture('side-chat');await settle();assert.equal(f.view.getState().target.parent.title,'Source conversation');assert.ok(f.saves()>0);

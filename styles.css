@@ -845,15 +845,15 @@ a.send-to-t3-subagent:focus-visible { outline:2px solid var(--interactive-accent
 .t3-model-picker-row { display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; min-height: 32px; padding: 6px 8px; margin-bottom: 2px; text-align: left; }
 .t3-model-picker-row[aria-pressed="true"], .t3-model-picker-row[aria-checked="true"] { font-weight: var(--font-semibold); }
 .t3-model-picker-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.t3-model-picker-row kbd { margin-left: auto; white-space: nowrap; font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.t3-model-picker-row kbd { flex-shrink: 0; white-space: nowrap; font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.t3-model-picker-provider kbd { position: absolute; right: 5px; bottom: 1px; padding: 0; background: none; font-family: inherit; font-size: 10px; line-height: 1.2; color: var(--text-muted); }
 .t3-model-picker-icon { display: inline-flex; width: 14px; height: 14px; flex-shrink: 0; }
 .t3-model-picker-icon svg { width: 100%; height: 100%; }
 .t3-model-picker-options { width: 192px; flex-shrink: 0; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--background-modifier-border); }
 .t3-model-picker-option-header { display: flex; align-items: center; gap: 8px; margin: 10px 12px 0; padding-bottom: 6px; height: 33px; flex-shrink: 0; border-bottom: 1px solid var(--background-modifier-border); color: var(--text-muted); }
 .t3-model-picker-option-header .t3-model-picker-label { text-align: right; font-size: var(--font-ui-smaller); }
 .t3-model-picker-option-content { padding: 10px 8px 6px; overflow-y: auto; min-height: 0; }
-.t3-model-picker-row[role="radio"] .t3-model-picker-icon, .t3-model-picker-default { margin-left: auto; }
-.t3-model-picker-default { color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.t3-model-picker-default { flex-shrink: 0; color: var(--text-muted); font-size: var(--font-ui-smaller); }
 .t3-model-picker-option { min-height: 48px; }
 .t3-model-picker-option .t3-model-picker-label { display: flex; flex-direction: column; }
 .t3-model-picker-option-name { color: var(--text-muted); font-size: var(--font-ui-smaller); }
